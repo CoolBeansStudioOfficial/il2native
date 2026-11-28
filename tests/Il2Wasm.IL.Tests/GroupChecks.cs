@@ -1,0 +1,106 @@
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Lower;
+using Il2Wasm.IL.Memory;
+using Il2Wasm.IL.Types;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Tests;
+
+/// <summary>Memory/Groups.cs (docs/MEMORY-IR.md 5.1-5.3): which types are cycle-capable and which kind each store
+/// site gets, on a program reached and solved twice by the real reach phase (the second solve is the first with type
+/// sets, which the groups are built from). Each rule's check fails when the rule is switched off
+/// (IL2WASM_NO_FRESH_STORES, IL2WASM_NO_ISO_STORES, IL2WASM_NO_DOWN_STORES, IL2WASM_NO_CONSTRUCTION_EDGES,
+/// IL2WASM_NO_CHAIN_PROOFS) and each soundness check when its proof is broken on purpose (IL2WASM_FRESH_BREAK,
+/// IL2WASM_ISO_BREAK, IL2WASM_DOWN_BREAK).</summary>
+static class GroupChecks
+{
+    const string Source = """
+        using System;
+        // a binary tree: every store is of a new leaf (isolated) into a node read down from the root
+        public class Tree { public Tree L, R; public int V; public Tree(int v) { V = v; } }
+        // a list built at the front: the link is stored by the constructor, into its own new object
+        public class Cons { public Cons Next; public int V; public Cons(int v, Cons next) { V = v; Next = next; } }
+        // a list whose links are rewired down the chain only (ChainStores' case)
+        public class Link { public Link Next; public int V; }
+        // a real cycle: each stores the other
+        public class A { public B B; }
+        public class B { public A A; }
+        // a fresh object that holds the container: not isolated (A2 <-> B2)
+        public class A2 { public B2 B; }
+        public class B2 { public A2 A; }
+        // a parent pointer stored by the parent (no proof yet: the up-reference proof, 5.2 b)
+        public class Parent { public Child First; public void Add(Child c) { c.Up = this; First = c; } }
+        public class Child { public Parent Up; }
+        public static class P
+        {
+            static Tree Insert(Tree root, int v)
+            {
+                if (root == null) return new Tree(v);
+                var t = root;
+                while (true)
+                {
+                    if (v < t.V) { if (t.L == null) { t.L = new Tree(v); break; } t = t.L; }
+                    else { if (t.R == null) { t.R = new Tree(v); break; } t = t.R; }
+                }
+                return root;
+            }
+            static Link MakeLinks(int n) { Link h = null; for (int i = 0; i < n; i++) { var l = new Link(); l.V = i; l.Next = h; h = l; } return h; }
+            static void RemoveNext(Link x) { if (x.Next != null) x.Next = x.Next.Next; }
+            static void Tie(A a, B b) { a.B = b; b.A = a; }
+            static void Tie2(A2 a) { var b = new B2(); b.A = a; a.B = b; }
+            public static void Main()
+            {
+                Tree r = null; foreach (var v in new[] { 5, 3, 8, 1 }) r = Insert(r, v);
+                Cons c = null; for (int i = 0; i < 3; i++) c = new Cons(i, c);
+                var l = MakeLinks(4); RemoveNext(l);
+                Tie(new A(), new B());
+                Tie2(new A2());
+                new Parent().Add(new Child());
+                Console.WriteLine(r.V + c.V + l.V);
+            }
+        }
+        """;
+
+    public static void Run(Checks c)
+    {
+        c.Section("groups: the type graph, cycle capability and store kinds (MEMORY-IR 5.1-5.3)");
+        if (Groups.Off) { c.Info("IL2WASM_NO_GROUPS=1: skipped"); return; }
+        var lib = Build.CoreLib();
+        var prog = Build.Program("groups", Source);
+        var ctx = new IlContext();
+        ctx.AddAssemblies([lib, prog]);
+        ctx.SetCoreLib();
+        var mod = ctx.Load("groups");
+        var comp = new IlCompiler(ctx);
+        ProgramSolution? sol = null;
+        for (int round = 0; round < 2; round++)
+        {
+            var solver = new Solver(comp);
+            solver.Root(mod.EntryPoint!);
+            solver.Reach();
+            sol = solver.Solve();
+        }
+        var g = Groups.Of(sol!);
+        c.True("the groups were computed on the second solve (type sets solved)", g != null);
+        if (g == null) return;
+        TypeDesc T(string name) => mod.GetType(""u8, System.Text.Encoding.UTF8.GetBytes(name));
+        var p = (MetadataType)T("P");
+        List<StoreKind> Stores(string method, string field)
+        {
+            var m = p.GetMethods().Single(x => x.GetName() == method);
+            var body = sol!.HeldBody(m) ?? sol.BodyOf(m) ?? throw new Exception(method + ": no body");
+            return body.Blocks.SelectMany(b => b.Code).Where(n => n.Op == Opc.StFld && n.X is FieldDesc f && f.GetName() == field).Select(n => g.KindOf(m, n)).ToList();
+        }
+        bool Acyclic(string type) => g.SccOf(T(type)) == 0;
+
+        c.True("a tree whose leaves are new objects stored down from the root: acyclic (IL2WASM_NO_ISO_STORES makes it capable)", Acyclic("Tree"));
+        c.True("a list whose links its constructor stores into its own new object: acyclic (IL2WASM_NO_CONSTRUCTION_EDGES or IL2WASM_NO_FRESH_STORES makes it capable)", Acyclic("Cons"));
+        c.True("a list built into fresh links and rewired down the chain (x.Next = x.Next.Next): acyclic (IL2WASM_NO_FRESH_STORES or IL2WASM_NO_DOWN_STORES makes it capable)", Acyclic("Link"));
+        c.True("two objects stored into each other: cycle-capable, one group (IL2WASM_FRESH_BREAK and IL2WASM_DOWN_BREAK break this)", !Acyclic("A") && g.SccOf(T("A")) == g.SccOf(T("B")));
+        c.True("their stores are Link", Stores("Tie", "B").SequenceEqual([StoreKind.Link]) && Stores("Tie", "A").SequenceEqual([StoreKind.Link]));
+        c.True("a new object that holds the container is not isolated: A2 and B2 cycle-capable (IL2WASM_ISO_BREAK breaks this)", !Acyclic("A2"));
+        c.True("the store into the new object is Fresh, the store of it into the container Link", Stores("Tie2", "A").SequenceEqual([StoreKind.Fresh]) && Stores("Tie2", "B").SequenceEqual([StoreKind.Link]));
+        c.True("a parent pointer stored by the parent: cycle-capable (no up-reference proof yet)", !Acyclic("Parent") && !Acyclic("Child"));
+        c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
+    }
+}

@@ -227,6 +227,17 @@ public static class InitStores
         lock (memo) return Effect(sol, ctor, memo) is { Keeps: true };
     }
 
+    /// <summary>The class constructor keeps <c>this</c> in and writes no counted field on it (nor do the constructors it
+    /// hands over to): an object it makes holds no reference (Groups.cs's isolated values, MEMORY-IR 5.2 d).</summary>
+    public static bool MakesEmpty(ProgramSolution sol, MethodDesc ctor)
+    {
+        if (!IsClassCtor(ctor)) return false;
+        var memo = MemoOf(sol);
+        lock (memo) return Effect(sol, ctor, memo) is { Keeps: true } e && e.Writes.All(f => !MayCount(f.FieldType));
+        // (the writes are typical definitions: a field of a generic parameter's type may be counted)
+        static bool MayCount(TypeDesc t) => t.ContainsSignatureVariables(true) || Kinds.Counted(t);
+    }
+
     /// <summary>What a class's constructor does to <c>this</c> (null: unknown, it may let it out or write anything).</summary>
     static CtorEffect? Effect(ProgramSolution sol, MethodDesc c, Memo memo)
     {

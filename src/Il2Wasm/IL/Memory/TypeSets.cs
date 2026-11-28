@@ -111,6 +111,10 @@ public sealed partial class ProgramSolution
         /// share their memory with the Slot keys.</summary>
         public readonly HashSet<int> Escaped = [];
         public bool RawRefStore;
+        /// <summary>The key variables a store of a reference through an address wrote (WriteThrough: a key the address
+        /// names, or the Slot or Elem key of its type when the address is not known): Groups.cs reads them, a key so written
+        /// has stores no direct field or element store shows.</summary>
+        public readonly HashSet<int> WrittenThrough = [];
     }
 
     State? _ts;
@@ -614,7 +618,7 @@ public sealed partial class ProgramSolution
         if (value.Kind != VK.Ref) return;
         if (AddrOf(m, addr, st, addrs) is { } keys)
         {
-            foreach (int k in keys.Items) if (k != LocalKey) Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue);
+            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); st.WrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k]))); }
             return;
         }
         // (a method's [RawStores] contract, the trust boundary: "frame", a caller's frame variable whose address it was
@@ -623,7 +627,7 @@ public sealed partial class ProgramSolution
         var into = s_noRawStores ? null : RawStoresOf(m);
         if (into == "frame") return;
         if (s_slotsTrace && addr.Type is ByRefType sb && of(value) == null) Console.Error.WriteLine($"typesets: unknown into {(into == "elements" ? "Elem" : "Slot")} {sb.ParameterType} from {m} (address {addr.Op} {addr.X})");
-        if (addr.Type is ByRefType br) Write(st, new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)), of(value), enqueue);
+        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); st.WrittenThrough.Add(VarId(st, wk)); }
         // (a raw pointer: RawRefStore made every slot unknown)
     }
 
