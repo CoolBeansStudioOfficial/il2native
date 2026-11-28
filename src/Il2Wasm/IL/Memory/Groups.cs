@@ -82,6 +82,8 @@ public enum StoreReason : byte
     Iso,
     /// <summary>(c) the value was read out of the container.</summary>
     Down,
+    /// <summary>(c) the value is fresh and holds only what was read out of the container.</summary>
+    FreshBelow,
     /// <summary>A store of null: it closes no cycle.</summary>
     Null,
     /// <summary>The value is a persistent static's object (2.5): a cycle through it frees nothing .NET would free.</summary>
@@ -661,6 +663,42 @@ public sealed partial class ProgramSolution
             return _argFresh[(m, i)] = r;
         }
 
+        readonly Dictionary<MethodDesc, byte[]?> _ctorHolds = new(), _returnHolds = new();
+
+        /// <summary>A class constructor that keeps <c>this</c> in: per parameter (this excluded), what of it the new
+        /// object keeps (ChainStores' CtorHolds). Null: unknown.</summary>
+        internal byte[]? CtorHolds(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_ctorHolds.TryGetValue(c, out var r)) return r;
+            _ctorHolds[c] = null;
+            r = null;
+            if (c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } && InitStores.KeepsThis(S, c) && S.HeldBody(c) is { } body)
+                r = new BodyScan(this, c, body, calls).HoldsOf(ctor: true);
+            return _ctorHolds[c] = r;
+        }
+
+        /// <summary>A fresh-returning call's holds over its arguments (all its targets', joined).</summary>
+        internal byte[]? CallHolds(MethodDesc caller, Node call, MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            var targets = call.Sub == (byte)CallKind.Direct ? [m] : S.CallTargetsOf(caller, call.Id) ?? S.CallTargets(call);
+            byte[]? acc = null;
+            foreach (var t in targets)
+            {
+                if (!FreshReturn(t, calls)) return null;
+                if (!_returnHolds.TryGetValue(t, out var h))
+                {
+                    _returnHolds[t] = null;
+                    h = S.HeldBody(t) is { } tb ? new BodyScan(this, t, tb, calls).HoldsOf(ctor: false) : null;
+                    _returnHolds[t] = h;
+                }
+                if (h == null) return null;
+                acc ??= new byte[h.Length];
+                if (h.Length != acc.Length) return null;
+                for (int k = 0; k < h.Length; k++) acc[k] = Math.Max(acc[k], h[k]);
+            }
+            return acc;
+        }
+
         readonly Dictionary<MethodDesc, bool> _keepsArg0 = new();
 
         /// <summary>A method called directly that uses its first argument only as the object of its field accesses, in
@@ -948,6 +986,8 @@ public sealed partial class ProgramSolution
                         int budget = 64;
                         int d = Steps(v, bo, new HashSet<Node>(), ref budget);
                         if (d >= 1 && d < Inf || Groups.DownBreak) { s.Reason = StoreReason.Down; continue; }
+                        // (a fresh value that holds only what was read out of the container: it goes just below it)
+                        if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var bf) && bf.Fresh && HoldsOnlyBelow(v, bo)) { s.Reason = StoreReason.FreshBelow; continue; }
                     }
                 }
             }
@@ -981,7 +1021,7 @@ public sealed partial class ProgramSolution
 
             bool Trackable(Node n) => n.Op switch
             {
-                Opc.Call => n.Kind == VK.Ref && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc fc && !Groups.NoFreshReturns && G.FreshReturn(fc, _calls),
+                Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
                 Opc.Box => true,
@@ -1183,6 +1223,102 @@ public sealed partial class ProgramSolution
             /// <summary>(c) the fewest field or element reads from x that give v on every path (ChainStores' Below on SSA
             /// def chains): 0 when v is x itself, No when some path gives something else. A phi in progress is Inf (a loop
             /// adds reads only); the budget bounds the walk.</summary>
+            /// <summary>(c) on a fresh value (ChainStores' CtorHolds, ReturnsBelowReceiver): everything the value holds was
+            /// read out of x (or is x itself where the value only holds what it read out of it). What it holds: what its
+            /// constructor, or the fresh-returning call that made it, keeps of its arguments (GroupBuilder.Holds), and what
+            /// this body stores into it, anywhere (flow-insensitive: a superset).</summary>
+            bool HoldsOnlyBelow(Node v, Node x)
+            {
+                byte[]? holds = v.Op switch
+                {
+                    Opc.NewObj when v.X is MethodDesc c => G.CtorHolds(c, _calls),
+                    Opc.NewArr => [],
+                    Opc.Call when v.X is MethodDesc rm => G.CallHolds(M, v, rm, _calls),
+                    _ => null,
+                };
+                if (holds == null) return false;
+                for (int k = 0; k < holds.Length && k < v.A.Length; k++)
+                {
+                    if (holds[k] == 0) continue;
+                    int budget = 64;
+                    int d = Steps(v.A[k], x, new HashSet<Node>(), ref budget);
+                    if (d >= Inf || d < (holds[k] == 2 ? 1 : 0)) return false;
+                }
+                foreach (var (u, j) in UsersOf(v))
+                {
+                    if (j != 0 || u.Op is not (Opc.StFld or Opc.StElem)) continue;
+                    var w = u.Op == Opc.StFld ? u.A[1] : u.A[2];
+                    if (w.Op == Opc.LdNull || w.Kind is not (VK.Ref or VK.Struct)) continue;
+                    if (w.Kind == VK.Struct) return false;
+                    int budget = 64;
+                    int d = Steps(w, x, new HashSet<Node>(), ref budget);
+                    if (d < 1 || d >= Inf) return false;
+                }
+                return true;
+            }
+
+            /// <summary>Per argument of a constructor or a method: what of it the object made keeps (0 nothing, 1 only what
+            /// was read out of it, 2 the argument itself), from its stores into its own fresh object. Null: something else.</summary>
+            internal byte[]? HoldsOf(bool ctor)
+            {
+                var self = ctor ? B.Args.FirstOrDefault(a => a.I == 0) : null;
+                if (ctor && self == null) return null;
+                var args = B.Args.Where(a => !(ctor && a.I == 0)).OrderBy(a => a.I).ToList();
+                int n = M.Signature.Length + (ctor || M.Signature.IsStatic ? 0 : 1);
+                var held = new byte[n];
+                byte? Classify(Node w)
+                {
+                    if (w.Op == Opc.LdNull || w.Kind is not (VK.Ref or VK.Struct)) return 0;
+                    if (w.Kind == VK.Struct) return null;
+                    foreach (var a in B.Args)
+                    {
+                        if (ctor && a == self) continue;
+                        int budget = 64;
+                        int d = Steps(w, a, new HashSet<Node>(), ref budget);
+                        if (d >= Inf) continue;
+                        int idx = (int)a.I - (ctor ? 1 : 0);
+                        if (idx < 0 || idx >= n) return null;
+                        held[idx] = Math.Max(held[idx], (byte)(d == 0 ? 2 : 1));
+                        return 0;
+                    }
+                    return null;
+                }
+                if (ctor)
+                {
+                    // (this: stores into it of what its arguments give, a constructor handing over with the same)
+                    foreach (var b in B.Blocks)
+                        foreach (var nd in b.Code)
+                        {
+                            if (nd.Op == Opc.StFld && nd.A.Length > 1 && nd.A[0] == self) { if (Classify(nd.A[1]) == null) return null; continue; }
+                            if (nd.Op == Opc.Call && nd.A.Length > 0 && nd.A[0] == self && nd.X is MethodDesc bc && bc.IsConstructor)
+                            {
+                                if (bc.OwningType.IsObject) continue;
+                                if (G.CtorHolds(bc, _calls) is not { } bh) return null;
+                                for (int k = 0; k < bh.Length; k++) if (bh[k] != 0) { if (k + 1 >= nd.A.Length || Classify(nd.A[k + 1]) == null) return null; }
+                            }
+                        }
+                    return held;
+                }
+                // (a method: each return is null, or a fresh object made here whose holds are its arguments')
+                foreach (var b in B.Blocks)
+                    if (b.Term is { Op: Opc.Ret } ret && ret.A.Length == 1)
+                    {
+                        var v = ret.A[0];
+                        if (v.Op == Opc.LdNull) continue;
+                        byte[]? h = v.Op switch
+                        {
+                            Opc.NewObj when v.X is MethodDesc c => G.CtorHolds(c, _calls),
+                            Opc.NewArr => [],
+                            _ => null,
+                        };
+                        if (h == null) return null;
+                        for (int k = 0; k < h.Length; k++) if (h[k] != 0) { if (k >= v.A.Length || Classify(v.A[k]) == null) return null; }
+                        foreach (var (u, j) in UsersOf(v))
+                            if (j == 0 && u.Op is Opc.StFld or Opc.StElem && Classify(u.Op == Opc.StFld ? u.A[1] : u.A[2]) == null) return null;
+                    }
+                return held;
+            }
+
             static int Steps(Node v, Node x, HashSet<Node> onPath, ref int budget)
             {
                 if (v == x) return 0;

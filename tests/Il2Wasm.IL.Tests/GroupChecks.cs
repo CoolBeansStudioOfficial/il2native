@@ -38,6 +38,22 @@ static class GroupChecks
         // a store into what a fresh-returning method gave; a store into a parameter every caller passes fresh
         public class Q { public Q Next; }
         public class W { public W Next; }
+        // StringBuilder's chunks: a new chunk made from this, holding what it read out of this, stored into this
+        public class Chunk
+        {
+            public Chunk Prev; public char[] Chars;
+            public Chunk(int n) { Chars = new char[n]; }
+            Chunk(Chunk from) { Chars = from.Chars; Prev = from.Prev; }
+            public void Expand() { Prev = new Chunk(this); Chars = new char[8]; }
+        }
+        // the same, but the new chunk holds this itself: a real cycle
+        public class Loop
+        {
+            public Loop Prev;
+            public Loop() { }
+            Loop(Loop from) { Prev = from; }
+            public void Expand() { Prev = new Loop(this); }
+        }
         public static class P
         {
             static Tree Insert(Tree root, int v)
@@ -67,6 +83,7 @@ static class GroupChecks
                 Tie(new A(), new B());
                 Tie2(new A2());
                 new Parent().Add(new Child());
+                var ch = new Chunk(4); ch.Expand(); ch.Expand(); var lp = new Loop(); lp.Expand();
                 Chain(); Hooks();
                 var hold = new Holder(2); var bag = new Bag(); bag.Put(new Item(hold)); bag.Put(hold.Items[0]);
                 Console.WriteLine(r.V + c.V + l.V);
@@ -117,6 +134,8 @@ static class GroupChecks
         c.True("an array field filled while fresh and never written again (owned arrays): Holder and Item acyclic though Item[] elements are written elsewhere (IL2WASM_NO_OWNED_ARRAYS makes them capable)", Acyclic("Holder") && Acyclic("Item"));
         c.True("a store into the object a fresh-returning method gave: acyclic (IL2WASM_NO_FRESH_RETURNS makes it capable)", Acyclic("Q"));
         c.True("a store into a parameter every caller passes a new object for: acyclic (IL2WASM_NO_FRESH_PARAMS makes it capable)", Acyclic("W"));
+        c.True("a new object holding only what it read out of the container, stored into it (StringBuilder's chunks): acyclic (IL2WASM_NO_DOWN_STORES makes it capable)", Acyclic("Chunk"));
+        c.True("a new object holding the container itself, stored into it: cycle-capable", !Acyclic("Loop"));
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }
