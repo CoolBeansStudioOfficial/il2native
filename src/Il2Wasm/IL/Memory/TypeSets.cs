@@ -119,6 +119,9 @@ public sealed partial class ProgramSolution
 
     State? _ts;
     HashSet<MethodDesc>? _externalParams;
+    /// <summary>Every root of the reach phase (the entry, the exports, what generated code calls), whether or not the IR
+    /// calls it too: Groups.cs counts only the IR's calls as a method's callers when it is none.</summary>
+    internal HashSet<MethodDesc>? ExternalRoots;
 
     /// <summary>Solves the type sets over the held bodies (Solver.Solve, before the released types are taken).</summary>
     internal void SolveTypeSets(IReadOnlyCollection<MethodDesc> externalRoots)
@@ -167,6 +170,7 @@ public sealed partial class ProgramSolution
         // (only the roots' membership is asked: the slot calls' targets are worked out only when a root is virtual, the
         // static constructors only when a root is one)
         var roots = externalRoots.ToHashSet();
+        ExternalRoots = roots;
         bool virtualRoot = roots.Any(r => r.IsVirtual), cctorRoot = roots.Any(r => r.IsStaticConstructor);
         var irCallees = new HashSet<MethodDesc>();
         // (each slot and receiver type once: many call sites share them)

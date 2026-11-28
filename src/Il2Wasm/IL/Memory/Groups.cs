@@ -650,7 +650,8 @@ public sealed partial class ProgramSolution
         {
             if (_argFresh.TryGetValue((m, i), out bool r)) return r;
             _argFresh[(m, i)] = false;
-            r = !m.IsVirtual && !(m.IsConstructor && i == 0) && S._externalParams is { } ext && !ext.Contains(m);
+            // (not a constructor: Activator and reflection run constructors with arguments the IR does not show)
+            r = !m.IsVirtual && !m.IsConstructor && S._externalParams is { } ext && !ext.Contains(m) && S.ExternalRoots is { } roots && !roots.Contains(m);
             var sites = calls.GetValueOrDefault(m) ?? [];
             if (r && sites.Count == 0) r = false;
             if (r)
