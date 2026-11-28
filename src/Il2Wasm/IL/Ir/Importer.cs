@@ -1316,6 +1316,14 @@ public sealed partial class Importer
         void Call(MethodDesc m, bool virt)
         {
             if (_constrained == null && Importer.ConstantGetter(m) is long cv) { Push(Const(VK.I32, cv)); return; }
+            // (a call the constant propagation proved gives a known object: GetType of an exact type, a Type's name)
+            if (_constrained == null && I._facts?.Objects.TryGetValue(_at, out var knownObj) == true)
+            {
+                for (int i = 0; i < m.Signature.Length + (m.Signature.IsStatic ? 0 : 1); i++) Pop();
+                if (knownObj is TypeDesc kt) Push(Add(Opc.TypeOf, VK.Ref, StackType.ObjRef, Ctx.SystemModule.GetType("System"u8, "Type"u8)).WithX(kt));
+                else Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX((string)knownObj));
+                return;
+            }
             // (a static call the facts prove pure under its constant arguments: its value, or nothing for a void one)
             if (_constrained == null && m.Signature.IsStatic && I._facts?.Calls.TryGetValue(_at, out var cf) == true)
             {

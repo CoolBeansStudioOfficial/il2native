@@ -71,6 +71,35 @@ public sealed class RoundFacts
 
     static string ImplsText(MethodDesc[]? impls) => impls == null ? "-" : string.Join(";", impls.Select(x => x.ToString()));
 
+    /// <summary>The types the round before constructed (made objects of: new, boxes, arrays, the runtime's own).</summary>
+    public HashSet<TypeDesc> Constructed = [];
+    public static readonly bool NoExactThis = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_THIS") == "1";
+    readonly Dictionary<TypeDesc, TypeDesc?> _thisTypes = new();
+
+    /// <summary>The one constructed type an instance method of a class can run on (a subtype of its type: every
+    /// object is of a constructed type), or null: none or several, a value type's method (its this is an address), an
+    /// interface's, a type Unsafe.As reinterprets, or a generic type's canonical form.</summary>
+    public TypeDesc? ThisType(MethodDesc m)
+    {
+        if (NoExactThis || m.OwningType is not MetadataType owner || owner.IsValueType || owner.IsInterface || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
+        if (_thisTypes.TryGetValue(owner, out var t)) return t;
+        TypeDesc? one = null;
+        int n = 0;
+        if (!Aliased.Contains(owner))
+            foreach (var c in Constructed)
+                if (c is MetadataType { IsValueType: false } mc && !c.IsArray && Derives(mc, owner)) { one = c; if (++n > 1) break; }
+        // (an array, a string or a delegate is made without new: only a class some new made is known)
+        t = n == 1 && one is MetadataType { IsDelegate: false } && !one.IsString && !Aliased.Contains(one) ? one : null;
+        _thisTypes[owner] = t;
+        return t;
+    }
+
+    static bool Derives(TypeDesc t, TypeDesc owner)
+    {
+        for (TypeDesc? b = t; b != null; b = b.BaseType) if (b == owner) return true;
+        return false;
+    }
+
     /// <summary>The value of a method's argument at every call, or Bottom.</summary>
     public Val Arg(MethodDesc m, int i)
     {
@@ -81,6 +110,13 @@ public sealed class RoundFacts
 
     Val ArgCore(MethodDesc m, int i)
     {
+        // (an instance method's this: an object of a type the round before constructed, a subtype of the method's own;
+        // when there is one such type, it is that type exactly, however the method is called)
+        if (i == 0 && !m.Signature.IsStatic && ThisType(m) is { } exact)
+        {
+            var d = NoConstantArgs || Indirect.Contains(m) || !Args.TryGetValue(m, out var da) || da.Length == 0 || da[0].State == Val.S.Top ? Val.Bottom : da[0];
+            return d.Type == exact ? d : Val.Exact(exact);
+        }
         if (NoConstantArgs || Indirect.Contains(m) || !Args.TryGetValue(m, out var a) || i >= a.Length) return Val.Bottom;
         // (IL2WASM_IL_ARGS_ONLY=text, a debugging aid: argument facts only for the methods whose name contains it)
         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;

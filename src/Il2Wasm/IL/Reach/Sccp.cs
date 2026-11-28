@@ -20,7 +20,12 @@ public readonly struct Val : IEquatable<Val>
     public readonly long Hi;
     /// <summary>A non-null reference's exact type, when known (a new object's, a literal's).</summary>
     public readonly Internal.TypeSystem.TypeDesc? Type;
-    Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null, long hi = 0) { State = s; V = v; Type = t; Hi = hi; }
+    /// <summary>A non-null reference that is a known object: the Type object of a type (a TypeDesc), or a string
+    /// literal's text (a string).</summary>
+    public readonly object? Obj;
+    Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null, long hi = 0, object? obj = null) { State = s; V = v; Type = t; Hi = hi; Obj = obj; }
+    /// <summary>A known object (Obj), of the exact type t when given.</summary>
+    public static Val Object(object obj, Internal.TypeSystem.TypeDesc? t) => new(S.NonNull, 0, t, 0, obj);
     public static readonly Val Top = new(S.Top, 0), Bottom = new(S.Bottom, 0), NonNull = new(S.NonNull, 0), Null = new(S.Const, 0);
     public static Val Of(long v) => new(S.Const, v);
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
@@ -44,16 +49,16 @@ public readonly struct Val : IEquatable<Val>
         // (two integers: the range of both; a null and a constant never meet here, references only have the constant 0)
         if (a.Type == null && b.Type == null && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
             return Between(Math.Min(al, bl), Math.Max(ah, bh));
-        if (a.State == S.NonNull && b.State == S.NonNull) return NonNull;
+        if (a.State == S.NonNull && b.State == S.NonNull) return a.Type != null && a.Type == b.Type ? Exact(a.Type) : NonNull;
         // (null, or one exact type: a receiver whose call has one implementation, or throws)
         var t = a.Type ?? b.Type;
         if (t != null && (a.Type == t || a.Equals(Null)) && (b.Type == t || b.Equals(Null))) return new(S.Typed, 0, t);
         return Bottom;
     }
-    public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type && Hi == o.Hi;
+    public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type && Hi == o.Hi && Equals(Obj, o.Obj);
     public override bool Equals(object? o) => o is Val v && Equals(v);
-    public override int GetHashCode() => HashCode.Combine(State, V, Type, Hi);
-    public override string ToString() => State == S.Const ? V.ToString() : State == S.Range ? V + ".." + Hi : Type != null ? State + " " + Type : State.ToString();
+    public override int GetHashCode() => HashCode.Combine(State, V, Type, Hi, Obj);
+    public override string ToString() => State == S.Const ? V.ToString() : State == S.Range ? V + ".." + Hi : Obj is Internal.TypeSystem.TypeDesc ot ? "typeof " + ot : Obj is string os ? "\"" + os + "\"" : Type != null ? State + " " + Type : State.ToString();
 }
 
 /// <summary>What the constant propagation asks of the whole program: an argument's value (constant arguments), a
@@ -117,6 +122,9 @@ public sealed class Sccp
         return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
     }
 
+    /// <summary>IL2WASM_NO_TYPE_OBJECTS=1: a Type object or a literal is only a non-null reference (no GetType and
+    /// FullName folds).</summary>
+    internal static readonly bool s_noTypeObjects = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_OBJECTS") == "1";
     static readonly bool s_noRefine = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
     HashSet<Block>? _regionEntries;
 
@@ -206,6 +214,9 @@ public sealed class Sccp
             foreach (var n in b.Code)
                 if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
+                // (a call whose value is a known object: the Type object of a type, a string)
+                else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
+                    f.Objects[n.ILOffset] = obj;
         }
         return f.IsEmpty ? null : f;
     }
@@ -301,7 +312,8 @@ public sealed class Sccp
             case Opc.LdNull: return Val.Null;
             // (a box of a Nullable<T> without a value is null)
             case Opc.Box: return n.X is TypeDesc bt && bt.IsNullable || n.Type is { IsNullable: true } ? Val.Bottom : Val.NonNull;
-            case Opc.TypeOf: return Val.NonNull;
+            case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
+            case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;
             case Opc.NewObj: return n.Kind == VK.Ref ? (n.Type is { } nt ? Val.Exact(nt) : Val.NonNull) : Val.Bottom;
             case Opc.Arg: return _oracle.Arg(_body, (int)n.I);

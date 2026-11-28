@@ -11,5 +11,8 @@ public sealed class ImportFacts
 {
     public readonly Dictionary<int, int> BranchTo = new();
     public readonly Dictionary<int, (VK Kind, long Value)> Calls = new();
-    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0;
+    /// <summary>The calls whose value is a known object (by IL offset): a TypeDesc (that type's Type object, typeof) or a
+    /// string (the literal); the call goes, its receiver being known not null and the call without effect.</summary>
+    public readonly Dictionary<int, object> Objects = new();
+    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0;
 }

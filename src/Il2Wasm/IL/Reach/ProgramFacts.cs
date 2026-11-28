@@ -165,7 +165,7 @@ public sealed class ProgramFacts : ISccpOracle
                 _indirect.Add(m);
         var classes = new HashSet<TypeDesc>();
         foreach (var t in constructed) for (TypeDesc? b = t; b != null; b = b.BaseType) classes.Add(b);
-        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, ConstructedClasses = classes, Aliased = _aliased };
+        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
     }
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
@@ -174,6 +174,7 @@ public sealed class ProgramFacts : ISccpOracle
     {
         var v = Pure.CallValue(call, args, out removable);
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
+        if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         if ((CallKind)call.Sub == CallKind.Direct)
         {
             if (Previous != null && Opaque(m) && !s_noNativeFacts && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
@@ -199,6 +200,42 @@ public sealed class ProgramFacts : ISccpOracle
             return r;
         }
         return Val.Bottom;
+    }
+
+    /// <summary>GetType() of an object of a known exact type is that type's Type object; FullName, Name and Namespace of
+    /// the Type object of a type whose name is plain (not generic, not an array, a pointer or a by-ref: the namespace,
+    /// the containing types joined with '+', the name, as .NET's RuntimeType gives them) are its text. Both calls have
+    /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects; IL2WASM_NO_TYPE_OBJECTS=1: not).</summary>
+    static Val? TypeObjectCall(MethodDesc m, Val[] args)
+    {
+        if (Sccp.s_noTypeObjects || args.Length != 1 || m.Signature.Length != 0 || m.Signature.IsStatic) return null;
+        if (m.OwningType is not MetadataType ot) return null;
+        string owner = ot.GetNamespace() + "." + ot.GetName();
+        if (owner == "System.Object" && m.GetName() == "GetType" && args[0].State == Val.S.NonNull && args[0].Type is MetadataType exact && args[0].Obj == null
+            && !exact.IsNullable && !exact.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+            return Val.Object(exact, null);
+        if (owner is "System.Type" or "System.RuntimeType" or "System.Reflection.MemberInfo" && args[0].Obj is MetadataType t && PlainName(t) is var (ns, name, full))
+            return m.GetName() switch
+            {
+                "get_FullName" => Val.Object(full, null),
+                "get_Name" => Val.Object(name, null),
+                "get_Namespace" when ns != null => Val.Object(ns, null),
+                _ => null,
+            };
+        return null;
+    }
+
+    static (string? Ns, string Name, string Full)? PlainName(MetadataType t)
+    {
+        if (t.HasInstantiation || t.IsGenericDefinition || t is not Internal.TypeSystem.Ecma.EcmaType) return null;
+        var name = t.GetName();
+        if (t.ContainingType is MetadataType outer)
+        {
+            if (PlainName(outer) is not var (ons, _, ofull)) return null;
+            return (ons, name, ofull + "+" + name);
+        }
+        var ns = t.GetNamespace();
+        return (ns.Length == 0 ? null : ns, name, ns.Length == 0 ? name : ns + "." + name);
     }
 
     public Val StaticField(Node load)
