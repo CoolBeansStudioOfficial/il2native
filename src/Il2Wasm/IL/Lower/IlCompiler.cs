@@ -56,7 +56,15 @@ public sealed partial class IlCompiler
     public MethodDesc? LiveCounter;
     /// <summary>Count the objects the runtime allocates and frees (Rt.AllocObject, FreeObject, FreeFixed), exported as
     /// il2wasm_live: the tests' leak check on the IL CoreLib (IL2WASM_IL_COUNT_OBJECTS=1).</summary>
-    public bool CountObjects = Environment.GetEnvironmentVariable("IL2WASM_IL_COUNT_OBJECTS") == "1";
+    public bool CountObjects
+    {
+        get => _countObjects;
+        // (a group's members are freed one by one through Rt.FreeObjectArena, which counts, not in a list by their
+        // pages: Rt.NoFreeList reads 1, Ir/Constants.cs)
+        set { _countObjects = value; Ir.Constants.ObjectsCounted = value; }
+    }
+    bool _countObjects = SetCounted(Environment.GetEnvironmentVariable("IL2WASM_IL_COUNT_OBJECTS") == "1");
+    static bool SetCounted(bool v) { Ir.Constants.ObjectsCounted = v; return v; }
     bool _countWrapping;
     IAddress? _counted;
     /// <summary>What is not compiled yet traps where it is reached (each one a warning), instead of failing the build:
@@ -429,11 +437,12 @@ public sealed partial class IlCompiler
         }
         // (CountObjects: the runtime's allocation and free of objects counted, il2wasm_live reads the count)
         if (CountObjects && m.OwningType is MetadataType { Name: var _ } rtt && rtt.GetName() == "Rt" && rtt.GetNamespace() == "Il2Wasm.Runtime"
-            && m.GetName() is "AllocObject" or "FreeObject" or "FreeFixed" && !_countWrapping)
+            && m.GetName() is "AllocObject" or "FreeObject" or "FreeFixed" or "FreeObjectArena" && !_countWrapping)
         {
             _countWrapping = true;
             var inner = FunctionFor(m);
             _countWrapping = false;
+            _countInner[m] = inner;
             var w = Module.AddFunction("counted " + m, inner.Type);
             _functions[m] = w;
             _counted ??= NamedStatic("il2wasm.live", 4, 4);
@@ -702,6 +711,7 @@ public sealed partial class IlCompiler
                 if (Implementation(x, slot) is { } impl && !_functions.ContainsKey(impl)) { _compiling = null; _dispatchWhy = (slot, x); FunctionFor(impl); _dispatchWhy = default; any = true; }
             }
         if (RequestFinalizers()) any = true;
+        if (RequestGroupRuntime()) any = true;
         if (RequestActivation()) any = true;
         return any || _queue.Count > 0;
     }
@@ -896,6 +906,8 @@ public sealed partial class IlCompiler
             case "TypeInfo.GenericParam": e.Op(WOp.Drop); e.I32(-1); fl.SetResult(n); return true;
             case "TypeInfo.GenericParamMethod": e.Op(WOp.Drop); e.I32(0); fl.SetResult(n); return true;
         }
+        // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
+        if (TryGroupIntrinsic(e, key)) { fl.SetResult(n); return true; }
         switch (key)
         {
             case "Rt.Sqrt": e.Op(WOp.F64Sqrt); break;
@@ -936,7 +948,7 @@ public sealed partial class IlCompiler
             case "Rt.Rethrow": e.Call(Rt.Retain); e.Emit(WOp.Throw, 0, 0, ExceptionTag); break;
             case "Rt.TlsBase": case "Rt.TlsSize": case "Rt.TakeThrowSite": case "Rt.FirstChanceWanted": case "Rt.FramesWanted": case "Rt.WeakAny": case "Rt.DeadlockDump":
                 e.I32(0); break;
-            case "Rt.FusedDrop": e.I32(1); break;
+            case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
             // (a delegate's Target: the object it holds; lambdas' singletons are .NET's targets too, as the IL has them)
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
             case "Rt.DelegateMethodEntry": e.Op(WOp.Drop); e.I32(0); break;
@@ -1181,6 +1193,9 @@ public sealed partial class IlCompiler
         // il-runtime: the first pass's functions (before the type tests: they make some)
         EmitEhSupport();
         // (the executed-count table and its dump: Lower/RcStats.cs)
+        // (an object of a cycle-capable type gets the arena prefix, Lower/Groups.cs: before the counters RcStats puts at
+        // Rt.AllocObject's start, which count it as any)
+        if (_groups is { Any: true }) PrefixAlloc();
         RcStats?.EmitLate();
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
@@ -1277,7 +1292,7 @@ public sealed partial class IlCompiler
                     if (Kinds.Of(x) == VK.Struct && Kinds.Counted(x)) { e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(x)); }
                     e.Get(0); e.I32(x.IsValueType ? IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(x)) : IlContext.InstanceSize((DefType)x));
                 }
-                e.Call(Rt.Free);
+                e.Call(FreeFor(x));
                 // (a leaf is destroyed outside the depth count: EmitDestroySwitch)
                 if (IsLeafDestroy(x) && !s_noDestroySwitch) e.Op(WOp.Return); else EmitDestroyLeave(e);
             }
@@ -1326,6 +1341,8 @@ public sealed partial class IlCompiler
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
         EmitArrayFns(Final);
+        // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
+        EmitGroupsLate(Final, _types.Count + 2);
         EmitDelegateSupport();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);

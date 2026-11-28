@@ -417,7 +417,7 @@ public sealed class RcStats
         foreach (var f in fns)
         {
             if (!methods.TryGetValue(f, out var m) || m.OwningType is not MetadataType rt || rt.GetName() != "Rt" || rt.GetNamespace() != "Il2Wasm.Runtime") continue;
-            bool alloc = m.GetName() == "AllocObject", free = m.GetName() is "FreeObject" or "FreeFixed";
+            bool alloc = m.GetName() == "AllocObject", free = m.GetName() is "FreeObject" or "FreeFixed" or "FreeObjectArena";
             if (!alloc && !free) continue;
             var tmp = new Emitter(new WasmFunction("tmp", f.Type));
             int t = f.Type.Params.Length + f.Locals.Count;

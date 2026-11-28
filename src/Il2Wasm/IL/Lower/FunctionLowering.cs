@@ -1053,6 +1053,9 @@ sealed partial class FunctionLowering
         if (v.Kind == VK.Struct) { StoreStruct(addr, offset, v, t, moved, site); return; }
         if (v.Kind == VK.Ref)
         {
+            // (a store into a slot a cycle can close through: the group fallback, Lower/Groups.cs)
+            var gk = C.Groups.Any ? C.Groups.KindOf(_body.Method, site) : StoreKind.Plain;
+            if (gk is StoreKind.Link or StoreKind.LinkAt) { StoreLinked(addr, offset, v, moved, site, gk); return; }
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
@@ -1061,6 +1064,31 @@ sealed partial class FunctionLowering
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
         }
         else { E.Get(addr); Get(v); Store(t, offset); }
+    }
+
+    /// <summary>A reference stored into an Inside slot (Link: through the object, Rt.ArenaLink(value, container, slot)
+    /// then Rt.ArenaUnlink(old, container, slot), slot 0 for an array's element), or through an address that can land
+    /// in one (LinkAt: "arena.link at"/"arena.unlink at"). The value is counted first (or moved in), as a plain store's;
+    /// every link is followed by its unlink, with the old value (0 for an initializing store, whose old value is null).</summary>
+    void StoreLinked(int addr, int offset, Node v, bool moved, Node site, StoreKind gk)
+    {
+        bool element = site.Op == Opc.StElem;
+        int val = E.AddLocal(ValType.I32), old = E.AddLocal(ValType.I32);
+        void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
+        void Container() => Get(site.A[0]);
+        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        E.Get(val);
+        if (gk == StoreKind.Link) { Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaLinkFn); }
+        else { Slot(); E.Call(C.LinkAtFn); }
+        E.Set(val);
+        bool oldGoes = OldReleased(site);
+        if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
+        E.Set(old);
+        E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
+        if (oldGoes) Rc(site, RcCategory.StoreOld);
+        E.Get(old);
+        if (gk == StoreKind.Link) { Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaUnlinkFn); }
+        else { Slot(); E.Call(C.UnlinkAtFn); }
     }
 
     void Binary(Node n)

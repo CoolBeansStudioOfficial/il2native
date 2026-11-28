@@ -1,0 +1,260 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Wasm.IL.Ir;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Memory;
+
+/// <summary>What lowering reads about cycle groups (docs/MEMORY-IR.md 5.1, 5.3): which constructed types are
+/// cycle-capable (a member of some group at run time, with the arena prefix), which of their slots are Inside edges (a
+/// store there goes through the group fallback: link, unlink, visit, is_slot), and each store site's StoreKind.
+/// <para>The contract the lowering relies on (the run-time fallback breaks if it does not hold):</para>
+/// <list type="bullet">
+/// <item>a slot is Inside for every cycle-capable type that has it, or for none: <see cref="IsInsideField"/> is a
+/// property of the field (and <see cref="IsInsideElements"/> of the array type), not of the object it is in;</item>
+/// <item>an array type is cycle-capable exactly when its elements are Inside;</item>
+/// <item>every store into an Inside slot through the object has kind Link, and every store through an address that can
+/// land in one has kind LinkAt (or Move for a block of references); every other store is Plain or Init: no Inside slot
+/// is ever written by a plain store while its container is a member;</item>
+/// <item>the answers do not change during a round's lowering (they are made once from the round's solution).</item>
+/// </list>
+/// Groups.cs (the owner-chain proofs, 5.2) replaces the default by setting <see cref="StoreKinds.Provider"/>: it may
+/// remove edges (fewer cycle-capable types, fewer Inside slots) and give a site a cheaper kind (Down, Fresh, Iso, the
+/// part kinds) where its proof holds; lowering reads only this interface.</summary>
+public interface IGroupFacts
+{
+    /// <summary>Some type is cycle-capable (else the program has no groups and nothing of the fallback is emitted).</summary>
+    bool Any { get; }
+    /// <summary>The cycle-capable types, in a stable order.</summary>
+    IReadOnlyList<TypeDesc> CycleTypes { get; }
+    /// <summary>A cycle-capable type's component (1 and up, the same number for the types of one SCC); 0 for any other.</summary>
+    int SccOf(TypeDesc t);
+    /// <summary>An instance reference field (the FieldDesc as declared on its owning type's instantiation; a struct's
+    /// field for a reference inside a struct that is itself a field) is an Inside slot of every cycle-capable type that
+    /// has it.</summary>
+    bool IsInsideField(FieldDesc f);
+    /// <summary>The elements of a cycle-capable array type are Inside slots (true exactly for the cycle-capable arrays).</summary>
+    bool IsInsideElements(TypeDesc arrayType);
+    /// <summary>The lowering of a store site (StFld, StElem, StInd, StSFld, or a struct store) of method m.</summary>
+    StoreKind KindOf(MethodDesc m, Node store);
+    /// <summary>A store through an address of a value of this type (a ref, a span, Interlocked, a struct's reference
+    /// leaf) can land in an Inside slot: LinkAt.</summary>
+    bool AddressStoreMayLink(TypeDesc valueType);
+    /// <summary>Some array type is cycle-capable (Array.Copy, Array.Clear and block moves of references go element by element).</summary>
+    bool AnyArray { get; }
+}
+
+/// <summary>The store kinds' entry point: the facts for a round (made once from its solution), the hook Groups.cs sets,
+/// and the switch. IL2WASM_NO_GROUPS=1: no type is cycle-capable (cycles leak, as before slice S2).</summary>
+public static class StoreKinds
+{
+    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_GROUPS") == "1";
+
+    /// <summary>Groups.cs's facts for a round's solution and its constructed types (null: the default below).</summary>
+    public static Func<ProgramSolution?, IReadOnlyList<TypeDesc>, IGroupFacts>? Provider;
+
+    public static IGroupFacts For(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed) =>
+        Off ? NoGroups.Instance : Provider != null ? Provider(sol, constructed) : SimpleGroups.Build(sol, constructed);
+
+    /// <summary>A store of a reference value at this node (the value stored, and the slot's type); null when the node is
+    /// no such store.</summary>
+    public static (Node Value, TypeDesc SlotType)? RefStore(Node n) => n.Op switch
+    {
+        Opc.StFld when n.A[1].Kind == VK.Ref => (n.A[1], ((FieldDesc)n.X!).FieldType),
+        Opc.StElem when n.A[2].Kind == VK.Ref => (n.A[2], (TypeDesc)n.X!),
+        Opc.StInd when n.A[1].Kind == VK.Ref => (n.A[1], n.Type!),
+        _ => null,
+    };
+}
+
+/// <summary>No groups: every store Plain.</summary>
+sealed class NoGroups : IGroupFacts
+{
+    public static readonly NoGroups Instance = new();
+    public bool Any => false;
+    public bool AnyArray => false;
+    public IReadOnlyList<TypeDesc> CycleTypes => [];
+    public int SccOf(TypeDesc t) => 0;
+    public bool IsInsideField(FieldDesc f) => false;
+    public bool IsInsideElements(TypeDesc arrayType) => false;
+    public StoreKind KindOf(MethodDesc m, Node store) => StoreKind.Plain;
+    public bool AddressStoreMayLink(TypeDesc valueType) => false;
+}
+
+/// <summary>The conservative default (5.1 with no edge removed): the nodes are the constructed reference types (classes
+/// and single-dimension arrays of references); an edge goes from a type, through each of its instance reference fields
+/// (and its elements), to the constructed reference types the slot can hold: the solved TypeSet of the field's key
+/// (ProgramSolution.FieldHolds/ElementsHold) where it is known, else every constructed type the slot's declared type
+/// admits. A component is cycle-capable when it has two types or a self-loop. A slot is Inside when it can hold a type of
+/// the component of a cycle-capable type that has it. References inside structs (a struct field, a box, an array of
+/// structs) are no edges: such slots stay plain counted references, so a cycle through one is not collected.</summary>
+sealed class SimpleGroups : IGroupFacts
+{
+    readonly Dictionary<TypeDesc, int> _scc = new();
+    readonly HashSet<FieldDesc> _insideFields = new();
+    readonly List<TypeDesc> _cycleTypes = [];
+    readonly Dictionary<TypeDesc, bool> _addrLinks = new();
+    public bool Any => _cycleTypes.Count > 0;
+    public bool AnyArray { get; private set; }
+    public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
+    public int SccOf(TypeDesc t) => _scc.GetValueOrDefault(t);
+    public bool IsInsideField(FieldDesc f) => _insideFields.Contains(f);
+    public bool IsInsideElements(TypeDesc arrayType) => arrayType is ArrayType && _scc.ContainsKey(arrayType);
+    static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_TRACE") == "1";
+
+    public StoreKind KindOf(MethodDesc m, Node n)
+    {
+        if (!Any) return StoreKind.Plain;
+        switch (n.Op)
+        {
+            case Opc.StFld when n.A[1].Kind == VK.Ref:
+                // (through an object: the field's own answer. Through an address it is a struct's field, wherever the
+                // struct is: no reference inside a struct is an edge here, so it is a plain counted reference)
+                if (n.A[0].Kind == VK.Ref) return IsInsideField((FieldDesc)n.X!) ? StoreKind.Link : StoreKind.Plain;
+                return StoreKind.Plain;
+            case Opc.StElem when n.A[2].Kind == VK.Ref:
+            {
+                // (the array's static type, or any cycle-capable array a covariant reference can be)
+                var at = n.A[0].Type;
+                if (at == null) return AnyArray ? StoreKind.Link : StoreKind.Plain;
+                return _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(at)) ? StoreKind.Link : StoreKind.Plain;
+            }
+            case Opc.StInd when n.A[1].Kind == VK.Ref:
+                return AddressStoreMayLink(n.Type!) ? StoreKind.LinkAt : StoreKind.Plain;
+        }
+        return StoreKind.Plain;
+    }
+
+    public bool AddressStoreMayLink(TypeDesc valueType)
+    {
+        if (!Any) return false;
+        if (_addrLinks.TryGetValue(valueType, out var r)) return r;
+        // (a value that can be of a cycle-capable type: the slot it lands in may be an Inside one; the run time asks
+        // the slot's object, Rt.SlotOwner)
+        r = Kinds.Of(valueType) == VK.Ref && _cycleTypes.Any(c => c.CanCastTo(valueType));
+        _addrLinks[valueType] = r;
+        return r;
+    }
+
+    public static IGroupFacts Build(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed)
+    {
+        var nodes = constructed.Where(IsNode).Distinct().ToList();
+        if (nodes.Count == 0) return NoGroups.Instance;
+        var index = new Dictionary<TypeDesc, int>();
+        for (int i = 0; i < nodes.Count; i++) index[nodes[i]] = i;
+        var cones = new Dictionary<TypeDesc, int[]>();
+        int[] Cone(TypeDesc declared)
+        {
+            if (cones.TryGetValue(declared, out var c)) return c;
+            c = Enumerable.Range(0, nodes.Count).Where(i => nodes[i].CanCastTo(declared)).ToArray();
+            cones[declared] = c;
+            return c;
+        }
+        int[] Targets(IEnumerable<TypeDesc>? holds, TypeDesc declared)
+        {
+            if (holds == null) return Cone(declared);
+            return holds.Where(t => index.ContainsKey(t) && t.CanCastTo(declared)).Select(t => index[t]).Distinct().OrderBy(i => i).ToArray();
+        }
+        // each node's slots: (the field, or null for an array's elements; the node indices it can hold)
+        var slots = new List<(FieldDesc? Field, int[] To)>[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var t = nodes[i];
+            var l = slots[i] = [];
+            if (t is ArrayType at) { l.Add((null, Targets(sol?.ElementsHold(at.ElementType), at.ElementType))); continue; }
+            foreach (var f in RefFields(t)) l.Add((f, Targets(sol?.FieldHolds(f), f.FieldType)));
+        }
+        // Tarjan, iterative (the graph can be deep)
+        var comp = new int[nodes.Count];
+        Array.Fill(comp, -1);
+        var low = new int[nodes.Count];
+        var num = new int[nodes.Count];
+        Array.Fill(num, -1);
+        var onStack = new bool[nodes.Count];
+        var stack = new Stack<int>();
+        int counter = 0, comps = 0;
+        var compSize = new List<int>();
+        for (int root = 0; root < nodes.Count; root++)
+        {
+            if (num[root] >= 0) continue;
+            var work = new Stack<(int v, int slot, int k)>();
+            work.Push((root, 0, 0));
+            num[root] = low[root] = counter++; stack.Push(root); onStack[root] = true;
+            while (work.Count > 0)
+            {
+                var (v, s, k) = work.Pop();
+                bool descended = false;
+                while (s < slots[v].Count)
+                {
+                    var to = slots[v][s].To;
+                    while (k < to.Length)
+                    {
+                        int w = to[k++];
+                        if (num[w] < 0)
+                        {
+                            work.Push((v, s, k));
+                            num[w] = low[w] = counter++; stack.Push(w); onStack[w] = true;
+                            work.Push((w, 0, 0));
+                            descended = true;
+                            break;
+                        }
+                        if (onStack[w]) low[v] = Math.Min(low[v], num[w]);
+                    }
+                    if (descended) break;
+                    s++; k = 0;
+                }
+                if (descended) continue;
+                if (low[v] == num[v])
+                {
+                    int size = 0;
+                    while (true) { int w = stack.Pop(); onStack[w] = false; comp[w] = comps; size++; if (w == v) break; }
+                    compSize.Add(size);
+                    comps++;
+                }
+                if (work.Count > 0) { var (p, _, _) = work.Peek(); low[p] = Math.Min(low[p], low[v]); }
+            }
+        }
+        var g = new SimpleGroups();
+        // cycle-capable: two types, or a self-loop; numbered 1 and up in node order (stable: the solution's order)
+        var number = new Dictionary<int, int>();
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            int c = comp[i];
+            bool capable = compSize[c] > 1 || slots[i].Any(sl => sl.To.Contains(i));
+            if (!capable) continue;
+            if (!number.TryGetValue(c, out int n)) number[c] = n = number.Count + 1;
+            g._scc[nodes[i]] = n;
+            g._cycleTypes.Add(nodes[i]);
+            if (nodes[i] is ArrayType) g.AnyArray = true;
+        }
+        if (g._cycleTypes.Count == 0) return NoGroups.Instance;
+        // Inside slots: a slot of a cycle-capable type that can hold a type of its component
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (!g._scc.ContainsKey(nodes[i])) continue;
+            foreach (var (f, to) in slots[i])
+                if (f != null && to.Any(w => comp[w] == comp[i])) g._insideFields.Add(f);
+        }
+        // (an array type is cycle-capable through its elements alone: they hold its component)
+        if (s_trace)
+            foreach (var grp in g._cycleTypes.GroupBy(t => g._scc[t]))
+                Console.Error.WriteLine($"groups: component {grp.Key} ({grp.Count()} types): {string.Join(", ", grp.Take(12))}{(grp.Count() > 12 ? ", ..." : "")}");
+        return g;
+    }
+
+    /// <summary>A node of the type graph: a class (not string, not a delegate's own runtime fields' types aside) or a
+    /// single-dimension array of references.</summary>
+    static bool IsNode(TypeDesc t) =>
+        t is ArrayType at ? at.IsSzArray && Kinds.Of(at.ElementType) == VK.Ref
+        : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString && !t.IsGenericDefinition;
+
+    /// <summary>The instance reference fields of a class, its bases' too.</summary>
+    internal static IEnumerable<FieldDesc> RefFields(TypeDesc t)
+    {
+        for (TypeDesc? c = t; c != null; c = c.BaseType)
+            foreach (var f in c.GetFields())
+                if (!f.IsStatic && Kinds.Of(f.FieldType) == VK.Ref) yield return f;
+    }
+}
