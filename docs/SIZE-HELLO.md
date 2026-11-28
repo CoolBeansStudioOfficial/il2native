@@ -414,3 +414,203 @@ unless marked **estimate**.
 - **The cost of the frames section** against what stack traces need. It is required for traces and was left as it is.
 - **The suite** was not run: the switches added here are off by default, and the hello module is byte-identical with
   them off (`cmp`).
+
+## 7. What was built (2026-11-28), and the floor it leaves
+
+Every rule below has its own switch and a FrameworkPrograms test (f61 to f68) that runs against .NET in default and
+naive mode, with the rule on and with it off.
+
+### 7.1 Hello world after each commit
+
+| Commit | Rule | Switch | Console.WriteLine(42) |
+|---|---|---|---:|
+| (main, d96eb52) | | | 1,157,045 |
+| edcf246 | compile-time SR folding (cause 1) | IL2WASM_NO_SR_FOLD | 357,522 |
+| 944f9c6 | format lowering (cause 4), and CoreLib's generated resources substitution | IL2WASM_NO_FORMAT_LOWERING | 358,386 |
+| 01241b2 | IsReferenceOrContainsReferences / IsBitwiseEquatable folded at import | IL2WASM_NO_TYPE_QUERY_FOLD | 354,327 |
+| 2ba8f6e | console bytes to the host as UTF-8, `write_utf8` (cause 3, the host half) | IL2WASM_NO_UTF8_WRITE | 354,253 |
+| b04ec10 | data segment LZ-packed (cause 8) | IL2WASM_NO_DATA_PACKING | 231,220 |
+| 8ca887a | integer ranges in the SCCP (cause 6) | IL2WASM_NO_RANGES | 229,462 |
+| b1b69ab | branch refinement, variable values, native facts, rounds up to 12 (path 1) | IL2WASM_NO_BRANCH_REFINE, IL2WASM_NO_VAR_VALUES, IL2WASM_NO_NATIVE_FACTS | 222,441 |
+| dd8bc35 | exact receivers, GetType / Type names folded (path 2) | IL2WASM_NO_EXACT_THIS, IL2WASM_NO_TYPE_OBJECTS | 199,011 |
+| 2aab151 | exact receivers kept monotone across rounds (the f42 compile failure) | | 199,040 |
+| 906ad3a | no exact receiver for the bases of boxes (System.Object, ValueType, Enum...) or a class with no constructed type (f13, f24, f35) | | 199,011 |
+| df28542 | rounds back to 6; ranges, refinement, variable values and native facts opt-in (IL2WASM_RANGES=1, IL2WASM_NATIVE_FACTS=1) | | **206,006** |
+
+Notes on the table:
+- Format lowering alone made the module larger. TypeInitializationException's message is lowered, but the formatter
+  was still reached from Encoding(int)'s ThrowIfNegative, so the rule only added Concat8. The type-query fold and the
+  ranges then took the formatter's other entries out of that path.
+- **Call-site specialization was not needed for path 1.** BrowserConsoleStream.Write's `bytesWritten < 0` error path
+  went once four facts could chain through about nine rounds:
+  - SafeHandle.handle's field values;
+  - DangerousGetHandle's return;
+  - the marshaller's `ToUnmanaged`;
+  - the P/Invoke's argument to the runtime's SystemNative_Write;
+  - its return, refined by `if (bufferSize <= 0) return 0`.
+- **This is the same contract .NET has.** .NET's SystemNative_Write (pal_io.c, Common_Write) writes descriptors 1 and 2
+  to Emscripten's TTY, which does not fail. il2wasm's returns 0 or bufferSize for them. Nothing in behaviour changed;
+  the analysis now proves it.
+- **Compile time.** Hello world compiles in 11.7 s with 12 rounds, against 10.1 s with 6. Section 7.7 measures the
+  cost on a large program, which is why the default went back to 6.
+
+### 7.2 The floor at 199 KB, by subtree
+
+The module is 199,011 B: code 152,150, data 29,987 (packed), frames 15,295. The cuts below are IL2WASM_SIZE_CUT
+measurements from that module (the same procedure as section 3).
+
+Most of the code is one web of shared paths, so single cuts are small: the formatter's entry 4,734, culture lookup
+7,982, the encoder's fallback 8,943. Cut together, the groups give:
+
+| Cut together | Module | Removed |
+|---|---:|---:|
+| (none) | 199,011 | |
+| the 9 error paths into string.Format(object) (S1) | 103,007 | 96,004 |
+| S1 + SharedArrayPool's environment read | 103,007 | 0 more |
+| + CultureInfo.GetFormat, NumberFormatInfo.CurrentInfo | 94,909 | 8,098 more |
+| + the encoders' and decoders' fallback paths | 80,588 | 14,321 more |
+| + SafeHandle.Finalize, ThrowObjectDisposedException | 80,117 | 471 more |
+
+The 9 error paths into the formatter (section 3's leak list, each a real .NET error path):
+
+| # | Entry | Why it is still reached |
+|---|---|---|
+| 1 | `ArgumentOutOfRangeException.ThrowNegative<int>` | from UTF8Encoding.GetMaxByteCount(_charPos) in StreamWriter.Flush |
+| 2 | `ThrowHelper.ThrowAddingDuplicateWithKeyArgumentException<string>` | Dictionary.Add in the environment block's parse |
+| 3 | `Encoding.ThrowCharsOverflow` | |
+| 4 | `Encoding.ThrowBytesOverflow` | |
+| 5 | `EncoderFallbackBuffer.ThrowLastCharRecursive` | |
+| 6 | `DecoderExceptionFallbackBuffer.Throw` | |
+| 7 | `EncoderExceptionFallbackBuffer.Fallback` | |
+| 8 | `EncoderReplacementFallbackBuffer.Fallback`'s recursion check | |
+| 9 | `DecoderFallbackBuffer.ThrowLastBytesRecursive` | |
+
+What is left at 80,117 B:
+- code 61,552:
+  - library methods 40,655;
+  - il2wasm's runtime 18,576 (Il2Wasm.Runtime 14,102 and rt.* 4,474);
+  - dispatch stubs 1,759;
+- data 10,488;
+- frames 7,102.
+
+Within the library methods, the largest groups are:
+- the UTF-8 transcoders (System.Text.Unicode): 9,632;
+- System.Text: 4,100;
+- the natives' errno tables (Il2Wasm.Runtime.Natives): 3,731;
+- StreamWriter, TextWriter and Console: about 5,000.
+
+### 7.3 Why `_charPos` needs a relational fact
+
+GetMaxByteCount's `ThrowIfNegative(charCount)` (entry 1) is reached because nothing proves `StreamWriter._charPos >= 0`.
+The store that defeats a range is in WriteSpan, which WriteLine(string) reaches:
+
+```
+int dstPos = _charPos; ... int n = Math.Min(charBuffer.Length - dstPos, count); ... _charPos += n;
+```
+
+- An interval analysis knows `charBuffer.Length >= 0` and `dstPos >= 0`, but not `dstPos <= charBuffer.Length`, which
+  is a relation between two values. So `n` has no lower bound, and `_charPos` has no range.
+- Widening field ranges would help a field that only takes `= 0`, `++` and `+= k` with `k >= 0`. It does not help
+  this one.
+- Difference bounds (x - y <= c, octagon style) would prove it. But entry 1 can also be closed far more cheaply, by
+  lever L1 below: lowering SR.Format with an int hole.
+
+### 7.4 What NetWasm's 28 KB module does not reach, and why
+
+This was read from NetWasm's sources (the pinned checkout, d0cecda45cc8), for its mechanics only; nothing was copied.
+
+- **NetWasm's CoreLib is its own**, and so is its Console. NetWasm.CoreLib's `Console.Platform.cs` and
+  `ConsoleServices/ConsoleTextWriter.cs` are a TextWriter that writes to the host's standard streams. Its consequences:
+  - **No StreamWriter, no Encoder, no Encoding object, no SafeFileHandle.** It turns text to UTF-8 with
+    `Utf8.FromUtf16` into a buffer, an unpaired surrogate becoming U+FFFD, and hands the bytes over. So none of
+    StreamWriter.Flush, EncoderNLS, the fallback buffers or their nine error messages is in its module.
+  - **No culture data from console output.** Its WriteLine(int) is `value.ToString()`, which formats with a null
+    provider; its comment says this avoids making CultureInfo reachable from console output.
+  - **No ArrayPool and no environment parse**, because the formatter and number formatting with format strings are
+    never reached.
+- The answer to the question is therefore all three: a different console path, a smaller encoder, and no culture data.
+  This is exactly what the old front end's `EngineConsole.cs` boundary did to reach 27,980 B. Under SPEC 9 (the stock
+  System.Console IL), il2wasm has to get there through proofs, not through a different library: that is decision D2.
+
+### 7.5 The levers, ranked by bytes per unit of work (estimates when this was written), and what became of them
+
+| Lever | What it is | Bytes (estimate unless measured) | Work | Compile-time cost (estimate) |
+|---|---|---|---|---|
+| L1 | Format lowering with integer holes: `{n}` of a boxed int, uint or long is its `ToString()`, which is exact under a null provider. It closes entry 1 (and 7 if its format is plain). | needed for the 96 KB group; alone under 2 KB | small, a day | none |
+| L2 | Hex holes and literal formats: string constants in the SCCP, and `ParseFormatSpecifier` of a literal evaluated at compile time, so `{b:X2}` and `ToString("X4")` take only the hex path. It closes entries 5, 6, 7 and 9. | part of the 96 KB group | medium, 2 to 3 days | small |
+| L3 | Argument facts through dispatch, plus object holes typed by facts: the Dictionary key is a string; the Type objects in entries 3 and 4. It closes entries 2, 3, 4 and 8. | part of the 96 KB group | medium, 3 days | small to moderate: more facts per round |
+| L1+L2+L3 | together, when every entry is closed | about 96 KB (measured as the 9-entry cut: 199,011 to 103,007), less a residue of 2 to 4 KB | | |
+| L5 | CultureInfo.GetFormat's argument through dispatch: it is typeof(NumberFormatInfo) only, so the DateTimeFormat half folds (needs L3's dispatch facts) | 3 to 8 KB (the cut: 8,098) | small after L3 | none |
+| L4 | Relational analysis (difference bounds) | entry 1 only, which L1 closes more cheaply; elsewhere unknown | large, a week or more | significant: 10 to 30% more reach time (estimate) |
+| L6 | The encoders' and decoders' fallback paths | 14,321 (measured) | real behaviour for unpaired surrogates, so not removable by proofs; only D2 removes it | |
+| L7 | What remains at 80 KB: runtime 18.6 KB, UTF-8 transcoders 9.6 KB, frames 7.1 KB, data 10.5 KB | unmeasured per item | code density and final-pass work | |
+
+**What happened to them.** L1, L2, L3 and L5 were built and tested: each with its switch and a test (f69 to f72), passing
+in default and naive mode, and with the switch off. The measured module after each:
+
+| Lever | Switch | Console.WriteLine(42) |
+|---|---|---:|
+| L1 int holes | IL2WASM_NO_INT_HOLES | 199,018 |
+| L2 hex and StringBuilder holes, providerless hex appends | IL2WASM_NO_HEX_HOLES | 194,599 |
+| L3 holes typed by the SCCP (boxes exact, strings typed, Type holes) | IL2WASM_NO_HOLE_FACTS | 78,842 |
+| L5 arguments through dispatch, Type equality folds | IL2WASM_NO_SLOT_ARGS | 73,938 |
+
+The estimate for L1 to L3 together (about 96 KB) held: 194,599 to 78,842 is 115,757 B.
+
+**The owner then stopped the size work:** no more days for a few KB, and no compile-time losses for it. So none of these
+levers is on this branch. They are kept, unmerged, on the local branch `claude/size-levers-wip` (6cbc6bf). L4, L6 and L7
+were not built.
+
+**Decision D2 (owner).** System.Console stays the stock IL, with no Console writer or boundary of il2wasm's own (SPEC 9).
+With the stock Console, the 28,383 B goal is out of reach by analysis alone: StreamWriter, the UTF-8 encoder with its
+fallbacks, and the culture lookup of int.ToString are .NET's real path for Console.WriteLine(42).
+- The floor reached on this branch is **206,006 B** by default, and **199,011 B** with
+  `IL2WASM_RANGES=1 IL2WASM_NATIVE_FACTS=1 IL2WASM_IL_ROUNDS=12`.
+- With the unmerged levers it would be 73,938 B.
+
+### 7.6 Checks
+
+- **IL tests at 906ad3a** (the last commit before the defaults changed), each mode run alone:
+  - default 253/0;
+  - naive 222/0;
+  - IL2WASM_VERIFY=1 253/0;
+  - IL2WASM_IL_CHECKED=1 252/1.
+- **The checked-mode failure** is f25_struct_codegen: an OutOfMemoryException at "caught 400000". It fails the same way
+  with main's own test build and framework (d96eb52), so it predates this branch and is left alone.
+- **Regressions the checks found, and fixed:**
+  - f42_interlocked_null_location: a compile failure, fixed at 2aab151;
+  - f13_nullable_boxes, f24_delegate_intrinsics, f35_typed_reference_to_object: wrong output from exact receivers on
+    ValueType's methods, fixed at 906ad3a.
+- **NetWasm suite** (shipped mode, case by case, compared with cmp.js), main d96eb52 against 906ad3a:
+  - main 314 passed, 157 failed, 2 did not compile;
+  - the branch 314 passed, 155 failed, 4 did not compile;
+  - **none lost, none gained.**
+  - The two extra compile failures (library-System.Data.Common.Tests, library-System.Xml.Tests) hit the suite's 600 s
+    compile timeout with 12 rounds. Neither passes on main.
+- **IL tests at df28542** (the new defaults): default 252/0, naive 221/0.
+  - The counts are one lower than at 906ad3a because that run's build carried the dropped f69 test.
+
+### 7.7 Compile time, and the defaults it set
+
+Measured on the desk while it was throttled (0.61 GHz) and shared with other runs. The large program's times vary by
+about ±40 s from one run to the next, so differences under that are noise.
+
+| Build | hello world (fastest of 3, ms) | library-System.ComponentModel.Tests (1 run, ms) | its module |
+|---|---:|---:|---:|
+| main (d96eb52) | 23,945 | 258,585 | 7,442,009 |
+| 906ad3a, 12 rounds | 12,764 | 430,937 | 5,335,674 |
+| 906ad3a, 6 rounds | 10,047 | 158,245 | 5,379,494 |
+| 906ad3a, 6 rounds, every new analysis off | 7,013 | 140,552 | 5,396,721 |
+| 906ad3a, 6 rounds, only exact receivers and Type objects | 8,486 / 8,332 | 185,541 / 224,747 | 5,386,414 |
+| 906ad3a, 6 rounds, every new analysis off (again) | 8,756 | 195,758 | 5,396,721 |
+
+- **12 rounds cost far more than the 0.5 s allowed** on the large program (+273 s), so the rounds went back to 6.
+- **At 6 rounds, four analyses no longer pay.** Ranges, branch refinement, variable values and native facts each save
+  under 50 B of hello world: off, hello is 205,970 / 206,016 / 205,966 / 206,014 B, against 205,966 B with all on. Path
+  1 needs about nine rounds. So these four are opt-in now.
+- **Exact receivers and the Type-object folds stay on.** They save 23 KB of hello world at 6 rounds (229,365 /
+  229,338 B off), and their compile-time cost is within this machine's noise.
+- **What the branch does to compile time:**
+  - hello world is faster than main (10.0 s against 23.9 s), because SR folding and format lowering remove most of the
+    code;
+  - the large program is also faster at 6 rounds (158 s against 259 s), with a module 28% smaller.
