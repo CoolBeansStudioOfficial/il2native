@@ -195,6 +195,8 @@ public sealed partial class ProgramSolution
         GroupFacts = g.Run();
         GroupFacts.Ms = clock.ElapsedMilliseconds;
         if (Groups.Trace != null) Console.Error.WriteLine(GroupFacts.Report + $"groups: {GroupFacts.Ms} ms");
+        // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
+        StoreKinds.Provider ??= (sol, constructed) => sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_DUMP") is { Length: > 0 } file) g.Dump(file);
     }
 
@@ -1548,6 +1550,9 @@ public sealed partial class ProgramSolution
                 s.Kind = s.Shape switch
                 {
                     Shape.Move => StoreKind.Move,
+                    // (the run-time fallback visits no reference inside a struct: a store into a struct's slot of a known
+                    // object is a plain counted reference, as Memory/StoreKinds.cs's contract has it)
+                    Shape.Address when !s.Unknown && s.Hubs.Length > 0 && s.Hubs.All(h => h.Struct) => StoreKind.Plain,
                     Shape.Address => StoreKind.LinkAt,
                     _ => s.Reason switch { StoreReason.Fresh or StoreReason.Construction => StoreKind.Fresh, StoreReason.Iso => StoreKind.Iso, _ => StoreKind.Link },
                 };
@@ -1625,5 +1630,63 @@ public sealed partial class ProgramSolution
             foreach (var l in lines) sb.Append(l).Append('\n');
             System.IO.File.AppendAllText(file, sb.ToString());
         }
+    }
+}
+
+/// <summary>The groups as lowering reads them (Memory/StoreKinds.cs's IGroupFacts), within what the run-time fallback
+/// does today:
+/// <list type="bullet">
+/// <item>the cycle-capable types are the classes and the single-dimensional arrays of references of the components (a
+/// box or an array of structs, whose references the group visitor does not see, is not a member: a reference inside a
+/// struct stays a plain counted reference, as in SimpleGroups);</item>
+/// <item>a class's reference field is Inside when its hub is in a cycle-capable component; an array type's elements
+/// exactly when the array type is cycle-capable;</item>
+/// <item>every store into an Inside slot through the object is Link (the proofs' Fresh and Iso stores too, until the
+/// lowering has Rt.ArenaLinkFresh and the isolated link); a store through an address that may land in one is LinkAt;
+/// every other store Plain (Init where the plan says so).</item>
+/// </list></summary>
+public sealed class GroupFactsAdapter : IGroupFacts
+{
+    readonly GroupFacts _g;
+    readonly List<TypeDesc> _cycleTypes;
+    readonly Dictionary<TypeDesc, bool> _addr = new();
+
+    public GroupFactsAdapter(GroupFacts g)
+    {
+        _g = g;
+        _cycleTypes = [.. g.CycleTypes.Where(IsMemberType)];
+        AnyArray = _cycleTypes.Any(t => t is ArrayType);
+    }
+
+    static bool IsMemberType(TypeDesc t) => t is ArrayType at ? at.IsSzArray && Il2Wasm.IL.Ir.Kinds.Of(at.ElementType) == VK.Ref
+        : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
+
+    public bool Any => _cycleTypes.Count > 0;
+    public bool AnyArray { get; }
+    public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
+    public int SccOf(TypeDesc t) => IsMemberType(t) ? _g.SccOf(t) : 0;
+    public bool IsInsideField(FieldDesc f) => Any && Il2Wasm.IL.Ir.Kinds.Of(f.FieldType) == VK.Ref && !f.OwningType.IsValueType && _g.CyclicField(f);
+    public bool IsInsideElements(TypeDesc arrayType) => arrayType is ArrayType at && IsMemberType(at) && _g.SccOf(at) > 0;
+
+    public StoreKind KindOf(MethodDesc m, Node n)
+    {
+        if (!Any) return StoreKind.Plain;
+        var k = _g.KindOf(m, n);
+        switch (n.Op)
+        {
+            case Opc.StFld when n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc f:
+                return IsInsideField(f) ? StoreKind.Link : StoreKind.Plain;
+            case Opc.StElem:
+                return k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso && n.X is TypeDesc et && Il2Wasm.IL.Ir.Kinds.Of(et) == VK.Ref ? StoreKind.Link : StoreKind.Plain;
+        }
+        return k == StoreKind.LinkAt ? StoreKind.LinkAt : k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso ? StoreKind.LinkAt : StoreKind.Plain;
+    }
+
+    public bool AddressStoreMayLink(TypeDesc valueType)
+    {
+        if (!Any || Il2Wasm.IL.Ir.Kinds.Of(valueType) != VK.Ref) return false;
+        if (_addr.TryGetValue(valueType, out var r)) return r;
+        r = _cycleTypes.Any(c => c.CanCastTo(valueType));
+        return _addr[valueType] = r;
     }
 }
