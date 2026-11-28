@@ -48,8 +48,14 @@ public sealed class Solver
 
     // ------------------------------------------------------------------ phase 1: reach
 
+    /// <summary>The methods rooted before the reach began (the entry, the exports, the round before's seeds: what
+    /// code outside the IR calls), for the type sets' unknown parameters.</summary>
+    readonly List<MethodDesc> _externalRoots = [];
+    bool _reaching;
+
     public void Root(MethodDesc m)
     {
+        if (!_reaching) _externalRoots.Add(m);
         if (_units.ContainsKey(m)) return;
         _units[m] = null;
         _order.Add(m);
@@ -59,6 +65,7 @@ public sealed class Solver
     /// <summary>Reaches the program from the roots given: imports every method reached, to a fixed point.</summary>
     public void Reach()
     {
+        _reaching = true;
         for (; ; )
         {
             while (_work.Count > 0)
@@ -72,10 +79,30 @@ public sealed class Solver
                 foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
                 foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
             }
-            if (!Dispatch()) break;
+            if (!Dispatch() && !MarksReached()) break;
         }
         if (s_trace) Console.Error.WriteLine($"mem: reached {_units.Count} methods ({_units.Count(u => u.Value?.Summary != null)} imported), {_slots.Count} slots, {_constructed.Count} constructed types; {_clock.ElapsedMilliseconds} ms, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
     }
+
+    /// <summary>Once a mark can be set (ObjectMarks.SetAt reached), every destroy calls ObjectMarks.OnDestroy and a
+    /// finalizable one OnFinalize (Lower/Finalizers.cs: generated code, which no IR edge shows): they are rooted, so
+    /// that their facts are solved; out of the solution, every destroy's effects were Wild. True when they were new.
+    /// IL2WASM_NO_MARKS_ROOTS=1: not rooted.</summary>
+    bool MarksReached()
+    {
+        if (s_noMarksRoots || _marksRooted) return false;
+        var setAt = _units.Keys.FirstOrDefault(m => m.GetName() == "SetAt" && m.OwningType is MetadataType mt && mt.GetName() == "ObjectMarks" && mt.GetNamespace() == "Il2Wasm.Runtime");
+        if (setAt == null) return false;
+        _marksRooted = true;
+        bool any = false;
+        foreach (var m in ((MetadataType)setAt.OwningType).GetMethods())
+            if (m.GetName() is "OnDestroy" or "OnFinalize" && !_units.ContainsKey(m)) { Root(m); any = true; }
+        return any;
+    }
+
+    bool _marksRooted;
+    static readonly bool s_noMarksRoots = Environment.GetEnvironmentVariable("IL2WASM_NO_MARKS_ROOTS") == "1";
+    static readonly bool s_noStubSummaries = Environment.GetEnvironmentVariable("IL2WASM_NO_STUB_SUMMARIES") == "1";
 
     void Construct(TypeDesc t)
     {
@@ -141,6 +168,11 @@ public sealed class Solver
     public void Late(ImportedMethod u)
     {
         LateImports++; LateMethods.Add(u.Method); _late.Add(u.Method);
+        if (s_lateTrace) Console.Error.WriteLine("mem: late import " + u.Method);
+        // (the type sets did not see its stores and calls: another round must be made; not for one with no reference
+        // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
+        // object, imported late in the last round. A method it calls that is new is imported late itself)
+        if (_typeSets && !RefFree(u)) NeedsAnotherRound = true;
         if (ProgramState.IsDependentSetter(u.Method))
         {
             // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
@@ -150,7 +182,10 @@ public sealed class Solver
         }
     }
 
-    bool _skipDependents;
+    bool _skipDependents, _typeSets;
+
+    static bool RefFree(ImportedMethod u) => u.Body is { } b && b.Blocks.All(bl => bl.Phis.Concat(bl.Code).All(n =>
+        n.Kind != VK.Ref && !(n.Kind == VK.Ptr && n.Type is ByRefType) && n.A.All(a => a.Kind != VK.Ref && !(a.Kind == VK.Ptr && a.Type is ByRefType))));
 
     /// <summary>This round's module must not be the one encoded: its solve left out releases a late import showed can
     /// happen (ObjectMarks' [ReleasesDependents]). The round loop goes on (IlCompiler.Compile).</summary>
@@ -163,6 +198,7 @@ public sealed class Solver
             throw new InvalidOperationException("release effects: a dependent handle's setter was imported late in the last round, after its solve left dependents' releases out (raise IL2WASM_IL_ROUNDS)");
     }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2WASM_VERIFY") == "1";
+    static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_LATE_TRACE") == "1";
     readonly HashSet<MethodDesc> _late = [];
 
     /// <summary>The methods lowering imported itself, in order: the next round's reach phase starts from them too, so
@@ -197,17 +233,31 @@ public sealed class Solver
         state.Solves++;
         _skipDependents = skip;
         sol.DependentsReleased = !skip;
-        foreach (var m in _order) if (_units[m] is { Summary: { } s } u) sol.AddMethod(m, s, u.Body is { } b ? ProgramSolution.ReleasedTypes(b, skip) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null,
-            u.Body is { } rb ? ProgramSolution.ReleasedOnReturn(rb, skip, NeverReturns) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null,
-            u.Body is { } tb ? CalledInTry(tb) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null);
-        if (s_verify)
-            foreach (var m in _order)
-                if (_units[m] is { Body: { } vb } && ProgramSolution.ReleaseViolations(vb, skip) is { Count: > 0 } bad)
-                    throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
+        foreach (var m in _order)
+        {
+            // (an ILLink substitution's stub: it returns its constant and does nothing else, so it is in the solution with
+            // no effects; out of it, every call of it was a call the solve cannot see, Wild. EventSource.IsEnabled is
+            // one, on ArrayPool's paths. IL2WASM_NO_STUB_SUMMARIES=1: left out)
+            if (_units[m] is { Summary: null, Substituted: true, Error: null } su && !s_noStubSummaries) su.Summary = new MethodSummary(m) { MayReturn = true };
+            if (_units[m] is { Summary: { } s } u) sol.AddMethod(m, s, null, null,
+                u.Body is { } tb ? CalledInTry(tb) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null);
+        }
         foreach (var t in _constructed) sol.AddConstructed(t);
         foreach (var slot in _slots) sol.AddSlot(slot);
         sol.Freeze();
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
+        // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); }
+        _typeSets = sol.TypeSetsSolved;
+        foreach (var m in _order)
+            if (_units[m] is { Summary: { } } u)
+            {
+                Func<Il2Wasm.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = sol.TypeSetsSolved ? n => sol.ExactTypes(m, n) : null;
+                sol.SetReleased(m, u.Body is { } b ? ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null,
+                    u.Body is { } rb ? ProgramSolution.ReleasedOnReturn(rb, skip, NeverReturns, exact, sol) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null);
+                if (s_verify && u.Body is { } vb && ProgramSolution.ReleaseViolations(vb, skip, exact) is { Count: > 0 } bad)
+                    throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
+            }
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
         return sol;
@@ -248,7 +298,7 @@ public sealed class Solver
 /// dense and in a stable order (by the method's printed identity, 3.5); the may-facts are solved when first asked for
 /// (Mods and release effects over the call graph's strongly connected components, callees first), so a build that
 /// asks for none pays nothing. Facts for a method outside the solution (a late import) are the top: unknown.</summary>
-public sealed class ProgramSolution
+public sealed partial class ProgramSolution
 {
     readonly IReachHost _host;
     /// <summary>A covered method's body before lowering takes it (Signatures.Compute reads it; null once taken or when there is none).
@@ -278,6 +328,11 @@ public sealed class ProgramSolution
 
     internal ProgramSolution(IReachHost host) { _host = host; }
 
+    internal void SetReleased(MethodDesc m, TypeDesc[]? released, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning)
+    {
+        _released[m] = released; _releasedReturning[m] = releasedReturning;
+    }
+
     internal void AddMethod(MethodDesc m, MethodSummary s, TypeDesc[]? released = null, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning = null, HashSet<MethodDesc>? calledInTry = null)
     {
         _arrival.Add(m); _summaries[m] = s; _released[m] = released; _releasedReturning[m] = releasedReturning; _inTry[m] = calledInTry;
@@ -291,6 +346,49 @@ public sealed class ProgramSolution
     readonly Dictionary<MethodDesc, HashSet<MethodDesc>?> _inTry = new();
     KeySet[]? _returnMods, _local;
     List<(int Callee, bool Full)>[]? _rsucc;
+    /// <summary>Per method, the return-path effects of its calls that are taken at the call site instead of the callee's
+    /// (ElementsClearedIn).</summary>
+    KeySet?[]? _retExtra;
+
+    static readonly bool s_noSiteEffects = Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_EFFECTS") == "1";
+
+    /// <summary>Array.Clear(Array), Array.Clear(Array, int, int) and Il2WasmArrays.ClearCounted: on the runs that
+    /// return, each writes only the elements of the array it is given, zeros over them, and releases their old values
+    /// (Array.Mono.cs, Boundary/Arrays.cs: ClearCounted's ClearElements when the elements hold counts, else the raw
+    /// clears). By name, a contract of this repository's files (docs/AUDIT.md).</summary>
+    static bool ClearsElements(MethodDesc c) => c.Signature.Length is 1 or 3 && c.OwningType is MetadataType t && t.Module == t.Context.SystemModule
+        && (c.GetName() == "Clear" && t.GetName() == "Array" && t.GetNamespace() == "System" || c.GetName() == "ClearCounted" && t.GetName() == "Il2WasmArrays" && t.GetNamespace() == "Il2Wasm.Runtime");
+
+    /// <summary>A clear's effects at a call site (ClearsElements), on its returning runs, when the type sets know the
+    /// array and no element type it can be holds a count: the elements' keys, nothing released. Null: not such a call,
+    /// or not known (the callee's own effects). IL2WASM_NO_SITE_EFFECTS=1: never.</summary>
+    public KeySet? ElementsClearedAt(MethodDesc caller, Il2Wasm.IL.Ir.Node call)
+    {
+        if (s_noSiteEffects || !TypeSetsSolved || call.Op != Il2Wasm.IL.Ir.Opc.Call || call.X is not MethodDesc c || !ClearsElements(c) || call.A.Length == 0) return null;
+        if (ExactTypes(caller, call.A[0]) is not { } ts) return null;
+        var keys = new List<int>();
+        foreach (var t in ts)
+        {
+            if (t is not ArrayType at || Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)) return null;
+            keys.Add(Keys.Intern(MemKey.Elem(at.ElementType)));
+        }
+        return new KeySet(Pool.Of(keys.Distinct().OrderBy(k => k).ToList()), false);
+    }
+
+    /// <summary>ElementsClearedAt joined over every call of the callee in the caller's body; null when one is not known.</summary>
+    KeySet? ElementsClearedIn(MethodDesc caller, MethodDesc callee)
+    {
+        if (s_noSiteEffects || !TypeSetsSolved || !ClearsElements(callee) || HeldBody(caller) is not { } body) return null;
+        KeySet? r = null;
+        foreach (var b in body.Blocks)
+            foreach (var x in b.Code)
+                if (x.Op == Il2Wasm.IL.Ir.Opc.Call && x.X is MethodDesc xm && xm == callee)
+                {
+                    if ((Il2Wasm.IL.Ir.CallKind)x.Sub != Il2Wasm.IL.Ir.CallKind.Direct || ElementsClearedAt(caller, x) is not { } e) return null;
+                    r = r == null ? e : Join(r.Value, e);
+                }
+        return r;
+    }
 
     /// <summary>IL2WASM_MEM_WHY, for the runs that return: the chain of return-path edges to the first method whose own
     /// effects, or a callee's whole Mods or release effects, make the ReturnMods Wild.</summary>
@@ -337,13 +435,16 @@ public sealed class ProgramSolution
     /// old values of the counted slots it stores. Null: not known (any type).</summary>
     readonly Dictionary<MethodDesc, TypeDesc[]?> _released = new();
 
+    /// <summary>The types a method's releases can destroy (null: unknown, every type).</summary>
+    public IReadOnlyList<TypeDesc>? ReleasedBy(MethodDesc m) => _released.GetValueOrDefault(m);
+
     /// <summary>The types a body may release: every counted value (a reference: its static type, object when the IR has
     /// none; a struct with references) and every counted slot it stores (the old value goes).</summary>
     /// <summary>The types released on the runs that return (ReleasedTypes over the blocks that can still return), each
     /// with the parameter it is the value of (an Arg, or a cast of one), or -1.</summary>
-    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(Il2Wasm.IL.Ir.Body body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null)
+    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(Il2Wasm.IL.Ir.Body body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<Il2Wasm.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
     {
-        var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns);
+        var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns, exact: exact, holds: holds);
         var r = new List<(TypeDesc, int, FieldDesc?, MethodDesc?)>();
         foreach (var t in all) r.Add((t, -1, null, null));
         var obj = body.Method.Context.GetWellKnownType(WellKnownType.Object);
@@ -354,10 +455,10 @@ public sealed class ProgramSolution
             {
                 if (n.Kind != Il2Wasm.IL.Ir.VK.Ref) continue;
                 var nt = n.Type == null ? obj : !n.Type.IsValueType ? n.Type : n.Type;
-                if (StaticReadOnlyLoad(n) is { } sf) r.Add((nt, -1, sf, null));
+                if (StaticReadOnlyLoad(n) is { } sf) foreach (var et in exact?.Invoke(n) ?? [nt]) r.Add((et, -1, sf, null));
                 // (the result of a direct call, apart: a getter of a persistent static returns an object a release
                 // cannot free, ProgramSolution.PersistentGetter)
-                else if (GetterCall(n) is { } gm) r.Add((nt, -1, null, gm));
+                else if (GetterCall(n) is { } gm) foreach (var et in exact?.Invoke(n) ?? [nt]) r.Add((et, -1, null, gm));
             }
         return r.Distinct().OrderBy(e => StableKey.Of(e.Item1), StringComparer.Ordinal).ThenBy(e => e.Item2)
             .ThenBy(e => e.Item3 == null ? "" : StableKey.Of(e.Item3), StringComparer.Ordinal).ThenBy(e => e.Item4 == null ? "" : StableKey.Of(e.Item4), StringComparer.Ordinal).ToArray();
@@ -499,8 +600,11 @@ public sealed class ProgramSolution
     static bool IsForward(Il2Wasm.IL.Ir.Node n) => n.Op is Il2Wasm.IL.Ir.Opc.CastClass or Il2Wasm.IL.Ir.Opc.IsInst
         || n.Op == Il2Wasm.IL.Ir.Opc.Call && n.A.Length == 1 && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe";
 
-    internal static TypeDesc[] ReleasedTypes(Il2Wasm.IL.Ir.Body body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null)
+    internal static TypeDesc[] ReleasedTypes(Il2Wasm.IL.Ir.Body body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<Il2Wasm.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
     {
+        // (holds: the solution whose type sets say what a field or an element can hold, for the old value a store of a
+        // reference into one releases; IL2WASM_NO_DESTROY_FIELD_SETS=1, or not solved: the declared type's cone)
+        if (s_noDestroyFieldSets || holds is { TypeSetsSolved: false }) holds = null;
         // (onlyReturning: the blocks from which a return is reachable, through branches and handlers; a block that can
         // only end in a throw releases on the way out by its exception)
         HashSet<Il2Wasm.IL.Ir.Block>? returning = null;
@@ -557,11 +661,22 @@ public sealed class ProgramSolution
                 if (n.Op == Il2Wasm.IL.Ir.Opc.Call && n.X is MethodDesc nm && MethodSummary.NewByName(nm, n) is { } made) { set.Add(made.OwningType); continue; }
                 // (one lowering makes a trap: no value, nothing to release)
                 if (n.Op == Il2Wasm.IL.Ir.Opc.Call && n.X is MethodDesc tm && MethodSummary.NewTraps(tm, n)) continue;
-                Add(n.Type, n.Kind);
+                // (a reference whose exact types the type sets know: those, not its static type's cone)
+                if (n.Kind == Il2Wasm.IL.Ir.VK.Ref && exact?.Invoke(n) is { } ets) foreach (var et in ets) set.Add(et);
+                else Add(n.Type, n.Kind);
                 switch (n.Op)
                 {
-                    case Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when n.X is FieldDesc f: Slot(f.FieldType); break;
-                    case Il2Wasm.IL.Ir.Opc.StElem: Slot(n.A[0].Type is ArrayType at ? at.ElementType : n.A[2].Type); break;
+                    case Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when n.X is FieldDesc f:
+                        if (holds != null && !f.FieldType.IsValueType && Il2Wasm.IL.Ir.Kinds.Of(f.FieldType) == Il2Wasm.IL.Ir.VK.Ref && holds.FieldHolds(f) is { } fh) foreach (var h in fh) set.Add(h);
+                        else Slot(f.FieldType);
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.StElem:
+                    {
+                        var et = n.A[0].Type is ArrayType at ? at.ElementType : n.A[2].Type;
+                        if (holds != null && et is { IsValueType: false } && Il2Wasm.IL.Ir.Kinds.Of(et) == Il2Wasm.IL.Ir.VK.Ref && n.A[0].Type is ArrayType && holds.ElementsHold(et) is { } eh) foreach (var h in eh) set.Add(h);
+                        else Slot(et);
+                        break;
+                    }
                     case Il2Wasm.IL.Ir.Opc.VarSt:
                     {
                         // (a frame variable whose address is never taken holds only what this body stores into it:
@@ -612,10 +727,10 @@ public sealed class ProgramSolution
     /// address with a type narrower than object (Rt.Borrow&lt;T&gt;, Unsafe.As of an int), which would claim less than
     /// the object may be. Dependents' releases left out by the [ReleasesDependents] rule are exempt. The problems, or
     /// none. Run in every solve with IL2WASM_VERIFY=1.</summary>
-    public static List<string> ReleaseViolations(Il2Wasm.IL.Ir.Body body, bool skipDependents)
+    public static List<string> ReleaseViolations(Il2Wasm.IL.Ir.Body body, bool skipDependents, Func<Il2Wasm.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null)
     {
         var bad = new List<string>();
-        var types = ReleasedTypes(body, skipDependents).ToHashSet();
+        var types = ReleasedTypes(body, skipDependents, exact: exact).ToHashSet();
         bool dependents = skipDependents && ReleasesDependents(body.Method);
         var obj = body.Method.Context.GetWellKnownType(WellKnownType.Object);
         foreach (var b in body.Blocks)
@@ -636,7 +751,7 @@ public sealed class ProgramSolution
                     if (dependents && IsBorrow(x)) break;
                     if (x.Kind != Il2Wasm.IL.Ir.VK.Ref) { bad.Add($"{rm.GetName()} of v{x.Id}, not a reference"); break; }
                     var st = x.Type == null ? obj : !x.Type.IsValueType ? x.Type : x.Type.IsNullable ? x.Type.Instantiation[0] : x.Type;
-                    if (!types.Contains(st)) { bad.Add($"{rm.GetName()} of v{x.Id} ({st}) not among the released types"); break; }
+                    if (exact?.Invoke(x) is { } xs ? !xs.All(types.Contains) : !types.Contains(st)) { bad.Add($"{rm.GetName()} of v{x.Id} ({st}) not among the released types"); break; }
                     if (IsBorrow(x) && x.X is MethodDesc bm && bm.HasInstantiation && !bm.Instantiation[0].IsObject) { bad.Add($"{rm.GetName()} of Rt.Borrow<{bm.Instantiation[0]}>: narrower than the object may be"); break; }
                     if (x.Op is Il2Wasm.IL.Ir.Opc.CastClass or Il2Wasm.IL.Ir.Opc.IsInst || x.Op == Il2Wasm.IL.Ir.Opc.Call && x.A.Length == 1 && x.X is MethodDesc am && am.GetName() == "As" && am.OwningType is MetadataType ut && ut.GetName() == "Unsafe") { x = x.A[0]; continue; }
                     break;
@@ -804,6 +919,7 @@ public sealed class ProgramSolution
         // (the return-path successors: callee id, and whether its whole Mods count, it is called inside a try or is a
         // static constructor, or only its return-path ones)
         var rsucc = new List<(int Callee, bool Full)>[n];
+        var retExtra = _retExtra = new KeySet?[n];
         var local = new KeySet[n];
         var rel = new int[total][];
         for (int i = 0; i < n; i++)
@@ -822,7 +938,8 @@ public sealed class ProgramSolution
             }
             var callees = new List<int>();
             foreach (var c in s.Calls) Callee(c, callees, ref wild, f);
-            foreach (var (slot, recv) in s.SlotCalls) foreach (var c in Targets(slot, recv)) Callee(c, callees, ref wild, f);
+            // (a virtual call's targets over its receiver's type set, when the type sets know it)
+            foreach (var (slot, recv, nid) in s.SlotCalls) foreach (var c in (nid >= 0 ? CallTargetsOf(m, nid) : null) ?? Targets(slot, recv)) Callee(c, callees, ref wild, f);
             // (the static constructors a use in the body may start run inside it: their effects are the method's)
             foreach (var t in s.Initializes) if (t.GetStaticConstructor() is { } cctor) Callee(cctor, callees, ref wild, f);
             f.Mods = wild ? KeySet.All : new KeySet(Pool.Of(keys), false);
@@ -835,10 +952,12 @@ public sealed class ProgramSolution
                     int j = Methods.IdOf(c);
                     if (j < 0) return; // (outside the solution: already Wild above)
                     if (!full && _summaries[c] is { MayReturn: false } && DeclaredEffects(this, c) == null) return; // (it only throws)
+                    // (a clear of arrays whose elements hold no count, at every call of it here: their elements only)
+                    if (!full && ElementsClearedIn(m, c) is { } ek) { retExtra[i] = Join(retExtra[i] ?? KeySet.Empty, ek); return; }
                     rs.Add((j, full));
                 }
                 foreach (var c in s.Calls) Ret(c, inTry == null || inTry.Contains(c));
-                foreach (var (slot, recv) in s.SlotCalls) { bool full = inTry == null || inTry.Contains(slot); foreach (var c in Targets(slot, recv)) Ret(c, full); }
+                foreach (var (slot, recv, nid) in s.SlotCalls) { bool full = inTry == null || inTry.Contains(slot); foreach (var c in (nid >= 0 ? CallTargetsOf(m, nid) : null) ?? Targets(slot, recv)) Ret(c, full); }
                 // (a static constructor started outside every try: if it throws, the method leaves by the exception)
                 foreach (var t in s.Initializes) if (t.GetStaticConstructor() is { } cctor) Ret(cctor, inTry == null || inTry.Contains(cctor));
                 rsucc[i] = rs;
@@ -914,6 +1033,7 @@ public sealed class ProgramSolution
         {
             var m = Methods[i];
             rmods[i] = _local![i];
+            if (_retExtra![i] is { } extra) rmods[i] = Join(rmods[i], extra);
             if (DeclaredEffects(this, m) != null) continue;
             var types = _releasedReturning.GetValueOrDefault(m);
             if (types == null) { rmods[i] = Join(rmods[i], DestroyEffects(Object)); continue; }
@@ -994,7 +1114,7 @@ public sealed class ProgramSolution
                 chain.Reverse();
                 return why + ": " + string.Join(" -> ", chain);
             }
-            var next = s!.Calls.Concat(s.SlotCalls.SelectMany(x => Targets(x.Slot, x.Receiver))).Concat(s.Initializes.Select(t => t.GetStaticConstructor()).Where(c => c != null)!).ToList();
+            var next = s!.Calls.Concat(s.SlotCalls.SelectMany(x => (x.NodeId >= 0 ? CallTargetsOf(m, x.NodeId) : null) ?? Targets(x.Slot, x.Receiver))).Concat(s.Initializes.Select(t => t.GetStaticConstructor()).Where(c => c != null)!).ToList();
             foreach (var c in next) if (c != null && MethodId(c) >= 0 && Facts(c).Mods.Wild | Facts(c).ReleaseEffects.Wild && parent.TryAdd(c, m)) q.Enqueue(c);
             if (_released.GetValueOrDefault(m) is var types)
                 foreach (var t in types ?? [Object]) foreach (int j in DestroyTargets(t)) if (j >= 0 && parent.TryAdd(Methods[j], m)) q.Enqueue(Methods[j]);
@@ -1017,15 +1137,18 @@ public sealed class ProgramSolution
         System.IO.File.AppendAllText(file, sb.ToString());
     }
 
+    /// <summary>IL2WASM_DESTROY_TRACE=1: why a destroy's effects are Wild.</summary>
+    static readonly bool s_destroyTrace = Environment.GetEnvironmentVariable("IL2WASM_DESTROY_TRACE") == "1";
+
     public KeySet DestroyEffects(TypeDesc? t)
     {
         SolveFacts();
         var e = KeySet.Empty;
         foreach (int j in DestroyTargets(t ?? Object))
         {
-            if (j < 0) return KeySet.All;
+            if (j < 0) { if (s_destroyTrace) Console.Error.WriteLine($"mem: destroy of {t}: a target outside the solution (targets {string.Join(",", DestroyTargets(t ?? Object))}; marks {_onDestroy}/{_onFinalize}; finalizers {string.Join(",", _finIds!)})"); return KeySet.All; }
             e = e.Join(_facts![j].Mods, Pool).Join(_facts[j].ReleaseEffects, Pool);
-            if (e.Wild) break;
+            if (e.Wild) { if (s_destroyTrace) Console.Error.WriteLine($"mem: destroy of {t}: Wild by {Methods[j]} (Mods {(_facts[j].Mods.Wild ? "Wild" : "known")}, release effects {(_facts[j].ReleaseEffects.Wild ? "Wild" : "known")})"); break; }
         }
         return e;
     }
@@ -1034,7 +1157,7 @@ public sealed class ProgramSolution
         x is DefType { IsValueType: false, IsInterface: false } && !x.IsArray && !x.IsString && !x.IsObject ? x.GetFinalizer() : null;
 
     /// <summary>The method ids a destroy of a value of the type can run, sorted; -1 for one outside the solution.</summary>
-    int[] DestroyTargets(TypeDesc t)
+    public int[] DestroyTargets(TypeDesc t)
     {
         if (_destroyTargets.TryGetValue(t, out var r)) return r;
         if (_val == null) PrepareDestroys();
@@ -1149,7 +1272,7 @@ public sealed class ProgramSolution
         if (_finIds.Length > 0)
         {
             var children = new TypeDesc[all.Length][];
-            for (int i = 0; i < all.Length; i++) children[i] = ChildTypes(all[i]).Distinct().ToArray();
+            for (int i = 0; i < all.Length; i++) children[i] = HeldTypes(all[i]).Distinct().ToArray();
             var acc = new ulong[_words];
             for (bool changed = true; changed;)
             {
@@ -1170,7 +1293,51 @@ public sealed class ProgramSolution
             }
         }
         _belowFinal = true;
+        if (Environment.GetEnvironmentVariable("IL2WASM_DESTROY_WHY") is { Length: > 0 } dw)
+        {
+            // (diagnosis: for the constructed types whose name contains it, the children that carry finalizers, a few
+            // levels down)
+            string Fins(ulong[] b) => string.Join(",", Enumerable.Range(0, _finIds.Length).Where(i => (b[i >> 6] & (1UL << (i & 63))) != 0).Take(3).Select(i => Methods[_finIds[i]].OwningType.ToString()));
+            void Show(TypeDesc t, int depth, HashSet<TypeDesc> seen)
+            {
+                if (depth > 4 || !seen.Add(t)) return;
+                foreach (var c in HeldTypes(t).Distinct())
+                {
+                    var b = Below(c);
+                    if (b.All(w => w == 0)) continue;
+                    Console.Error.WriteLine("mem: destroy why: " + new string(' ', depth * 2) + t + " holds " + c + " -> " + Fins(b));
+                    foreach (int x in ConeOf(c).Take(8)) if (_val[x].Any(w => w != 0)) Show(all[x], depth + 1, seen);
+                }
+            }
+            for (int i = 0; i < all.Length; i++) if (all[i].ToString()!.EndsWith(dw, StringComparison.Ordinal)) Show(all[i], 0, []);
+        }
         _carriers = Enumerable.Range(0, all.Length).Where(i => _val[i].Any(w => w != 0)).Select(i => all[i]).ToList();
+    }
+
+    static readonly bool s_noDestroyFieldSets = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_FIELD_SETS") == "1";
+
+    /// <summary>What a constructed type's destroy can release: its counted children (ChildTypes), with a reference field
+    /// of a class, or an array's reference elements, narrowed to the types the type sets say a load of it gives
+    /// (FieldHolds, ElementsHold: what was stored into it, or into the slots it may alias), when they are solved and know it. A destroy releases what a load would see:
+    /// Exception._data, an IDictionary, is null or a ListDictionaryInternal, not every finalizable type there is.
+    /// IL2WASM_NO_DESTROY_FIELD_SETS=1: the declared types.</summary>
+    IEnumerable<TypeDesc> HeldTypes(TypeDesc x)
+    {
+        if (s_noDestroyFieldSets || !TypeSetsSolved) { foreach (var c in ChildTypes(x)) yield return c; yield break; }
+        if (x is ArrayType at)
+        {
+            if (!Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)) yield break;
+            if (!at.ElementType.IsValueType && ElementsHold(at.ElementType) is { } eh) { foreach (var h in eh) yield return h; }
+            else yield return at.ElementType;
+            yield break;
+        }
+        for (var t = x as DefType; t != null; t = t.BaseType)
+            foreach (var f in t.GetFields())
+            {
+                if (f.IsStatic || f.FieldType.IsPointer || f.FieldType.IsByRef || f.FieldType.IsFunctionPointer || f.FieldType.IsGenericParameter || !Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
+                if (!f.FieldType.IsValueType && FieldHolds(f) is { } held) { foreach (var h in held) yield return h; }
+                else yield return f.FieldType;
+            }
     }
 
     /// <summary>A constructed type's counted children: an array's element type, a class's instance fields (its base

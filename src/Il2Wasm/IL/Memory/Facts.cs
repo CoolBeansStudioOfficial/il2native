@@ -162,6 +162,8 @@ public sealed class SetPool
 
     public IdSet Of(IEnumerable<int> ids) => Intern(ids.Distinct().OrderBy(x => x).ToArray());
     public IdSet Of(int id) => Intern([id]);
+    /// <summary>A set from ids already sorted and distinct (no copy).</summary>
+    public IdSet OfSorted(int[] sorted) => Intern(sorted);
 
     public IdSet Add(IdSet s, int id) => s.Contains(id) ? s : Join(s, Of(id));
 
@@ -171,15 +173,24 @@ public sealed class SetPool
         if (b.IsEmpty || a.Equals(b)) return a;
         if (a.IsEmpty) return b;
         var x = a.Items; var y = b.Items;
-        var r = new List<int>(x.Length + y.Length);
-        int i = 0, j = 0;
-        while (i < x.Length || j < y.Length)
+        // (the union's size first: when one side holds the other, that side is the union, with nothing made)
+        int n = 0;
+        for (int i = 0, j = 0; i < x.Length || j < y.Length; n++)
         {
-            if (j >= y.Length || i < x.Length && x[i] < y[j]) r.Add(x[i++]);
-            else if (i >= x.Length || y[j] < x[i]) r.Add(y[j++]);
-            else { r.Add(x[i]); i++; j++; }
+            if (j >= y.Length || i < x.Length && x[i] < y[j]) i++;
+            else if (i >= x.Length || y[j] < x[i]) j++;
+            else { i++; j++; }
         }
-        return Intern(r.ToArray());
+        if (n == x.Length) return a;
+        if (n == y.Length) return b;
+        var r = new int[n];
+        for (int i = 0, j = 0, k = 0; k < n; k++)
+        {
+            if (j >= y.Length || i < x.Length && x[i] < y[j]) r[k] = x[i++];
+            else if (i >= x.Length || y[j] < x[i]) r[k] = y[j++];
+            else { r[k] = x[i]; i++; j++; }
+        }
+        return Intern(r);
     }
 }
 
@@ -547,6 +558,10 @@ public sealed class MethodPlan
     public readonly NodeTable<RcCategory> Categories = new(RcCategory.None);
     /// <summary>The method's own entry this plan is for.</summary>
     public Variant Entry = Variant.Entry;
+    /// <summary>Reference variables no operation reads (no load, no address) whose every store is of a lent parameter
+    /// or a trivial value: lowering neither stores into them nor releases them (the pinned local of string's
+    /// `fixed (char* src = &amp;_firstChar)`, given `this`).</summary>
+    public readonly HashSet<int> DeadVars = [];
 
     public MethodPlan(Body body, List<Node> counted, HashSet<(Node, int)> phiMoves, Dictionary<Node, List<Node>> bases)
     {

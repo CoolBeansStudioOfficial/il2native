@@ -5,6 +5,8 @@ written with: read `cs2wasm` as il2wasm, `cs2wasmc` as the command line `il2wasm
 `IL2WASM_*`, `src/Cs2Wasm*` and `tests/Cs2Wasm.Tests` as `src/Il2Wasm*` and `tests/Il2Wasm.Tests`, the namespace
 `Cs2Wasm` as `Il2Wasm` (the import module `cs2wasm` is `il2wasm`).
 
+Default from 2026-11-25: the IL front end's ownership planner is on; `IL2WASM_MEM_NAIVE=1` gives the naive baseline (`IL2WASM_MEM_PLAN=1` is accepted as a no-op).
+
 Audit of 2026-11-18 against `docs/SPEC.md`, the Invisible API design (`bazoodle/docs/invisible-api.md`) and the three
 production goals:
 
@@ -5875,6 +5877,32 @@ Not run: the homelab suite and the self-host check on this commit.
     s_retired, named nowhere else; a replaced table is kept; an entry once set is never replaced). `Object.GetType`'s
     table entry writes Private(RuntimeType). A method-name list of the heap's internals was tried and dropped as
     brittle.
+  - The raw-write contracts (row b, claude/s1-typesets): a store of a reference through an address the memory model
+    cannot place (one made from an integer, `Unsafe.AsRef<object>((void*)address) = value`) lands, for the type sets
+    (Memory/TypeSets.cs, MEMORY-IR 2.6), in Slot(its type): every reference the solve cannot place reads it, and with
+    an unknown value Slot(object) becomes unknown for every field read of a reference type. The trust boundary, every
+    method marked `[Il2Wasm.Runtime.RawStores(into)]` (Boundary/Runtime.cs; the solve takes the method's such stores
+    as landing where `into` says; IL2WASM_NO_RAW_STORES=1 ignores the contracts), audited:
+    - `Il2WasmArrays.SetBoxed` (Boundary/Arrays.cs, Array.SetValue's element store), "elements": the address is
+      `Data(a) + pos * size` of the array it is given, written only after `TypeInfo.IsAssignable(element, value)`;
+      the store lands in Elem(object), which every element read of a reference type and every Slot read sees.
+    - `Meta.CopyBack` (Boundary/Meta.cs, after a reflective call), "elements": `args[i]` are references into the
+      invoker's span `copyOfArgs` (dotnet/runtime v11.0.0 MethodBaseInvoker.cs, InvokeDirectByRefWithFewArgs:
+      `ByReference.Create(ref copyOfArgs[i])`), whose storage is a local (`copyOfArg`, `stackArgStorage`: frame
+      variables whose address is taken, read as unknown) or `stackalloc` memory; never a field or a static. The
+      invoker reads them back through the span, a Slot read, which sees Elem(object) (the fix below).
+    - `TypeInfo.Set` (Boundary/TypeInfo.cs, a QCall's result), "frame": the slot is an `ObjectHandleOnStack`, and
+      every `ObjectHandleOnStack.Create(ref x)` in the CoreLib (18 `res` and 13 others, by grep) names a local or a
+      parameter of the QCall's caller, never a field or an element: a frame variable whose address is taken.
+    - `MethodBaseInvoker.CheckArguments` (dotnet/runtime's file, not this repository's: the contract is by name in
+      TypeSets.RawStoresOf), "elements": its store `copyOfParameters[i] = arg` goes through `Span<object?>`'s indexer
+      (an address the solve cannot place); every caller's span (MethodBaseInvoker.cs, .Constructor.cs) is over a local
+      (`copyOfArg`), a local struct (`stackArgStorage`) or `stackalloc` memory, never a field. It was the last store of
+      an unknown value into Slot(object) in WordCount (IL2WASM_TYPESETS_SLOTS=1), so it was what made every field
+      read of a reference type unknown there.
+    - Not contracted: every other store through an address the solve cannot place, a span's included (a span can be
+      over a field: `MemoryMarshal.CreateSpan(ref field, 1)`), stays a Slot store (the test: an unannotated raw store
+      in a program still lands in Slot(its type), SolverChecks).
   - Cost: Compute takes 94-683 ms per round (6 rounds on hello world, about 1.4 s in all, the first round the
     largest); this includes solving the Mods facts, which plans read anyway (b7fd3c9 made that 2.1 s; 50e543a
     fixed it). Whole-build wall time on the busy
@@ -6158,3 +6186,398 @@ Not run: the homelab suite and the self-host check on this commit.
   - tools/il-speed.mjs (bench and frames by the IL front end against NativeAOT-LLVM wasm);
   - tools/il-live-oracle/run-kernels.sh;
   - IL2WASM_IL_CHECKED=1 in the IL tests.
+
+### S1 row b: TypeSets' cost, the raw-write contracts, an element store's reach (claude/s1-typesets, 2026-11-25)
+
+- TypeSets' compile time (MEMORY-IR 2.6, Memory/TypeSets.cs). The solve was re-evaluating whole bodies per method
+  each time a variable it read grew, and its first evaluation of every body was most of the cost. Now: a method's
+  values are kept between its evaluations and only the nodes that read a variable that grew run again (and what uses
+  their values; reads through a memoised address count for the asking node); values and users live in arrays by a
+  dense slot per reference value (users laid out by value); only reference values and virtual calls are visited
+  and only stores, returns, allocations and calls are sunk; an evaluation's scratch is kept between evaluations;
+  alias lists are brought up to date on demand; a reader already queued is not notified again; exact sets, a
+  slot's targets over a receiver set, and the call's intrinsic sets are cached; SetPool.Join makes nothing when one
+  side holds the other and Filter nothing when all is kept; the roots' slot calls are checked by distinct slot and
+  receiver; the hot methods are compiled optimized at once.
+- Identical sets: IL2WASM_TYPESETS_DUMPALL (Memory/TypeSetsDump.cs: every variable's, value's and virtual call's
+  set, sorted, per solve) against the reference (the first stage, 1f11ae8): the same on hello world, ListSort, Linq
+  and sut-simdcodecs (725,517 lines), and sut-simdcodecs' module byte-identical.
+- Time [homelab, sut-simdcodecs, 5 solves in a 55-60 s compile]: the reference 3.67 s (1,126-1,142 ms, then
+  593-749 ms per solve; 6.1% of the compile), now 1.72-1.78 s (483-513 ms, then 260-423 ms; 3.1-3.2%, with the
+  field escapes' extra sinks). A round is about 9.3 s, so a steady solve is 2.8-3.4% of one; the first carries the
+  JIT. The desk is too loaded to time: wall and thread CPU moved by 40% between runs of the same build. Phases per
+  steady solve: setup about 60 ms (whether a root is called from the IR: 38, the bodies' scan for function pointers
+  and raw stores: 20), first evaluations 120-130 ms, later ones 70-110 ms.
+- The raw-write contracts: the trust boundary is recorded next to DeclaredEffects (row a's section above):
+  `[Il2Wasm.Runtime.RawStores("elements" | "frame")]` on Il2WasmArrays.SetBoxed, Meta.CopyBack, TypeInfo.Set.
+- A soundness fix found on the way: an element store (StElem, Elem(T)) did not reach a read through a reference the
+  solve cannot place (Slot(T): a span over an array, `s[0]`), since the aliasing rule kept element stores to element
+  reads. Hidden so far because Slot(object) was unknown (every Slot read of a reference type joined it); the
+  contracts make it matter. Now an element store reaches Slot reads too (field and static reads still never see
+  one). Test: SolverChecks, the call on a span's element of an array that holds a C targets C.F (it passes with
+  Slot(object) unknown too, as it is in every program on the CoreLib today: it guards the rule for when Slot reads
+  are precise).
+- Field escapes (TypeSets.EscapeKeys, IL2WASM_NO_FIELD_ESCAPES=1 for the rule before): a field's or a static's read
+  joined every Slot key of a type it can hold, so every reference field's read joined Slot(object), which is unknown
+  in every program on the CoreLib (more than 16 types reach it). Now a field or a static shares its memory with the
+  Slots only once its address escaped: reached an operation the solve does not follow (anything but a read or a
+  write through it, a call's argument, a return, a phi, Unsafe.As/AsRef/AreSame/IsNullRef, the reference-slot
+  methods, a comparison, the address of a field inside it), or an address parameter or result already unknown.
+  From then on its reads see the Slots' stores, and the Slot reads see its stores (the soundness gap: a field read
+  through `Unsafe.Add(ref o.f, 0)` or a span made over it did not see the field's stores). Test: SolverChecks, h.F
+  is read as {Other}, h.G, whose address went into `MemoryMarshal.CreateSpan`, sees the span's Marker.
+- ILLink stubs (IL2WASM_NO_STUB_SUMMARIES=1: not): a substituted method (`EventSource.IsEnabled()`, on
+  ArrayPool's Rent and Return) had no summary, so a call of it was one the solve cannot see, Wild for every caller
+  (the string comparers' GetHashCode through Marvin and SharedArrayPool). It is now in the solution with no effects:
+  its stub returns its constant. Test: SolverChecks.
+- Empty receiver sets (Borrows.CallEffects, IL2WASM_NO_EMPTY_TARGETS=1: Wild): a virtual call whose receiver's type
+  set is empty (only null reaches it) has no targets, and no targets meant Wild. With the field escapes the sets
+  got precise enough to be empty: HashSet<long>'s `_comparer` with the default comparer is always null, and its
+  `comparer.GetHashCode` (never run) made Linq lose 3.2 points (79.1% to 75.9%) until such a call counted as one
+  that can only throw. Test: SolverChecks (a load held across a call on a receiver that can only be null).
+- Every destroy was Wild in every program where a mark can be set (ObjectMarks.SetAt reached: a weak reference, a
+  ConditionalWeakTable, and so the kernels): each destroy calls ObjectMarks.OnDestroy (a finalizable one OnFinalize),
+  generated code no IR edge shows, so they were outside the solution and DestroyEffects returned Wild for a
+  target outside it (IL2WASM_DESTROY_TRACE=1 says why). Solver.Reach now roots them once SetAt is reached
+  (IL2WASM_NO_MARKS_ROOTS=1: not); their facts are known from the second solve on (the first's OnDestroy is Wild:
+  WeakSlots.Cleared reaches every finalizer without the type sets). The borrow of LinkedNodes' loop `n = n.Next`
+  now holds in Borrows (it flipped on "a release of string"), but the planner still counts it: Plan.Validate makes a
+  phi Owned when an input is Owned, and the loop's entry input is its root, `head`. That rule is the planner's
+  (claude/plan-2's file): a phi whose Owned inputs are all the group's root could stay a borrow of it.
+- Tests: SolverChecks (the span read, the raw stores with and without a contract, the marks' roots).
+
+### S1 row b: WebUtility's lost case, the loop phi, write-only variables, destroys by field sets (claude/s1-typesets, 2026-11-24)
+
+- WebUtilityCompatibility [9] (-108 for the input's bytes, main 118c572): a Span<byte> made over an array the method
+  owns, converted to ReadOnlySpan<byte> by the inlined op_Implicit (a load of the span's `_reference`, a byref field,
+  and a new span over it). The load had no base, so the array was let go at it, and the arrays made after it took its
+  memory: UrlEncodeToBytes read the result it was writing. Ownership.Derives now takes a byref field's load as derived
+  from what the span keeps. Bisect: only IL2WASM_NO_IR_INLINE and IL2WASM_NO_INLINE_STRUCTS passed; no trap under
+  --checked. Test: FrameworkPrograms f31_span_field_bases (fails without the fix).
+- A late import with no reference in it (Rt.InitFrameObject, which lowering calls for a frame object) asked for
+  another round under the type sets, and when that happened in the last round the compile failed ("a dependent
+  handle's setter was imported late in the last round"). Such an import changes no type set: Solver.Late asks for
+  another round only for one with references. IL2WASM_LATE_TRACE=1 lists them. Test: SolverChecks.
+- The loop phi (Plan.PhiRootInput; IL2WASM_NO_LOOP_PHI_ROOT=1: Owned; IL2WASM_LOOP_PHI_ROOT_BREAK=1 takes any Owned
+  input, and Verify check 7 rejects it): `for (n = head; n != null; n = n.Next)` stays a borrow of head when the phi's
+  only Owned input is its path's root. Tests: SignatureChecks (Walk), FrameworkPrograms f30_loop_phi_root.
+- Write-only variables (Plan.DeadVars, IL2WASM_NO_DEAD_VARS=1: none): a reference variable that no operation loads
+  or takes the address of, and whose every store is of a lent parameter or a trivial value, is neither stored into
+  nor released. This is string.GetNonRandomizedHashCode's pinned `this` (3 count operations per call). A borrow of a
+  field does not qualify: it could flip while the raw pointer, which no borrow tracks, is in use. WordCount went from
+  77.1% to 82.4%. Tests: SignatureChecks (Pin, PinField, PinNew), FrameworkPrograms f32_write_only_vars.
+- Destroys by field sets (Solver.HeldTypes, TypeSets.FieldHolds and ElementsHold; IL2WASM_NO_DESTROY_FIELD_SETS=1:
+  the declared types; IL2WASM_DESTROY_WHY=type prints the children that carry finalizers): a destroy releases what a
+  load of each reference field (an array's elements) would give under the type sets, not every type the declared
+  type admits, and the old value a store into a field or an element releases is likewise one of those
+  (ReleasedTypes). It relies on the type sets' loads being sound, the same trust as the call targets. An exception's
+  destroy reached every finalizer through `object`/`IDictionary` fields (`_data`, `_stackTrace`), so every throw
+  helper was Wild: WordCount's FindValue through ThrowHelper.ThrowArgumentNullException, then
+  AssemblyLoadContext.Finalize, then RaiseUnloadEvent's delegate. Mods that are not Wild on WordCount: 50.8% to 63.8%
+  of the CoreLib methods. Tests: SolverChecks (a holder whose object field holds only strings).
+- What still makes WordCount's FindValue Wild: Array.Clear(Array) from SharedArrayPool.Return runs
+  SpanHelpers.ClearWithoutReferences, a raw intrinsic, which is Wild. On return, SharedArrayPoolPartitions.TryPop
+  returns an element of an `Array[]`, whose set is unknown because Elem reads join Slot(object). Its release in Rent
+  is a destroy of any array.
+- Bars at 5771d59 [desk, fw2]: IL tests 186 naive, 214 planned, none failed; planned NetWasm suite 284 of 450
+  (none lost; FrozenDictionaryCompatibility gained with the main merge). Kernel removal shares: DictionaryInts 83.5%,
+  LinkedNodes 94.2%, Linq 88.8%, ListSort 87.9%, NBody 100%, Shapes 99.9%, Strings 75.1%, Tree 94.4%, WordCount 82.4%.
+
+### S1 row b: raw clears, Strings' phis and `return this`, element addresses, clears by call site (claude/s1-typesets, 2026-11-24)
+
+- SpanHelpers.ClearWithoutReferences writes no program key (IntrinsicWrites.NoReferences; IL2WASM_NO_CLEAR_NO_REFS=1:
+  Wild). Trust boundary: its callers (Array.Clear, Span<T>.Clear, Buffer) reach it only when
+  RuntimeHelpers.IsReferenceOrContainsReferences<T>() is false (lowering answers it with Kinds.Counted, Runtime2.cs)
+  or ObjectHasReferences says the array holds none, so the memory it zeroes holds no counted reference. Every key a
+  borrow, a persistent static or a type set reads is of counted references. Test: SolverChecks.
+- Strings, 75.1% to 87.6%:
+  - a phi over persistent statics' borrows is a borrow (Plan, IL2WASM_NO_PERSISTENT_PHIS=1: Owned). This is
+    Number.GetTwoDigitsBytesRef's `useChars ? CharsAsBytes : Bytes`, 315k count operations;
+  - `return this` through calls and stores. Signatures.ReturnPath keeps a borrowed return whose path is a whole
+    parameter or a persistent static with no steps, since a call or a store cannot let either go. Plan gives a direct
+    call's result the matching operand's borrow from the |retborrow entry; before this, a call result was never made
+    a borrow of an Arg-rooted return. Switch: IL2WASM_NO_RETURN_THIS_THROUGH_CALLS=1. This is StringBuilder.Append.
+    Linq went from 88.8% to 91.9% with it.
+  - Tests: SignatureChecks (Pick, Chain).
+- A write through MemoryMarshal.GetArrayDataReference<T>(arr) was not seen as a write to the array's elements. Its
+  IL's address is Array.RawData's byte field, which no element read sees. It was hidden only because that field
+  escapes into spans, and element reads joined the Slot keys. TypeSets.ElementAddress now gives the call Elem(T)
+  (IL2WASM_NO_ELEMENT_ADDRESSES=1: the field). Tests: SolverChecks, FrameworkPrograms f33_array_data_reference.
+  Merged to main alone (claude/s1-arraydataref).
+- Unsafe.Add, Subtract, AddByteOffset and SubtractByteOffset of an address that is only array elements stay in those
+  elements (TypeSets.ElementArithmetic; IL2WASM_NO_ELEMENT_ARITHMETIC=1: unknown). A field's address moved on could
+  be another field's, so this holds for elements only. SharedArrayPoolPartitions' TryPush now writes Elem(Array).
+  Test: SolverChecks.
+- Clears by call site (ProgramSolution.ElementsClearedAt, Borrows.CallEffects; IL2WASM_NO_SITE_EFFECTS=1: the
+  callee's own). Array.Clear(Array), Array.Clear(Array, int, int) and Il2WasmArrays.ClearCounted, on their returning
+  runs, write only the elements of the array they are given, and release only those elements' old values. That is a
+  contract by name of this repository's Array.Mono.cs and Boundary/Arrays.cs. At a call where the type sets know the
+  array and no element type it can be holds a count, the call's return-path effect is those elements' keys and
+  nothing released, instead of the callee's (Wild through the ClearElements intrinsic). Calls inside a try keep the
+  callee's whole effects. Test: SolverChecks (a char[] and a string[]).
+- Parked, with the evidence: element escapes, and keys by exact array type. WordCount's FindValue still has return
+  effects that are Wild. Its chain runs through SharedArrayPool.Rent, whose release of what
+  SharedArrayPoolPartitions.TryPop returns is a destroy of any array. That set is unknown because the element read
+  of an Array[] joins Slot(object) and, by covariance, Elem(object), and both are unknown. Findings:
+  - (a) aliasing by the Unsafe.As pairs the bodies make was built and reverted. The dumps were identical on WordCount
+    (97,438 lines) and Linq (121,252), with the unknown counts unchanged on five kernels. A read filters by its static
+    type, so a reinterpretation between unrelated classes only matters for values that break the static type, and the
+    filter drops those.
+  - (b) element reads joining the Slot keys only once the elements' address escaped was built, then parked. The
+    patch is at scratchpad/elem-escapes-wip.patch. Its escape triggers:
+    - an element address reaching an operation the solve does not follow;
+    - GetArrayDataReference(Array) as Elem(object);
+    - GetRawData by its operand's types;
+    - Unsafe.AsRef, Read or Write of a counted type through a void* that is not stackalloc or null;
+    - a raw reference store. The [RawStores] methods are exempt.
+    Done soundly, every element escapes in every program measured: WordCount, Linq, ListSort, Strings,
+    DictionaryInts, and hello world. The single cause is MethodBaseInvoker.InvokeWithManyArgs, which takes
+    `ref obj.GetRawData()` of every argument object (types unknown) into a ByReference that reaches the invoked
+    method's byref parameters. Reflection invoke is reachable from Console.WriteLine(42). To make (b) live, the
+    invoker's GetRawData would need a contract: the data of a boxed argument is never an array's elements. That is a
+    trust boundary to be stated against dotnet/runtime's invoker code.
+  - (c) element keys by exact array type, needed for the Elem(object) covariance join, waits on (b). The diagnostic
+    shows 6 reference-element writes with unknown arrays in WordCount (190 known), all object[] in reflection code.
+- Bars at 947d914 [desk, fw2]:
+  - IL tests: 187 naive, 218 planned, none failed;
+  - kernel removal shares:
+
+    | Kernel | Share |
+    |---|---|
+    | DictionaryInts | 83.5% |
+    | LinkedNodes | 94.2% |
+    | Linq | 91.9% |
+    | ListSort | 88.2% |
+    | NBody | 100% |
+    | Shapes | 99.9% |
+    | Strings | 87.6% |
+    | Tree | 94.4% |
+    | WordCount | 82.4% |
+
+### IL destroy depth: the depth queue, the sealed tail, leaves and a br_table dispatch (claude/il-destroy-depth, 2026-11-24)
+
+- Bug [run, desk]: dropping a 200,000-item acyclic chain nested rt.release -> rt.destroy as deep as the chain, and
+  the IL front end hit "RangeError: Maximum call stack size exceeded". This happened under naive counting and the
+  plan, shipped and checked, in C:\s1b\k\chain_drop.cs and in tools/frames' bigdrop. .NET prints both lines.
+- Ported from the old front end (RuntimeGen.EmitDestroyDispatch, EmitDestroy, RuntimeFns2.IdSwitch;
+  src/Il2Wasm/IL/Lower/DestroyDepth.cs):
+  - the depth queue: past 48 nested destructions a dead object goes on a list through its count word. The outermost
+    destruction drains the list within the same release (SPEC 4.3);
+  - the sealed tail: a sealed class without a finalizer loops on its last field of its own class
+    (IL2WASM_NO_SEALED_TAIL=1);
+  - the leaves: a destruction that releases nothing and runs no finalizer skips the depth count;
+  - the dispatch on the type id is a br_table (IL2WASM_NO_DESTROY_SWITCH=1: the chain of tests, every case
+    counted).
+- Shape, measured [run, desk profile and homelab]:
+  - first port, the old shape (a small rt.destroy around rt.destroy_now): V8 inlined the small function into
+    rt.release, and rt.release then stopped being inlined at its callers. ListSort was 13-22% slower, Linq 16-20%,
+    Dictionary 12-17%. With --no-wasm-inlining, main and branch ran the same. A wrapper that only called
+    rt.destroy_now was as fast as main;
+  - the depth code inside rt.destroy, with the cases branching to one epilogue (fa144b0): homelab naive
+    ListSort +15-21%, Dictionary +12%. The cost came from the branch structure alone: the same function without
+    the depth code was as slow, and 372 B of dead code added to main's rt.destroy cost nothing;
+  - the cases returning after a call of rt.destroy_done: Linq still +3-6%;
+  - then the br_table dispatch and the leaves. rt.destroy had been 15% of Linq's time under naive counting (desk
+    profile).
+- Tests:
+  - FrameworkPrograms/f40_deep_destroys covers a sealed chain of 200k; an unsealed chain of 200k with derived
+    finalizable items; trees of depth 100k down Left and down Right; a finalizable chain of 100k with a weak
+    reference. Its output matches .NET's expected output;
+  - rules broken on purpose: unsealed classes taken for sealed tails make the derived finalizer count 0 instead of
+    200; unsealed classes taken for leaves make f40 overflow the stack.
+- Debug.Assert in TypeDesc.InitializeTypeFlags: hello world's type table holds !0 and !1, signature variables of an
+  open type's generic arguments. Flags2 asked them IsByRefLike, which the type system refuses to answer before a
+  substitution; a Debug build stopped at a FailFast dialog. A signature variable is now not ByRef-like, as a .NET
+  generic parameter is not. Release output is unchanged. TypeSystemChecks gets "flags2 of a signature variable".
+- Speed, homelab, tools/il-speed.mjs, 9 interleaved runs, best ms, main bc1f88e -> 739271e (no sealed tail):
+
+  | Kernel | naive | plan |
+  |---|---|---|
+  | ListSort | 171.0 -> 155.0 (156.7) | 145.6 -> 125.4 (125.2) |
+  | Linq | 70.5 -> 66.6 (66.0) | 50.6 -> 47.1 (45.3) |
+  | Tree | 32.7 -> 32.7 (36.1) | 17.3 -> 16.2 (19.4) |
+  | Dictionary | 21.6 -> 21.0 | 18.0 -> 17.6 |
+  | Geometric mean vs NativeAOT | 4.53x -> 4.39x | 2.64x -> 2.55x |
+
+  LinkedNodes, NBody, Shapes, Strings and WordCount stay within 2%.
+- bigdrop (IL front end, desk): main crashes. Branch: median 0.005 ms, p99.9 2.0 ms, worst 5.1 ms (the frame that
+  drops 150,000 objects).
+- Hello world on the IL CoreLib: naive 1,268,996 -> 1,269,225 B; with the plan, 1,206,573 -> 1,209,364 B (at
+  c420a06, before the tables were trimmed).
+- Bars:
+  - IL tests at 739271e [run, desk]: naive 165 of 166, plan+verify 185 of 186. The failure is f23_main_args (Main(string[])
+    gets null), and main fails it too;
+  - NetWasm suite, shipped, desk: main 283 passed; branch at 12d04dd 283, and at 739271e 283. 449 of 450 cases keep
+    their status. YoungObjectStoreGcTests...-0 fails on main and times out on the branch, both near the 120 s limit.
+- Not done:
+  - threads: the IL front end has none yet. The old front end's per-thread pending list (Rt.PendDestroy) is not
+    ported;
+  - the flat destroys (one level of leaf fields without the dispatch);
+  - a chain that runs through ConditionalWeakTable dependents of leaf objects is not depth-counted, as in the old
+    front end.
+
+### IL code generation for speed: box folds, struct reads in place, frames, struct inlining (claude/il-codegen-speed, 2026-11-24)
+
+- What: the two IL front-end codegen causes S1-BARS named that were not count operations: cause 1 (box/unbox pairs
+  in the generic comparers), and NBody's 14.7x from struct lowering. Measured against main 7b71d43's modules (the
+  S1-BARS builds) and NativeAOT-LLVM's WebAssembly build.
+- In, each with a switch:
+  1. Ir/BoxFolds.cs (IL2WASM_NO_BOX_FOLD=1). The importer folds three shapes:
+     - box T then unbox.any T is the value, for a Nullable too, but only when nothing else has seen the box;
+     - a box of a non-Nullable value type compared with null (ceq, cgt.un, brtrue, brfalse) is a constant, and
+       LinkBlocks keeps one way;
+     - box T then isinst or castclass T is the box itself.
+
+     The folded box is removed when nothing uses it.
+  2. Ir/StructReads.cs (IL2WASM_NO_STRUCT_IN_PLACE=1). An ldarg, ldloc, ldfld, ldelem, ldsfld or ldobj of a
+     reference-free struct that the ldfld right after it reads becomes the address of the same storage, so there is
+     no copy. This covers chains like `a.B.X`. Null, index and initializer checks are kept.
+  3. Lowering: a function's handler only when it holds counts (IL2WASM_NO_SP_AT_CATCH=1 restores the old shape).
+     - A catch puts the stack pointer back (RestoreFrame), from a saved entry pointer when there is no frame.
+     - So a function whose only cleanup is its frame has no try_table.
+  4. Frame promotion. The back end's Wasm/FrameSlots.cs (the old front end's pass, IL2WASM_NO_FRAME_SLOTS=1) now
+     runs for the IL front end:
+     - the prologue and epilogue take its shape;
+     - each frame's places are recorded;
+     - Module.StackPointer is set;
+     - a frame base pushed to a try's record keeps the frame.
+
+     Struct slots become locals, and small non-throwing users of a frame address are inlined first.
+  5. Ir/Inline.cs takes struct arguments and results (IL2WASM_NO_INLINE_STRUCTS=1), for reference-free structs:
+     - a callee that only reads its struct parameter (its variable read whole, or its address read by ldfld) reads
+       the caller's value;
+     - a struct result is the returned value;
+     - a struct NewObj whose constructor cannot throw is not MayThrow.
+  6. Behaviour fixed on the way. unbox of an enum or a primitive follows the CLR's rules:
+     - an enum and its underlying type, both ways;
+     - two enums of the same underlying type;
+     - other sizes or signs still throw (IlCompiler.UnboxFn, UnboxableKind);
+     - a Nullable's unbox stays exact.
+
+     Before this, unbox.any int of a boxed enum threw InvalidCastException.
+- Tests (FrameworkPrograms, against .NET, naive and planned+verified):
+  - f24_box_folds, with break twin IL2WASM_BOX_FOLD_BREAK=1: a Nullable's box taken for not null, unbox.any across
+    types, and a stored and changed box all fail;
+  - f25_struct_codegen, with two break twins:
+    - IL2WASM_SP_AT_CATCH_BREAK=1: 200,000 catches leak the stack until a trap;
+    - IL2WASM_INLINE_STRUCTS_BREAK=1: an inlined callee writes the caller's struct, "bump 1 2 3" becomes
+      "bump 1 2 4";
+  - f26_enum_unbox.
+
+  StructReads has no break twin: its rule (nothing between the load and the ldfld, the value used once) is not
+  reachable from C#'s IL, where `ldloc; ldfld` are always adjacent.
+- Speed [run, homelab, built on the desk; il-speed.mjs, best of 5]. Bench kernels, as a multiple of NativeAOT-LLVM
+  wasm (main 7b71d43 planned → this branch planned):
+
+  | kernel | main planned | this branch planned |
+  |---|---|---|
+  | dictionary | 3.25x | 1.41x |
+  | word_count | 0.97x | 0.97x |
+  | strings | 2.08x | 1.50x |
+  | tree | 2.01x | 1.71x |
+  | list_sort | 3.51x | 0.72x |
+  | linq | 2.57x | 1.06x |
+  | nbody | 15.08x | 1.45x |
+  | shapes | 1.52x | 1.49x |
+  | linked_list | 2.92x | 2.89x |
+  | geometric mean | 2.71x | 1.37x |
+
+  - Naive: geometric mean 4.44x → 2.71x.
+  - Code: planned 1333.4 → 1276.9 KB; naive 1427.2 → 1366.3 KB.
+  - Frames, mean frame against NativeAOT, geometric mean over 4 scenes: planned 2.33x → 1.88x, naive 4.17x → 3.38x.
+  - No spikes above NativeAOT's. Bigdrop still overflows (destroy depth, another branch).
+- Which part did what [run, homelab, each switch off in turn from the planned build, best of 5]:
+  - the box folds: dictionary, list_sort, linq (geometric mean 1.92x without them);
+  - frame promotion: nbody (3.73x without it), strings, list_sort;
+  - the others are within the noise on these kernels.
+- The two regressions of the first run:
+  - Shapes, 1.48x → 1.67x. Programs.Shapes and its callees compile to the same code as main (only type ids and
+    function indices differ), and the switch-off builds read 1.34x to 1.55x across 5 runs. It is noise on a 1.9 ms
+    kernel, and the final run reads 1.49x against main's 1.52x.
+  - Churn, median 2.16x → 2.26x: noise as well. At 5 runs it is 2.17x against main's 2.17x, and every switch
+    reads 2.16-2.18x.
+- NetWasm suite, desk, shipped [run]: 284 passed, 158 failed, 7 did not compile, 1 timed out at 264bdb0, every case recompiled (--force); against the seeded mf-base record (283), none lost, one gained (FrozenDictionaryCompatibilityCorpusTests).
+  - The first run lost fixture-rtti.boxed-representation and fixture-rtti.dispatch-relationships. The cause was a
+    box kept in a local, changed through an interface and then unboxed, which the fold read as the value boxed.
+    The fold now needs an unseen box (264bdb0), and both cases pass.
+- IL tests [run, desk]: 167 of 167 naive, 187 of 187 planned and verified (264bdb0).
+- Executed count operations (il-rcstats, planned against naive) [run, desk]: planned operations run, S1-BARS's 7b71d43 against 264bdb0 (main's
+  own changes since are in both the planned and the naive figures):
+  - ListSort 18,795,962 → 2,278,673; its naive count falls too, 32,939,479 → 16,822,459, since the folds apply
+    to both;
+  - DictionaryInts 2,989,906 → 1,794,797;
+  - Linq 5,529,966 → 3,480,915;
+  - hello 300 → 252;
+  - NBody, Shapes, WordCount, Strings and LinkedNodes are unchanged;
+  - Tree 7,250,066 → 2,433,243, which is main's own work, not this branch's.
+
+  The removal shares are 86.5% ListSort, 81.4% DictionaryInts, 85.7% Linq and 72.9% hello (against S1-BARS's 42.9%,
+  72.5%, 79.1% and 67.6%).
+- Hello world, planned: 1,168,862 B (S1-BARS's 7b71d43: 1,204,423 B); naive 1,237,622 B (1,277,136 B).
+  - Compile time is not comparable on a shared desk: 18 to 31 s for these builds, while the suite ran.
+- Not done or not verified:
+  - self-host (the IL front end does not self-host yet; the coordinator skipped it);
+  - frames' zeroing: a frame that stays is still cleared whole. The promoted frames have no clear, and the zeroing
+    of the ones left was not measured;
+  - counted structs (with references) still copy on field reads and are not inlined with struct arguments: that is
+    the memory model's to decide;
+  - stress runs and the homelab suite (this branch changes only the IL front end and adds no threads).
+### Planner, second stage: Init stores, the keeper's move, forwarded and persistent borrows, frame objects (claude/plan-2, 2026-11-24)
+
+- What, all in the planned build only (`IL2WASM_MEM_PLAN=1`; the naive plan is byte-identical), each with its switch:
+  - `Memory/InitStores.cs` (5.3 `Init`; the old InitOnlyFields.ResolveInitStores and FreshStores rules on SSA): a
+    store `o.f = v` whose old value is known null needs no old-value load or release. o is a `newobj` of this body
+    whose constructor keeps `this` in (stores it nowhere, passes it only to the constructors it hands over to), or
+    `this` in a class's instance constructor (null at entry except the fields the constructors handing over to this one
+    store). A forward analysis over normal and finally-end edges, in reverse post-order: a store or field address marks
+    f written, any other use but a field access, a comparison, a branch or a count lets o out, a phi input lets it out
+    everywhere; a handler starts knowing nothing. A value type's constructor is never fresh (it runs on existing
+    storage). Compile-time bounds: only objects some store is into are tracked, at most 20,000 block-object pairs and
+    40 passes per body (else the stores stay Plain). `IL2WASM_NO_INIT_STORES=1`, `IL2WASM_INIT_TRACE=1`.
+  - `Rt.ReturnKeepers.HoldFrom(addr, owned)` (7.4): when a return keeps exactly one reference base, its count is moved
+    into the hold (a Moves bit on the inserted call): no retain in the hold and no release in the callee. 3 count
+    operations a keeper become 1 (the caller's release at the result's last use). `IL2WASM_NO_KEEP_MOVE=1`. Counters
+    `Rt.ReturnKeepers.Holds/Takes/Taken` (and `Overflows`).
+  - Takes per entry: MayKeep is asked for the entry a call chooses. A method with owned variants keeps from its lend
+    entry only if its body can (a structural superset of the planner's KeepCase: an address's bases, a borrow's root,
+    pointer phis, variables, a callee's keeper). `IL2WASM_NO_KEEP_BODY=1`; `IL2WASM_PLAN_TAKES=1` lists the targets.
+  - `Unsafe.As(object)` forwards its operand (2.1): Guaranteed of an Owned operand (a Val root), or the same borrow of a
+    whole lent parameter (MemoryMarshal.GetArrayDataReference). Lowering (Runtime2.cs) retains its result only when the
+    plan counts it (`FunctionLowering.LoadRetains`, now internal). `IL2WASM_NO_FORWARD_AS=1`.
+  - Persistent statics (2.5, `ProgramSolution.Persistent`): their loads are Static-rooted borrows; their getters'
+    results too, from the getter's `|retborrow` entry (Signatures.ReturnPath accepts a persistent static load,
+    e1510ff, made here at the coordinator's request). `IL2WASM_NO_PERSISTENT_LOADS=1`, `IL2WASM_NO_STATIC_RETBORROW=1`.
+  - `Memory/FrameObjects.cs` (2.3 FrameOwned): a `newobj` of a non-finalizable class of at most 256 bytes whose
+    constructor keeps `this` in, used only as the base of field loads and stores, in comparisons, branches and its
+    counts. Lowering (row f) makes it in the frame and releases its children at its last use. `IL2WASM_NO_FRAME_OBJECTS=1`.
+- A planner bug found on the way, and the verifier gap that hid it: a Guaranteed value rooted in a value or a parameter
+  this function owns, used by a Ret or a Throw (which count it), had its root released before the terminator, so the
+  return retained freed memory (SharedArrayPool.Rent under the checked build; Volatile.Read and Lock.get_WaitEvent have
+  the shape). Such a borrow is now counted at its definition; the verifier checks a returned or thrown reference's root
+  (it skipped every terminator operand).
+- Tests: `f24_init_stores` (every case's old value is non-null at the last store; with the written-set check removed,
+  6 of the 18 weak references stay alive), `f25_borrowed_results` (persistent getter results stored and dropped, a
+  GetArrayDataReference byref over a callee's array, a frame object's child freed).
+- IL tests [run, desk]: planned and verified 188 of 188, planned verified and checked 188 of 188 (before the InitStores
+  compile-time change, 2722759); naive 166 of 166; after 4b4f21d: planned and verified 188 of 188.
+- NetWasm suite [run, desk, shipped, planned, case by case against main's 283/159/7/1]: 283 passed, 160 failed, 7 not compiled (4b4f21d): no case main passes is lost, none gained; the one change is YoungObjectStoreGcTests.StoresIntoObjectsThatMayBeOldKeepWhatTheyStore, timed out on main, now a failure. An earlier build (2722759) lost DateTimeTextCorpusTests (its compile ran past 600 s in InitStores: the fixed point visited blocks in body order and did not settle in a 210-block method); fixed in 4b4f21d (18 s).
+- Removal share [run, desk, tools/il-rcstats.mjs against IL2WASM_MEM_NAIVE=1, the 34 programs of S1-BARS, 2722759]:
+  mean 78.8% (S1-BARS 72.5%), summed 71.2% (64.5%), 4 programs at 90% or more (3). Per program, S1-BARS's figure in
+  brackets: hello 84.7% (67.6), k_Tree 89.4% (52.6; main's merges since gave 84.1, Init stores the rest: the destroy
+  floor), DictionaryInts 74.3 (72.5), ListSort 44.9 (42.9), Linq 81.9 (79.1), WordCount 77.1 (75.3), Strings 75.1
+  (63.1), LinkedNodes 64.5 (63.8), BigInteger 53.8 (41.5), Regex 60.3 (56.1), collector-retention 75.5 (65.3); the
+  NetWasm collection cases 67-91% (62-91).
+- ReturnKeepers [run]: BigInteger's runtime-owned count operations 44,927 before the move, 234 after (naive 2,477).
+  A probe of BigInteger arithmetic and string splitting: static takes 2,861 before the per-entry MayKeep, 1,364 after;
+  executed takes 5,648 before, 2,099 after; holds that ran 0, takes that found a hold 0, overflows 0. The IL tests: 179
+  keepers held (102 moved), 12 keeps not handed on (24 before).
+- Live objects at exit [run]: program types equal to .NET on 33 of 34 (SortedList: S2's cycle, naive the same);
+  planned never above naive on any type. Planned below naive: as S1-BARS (Collection, Regex, collector-retention), and
+  k_Linq's one OutOfMemoryException (naive 1, planned 0): not checked whether it is naive's leak or a static's object
+  freed early.
+- Hello world [run, desk]: 1,199,787 B planned against 1,207,086 B with every new switch off.
+- Not done or not verified: speed (il-speed.mjs, homelab) not run; frame objects are rare on real code (1 site in a
+  BigInteger probe, 98 in the IL tests), because any call taking the object lets it out (no ParamEscape facts yet);
+  BigInteger read 68.4% in an earlier build that had the terminator bug, so that figure is void; the homelab suite,
+  stress and the self-host check not run (the old front end is unchanged; the runtime change is the IL front end's
+  ReturnKeepers class only).

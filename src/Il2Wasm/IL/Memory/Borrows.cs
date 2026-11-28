@@ -565,7 +565,7 @@ sealed class Analyzer
             if (!planned && r.From == 0)
                 foreach (var pr in b.Preds)
                     foreach (var v in live.LiveOut[pr])
-                        if (!live.LiveIn[b].Contains(v) && !members.Contains(v) && Counted(v) && Release(g, alias, v.Type)) return;
+                        if (!live.LiveIn[b].Contains(v) && !members.Contains(v) && Counted(v) && ReleaseOf(g, alias, v)) return;
             for (int i = Math.Max(r.From, 0); i <= r.To && i < b.Code.Count; i++)
             {
                 var n = b.Code[i];
@@ -578,9 +578,9 @@ sealed class Analyzer
                         var a = n.A[k];
                         if (!Counted(a) || members.Contains(a) || lastUse!.GetValueOrDefault(a, -1) != i || Ownership.Consumes(n, k)) continue;
                         if (Array.IndexOf(n.A, a) != k) continue;
-                        if (Release(g, alias, a.Type)) return;
+                        if (ReleaseOf(g, alias, a)) return;
                     }
-                    if (Counted(n) && !members.Contains(n) && !live.LiveOut[b].Contains(n) && !lastUse!.ContainsKey(n) && !n.IsTerminator && Release(g, alias, n.Type)) return;
+                    if (Counted(n) && !members.Contains(n) && !live.LiveOut[b].Contains(n) && !lastUse!.ContainsKey(n) && !n.IsTerminator && ReleaseOf(g, alias, n)) return;
                 }
             }
         }
@@ -591,10 +591,23 @@ sealed class Analyzer
     // (a type object is immortal too: its release frees nothing)
     static bool Counted(Node v) => v.Op is not (Opc.LdNull or Opc.LdStr or Opc.TypeOf) && (v.Kind == VK.Ref || v.Kind == VK.Struct && v.Type != null && Kinds.Counted(v.Type));
 
+    /// <summary>A release of a value: of its exact types when the type sets know them (ProgramSolution.ExactTypes),
+    /// else of its static type.</summary>
+    bool ReleaseOf(Group g, AliasSet alias, Node v)
+    {
+        if (_ctx.Solution.ExactTypes(_ctx.Method, v) is { } ts)
+        {
+            foreach (var t in ts) if (Release(g, alias, t)) return true;
+            return false;
+        }
+        return Release(g, alias, v.Type);
+    }
+
     bool Release(Group g, AliasSet alias, TypeDesc? t)
     {
         var e = _pb.DestroyEffects(t);
         if (!alias.Hits(e)) return false;
+        if (Borrows.Trace) _cause ??= "a release of " + t + " (destroy effects " + (e.Wild ? "*" : string.Join(",", e.Keys.Items.ToArray().Select(k => _ctx.Solution.Keys[k].ToString()))) + ")";
         Fail(g, Borrows.Stat.FlipRelease, new BorrowEvidence(e, false, false));
         return true;
     }
@@ -638,13 +651,13 @@ sealed class Analyzer
                 // (an argument whose count the call takes, at its last use: the callee may free it, and a callee's
                 // release effects leave out its parameters, Solver.ReleasedTypes: it is this call's release)
                 for (int mk = 0; mk < n.A.Length; mk++)
-                    if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && Release(g, alias, n.A[mk].Type)) return true;
+                    if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && ReleaseOf(g, alias, n.A[mk])) return true;
                 var (e, intrinsic) = CallEffect(n, members);
                 if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString(); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
                 break;
             }
             case Opc.Release when n.A.Length > 0 && !members.Contains(n.A[0]) && Counted(n.A[0]):
-                if (Release(g, alias, n.A[0].Type)) return true;
+                if (ReleaseOf(g, alias, n.A[0])) return true;
                 break;
         }
         // a static constructor this node may start
@@ -685,7 +698,7 @@ sealed class Analyzer
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
         bool full = Borrows.NoReturnMods || Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
-        return (_pb.CallEffects(n, full), false);
+        return (_pb.CallEffects(n, full, _ctx.Method), false);
     }
 
     /// <summary>Per block, where the value is live: from after its definition (or the block's start) to its last use
@@ -765,6 +778,7 @@ sealed class AliasSet(IdSet ids, bool any, Func<MemKey, bool> contains)
 /// keys, destroy effects per type, the static constructors a call may start, FilterMods.</summary>
 sealed class ProgramBorrows
 {
+    static readonly bool s_noEmptyTargets = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_TARGETS") == "1";
     static readonly ConditionalWeakTable<ProgramSolution, ProgramBorrows> s_of = new();
     public static ProgramBorrows Of(ProgramSolution s) { lock (s_of) return s_of.GetValue(s, x => new ProgramBorrows(x)); }
 
@@ -932,11 +946,17 @@ sealed class ProgramBorrows
 
     /// <summary>Mods ∪ ReleaseEffects of every target (<paramref name="full"/>), or only what they may write on the runs
     /// that return: their ReturnMods ∪ ReleaseEffects, and nothing for a target that never returns.</summary>
-    public KeySet CallEffects(Node call, bool full = true)
+    public KeySet CallEffects(Node call, bool full = true, MethodDesc? caller = null)
     {
-        var targets = _s.CallTargets(call);
-        // (no target known: a call the solve cannot see through)
-        if (targets.Count == 0) return KeySet.All;
+        // (a clear of arrays whose elements hold no count: their elements only, ProgramSolution.ElementsClearedAt)
+        if (!full && caller != null && (CallKind)call.Sub == CallKind.Direct && _s.ElementsClearedAt(caller, call) is { } cleared) return cleared;
+        // (a virtual call's targets over its receiver's type set, when the type sets know it)
+        var typed = caller != null && call.Op == Opc.Call && (CallKind)call.Sub != CallKind.Direct ? _s.CallTargetsOf(caller, call.Id) : null;
+        var targets = typed ?? _s.CallTargets(call);
+        // (no target: over the type sets, a receiver that can only be null, `_comparer` of a HashSet<long> made with
+        // the default comparer: the call can only throw, it writes nothing. IL2WASM_NO_EMPTY_TARGETS=1: Wild. Else a
+        // call the solve cannot see through)
+        if (targets.Count == 0) return typed != null && !s_noEmptyTargets && call.X is MethodDesc { OwningType.IsDelegate: false } ? KeySet.Empty : KeySet.All;
         var e = KeySet.Empty;
         foreach (var t in targets)
         {

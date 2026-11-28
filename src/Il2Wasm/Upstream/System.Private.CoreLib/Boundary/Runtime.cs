@@ -18,6 +18,20 @@ namespace Il2Wasm.Runtime
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class DeclaredEffectsAttribute : Attribute { }
 
+    /// <summary>On a method: where its stores of references through an address the memory model cannot place (one made
+    /// from an integer: Unsafe.AsRef&lt;object&gt;((void*)address)) land, so the type sets need not count them in every
+    /// slot of their type (docs/AUDIT.md lists every such method: the trust boundary). "elements": an element of an
+    /// array, or memory only references the memory model cannot place read (a span's): never a field or a static;
+    /// "frame": a frame variable of a caller whose address the
+    /// method was handed (a variable whose address is taken, which the type sets do not know already). Any other such
+    /// store of a reference makes the slots of its type take the value's types.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class RawStoresAttribute : Attribute
+    {
+        public RawStoresAttribute(string into) { Into = into; }
+        public string Into { get; }
+    }
+
     /// <summary>Marks a library method that is a WASM import of the engine (module, name).</summary>
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class ImportAttribute : Attribute
@@ -981,6 +995,9 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern System.Delegate? ObjectArrayDelegate(int delegateTypeId, System.Func<object?[], object?> handler);
         /// <summary>Invokes the delegate with the arguments unboxed from the array, the result boxed (DynamicInvoke).</summary>
         [Intrinsic] public static extern object? DynamicInvokeRaw(System.Delegate d, object?[]? args);
+        /// <summary>The arguments as the delegate's parameters take them (CoreCLR's argument check: null for a value type is its
+        /// default, a primitive widens, anything else must be of the parameter's type); ArgumentException otherwise.</summary>
+        [Intrinsic] public static extern object?[] DynamicArguments(System.Delegate d, object?[]? args);
         /// <summary>The delegate type's parameter count; -1 when the program has no DynamicInvoke for it.</summary>
         [Intrinsic] public static extern int DelegateArity(System.Delegate d);
         /// <summary>The reflection record entry of the method a method-group delegate's function calls; 0 if none.</summary>
@@ -2189,13 +2206,55 @@ namespace Il2Wasm.Runtime
             /// <summary>Holds that pushed out an older one not taken yet (a bug: that object is then freed later than
             /// its last use; the checked build stops at it).</summary>
             public static int Overflows;
+            /// <summary>Executed holds, takes, and takes that found their hold (the measurements of docs/AUDIT.md's
+            /// plan-2 entry: a take after a call that held nothing costs a call and finds nothing).</summary>
+            public static int Holds, Takes, Taken;
+
+            /// <summary>The object an address returned by a function points into: an interior address is always past its
+            /// object's start, and an empty span over an array points at the array's end, which is the next block's
+            /// start (a freed object), so the byte before the address decides.</summary>
+            static int KeptBy(int addr) => addr == 0 ? 0 : ObjectOf(addr - 1);
 
             /// <summary>The object the returning function's address points into is counted until the caller takes it.</summary>
             public static void Hold(int addr)
             {
-                int o = ObjectOf(addr);
+                int o = KeptBy(addr);
                 if (o == 0) return;
+                Holds++;
                 Retain(Borrow<object>(o));
+                int old;
+                switch (s_holdN++ & 3)
+                {
+                    case 0: old = s_hold0; s_hold0 = o; break;
+                    case 1: old = s_hold1; s_hold1 = o; break;
+                    case 2: old = s_hold2; s_hold2 = o; break;
+                    default: old = s_hold3; s_hold3 = o; break;
+                }
+                if (old != 0)
+                {
+                    Overflows++;
+                    if (Checked()) { ChkSay("il2wasm checked: a returned span's keeper was pushed out before its caller took it"); Unreachable(); }
+                    Release(Borrow<object>(old));
+                }
+            }
+
+            /// <summary>Hold, with the returning function's own count of the object it holds (its one kept base, moved
+            /// into the call): when the address points into it, that count is the hold's and nothing is counted; else
+            /// the object the address points into is counted as Hold does and the base's count goes.</summary>
+            public static void HoldFrom(int addr, object owned)
+            {
+                int v = AddressOf(owned);
+                int o = KeptBy(addr);
+                if (o != v)
+                {
+                    // (hold first: the object the address points into may be kept only by the base, a field's array
+                    // in it, and releasing the base first freed it before the hold retained it)
+                    Hold(addr);
+                    if (v != 0) Release(Borrow<object>(v));
+                    return;
+                }
+                if (o == 0) return;
+                Holds++;
                 int old;
                 switch (s_holdN++ & 3)
                 {
@@ -2216,14 +2275,16 @@ namespace Il2Wasm.Runtime
             /// it, owned by the caller now; else null.</summary>
             public static object? Take(int addr)
             {
+                Takes++;
                 if (s_holdN == 0) return null;
-                int o = ObjectOf(addr);
+                int o = KeptBy(addr);
                 if (o == 0) return null;
                 int i = (s_holdN - 1) & 3;
                 int k = i == 0 ? s_hold0 : i == 1 ? s_hold1 : i == 2 ? s_hold2 : s_hold3;
                 if (k != o) return null;
                 switch (i) { case 0: s_hold0 = 0; break; case 1: s_hold1 = 0; break; case 2: s_hold2 = 0; break; default: s_hold3 = 0; break; }
                 s_holdN--;
+                Taken++;
                 return Take<object>(o);
             }
         }

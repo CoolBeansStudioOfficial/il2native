@@ -191,8 +191,8 @@ public sealed partial class IlCompiler
                 fl.PushArgs(n); break;
             case "System.Runtime.CompilerServices.Unsafe.As":
                 fl.PushArgs(n);
-                // (As<T>(object): the reference as T, a count of its own)
-                if (n.Kind == VK.Ref) e.Call(Rt.Retain);
+                // (As<T>(object): the reference as T, a count of its own unless the plan borrows it, 2.1's forwarding)
+                if (n.Kind == VK.Ref && fl.LoadRetains(n)) e.Call(Rt.Retain);
                 break;
             case "System.Runtime.CompilerServices.Unsafe.AreSame": fl.PushArgs(n); e.Op(WOp.I32Eq); break;
             case "System.Runtime.CompilerServices.Unsafe.IsAddressGreaterThan": fl.PushArgs(n); e.Op(WOp.I32GtU); break;
@@ -232,15 +232,20 @@ public sealed partial class IlCompiler
             }
             // (byte and ushort: upstream's "must expand intrinsic" calls itself; the 8- and 16-bit atomics)
             case "System.Threading.Interlocked.Exchange" when m.Signature[1].Category is TypeFlags.Byte or TypeFlags.UInt16:
+            {
+                // (a null location throws NullReferenceException before the exchange: the location checked, as upstream's)
                 fl.PushArgs(n);
+                int val = e.AddLocal(ValType.I32);
+                e.Set(val); e.Call(Rt.NonNull); e.Get(val);
                 e.Emit(m.Signature[1].Category == TypeFlags.Byte ? WOp.I32AtomicRmw8XchgU : WOp.I32AtomicRmw16XchgU, 0, m.Signature[1].Category == TypeFlags.Byte ? 0 : 1);
                 break;
+            }
             case "System.Threading.Interlocked.CompareExchange" when m.Signature[1].Category is TypeFlags.Byte or TypeFlags.UInt16:
             {
                 // (location, value, comparand) -> the instruction's (address, expected, replacement)
                 fl.PushArgs(n);
                 int cmp = e.AddLocal(ValType.I32), val = e.AddLocal(ValType.I32);
-                e.Set(cmp); e.Set(val); e.Get(cmp); e.Get(val);
+                e.Set(cmp); e.Set(val); e.Call(Rt.NonNull); e.Get(cmp); e.Get(val);
                 e.Emit(m.Signature[1].Category == TypeFlags.Byte ? WOp.I32AtomicRmw8CmpxchgU : WOp.I32AtomicRmw16CmpxchgU, 0, m.Signature[1].Category == TypeFlags.Byte ? 0 : 1);
                 break;
             }
@@ -375,7 +380,8 @@ public sealed partial class IlCompiler
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
-            "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly",
+            "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
+            "Marshaling" => "marshal",
             _ => null,
         };
         if (kind == null) return false;
@@ -443,6 +449,7 @@ public sealed partial class IlCompiler
             case TypeFlags.SzArray: return 0x1D;
             case TypeFlags.Array: return 0x14;
             case TypeFlags.Pointer: return 0x0F;
+            case TypeFlags.FunctionPointer: return 0x1B;
             case TypeFlags.Boolean: return 0x02; case TypeFlags.Char: return 0x03; case TypeFlags.SByte: return 0x04; case TypeFlags.Byte: return 0x05;
             case TypeFlags.Int16: return 0x06; case TypeFlags.UInt16: return 0x07; case TypeFlags.Int32: return 0x08; case TypeFlags.UInt32: return 0x09;
             case TypeFlags.Int64: return 0x0A; case TypeFlags.UInt64: return 0x0B; case TypeFlags.Single: return 0x0C; case TypeFlags.Double: return 0x0D;
@@ -466,7 +473,7 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    static int Flags2(TypeDesc t)
+    public static int Flags2(TypeDesc t)
     {
         int f = 0;
         // (an open type, typeof(KeyValuePair<,>) or a signature variable's array: no layout, nothing counted)
@@ -477,7 +484,9 @@ public sealed partial class IlCompiler
             _ => t.IsValueType && Kinds.Counted(t),
         };
         if (counted) f |= 1;
-        if (t.IsByRefLike) f |= 2;
+        // (a signature variable, !0 of an open type's generic arguments: the type system cannot say whether it is
+        // ByRef-like until a substitution, and asserts if asked; as a generic parameter under .NET, it is not)
+        if (t is not SignatureVariable && t.IsByRefLike) f |= 2;
         if (t.HasInstantiation) f |= 4;
         if (t is MetadataType { ContainingType: not null }) f |= 8;
         if (t.IsDelegate) f |= 16;
@@ -509,6 +518,9 @@ public sealed partial class IlCompiler
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
         foreach (var (kind, fn) in _typeTables)
         {
+            // (no type has a record: the table is not made, and Meta reads 0)
+            if (kind == "meta" && _typeAttributes.Count == 0) { new Emitter(fn).I32(0); continue; }
+            if (kind == "marshal" && _marshalWanted.Count == 0) { new Emitter(fn).I32(0); continue; }
             Func<TypeDesc, (IAddress?, int)> entry = kind switch
             {
                 "name" => t => (StringLiteral(TypeName(t)), 0),
@@ -529,6 +541,8 @@ public sealed partial class IlCompiler
                 "array_of" => t => (null, IdOr(_typeIds.Keys.FirstOrDefault(x => x is ArrayType { IsSzArray: true } a && a.ElementType == t))),
                 "assembly" => t => (null, AssemblyIndexOf(t)),
                 "enum_info" => t => (t.IsEnum ? EnumInfo(t) : null, 0),
+                "meta" => t => (TypeRecord(t, final), 0),
+                "marshal" => t => (MarshalRecord(t, final), 0),
                 _ => throw new NotSupportedException("type table " + kind),
             };
             var vals = new (IAddress? a, int v)[count];

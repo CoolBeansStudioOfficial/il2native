@@ -11,7 +11,7 @@ using Internal.TypeSystem.Ecma;
 namespace Il2Wasm.IL.Memory;
 
 /// <summary>Ownership signatures, dispatch-group signatures, the call rule and the specialization policy
-/// (docs/MEMORY-IR.md section 4.1 to 4.5). S1 agent a's file. Nothing reads it unless IL2WASM_MEM_PLAN=1.
+/// (docs/MEMORY-IR.md section 4.1 to 4.5). S1 agent a's file. Nothing reads it under IL2WASM_MEM_NAIVE=1.
 /// <para><b>Entries and variants</b> (agreed with rows c and f, 2026-11-24). Every method's own function, the
 /// <see cref="Variant.Entry"/>, has the all-Lend convention: every parameter is <c>Guaranteed(Arg(i))</c> inside and
 /// the result is owned. That is what every caller that is not a planned IR call site assumes (generated code:
@@ -35,6 +35,8 @@ public static class Signatures
     static readonly bool s_noOwnedEntry = Environment.GetEnvironmentVariable("IL2WASM_NO_OWNED_ENTRY") == "1";
     /// <summary>IL2WASM_NO_BORROW_RETURN=1: no borrowed-return variant.</summary>
     static readonly bool s_noBorrowReturn = Environment.GetEnvironmentVariable("IL2WASM_NO_BORROW_RETURN") == "1";
+    static readonly bool s_noReturnThisThroughCalls = Environment.GetEnvironmentVariable("IL2WASM_NO_RETURN_THIS_THROUGH_CALLS") == "1";
+    static readonly bool s_noStaticReturn = Environment.GetEnvironmentVariable("IL2WASM_NO_STATIC_RETBORROW") == "1";
     /// <summary>IL2WASM_HANDOVER_BREAK=1 (the rule's test): the call rule hands a last-use argument over, but the call
     /// goes to the Entry, which lends: the count handed over is never released (a leak the live-object check shows).</summary>
     static readonly bool s_handOverBreak = Environment.GetEnvironmentVariable("IL2WASM_HANDOVER_BREAK") == "1";
@@ -420,7 +422,7 @@ public static class Signatures
     {
         if (m.Signature.ReturnType is var rt && (rt.IsVoid || Kinds.Of(rt) != VK.Ref)) return null;
         BorrowPath? path = null;
-        bool any = false;
+        bool any = false, blocked = false, viaCast = false;
         foreach (var b in body.Blocks)
             foreach (var x in b.Code)
             {
@@ -431,16 +433,21 @@ public static class Signatures
                         var p = x.A.Length == 1 ? PathOf(sol, body, x.A[0]) : null;
                         if (p == null || any && !BorrowPath.Same(p, path)) return null;
                         path = p; any = true;
+                        if (x.A[0].Op is Opc.CastClass or Opc.IsInst) viaCast = true;
                         break;
                     }
                     case Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.Box or Opc.Throw or Opc.Rethrow or Opc.LocAlloc:
-                        if (!s_borrowReturnBreak) return null;
-                        break;
                     case Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitBlk or Opc.InitObj:
-                        if (!s_borrowReturnBreak) return null;
+                        if (!s_borrowReturnBreak) blocked = true;
                         break;
                 }
             }
+        // (a call or a store could let a field's object go, so a path with steps needs none; a whole parameter, which
+        // the caller holds over the call, or a persistent static, survives them: StringBuilder.Append's `return this`.
+        // IL2WASM_NO_RETURN_THIS_THROUGH_CALLS=1: any call or store keeps the Entry only)
+        // (only the parameter or the static itself: a cast of it, as Enum.ValidateRuntimeType returns, is a value of its own
+        // that the plan counts, so its entry cannot return it as a borrow)
+        if (blocked && !(path is { Steps.Length: 0, Root: RootKind.Arg or RootKind.Static } && !viaCast && !s_noReturnThisThroughCalls)) return null;
         return path;
     }
 
@@ -452,6 +459,11 @@ public static class Signatures
             if (Forwards(v)) { v = v.A[0]; continue; }
             switch (v.Op)
             {
+                // (a getter of a persistent static, MEMORY-IR 2.5: the object is held for the program's life by a static
+                // nothing writes again, so the caller's borrow needs no proof; its fields can change, so no steps.
+                // IL2WASM_NO_STATIC_RETBORROW=1: off)
+                case Opc.LdSFld when !s_noStaticReturn && steps.Count == 0 && v.Kind == VK.Ref && v.X is FieldDesc sf && sol.Persistent(sf):
+                    return new BorrowPath(RootKind.Static, sol.Keys.Intern(MemKey.Static(sf)));
                 case Opc.Arg when v.Kind == VK.Ref:
                     if (steps.Count > BorrowPath.MaxSteps) return null;
                     steps.Reverse();
@@ -629,12 +641,18 @@ public static class Signatures
     /// <summary>The variants a method may have (each lowered with its own plan when a call site picks it), in stable key
     /// order: owned variants by mask (4.4's caps by size), then the borrowed-return variant. Every variant
     /// ChooseVariant can return is listed (row f's verifier check).</summary>
+    static bool IsRuntimeMethod(MethodDesc m) => m.OwningType is Internal.TypeSystem.MetadataType t
+        && (t.GetNamespace() is "Il2Wasm.Runtime" || t.ContainingType is Internal.TypeSystem.MetadataType { } ct && ct.GetNamespace() == "Il2Wasm.Runtime");
+
     public static IReadOnlyList<Variant> VariantsOf(ProgramSolution solution, MethodDesc m)
     {
         if (!solution.Covers(m)) return [];
         var r = new List<Variant>();
         var d = Demand(solution, m);
-        uint all = s_noHandOver || s_noOwnedEntry ? 0 : HandOverMask(d);
+        // (no owned variants for the runtime's own methods: their C# was written for callers that keep every argument
+        // alive over the call, and it reads objects through raw addresses (Rt.AddressOf(v) + offset) that the plan does
+        // not follow, so an argument handed over was freed before Il2WasmArrays.SetBoxed copied from it)
+        uint all = s_noHandOver || s_noOwnedEntry || IsRuntimeMethod(m) ? 0 : HandOverMask(d);
         if (all != 0)
         {
             if (SizeOf(solution, m) <= SmallMethod)
