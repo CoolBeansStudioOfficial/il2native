@@ -1445,9 +1445,14 @@ public sealed partial class ProgramSolution
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
-                        if (n.Op != Opc.Call || n.X is not MethodDesc cm || cm.GetName() != "ExchangeDependent" || !ProgramState.IsDependentSetter(cm)) continue;
+                        // (WeakSlots.ExchangeDependent's second argument, Rt.LinkDependent's first: DependentHandle's
+                        // constructor and setter)
+                        if (n.Op != Opc.Call || n.X is not MethodDesc cm) continue;
+                        int arg = cm.GetName() == "ExchangeDependent" && ProgramState.IsDependentSetter(cm) ? 1
+                            : cm.GetName() == "LinkDependent" && cm.OwningType is MetadataType rt && rt.GetName() == "Rt" && rt.GetNamespace() == "Il2Wasm.Runtime" ? 0 : -1;
+                        if (arg < 0) continue;
                         IdSet? v = null;
-                        if (n.A.Length > 1 && AddressOfArg(n.A[1]) is { } obj && S.ExactTypes(m, obj) is { } ex)
+                        if (n.A.Length > arg && AddressOfArg(n.A[arg]) is { } obj && S.ExactTypes(m, obj) is { } ex)
                             v = S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
                         values = values is { } a && v is { } c ? S.Pool.Join(a, c) : null;
                     }
@@ -1872,6 +1877,10 @@ public sealed class GroupFactsAdapter : IGroupFacts
         r = _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(staticType));
         return _arrays[staticType] = r;
     }
+
+    /// <summary>(the dependent hub, 5.5: any member can be a dependent's target; the lowering visits a member's
+    /// dependents only in a program that has dependent handles, and only for a marked object)</summary>
+    public bool VisitsDependents(TypeDesc t) => Any && IsMemberType(t) && _g.SccOf(t) > 0;
 
     public bool AddressStoreMayLink(TypeDesc valueType)
     {

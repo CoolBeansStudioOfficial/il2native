@@ -142,7 +142,9 @@ public sealed partial class IlCompiler
             any = true;
         }
         // (a ConditionalWeakTable whose key type is of a group: the keys' visits go through their dependents)
-        if (_visitDependents == null && Groups.CycleTypes.Any(Groups.VisitsDependents))
+        // (dependent handles reached: by the reach phase, which sees WeakSlots.LinkDependent before the IR inliner
+        // takes it into its callers)
+        if (_visitDependents == null && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents))
         {
             _visitDependents = FunctionFor(CoreMethod("Il2Wasm.Runtime", "WeakSlots", "VisitDependents"));
             any = true;
@@ -150,6 +152,13 @@ public sealed partial class IlCompiler
         return any;
     }
     bool _groupRuntime;
+
+    bool DependentsReached()
+    {
+        foreach (var name in new[] { "LinkDependent", "ExchangeDependent" })
+            if (TryCoreMethod("Il2Wasm.Runtime", "WeakSlots", name) is { } m && (_functions.ContainsKey(m) || Solution?.Covers(m) == true)) return true;
+        return false;
+    }
 
     /// <summary>The free of an object of type x by its destroy function.</summary>
     WasmFunction FreeFor(TypeDesc x) => _groups is { Any: true } g && g.SccOf(x) != 0 ? ArenaRt("FreeObjectArena") : Rt.Free;
