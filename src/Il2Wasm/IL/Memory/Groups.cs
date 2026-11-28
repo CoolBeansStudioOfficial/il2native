@@ -1,0 +1,1883 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Il2Wasm.IL.Ir;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Memory;
+
+/// <summary>Cycle groups on the IR (docs/MEMORY-IR.md 5.1-5.3): the type graph over the solved per-key type sets, its
+/// strongly connected components and their cycle capability, the owner-chain proofs that take edges out of it, and a
+/// <see cref="StoreKind"/> for every store site that lowering reads. The old front end's Arenas.cs, ChainStores.cs,
+/// FreshStores.cs and OwnedArrays.cs carried these rules over Roslyn's trees; here they are over SSA.
+/// <para><b>The graph.</b> Its nodes are the constructed types, one hub per counted slot (an instance field key, an
+/// array type's elements, a boxed struct's contents, a dependent handle's value), and pass-through nodes for the sets
+/// a hub holds (a solved key set, a static type's cone, a struct's references). The edges go from a container type
+/// through its hubs to the types its slots can hold. A component is cycle-capable when it has a hub that can close a
+/// cycle: one with a store that no rule shows cannot (5.1).</para>
+/// <para><b>Why a proven store cannot close a cycle</b> (ChainStores.cs's argument, kept): order the objects so that
+/// every reference goes from a higher object to a lower one. A store into an object nothing refers to yet (a fresh
+/// container, (d); <c>this</c> in a constructor that has not let it out, the construction-only edge) moves that object
+/// to the top; a store of an object that refers to nothing (an isolated value, (d)) puts the value at the bottom; a
+/// store of a value read out of the container by field or element reads (c) goes down already. While every store of a
+/// component is one of these, no reference goes up, so no cycle forms among the component's objects, whatever other
+/// components do (a path between two of its objects only passes types of the component). One unproven store makes
+/// the whole component capable, and then every store of it is a group store (Fresh, Iso or Link by its own proof).</para>
+/// <para><b>Soundness boundary.</b> Every store of a reference into the heap is seen: the IR's field, element and
+/// address stores, the reference-slot APIs, counted block moves (Buffer.Memmove of references, Rt.MoveRefs), and the
+/// stores through addresses that the type sets record (TypeSets' WrittenThrough). A raw store of a reference through
+/// a pointer (TypeSets' RawRefStore) makes every slot unproven; reflection's FieldInfo.SetValue makes every field
+/// unproven. Lowering's own stores are delegate creation (a fresh delegate) and MemberwiseClone (a fresh copy). A store
+/// in a method the solution does not cover (a late import) is not seen: <see cref="GroupFacts.Late"/> counts the
+/// queries for one, and their kind is the conservative Link or LinkAt.</para>
+/// <para>Switches (SPEC 5: each rule has one and a test, IL tests' GroupChecks): IL2WASM_NO_GROUPS (no analysis:
+/// lowering's default), IL2WASM_NO_CHAIN_PROOFS (all of (c) and (d) and the construction-only edges),
+/// IL2WASM_NO_DOWN_STORES (c), IL2WASM_NO_FRESH_STORES and IL2WASM_NO_ISO_STORES (d),
+/// IL2WASM_NO_CONSTRUCTION_EDGES (<c>this</c> in its constructor), IL2WASM_NO_OWNED_ARRAYS, IL2WASM_NO_TYPESET_HUBS
+/// (a hub holds its declared type's cone, not the solved set). Each proof has a *_BREAK twin that breaks it on
+/// purpose: IL2WASM_DOWN_BREAK, IL2WASM_FRESH_BREAK, IL2WASM_ISO_BREAK. IL2WASM_GROUPS_TRACE=1 reports sizes,
+/// coverage and time; =2 also lists the components and why each is capable; IL2WASM_GROUPS_DUMP=file appends every
+/// store site's kind and reason, sorted (two builds must give the same file).</para></summary>
+public static class Groups
+{
+    static bool Flag(string n) => Environment.GetEnvironmentVariable(n) == "1";
+    public static readonly bool Off = Flag("IL2WASM_NO_GROUPS");
+    public static readonly string? Trace = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_TRACE") is { Length: > 0 } t ? t : null;
+    public static readonly bool NoChainProofs = Flag("IL2WASM_NO_CHAIN_PROOFS");
+    public static readonly bool NoDown = NoChainProofs || Flag("IL2WASM_NO_DOWN_STORES");
+    public static readonly bool NoFresh = NoChainProofs || Flag("IL2WASM_NO_FRESH_STORES");
+    public static readonly bool NoIso = NoChainProofs || Flag("IL2WASM_NO_ISO_STORES");
+    public static readonly bool NoConstruction = NoChainProofs || Flag("IL2WASM_NO_CONSTRUCTION_EDGES");
+    public static readonly bool NoOwnedArrays = Flag("IL2WASM_NO_OWNED_ARRAYS");
+    public static readonly bool NoTypeSetHubs = Flag("IL2WASM_NO_TYPESET_HUBS");
+    public static readonly bool NoPersistent = Flag("IL2WASM_NO_PERSISTENT");
+    public static readonly bool NoFreshReturns = Flag("IL2WASM_NO_FRESH_RETURNS");
+    public static readonly bool NoFreshParams = Flag("IL2WASM_NO_FRESH_PARAMS");
+    public static readonly bool DownBreak = Flag("IL2WASM_DOWN_BREAK");
+    public static readonly bool FreshBreak = Flag("IL2WASM_FRESH_BREAK");
+    public static readonly bool IsoBreak = Flag("IL2WASM_ISO_BREAK");
+
+    /// <summary>The program's groups (null: not computed: the type sets were not solved this round, or switched off).</summary>
+    public static GroupFacts? Of(ProgramSolution sol) => sol.GroupFacts;
+
+    /// <summary>A store site's kind: Plain where the analysis shows no group is involved; null when no analysis ran
+    /// (lowering's conservative default applies).</summary>
+    public static StoreKind? KindOf(ProgramSolution sol, MethodDesc m, Node store) => sol.GroupFacts?.KindOf(m, store);
+}
+
+/// <summary>Why a store site has the kind it has (the coverage of 5.2 and section 9, per site).</summary>
+public enum StoreReason : byte
+{
+    /// <summary>No hub of the site is in a cycle-capable component.</summary>
+    Acyclic,
+    /// <summary>(d) the container is fresh: nothing refers to it yet.</summary>
+    Fresh,
+    /// <summary>the container is <c>this</c> of a constructor that has not let it out (the construction-only edge).</summary>
+    Construction,
+    /// <summary>(d) the container is a parameter every caller passes a fresh object for.</summary>
+    FreshParameter,
+    /// <summary>(d) the value is an object that refers to nothing.</summary>
+    Iso,
+    /// <summary>(c) the value was read out of the container.</summary>
+    Down,
+    /// <summary>(c) the value is fresh and holds only what was read out of the container.</summary>
+    FreshBelow,
+    /// <summary>A store of null: it closes no cycle.</summary>
+    Null,
+    /// <summary>The value is a persistent static's object (2.5): a cycle through it frees nothing .NET would free.</summary>
+    Persistent,
+    /// <summary>The run-time fallback: nothing proves the store.</summary>
+    Fallback,
+}
+
+/// <summary>The groups' result: per type its component, per store site its kind (5.3).</summary>
+public sealed class GroupFacts
+{
+    readonly ProgramSolution _sol;
+    internal readonly Dictionary<MethodDesc, Dictionary<int, (StoreKind Kind, Opc Op)>> Kinds = new();
+    internal readonly HashSet<MethodDesc> Analyzed = new();
+    /// <summary>Per analysed method, the node count of the body analysed: a node past it (the inliner's copy of a
+    /// callee's, Canon's) is not one the analysis saw.</summary>
+    internal readonly Dictionary<MethodDesc, int> NodeCounts = new();
+    internal readonly Dictionary<TypeDesc, int> SccByType = new();
+    internal readonly HashSet<FieldDesc> CyclicFieldSet = new();
+    internal readonly HashSet<TypeDesc> CyclicElementSet = new();
+    internal readonly HashSet<TypeDesc> CyclicBoxSet = new();
+    internal bool AnyAddressCyclic;
+    internal readonly HashSet<TypeDesc> CapableTypes = new();
+    /// <summary>Kind queries for a method the analysis did not see (a late import): answered conservatively.</summary>
+    public int Late;
+    public long Ms;
+    public string Report = "";
+
+    internal GroupFacts(ProgramSolution sol) { _sol = sol; }
+
+    /// <summary>Some type is cycle-capable (lowering emits the group support only then: A2.6).</summary>
+    public bool AnyCycles => CapableTypes.Count > 0;
+
+    /// <summary>The cycle-capable types, in the solution's stable type order.</summary>
+    public IReadOnlyCollection<TypeDesc> CycleTypes => CapableTypes;
+
+    /// <summary>A type's group number (1-based, stable: by the smallest type id of the component), 0 when it is on no
+    /// cycle-capable component.</summary>
+    public int SccOf(TypeDesc t) => SccByType.GetValueOrDefault(t);
+
+    public CycleFact FactOf(TypeDesc t) => SccByType.TryGetValue(t, out int s) ? new CycleFact(s) : CycleFact.Acyclic;
+
+    /// <summary>The field (as instantiated) is a slot of a cycle-capable component: its stores link, and the group's
+    /// visitor must see it.</summary>
+    public bool CyclicField(FieldDesc f) => CyclicFieldSet.Contains(f);
+
+    /// <summary>The elements of arrays of this element type are slots of a cycle-capable component.</summary>
+    public bool CyclicElements(TypeDesc elementType) => CyclicElementSet.Contains(elementType);
+
+    /// <summary>A boxed struct of this type has slots of a cycle-capable component.</summary>
+    public bool CyclicBox(TypeDesc valueType) => CyclicBoxSet.Contains(valueType);
+
+    /// <summary>The method's store sites were analysed.</summary>
+    public bool Covers(MethodDesc m) => Analyzed.Contains(m);
+
+    /// <summary>The node is one of the body the analysis saw (not one an inlining or Canon added since).</summary>
+    public bool Knows(MethodDesc m, Node n) => NodeCounts.TryGetValue(m, out int c) && n.Id < c;
+
+    /// <summary>The kind of a store node (StFld, StElem, StInd, InitObj, a reference-slot API call, a counted block
+    /// move). Plain for anything that is not a counted heap store or is one no group is involved in.</summary>
+    public StoreKind KindOf(MethodDesc m, Node n)
+    {
+        if (Kinds.TryGetValue(m, out var ks) && ks.TryGetValue(n.Id, out var k) && k.Op == n.Op && Knows(m, n)) return k.Kind;
+        if (Knows(m, n)) return StoreKind.Plain;
+        // (a method the analysis did not see: a store into a slot that may be a group's links)
+        if (!AnyCycles) return StoreKind.Plain;
+        Late++;
+        return n.Op is Opc.StFld && n.A.Length > 0 && n.A[0].Kind == VK.Ref || n.Op == Opc.StElem ? StoreKind.Link
+            : n.Op == Opc.Call ? StoreKind.Move : StoreKind.LinkAt;
+    }
+}
+
+public sealed partial class ProgramSolution
+{
+    /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
+    public GroupFacts? GroupFacts { get; private set; }
+    static readonly bool s_simpleGroups = Environment.GetEnvironmentVariable("IL2WASM_SIMPLE_GROUPS") == "1";
+
+    // ------------------------------------------------------------------ the type sets' side (TypeSets.cs's state)
+
+    /// <summary>The CoreLib has the group fallback's runtime (Il2Wasm.Runtime.Rt.ArenaLink).</summary>
+    static bool HasGroupRuntime(IReadOnlyList<TypeDesc> constructed) =>
+        constructed.Count > 0 && constructed[0].Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "Rt"u8, throwIfNotFound: false) is MetadataType rt
+        && rt.GetMethods().Any(m => m.GetName() == "ArenaLink");
+
+    /// <summary>A key's solved set joined with the slot-like keys that may alias it (as a read sees it); null: Top.</summary>
+    IdSet? HoldsIds(MemKey k)
+    {
+        if (_ts is not { } st) return null;
+        int id = VarId(st, new Var(VarKind.Key, null, 0, k));
+        IdSet? acc = st.Sets[id];
+        foreach (int s in AliasesOf(st, id)) { if (acc == null) break; acc = Join(acc, st.Sets[s]); }
+        return acc;
+    }
+
+    List<int>? _writtenThroughSlots;
+
+    /// <summary>A store of a reference through an address may have written the key (TypeSets' WrittenThrough: the key
+    /// itself, or a Slot or Elem key it may alias), or a raw store of a reference made every slot unknown.</summary>
+    bool KeyWrittenThrough(MemKey k)
+    {
+        if (_ts is not { } st) return true;
+        if (st.RawRefStore) return true;
+        int id = VarId(st, new Var(VarKind.Key, null, 0, k));
+        if (st.WrittenThrough.Contains(id)) return true;
+        _writtenThroughSlots ??= st.WrittenThrough.Where(w => st.Vars[w].Key.Kind is KeyKind.Slot or KeyKind.Elem).OrderBy(w => w).ToList();
+        foreach (int w in _writtenThroughSlots) if (w != id && KeysMayAlias(st, id, w)) return true;
+        return false;
+    }
+
+    // ------------------------------------------------------------------ the analysis
+
+    /// <summary>Computes the groups (Solver.Solve, after the type sets). Bounded: one pass to build the graph, one pass
+    /// per body (its fresh-object analysis is a fixed point capped like InitStores'), one Tarjan.</summary>
+    internal void SolveGroups()
+    {
+        // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
+        // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
+        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
+        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
+            : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
+        GroupFacts = null;
+        if (Groups.Off || !TypeSetsSolved) return;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var g = new GroupBuilder(this);
+        GroupFacts = g.Run();
+        GroupFacts.Ms = clock.ElapsedMilliseconds;
+        if (Groups.Trace != null) Console.Error.WriteLine(GroupFacts.Report + $"groups: {GroupFacts.Ms} ms");
+
+        if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_DUMP") is { Length: > 0 } file) g.Dump(file);
+    }
+
+    /// <summary>The graph, the per-body proofs, the components and the kinds.</summary>
+    sealed class GroupBuilder
+    {
+        readonly ProgramSolution S;
+        readonly TypeDesc[] _all;
+        readonly int N;
+        readonly List<List<int>> _adj = [];
+        readonly List<Hub?> _hubOfNode = [];
+
+        public GroupBuilder(ProgramSolution s)
+        {
+            S = s;
+            s.EnsureIndex();
+            _all = s._all!;
+            N = _all.Length;
+            for (int i = 0; i < N; i++) { _adj.Add([]); _hubOfNode.Add(null); }
+        }
+
+        enum HubKind : byte { Field, Elem, MdElem, Box, Dependent }
+
+        sealed class Hub
+        {
+            public int Node;
+            public HubKind Kind;
+            public string Name = "";
+            /// <summary>The field (instantiated) of a field hub; the element type of an element hub; the struct of a box.</summary>
+            public FieldDesc? Field;
+            public TypeDesc? Type;
+            /// <summary>Its slot type holds a struct (the struct's references are its targets).</summary>
+            public bool Struct;
+            /// <summary>Some store into it is not proven (or one the analysis cannot see): it can close a cycle.</summary>
+            public bool Closing;
+            public string? Why;
+            /// <summary>An address of the slot went where a store through it cannot be placed.</summary>
+            public bool AddressEscaped;
+            public int Stores, Proven;
+        }
+
+        readonly Dictionary<FieldDesc, Hub> _fieldHubs = new();
+        readonly Dictionary<TypeDesc, Hub> _elemHubs = new();   // by array type
+        readonly Dictionary<TypeDesc, Hub> _boxHubs = new();    // by value type
+        readonly List<Hub> _hubs = [];
+        readonly Dictionary<IdSet, int> _setNodes = new();
+        readonly Dictionary<TypeDesc, int> _coneNodes = new();
+        readonly Dictionary<TypeDesc, int> _structNodes = new();
+        int _edges;
+
+        int NewNode() { _adj.Add([]); _hubOfNode.Add(null); return _adj.Count - 1; }
+        void Edge(int from, int to) { _adj[from].Add(to); _edges++; }
+
+        int SetNode(IdSet s)
+        {
+            if (_setNodes.TryGetValue(s, out int n)) return n;
+            n = NewNode();
+            _setNodes[s] = n;
+            foreach (int t in s.Items) Edge(n, t);
+            return n;
+        }
+
+        int ConeNode(TypeDesc t)
+        {
+            if (_coneNodes.TryGetValue(t, out int n)) return n;
+            n = NewNode();
+            _coneNodes[t] = n;
+            foreach (int x in ConeIds(t)) Edge(n, x);
+            return n;
+        }
+
+        readonly Dictionary<TypeDesc, int[]> _coneIds = new();
+
+        /// <summary>The constructed types a static type admits (a reference slot of the type can hold any of them, a
+        /// boxed struct too).</summary>
+        int[] ConeIds(TypeDesc t)
+        {
+            if (_coneIds.TryGetValue(t, out var r)) return r;
+            if (t.IsGenericParameter || t.IsPointer || t.IsByRef || t.IsFunctionPointer) r = [];
+            else r = S.ConeOf(t);
+            return _coneIds[t] = r;
+        }
+
+        /// <summary>What a reference slot of key k and declared type holds: its solved set, else (Top) the cone.</summary>
+        int TargetsNode(MemKey k, TypeDesc declared)
+        {
+            if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids) return SetNode(ids);
+            return ConeNode(declared);
+        }
+
+        /// <summary>A struct's references, as one pass-through node: its reference fields' targets, its struct fields'.</summary>
+        int StructNode(TypeDesc st)
+        {
+            if (_structNodes.TryGetValue(st, out int n)) return n;
+            n = NewNode();
+            _structNodes[st] = n;
+            foreach (var f in InstanceFields(st))
+            {
+                if (!Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
+                Edge(n, Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? StructNode(f.FieldType) : TargetsNode(MemKey.Field(f) with { Target = f }, f.FieldType));
+            }
+            return n;
+        }
+
+        static IEnumerable<FieldDesc> InstanceFields(TypeDesc t)
+        {
+            foreach (var f in t.GetFields())
+                if (!f.IsStatic && !f.IsLiteral) yield return f;
+        }
+
+        Hub NewHub(HubKind kind, string name, int target)
+        {
+            var h = new Hub { Kind = kind, Name = name, Node = NewNode() };
+            _hubOfNode[h.Node] = h;
+            _hubs.Add(h);
+            if (target >= 0) Edge(h.Node, target);
+            return h;
+        }
+
+        /// <summary>The field's key as the type sets keep it: the field as instantiated.</summary>
+        static MemKey FKey(FieldDesc f) => new(KeyKind.Field, f);
+
+        void BuildGraph()
+        {
+            for (int i = 0; i < N; i++)
+            {
+                var t = _all[i];
+                if (t is ArrayType at)
+                {
+                    var e = at.ElementType;
+                    if (!Counted(e)) continue;
+                    bool md = !at.IsSzArray;
+                    int target = Il2Wasm.IL.Ir.Kinds.IsStruct(e) ? StructNode(e) : md ? ConeNode(e) : TargetsNode(MemKey.Elem(e), e);
+                    var h = NewHub(md ? HubKind.MdElem : HubKind.Elem, "elements of " + StableKey.Of(at), target);
+                    h.Type = at; h.Struct = Il2Wasm.IL.Ir.Kinds.IsStruct(e);
+                    // (a multi-dimensional array's elements are stored by its accessor calls, which lowering expands)
+                    if (md) { h.Closing = true; h.Why = "multi-dimensional array"; }
+                    _elemHubs[at] = h;
+                    Edge(i, h.Node);
+                    continue;
+                }
+                if (t.IsValueType)
+                {
+                    if (!Counted(t)) continue;
+                    var h = NewHub(HubKind.Box, "box of " + StableKey.Of(t), StructNode(t));
+                    h.Type = t; h.Struct = true;
+                    _boxHubs[t] = h;
+                    Edge(i, h.Node);
+                    continue;
+                }
+                for (var b = t; b != null; b = b.BaseType)
+                    foreach (var f in InstanceFields(b))
+                    {
+                        if (!Counted(f.FieldType)) continue;
+                        if (!_fieldHubs.TryGetValue(f, out var h))
+                        {
+                            bool st = Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType);
+                            int target = st ? StructNode(f.FieldType) : TargetsNode(FKey(f), f.FieldType);
+                            h = NewHub(HubKind.Field, StableKey.Of(f), target);
+                            h.Field = f; h.Type = f.FieldType; h.Struct = st;
+                            _fieldHubs[f] = h;
+                        }
+                        Edge(i, h.Node);
+                    }
+            }
+        }
+
+        static bool Counted(TypeDesc t) => !t.IsGenericParameter && !t.ContainsSignatureVariables(true) && Il2Wasm.IL.Ir.Kinds.Counted(t);
+
+        // ------------------------------------------------------------------ sites
+
+        enum Shape : byte { Direct, Address, Move }
+
+        sealed class Site
+        {
+            public MethodDesc M = null!;
+            public Node N = null!;
+            public Shape Shape;
+            public Hub[] Hubs = [];
+            /// <summary>Through an address nothing places: every escaped slot that may hold the type.</summary>
+            public bool Unknown;
+            public TypeDesc? ValueType;
+            public StoreReason Reason = StoreReason.Fallback;
+            public StoreKind Kind = StoreKind.Plain;
+            /// <summary>The container object and the value (SSA), and whether the value was fresh at the store: what the
+            /// part and up-reference proofs pair (5.2 a, b).</summary>
+            public Node? Base, Value;
+            public bool ValueFresh;
+        }
+
+        readonly List<Site> _sites = [];
+        readonly Dictionary<TypeDesc, Hub[]> _elemHubsByStatic = new();
+        bool _reflectionSets;
+        int _bodies, _skippedBodies, _wildStructStores, _unknownAddressStores;
+        readonly HashSet<TypeDesc> _wildStructTypes = new();
+
+        Hub[] ElemHubsOf(TypeDesc? staticArray)
+        {
+            staticArray ??= _all[0].Context.GetWellKnownType(WellKnownType.Object);
+            if (_elemHubsByStatic.TryGetValue(staticArray, out var r)) return r;
+            if (staticArray is ArrayType at && at.IsSzArray && !at.ElementType.IsGenericParameter && _elemHubs.TryGetValue(at, out var exact) && !HasSubArrays(at))
+                r = [exact];
+            else
+                r = [.. ConeIds(staticArray).Select(i => _all[i]).Where(x => x is ArrayType).Select(x => _elemHubs.GetValueOrDefault(x)).Where(h => h != null).Select(h => h!)];
+            return _elemHubsByStatic[staticArray] = r;
+        }
+
+        /// <summary>An array type of a sealed or value element type has no other array type below it (covariance).</summary>
+        static bool HasSubArrays(ArrayType at) => !(at.ElementType.IsValueType || at.ElementType is MetadataType { IsSealed: true } && !at.ElementType.IsInterface);
+
+        Hub? FieldHub(FieldDesc f) => _fieldHubs.GetValueOrDefault(f);
+
+        /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a
+        /// frame variable (no heap store), or nothing the analysis can place.</summary>
+        readonly record struct Origin(int Kind, Hub[] Hubs, Node? Base)
+        {
+            public const int Heap = 0, Frame = 1, Unknown = 2;
+            public static readonly Origin None = new(Unknown, [], null);
+        }
+
+        Origin OriginOf(Node a, int depth = 0)
+        {
+            if (depth > 8) return Origin.None;
+            switch (a.Op)
+            {
+                case Opc.LocA: return new Origin(Origin.Frame, [], null);
+                case Opc.LdFldA when a.X is FieldDesc f && !f.IsStatic && a.A.Length > 0:
+                    if (a.A[0].Kind == VK.Ref) return FieldHub(f) is { } h ? new Origin(Origin.Heap, [h], a.A[0]) : new Origin(Origin.Heap, [], a.A[0]);
+                    // (a field of a struct the address points at: the same slot as the struct's)
+                    return OriginOf(a.A[0], depth + 1);
+                case Opc.LdSFldA: return new Origin(Origin.Frame, [], null); // (a static: a root, not an object's slot)
+                case Opc.LdElemA when a.A.Length > 0: return new Origin(Origin.Heap, ElemHubsOf(a.A[0].Type), a.A[0]);
+                case Opc.Unbox when a.A.Length > 0 && a.X is TypeDesc ut: return new Origin(Origin.Heap, _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [], a.A[0]);
+                case Opc.Call when a.X is MethodDesc cm:
+                    if (IsArrayDataReference(cm) is { } && a.A.Length == 1) return new Origin(Origin.Heap, ElemHubsOf(a.A[0].Type), a.A[0]);
+                    if (cm.OwningType is MetadataType ut2 && ut2.GetName() == "Unsafe" && ut2.GetNamespace() == "System.Runtime.CompilerServices" && a.A.Length > 0 && IsRef(a.A[0]))
+                    {
+                        if (cm.GetName() is "As" or "AsRef" && a.A.Length == 1) return OriginOf(a.A[0], depth + 1);
+                        // (moved along an array's elements: the same array's)
+                        if (cm.GetName() is "Add" or "Subtract" or "AddByteOffset" or "SubtractByteOffset" && OriginOf(a.A[0], depth + 1) is { Kind: Origin.Heap } o && o.Hubs.All(h => h.Kind == HubKind.Elem))
+                            return o with { Base = null };
+                    }
+                    return Origin.None;
+                case Opc.CastClass or Opc.IsInst when a.A.Length > 0: return OriginOf(a.A[0], depth + 1);
+                default: return Origin.None;
+            }
+        }
+
+        void ScanBodies()
+        {
+            _reflectionSets = S.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+            if (_reflectionSets)
+                foreach (var h in _fieldHubs.Values) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
+            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!))) Close(h, "a store through an address");
+            foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType))) Close(h, "a store through an address");
+            // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
+            var ctorCalls = CtorCallers();
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                _bodies++;
+                S_Analyzed.Add(m);
+                _nodeCounts[m] = body.ValueCount;
+                new BodyScan(this, m, body, ctorCalls).Run();
+            }
+            foreach (var t in _wildStructTypes)
+                foreach (var h in _hubs)
+                    if (h.AddressEscaped && h.Struct && h.Type != null && HoldsStruct(h, t)) Close(h, "a struct stored through an address nothing places: " + StableKey.Of(t));
+        }
+
+        internal readonly HashSet<MethodDesc> S_Analyzed = new();
+        readonly Dictionary<MethodDesc, int> _nodeCounts = new();
+
+        // ---- owned arrays (5.1): the array fields whose arrays are filled while only their maker knows them, then never
+        // written. The evidence is gathered per body (BodyScan.OwnedArrays); the fields that lean on each other stand
+        // or fall together (connected components of the dependencies: a greatest fixed point in one pass)
+
+        readonly Dictionary<FieldDesc, string?> _ownedBad = new();
+        readonly Dictionary<FieldDesc, List<FieldDesc>> _ownedDeps = new();
+        readonly HashSet<FieldDesc> _ownedStored = new();
+        internal readonly List<FieldDesc> Sealed = [];
+        readonly Dictionary<FieldDesc, (Hub Hub, int Own, List<int> Edges)> _sealedEdges = new();
+
+        /// <summary>A sealed field's arrays on a cycle-capable component after all: they are of the array type whose
+        /// objects the run time makes members or not (no array of its own type exists), so the field is unsealed and
+        /// the components made again (at most once per sealed field).</summary>
+        void UnsealCapable()
+        {
+            for (int round = 0; round <= _sealedEdges.Count; round++)
+            {
+                var bad = _sealedEdges.Where(e => _comp[e.Value.Own] >= 0 && _capable[_comp[e.Value.Own]]).Select(e => e.Key).ToList();
+                if (bad.Count == 0) return;
+                foreach (var f in bad)
+                {
+                    var (h, _, edges) = _sealedEdges[f];
+                    _edges -= _adj[h.Node].Count;
+                    _adj[h.Node].Clear();
+                    foreach (int e in edges) Edge(h.Node, e);
+                    _sealedEdges.Remove(f);
+                    Sealed.Remove(f);
+                    _unsealed++;
+                }
+                _members.Clear(); _capable.Clear();
+                Components();
+            }
+        }
+
+        int _unsealed;
+
+        /// <summary>An instance field of a single-dimensional array type of references, with a hub.</summary>
+        internal bool IsOwnedCandidate(FieldDesc f) => !f.IsStatic && f.FieldType is ArrayType { IsSzArray: true } at && !at.ElementType.IsValueType && Counted(at.ElementType) && _fieldHubs.ContainsKey(f);
+
+        internal void OwnedBad(FieldDesc f, string why) { if (!_ownedBad.ContainsKey(f) || _ownedBad[f] == null) _ownedBad[f] = why; }
+
+        internal void OwnedDepends(FieldDesc a, FieldDesc b)
+        {
+            if (!_ownedDeps.TryGetValue(a, out var l)) _ownedDeps[a] = l = [];
+            l.Add(b);
+            if (!_ownedDeps.TryGetValue(b, out var m)) _ownedDeps[b] = m = [];
+            m.Add(a);
+        }
+
+        /// <summary>Seals the candidates with no evidence against them: hub F then leads to arrays of its own, whose
+        /// elements were all stored while fresh (no store into them closes a cycle), instead of the array type's node.</summary>
+        void SealOwnedArrays()
+        {
+            if (Groups.NoOwnedArrays) return;
+            foreach (var (f, h) in _fieldHubs)
+            {
+                if (!IsOwnedCandidate(f)) continue;
+                if (h.Closing && h.Why != null && !h.Why.StartsWith("an unproven store")) OwnedBad(f, h.Why);
+                if (h.AddressEscaped) OwnedBad(f, "its address escapes");
+                if (_reflectionSets) OwnedBad(f, "reflection");
+            }
+            // (badness spreads over the dependencies)
+            var work = new Queue<FieldDesc>(_ownedBad.Where(e => e.Value != null).Select(e => e.Key));
+            while (work.Count > 0)
+            {
+                var f = work.Dequeue();
+                foreach (var g in _ownedDeps.GetValueOrDefault(f) ?? [])
+                    if (!_ownedBad.TryGetValue(g, out var w) || w == null) { _ownedBad[g] = "leans on " + StableKey.Of(f); work.Enqueue(g); }
+            }
+            foreach (var (f, h) in _fieldHubs.OrderBy(e => e.Value.Node))
+            {
+                if (!IsOwnedCandidate(f) || _ownedBad.TryGetValue(f, out var why) && why != null) continue;
+                var at = (ArrayType)f.FieldType;
+                // (hub F -> its own arrays -> their elements, through a hub no store closes)
+                int own = NewNode();
+                var eh = NewHub(HubKind.Elem, "owned arrays of " + StableKey.Of(f), TargetsNode(MemKey.Elem(at.ElementType), at.ElementType));
+                eh.Type = at;
+                Edge(own, eh.Node);
+                _sealedEdges[f] = (h, own, _adj[h.Node].ToList());
+                _edges -= _adj[h.Node].Count;
+                _adj[h.Node].Clear();
+                Edge(h.Node, own);
+                // (the field's own stores stay as they are: a sealed array may hold the object it is stored into)
+                Sealed.Add(f);
+            }
+        }
+
+        readonly Dictionary<(TypeDesc, TypeDesc), bool> _contains = new();
+
+        /// <summary>The hub's struct (its slot's, or its elements', or the box's) is or contains the struct type t.</summary>
+        bool HoldsStruct(Hub h, TypeDesc t)
+        {
+            var st = h.Kind == HubKind.Field ? h.Type! : h.Kind == HubKind.Box ? h.Type! : ((ArrayType)h.Type!).ElementType;
+            return Contains(st, t, 0);
+        }
+
+        bool Contains(TypeDesc outer, TypeDesc t, int depth)
+        {
+            if (outer == t) return true;
+            if (depth > 8 || !Il2Wasm.IL.Ir.Kinds.IsStruct(outer)) return false;
+            if (_contains.TryGetValue((outer, t), out bool r)) return r;
+            r = false;
+            foreach (var f in InstanceFields(outer))
+                if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) && Contains(f.FieldType, t, depth + 1)) { r = true; break; }
+            return _contains[(outer, t)] = r;
+        }
+
+        static void Close(Hub h, string why)
+        {
+            if (h.Closing) return;
+            h.Closing = true;
+            h.Why = why;
+        }
+
+        /// <summary>Per class constructor, the calls that run it: (caller, the call) for each `call C` in the bodies (a
+        /// newobj is a fresh object and needs no entry).</summary>
+        Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> CtorCallers()
+        {
+            var r = new Dictionary<MethodDesc, List<(MethodDesc, Node)>>();
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                        if ((n.Op == Opc.Call || n.Op == Opc.LdFtn || n.Op == Opc.LdVirtFtn) && n.X is MethodDesc c)
+                        {
+                            if (!r.TryGetValue(c, out var l)) r[c] = l = [];
+                            l.Add((m, n));
+                        }
+            }
+            return r;
+        }
+
+        readonly Dictionary<MethodDesc, bool> _entryFresh = new();
+
+        /// <summary>At a class constructor's entry, nothing refers to <c>this</c>: every call that runs it is a newobj
+        /// (a fresh object), or a constructor handing over to it on its own <c>this</c> while that is still fresh there
+        /// (the caller's own flow at the call, the caller entered fresh in turn). The construction-only edge of 5.1
+        /// (Arenas.ImmutableEdge and KeepsThis), as a fact of the constructor rather than of a readonly field: a field
+        /// its constructors store into their own new object before letting it out closes no cycle.</summary>
+        internal bool EntryFresh(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (Groups.NoConstruction || Groups.NoFresh) return false;
+            if (_entryFresh.TryGetValue(c, out bool r)) return r;
+            _entryFresh[c] = false;
+            r = c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } dt && !dt.IsString && !dt.IsDelegate && c.OwningType is not ArrayType;
+            if (r)
+                foreach (var (caller, call) in calls.GetValueOrDefault(c) ?? [])
+                {
+                    if (call.Op != Opc.Call || !caller.IsConstructor || caller.Signature.IsStatic || S.HeldBody(caller) is not { } cb
+                        || call.A.Length == 0 || cb.Args.FirstOrDefault(a => a.I == 0) is not { } self || call.A[0] != self
+                        || call.A.Count(x => x == self) != 1 || !SelfFreshAt(caller, cb, call, self, calls)) { r = false; break; }
+                }
+            return _entryFresh[c] = r;
+        }
+
+        readonly Dictionary<MethodDesc, Dictionary<(Node, Node), (bool Fresh, bool Empty)>?> _selfFlows = new();
+
+        /// <summary>The constructor's <c>this</c> is fresh at the call (its own flow, tracking only <c>this</c>).</summary>
+        bool SelfFreshAt(MethodDesc d, Body body, Node call, Node self, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (!_selfFlows.TryGetValue(d, out var facts))
+            {
+                _selfFlows[d] = null;
+                facts = EntryFresh(d, calls) ? new BodyScan(this, d, body, calls).SelfFlow(self) : null;
+                _selfFlows[d] = facts;
+            }
+            return facts != null && facts.TryGetValue((call, self), out var f) && f.Fresh;
+        }
+
+        readonly Dictionary<MethodDesc, bool> _freshReturn = new();
+        readonly Dictionary<MethodDesc, Dictionary<(Node, Node), (bool Fresh, bool Empty)>?> _fullFlows = new();
+
+        Dictionary<(Node, Node), (bool Fresh, bool Empty)>? FullFlowOf(MethodDesc m, Body body, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_fullFlows.TryGetValue(m, out var f)) return f;
+            _fullFlows[m] = null;
+            f = new BodyScan(this, m, body, calls).FullFlow();
+            return _fullFlows[m] = f;
+        }
+
+        /// <summary>Every return of the method gives an object nothing else refers to (FreshReturn, 2.8): one it made, or
+        /// one a fresh-returning call gave it, still fresh at the return; or null.</summary>
+        internal bool FreshReturn(MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_freshReturn.TryGetValue(m, out bool r)) return r;
+            _freshReturn[m] = false;
+            r = false;
+            if (S.HeldBody(m) is { } body && !m.Signature.ReturnType.IsValueType && FullFlowOf(m, body, calls) is { } facts)
+            {
+                r = true;
+                bool any = false;
+                foreach (var b in body.Blocks)
+                    if (b.Term is { Op: Opc.Ret } ret && ret.A.Length == 1)
+                    {
+                        var v = ret.A[0];
+                        if (v.Op == Opc.LdNull) continue;
+                        any = true;
+                        if (!facts.TryGetValue((ret, v), out var f) || !f.Fresh) { r = false; break; }
+                    }
+                r &= any;
+            }
+            return _freshReturn[m] = r;
+        }
+
+        readonly Dictionary<(MethodDesc, int), bool> _argFresh = new();
+
+        /// <summary>Every call of the method passes, for parameter i, an object nothing else refers to at the call (the
+        /// caller's own flow): the method is called only directly from the IR (not an external root, not address-taken,
+        /// not virtual), so its callers are all known.</summary>
+        internal bool ArgFresh(MethodDesc m, int i, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_argFresh.TryGetValue((m, i), out bool r)) return r;
+            _argFresh[(m, i)] = false;
+            // (not a constructor: Activator and reflection run constructors with arguments the IR does not show)
+            r = !m.IsVirtual && !m.IsConstructor && S._externalParams is { } ext && !ext.Contains(m) && S.ExternalRoots is { } roots && !roots.Contains(m);
+            var sites = calls.GetValueOrDefault(m) ?? [];
+            if (r && sites.Count == 0) r = false;
+            if (r)
+                foreach (var (caller, call) in sites)
+                {
+                    int k = i - (m.IsConstructor ? 1 : 0);
+                    if (call.Op != Opc.Call || call.Sub != (byte)CallKind.Direct || k < 0 || k >= call.A.Length || S.HeldBody(caller) is not { } cb) { r = false; break; }
+                    var a = call.A[k];
+                    if (a.Op == Opc.LdNull) continue;
+                    // (passed once: two parameters naming one object would be two names of it in the callee)
+                    if (call.A.Count(x => x == a) != 1) { r = false; break; }
+                    if (FullFlowOf(caller, cb, calls) is not { } facts || !facts.TryGetValue((call, a), out var f) || !f.Fresh) { r = false; break; }
+                }
+            return _argFresh[(m, i)] = r;
+        }
+
+        readonly Dictionary<MethodDesc, byte[]?> _ctorHolds = new(), _returnHolds = new();
+
+        /// <summary>A class constructor that keeps <c>this</c> in: per parameter (this excluded), what of it the new
+        /// object keeps (ChainStores' CtorHolds). Null: unknown.</summary>
+        internal byte[]? CtorHolds(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_ctorHolds.TryGetValue(c, out var r)) return r;
+            _ctorHolds[c] = null;
+            r = null;
+            if (c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } && InitStores.KeepsThis(S, c) && S.HeldBody(c) is { } body)
+                r = new BodyScan(this, c, body, calls).HoldsOf(ctor: true);
+            return _ctorHolds[c] = r;
+        }
+
+        /// <summary>A fresh-returning call's holds over its arguments (all its targets', joined).</summary>
+        internal byte[]? CallHolds(MethodDesc caller, Node call, MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            var targets = call.Sub == (byte)CallKind.Direct ? [m] : S.CallTargetsOf(caller, call.Id) ?? S.CallTargets(call);
+            byte[]? acc = null;
+            foreach (var t in targets)
+            {
+                if (!FreshReturn(t, calls)) return null;
+                if (!_returnHolds.TryGetValue(t, out var h))
+                {
+                    _returnHolds[t] = null;
+                    h = S.HeldBody(t) is { } tb ? new BodyScan(this, t, tb, calls).HoldsOf(ctor: false) : null;
+                    _returnHolds[t] = h;
+                }
+                if (h == null) return null;
+                acc ??= new byte[h.Length];
+                if (h.Length != acc.Length) return null;
+                for (int k = 0; k < h.Length; k++) acc[k] = Math.Max(acc[k], h[k]);
+            }
+            return acc;
+        }
+
+        readonly Dictionary<MethodDesc, bool> _keepsArg0 = new();
+
+        /// <summary>A method called directly that uses its first argument only as the object of its field accesses, in
+        /// comparisons and as the first argument of such methods: it lets the object out to nothing (the old front end's
+        /// FieldOnlyProperty, HResult's setter; a constructor handing over to its base). It may store into the object.</summary>
+        internal bool KeepsArg0(MethodDesc m)
+        {
+            if (_keepsArg0.TryGetValue(m, out bool r)) return r;
+            _keepsArg0[m] = false;
+            r = false;
+            if (m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
+            {
+                r = true;
+                foreach (var b in body.Blocks)
+                {
+                    foreach (var p in b.Phis) if (p.A.Contains(self)) r = false;
+                    foreach (var n in b.Code)
+                    {
+                        if (!r) break;
+                        for (int j = 0; j < n.A.Length && r; j++)
+                        {
+                            if (n.A[j] != self) continue;
+                            r = n.Op switch
+                            {
+                                Opc.LdFld or Opc.LdFldA => j == 0,
+                                Opc.StFld => j == 0 && n.A[1] != self,
+                                Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release => true,
+                                Opc.Call => j == 0 && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc c && KeepsArg0(c),
+                                _ => false,
+                            };
+                        }
+                    }
+                    if (!r) break;
+                }
+            }
+            return _keepsArg0[m] = r;
+        }
+
+        // ------------------------------------------------------------------ one body
+
+        sealed class BodyScan
+        {
+            readonly GroupBuilder G;
+            readonly MethodDesc M;
+            readonly Body B;
+            readonly Dictionary<MethodDesc, List<(MethodDesc, Node)>> _calls;
+            readonly List<(Node User, int Index)>[] _users;
+            readonly List<(Site Site, Node? Base, Node? Value)> _local = [];
+
+            public BodyScan(GroupBuilder g, MethodDesc m, Body b, Dictionary<MethodDesc, List<(MethodDesc, Node)>> calls)
+            {
+                G = g; M = m; B = b; _calls = calls;
+                _users = new List<(Node, int)>[b.ValueCount];
+                foreach (var bl in b.Blocks)
+                {
+                    foreach (var n in bl.Phis) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
+                    foreach (var n in bl.Code) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
+                }
+            }
+
+            void Use(Node a, Node user, int j)
+            {
+                if (a.Id >= _users.Length) return;
+                (_users[a.Id] ??= []).Add((user, j));
+            }
+
+            List<(Node User, int Index)> UsersOf(Node n) => n.Id < _users.Length && _users[n.Id] is { } l ? l : [];
+
+            Site Add(Node n, Shape shape, Hub[] hubs, Node? baseObj, Node? value, TypeDesc? vt, bool unknown = false)
+            {
+                var s = new Site { M = M, N = n, Shape = shape, Hubs = hubs, Unknown = unknown, ValueType = vt };
+                G._sites.Add(s);
+                _local.Add((s, baseObj, value));
+                return s;
+            }
+
+            public void Run()
+            {
+                foreach (var bl in B.Blocks)
+                    foreach (var n in bl.Code)
+                    {
+                        switch (n.Op)
+                        {
+                            case Opc.StFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && Counted(f.FieldType):
+                                if (n.A[0].Kind == VK.Ref) Add(n, Shape.Direct, G.FieldHub(f) is { } h ? [h] : [], n.A[0], n.A[1], f.FieldType);
+                                else Through(n, n.A[0], n.A[1], f.FieldType, f.OwningType);
+                                break;
+                            case Opc.StElem when n.A.Length > 2 && n.X is TypeDesc et && Counted(et):
+                                Add(n, Shape.Direct, G.ElemHubsOf(n.A[0].Type), n.A[0], n.A[2], et);
+                                break;
+                            case Opc.StInd when n.A.Length > 1 && n.Type is { } st0 && Counted(st0):
+                            {
+                                // (the slot's type is the address's, when it has one: stind.ref names none, object)
+                                var st = n.A[0].Type is ByRefType sbr && Counted(sbr.ParameterType) ? sbr.ParameterType : st0;
+                                Through(n, n.A[0], n.A[1], st, Il2Wasm.IL.Ir.Kinds.IsStruct(st) ? st : null);
+                                break;
+                            }
+                            case Opc.InitObj when n.A.Length > 0 && n.X is TypeDesc it && Counted(it):
+                                Through(n, n.A[0], null, it, it);
+                                break;
+                            case Opc.Call when n.X is MethodDesc cm:
+                                Call(n, cm);
+                                break;
+                        }
+                        // (an address of a heap slot that goes where a store through it cannot be placed)
+                        if (n.Op is Opc.LdFldA or Opc.LdElemA or Opc.Unbox || n.Op == Opc.Call && n.X is MethodDesc am && IsArrayDataReference(am) != null)
+                            if (G.OriginOf(n) is { Kind: Origin.Heap } o && Escapes(n, 0))
+                                foreach (var h in o.Hubs) h.AddressEscaped = true;
+                    }
+                Prove();
+                if (!Groups.NoOwnedArrays) OwnedArrays();
+            }
+
+            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? _atSite;
+
+            /// <summary>Owned arrays (5.1; OwnedArrays.cs): the evidence against an array field being sealed, from this
+            /// body. A store into the field must be of null, of an array this body made, filled while it was fresh and let
+            /// out to nothing but this store, or of what another candidate field holds (then the two stand or fall
+            /// together); every read of the field must only read the array (elements, the length, a copy's source) or
+            /// store it into another candidate field (the same).</summary>
+            void OwnedArrays()
+            {
+                foreach (var (s, bo, v) in _local)
+                {
+                    if (s.Shape != Shape.Direct || s.N.Op != Opc.StFld || s.N.X is not FieldDesc f || !G.IsOwnedCandidate(f) || v == null) continue;
+                    if (v.Op == Opc.LdNull) continue;
+                    if (v.Op == Opc.LdFld && v.A.Length > 0 && v.A[0].Kind == VK.Ref && v.X is FieldDesc g && G.IsOwnedCandidate(g)) { G.OwnedDepends(f, g); continue; }
+                    if (v.Op == Opc.NewArr && _atSite != null && _atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && OnlyFilledThenStored(v, s.N)) continue;
+                    G.OwnedBad(f, "a store of something else in " + StableKey.Of(M));
+                }
+                foreach (var bl in B.Blocks)
+                    foreach (var n in bl.Code)
+                        if (n.Op == Opc.LdFld && n.X is FieldDesc f && G.IsOwnedCandidate(f) && n.A.Length > 0 && n.A[0].Kind == VK.Ref && !OnlyRead(f, n, 0))
+                            G.OwnedBad(f, "a read used otherwise in " + StableKey.Of(M));
+            }
+
+            /// <summary>The new array's uses are element stores while it is fresh, reads, a copy into it while fresh, and
+            /// the one store into the field.</summary>
+            bool OnlyFilledThenStored(Node arr, Node store)
+            {
+                foreach (var (u, j) in UsersOf(arr))
+                {
+                    if (u == store && j == 1) continue;
+                    switch (u.Op)
+                    {
+                        case Opc.StElem when j == 0:
+                            if (_atSite != null && _atSite.TryGetValue((u, arr), out var f) && f.Fresh) continue;
+                            return false;
+                        case Opc.LdElem or Opc.LdLen when j == 0: continue;
+                        case Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release: continue;
+                        case Opc.Call when u.X is MethodDesc c && ArrayCopyRole(c, j) == 2:
+                            if (_atSite != null && _atSite.TryGetValue((u, arr), out var cf) && cf.Fresh) continue;
+                            return false;
+                        case Opc.Call when u.X is MethodDesc c2 && ArrayCopyRole(c2, j) == 1: continue;
+                    }
+                    return false;
+                }
+                return true;
+            }
+
+            /// <summary>A read of the field (or a cast of it) is only read, or stored into another candidate.</summary>
+            bool OnlyRead(FieldDesc f, Node r, int depth)
+            {
+                if (depth > 6) return false;
+                foreach (var (u, j) in UsersOf(r))
+                {
+                    switch (u.Op)
+                    {
+                        case Opc.LdElem or Opc.LdLen when j == 0: continue;
+                        case Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release: continue;
+                        case Opc.CastClass or Opc.IsInst when j == 0: if (!OnlyRead(f, u, depth + 1)) return false; continue;
+                        case Opc.StFld when j == 1 && u.X is FieldDesc g && G.IsOwnedCandidate(g): G.OwnedDepends(f, g); continue;
+                        case Opc.Call when u.X is MethodDesc c && ArrayCopyRole(c, j) == 1: continue;
+                    }
+                    return false;
+                }
+                return true;
+            }
+
+            /// <summary>An address's uses go beyond reads and writes the analysis places (a call's argument, a stored
+            /// address, a span over it): every slot it may name has stores through addresses.</summary>
+            bool Escapes(Node addr, int depth)
+            {
+                if (depth > 8) return true;
+                foreach (var (u, j) in UsersOf(addr))
+                {
+                    switch (u.Op)
+                    {
+                        case Opc.LdInd or Opc.LdObj or Opc.InitObj or Opc.StInd when j == 0: continue;
+                        case Opc.LdFld or Opc.StFld when j == 0: continue;
+                        case Opc.Cmp: continue;
+                        case Opc.LdFldA when j == 0: if (Escapes(u, depth + 1)) return true; continue;
+                        case Opc.CastClass or Opc.IsInst: if (Escapes(u, depth + 1)) return true; continue;
+                    }
+                    return true;
+                }
+                return false;
+            }
+
+            /// <summary>A store through an address: of a reference, of a struct, or a clear (value null).</summary>
+            void Through(Node n, Node addr, Node? value, TypeDesc vt, TypeDesc? structType)
+            {
+                var o = G.OriginOf(addr);
+                if (o.Kind == Origin.Frame) return;
+                if (o.Kind == Origin.Heap) { Add(n, Shape.Address, o.Hubs, o.Base, value, vt); return; }
+                // (a store nothing places: the type sets record a reference's (KeyWrittenThrough); a struct's, here)
+                G._unknownAddressStores++;
+                if (structType != null && value != null) { G._wildStructStores++; G._wildStructTypes.Add(structType); }
+                Add(n, Shape.Address, [], null, value, vt, unknown: true);
+            }
+
+            void Call(Node n, MethodDesc cm)
+            {
+                if (cm.OwningType is not MetadataType ot) return;
+                string ns = ot.GetNamespace(), name = ot.GetName(), mn = cm.GetName();
+                // (the reference-slot APIs: a store of a reference through the address)
+                if (ns == "System.Threading" && (name == "Interlocked" && mn is "Exchange" or "CompareExchange" || name == "Volatile" && mn == "Write")
+                    && cm.Signature.Length > 1 && cm.Signature[0] is ByRefType br && Counted(br.ParameterType) && n.A.Length > 1)
+                {
+                    Through(n, n.A[0], n.A[1], br.ParameterType, Il2Wasm.IL.Ir.Kinds.IsStruct(br.ParameterType) ? br.ParameterType : null);
+                    return;
+                }
+                // (a counted block move: Buffer.Memmove<T> of references, Rt.MoveRefs; Array.Copy and the collections'
+                // copies come down to it)
+                bool memmove = ns == "System" && name == "Buffer" && mn == "Memmove" && cm.HasInstantiation && Counted(cm.Instantiation[0]);
+                bool moveRefs = ns == "Il2Wasm.Runtime" && name == "Rt" && mn == "MoveRefs";
+                if (memmove && n.A.Length > 0 && IsRef(n.A[0]))
+                {
+                    var t = cm.Instantiation[0];
+                    var o = G.OriginOf(n.A[0]);
+                    if (o.Kind == Origin.Frame) return;
+                    var s = Add(n, Shape.Move, o.Kind == Origin.Heap ? o.Hubs : [], o.Kind == Origin.Heap ? o.Base : null, null, t, unknown: o.Kind != Origin.Heap);
+                    if (o.Kind != Origin.Heap && Il2Wasm.IL.Ir.Kinds.IsStruct(t)) { G._wildStructStores++; G._wildStructTypes.Add(t); }
+                    return;
+                }
+                // (inside Buffer.Memmove<T> itself the move is its callers': their calls are the sites)
+                if (moveRefs && !(M.GetName() == "Memmove" && M.OwningType is MetadataType { } mo && mo.GetName() == "Buffer" && mo.GetNamespace() == "System"))
+                    Add(n, Shape.Move, [], null, null, null, unknown: true);
+            }
+
+            // ---- the proofs
+
+            /// <summary>The fresh-object analysis (d): per block, the objects this body made (or <c>this</c> of a
+            /// constructor entered fresh) that nothing else refers to yet, and whether each refers to nothing (empty).
+            /// Must-facts, forward over normal and finally-end edges; a handler starts knowing nothing; any use other
+            /// than as the container of a field or element access, a comparison or a count lets the object out.</summary>
+            void Prove()
+            {
+                if (_local.Count == 0) return;
+                var tracked = new HashSet<Node>();
+                // (a phi's input is let out on its edge, at the end of the predecessor: Transfer; not this of a
+                // constructor, which a phi would name again)
+                var inPhi = new HashSet<Node>();
+                foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
+                Node? self = null;
+                if (!Groups.NoFresh && G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                var entry = EntrySet(inPhi, self);
+                foreach (var (_, bo, v) in _local)
+                {
+                    if (bo != null && Trackable(bo) && !inPhi.Contains(bo)) tracked.Add(bo);
+                    if (v != null && Trackable(v) && !inPhi.Contains(v)) tracked.Add(v);
+                }
+                tracked.UnionWith(entry);
+                Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite = null;
+                if (tracked.Count > 0 && !(Groups.NoFresh && Groups.NoIso))
+                {
+                    if ((long)B.Blocks.Count * tracked.Count > 20_000) G._skippedBodies++;
+                    else atSite = Flow(tracked, entry);
+                }
+                _atSite = atSite;
+                foreach (var (s, bo, v) in _local)
+                {
+                    s.Base = bo; s.Value = v;
+                    s.ValueFresh = v != null && atSite != null && atSite.TryGetValue((s.N, v), out var vff) && vff.Fresh;
+                    s.Reason = StoreReason.Fallback;
+                    if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
+                    if (s.Unknown) continue;
+                    if (Groups.FreshBreak && bo != null) { s.Reason = StoreReason.Fresh; continue; }
+                    if (bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var cf) && cf.Fresh && !Groups.NoFresh && v != bo)
+                    { s.Reason = bo == self ? StoreReason.Construction : bo.Op == Opc.Arg ? StoreReason.FreshParameter : StoreReason.Fresh; continue; }
+                    if (v == null) continue;
+                    if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && (vf.Empty || Groups.IsoBreak) && !Groups.NoIso)
+                    { s.Reason = StoreReason.Iso; continue; }
+                    if (!Groups.NoPersistent && PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
+                    if (bo != null && !Groups.NoDown && v.Kind == VK.Ref)
+                    {
+                        int budget = 64;
+                        int d = Steps(v, bo, new HashSet<Node>(), ref budget);
+                        if (d >= 1 && d < Inf || Groups.DownBreak) { s.Reason = StoreReason.Down; continue; }
+                        // (a fresh value that holds only what was read out of the container: it goes just below it)
+                        if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var bf) && bf.Fresh && HoldsOnlyBelow(v, bo)) { s.Reason = StoreReason.FreshBelow; continue; }
+                    }
+                }
+            }
+
+            /// <summary>The values fresh at the body's entry: <c>this</c> of a constructor entered fresh, and the parameters
+            /// every caller passes a fresh object for (GroupBuilder.ArgFresh).</summary>
+            HashSet<Node> EntrySet(HashSet<Node> inPhi, Node? self)
+            {
+                var r = new HashSet<Node>();
+                if (self != null) r.Add(self);
+                if (Groups.NoFresh || Groups.NoFreshParams) return r;
+                foreach (var a in B.Args)
+                    if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && G.ArgFresh(M, (int)a.I, _calls)) r.Add(a);
+                return r;
+            }
+
+            /// <summary>The flow with every object this body makes, gets from a fresh-returning call or is given fresh
+            /// (the callers' side of ArgFresh, the returns of FreshReturn). Memoised per body.</summary>
+            public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? FullFlow()
+            {
+                var inPhi = new HashSet<Node>();
+                foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
+                Node? self = null;
+                if (!Groups.NoFresh && G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                var entry = EntrySet(inPhi, self);
+                var tracked = new HashSet<Node>(entry);
+                foreach (var bl in B.Blocks) foreach (var n in bl.Code) if (Trackable(n)) tracked.Add(n);
+                if (tracked.Count == 0 || (long)B.Blocks.Count * tracked.Count > 20_000) return null;
+                return Flow(tracked, entry);
+            }
+
+            bool Trackable(Node n) => n.Op switch
+            {
+                Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
+                Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
+                Opc.NewArr => true,
+                Opc.Box => true,
+                _ => false,
+            };
+
+            bool Empty(Node n) => n.Op switch
+            {
+                Opc.NewArr => true,
+                Opc.NewObj => n.X is MethodDesc c && InitStores.MakesEmpty(G.S, c),
+                Opc.Box => n.X is TypeDesc bt && !Counted(bt),
+                _ => false,
+            };
+
+            /// <summary>Runs the flow to its fixed point, then once more recording each site's facts. Null: no fixed
+            /// point within the passes (no proofs for the body).</summary>
+            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? Flow(HashSet<Node> tracked, HashSet<Node> self)
+            {
+                var ends = Ownership.FinallyEnds(B);
+                var succs = new Dictionary<Block, List<Block>>();
+                var preds = B.Blocks.ToDictionary(b => b, _ => new List<Block>());
+                foreach (var b in B.Blocks)
+                {
+                    var s = b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Distinct().ToList();
+                    succs[b] = s;
+                    foreach (var t in s) preds[t].Add(b);
+                }
+                var order = ReversePostOrder(succs);
+                var outs = new Dictionary<Block, Dictionary<Node, bool>>();
+                var entry = B.Blocks[0];
+                int passes = 0;
+                for (bool changed = true; changed;)
+                {
+                    changed = false;
+                    if (++passes > 40) { G._skippedBodies++; return null; }
+                    foreach (var b in order)
+                    {
+                        var st = In(b, entry, preds[b], outs, self);
+                        Transfer(b, st, tracked, null);
+                        if (!outs.TryGetValue(b, out var old) || !Same(old, st)) { outs[b] = st; changed = true; }
+                    }
+                }
+                var facts = new Dictionary<(Node, Node), (bool, bool)>();
+                foreach (var b in order)
+                {
+                    var st = In(b, entry, preds[b], outs, self);
+                    Transfer(b, st, tracked, facts);
+                }
+                return facts;
+            }
+
+            List<Block> ReversePostOrder(Dictionary<Block, List<Block>> succs)
+            {
+                var order = new List<Block>();
+                var seen = new HashSet<Block>();
+                void Visit(Block x)
+                {
+                    if (!seen.Add(x)) return;
+                    var stack = new Stack<(Block, int)>();
+                    stack.Push((x, 0));
+                    var post = new List<Block>();
+                    while (stack.Count > 0)
+                    {
+                        var (y, i) = stack.Pop();
+                        if (i < succs[y].Count)
+                        {
+                            stack.Push((y, i + 1));
+                            var t = succs[y][i];
+                            if (seen.Add(t)) stack.Push((t, 0));
+                        }
+                        else post.Add(y);
+                    }
+                    post.Reverse();
+                    order.AddRange(post);
+                }
+                Visit(B.Blocks[0]);
+                foreach (var b in B.Blocks) Visit(b);
+                return order;
+            }
+
+            // (a state: the fresh objects, each with whether it is still empty)
+            static Dictionary<Node, bool> In(Block b, Block entry, List<Block> preds, Dictionary<Block, Dictionary<Node, bool>> outs, HashSet<Node> self)
+            {
+                var st = new Dictionary<Node, bool>();
+                if (b == entry)
+                {
+                    if (preds.Count == 0) foreach (var x in self) st[x] = false;
+                    return st;
+                }
+                bool first = true;
+                foreach (var p in preds)
+                {
+                    if (!outs.TryGetValue(p, out var o)) continue;
+                    if (first) { foreach (var (k, v) in o) st[k] = v; first = false; continue; }
+                    foreach (var k in st.Keys.ToList())
+                    {
+                        if (!o.TryGetValue(k, out var w)) st.Remove(k);
+                        else st[k] = st[k] && w;
+                    }
+                }
+                return st;
+            }
+
+            static bool Same(Dictionary<Node, bool> a, Dictionary<Node, bool> b)
+            {
+                if (a.Count != b.Count) return false;
+                foreach (var (k, v) in a) if (!b.TryGetValue(k, out var w) || v != w) return false;
+                return true;
+            }
+
+            void Transfer(Block b, Dictionary<Node, bool> st, HashSet<Node> tracked, Dictionary<(Node, Node), (bool, bool)>? facts)
+            {
+                foreach (var n in b.Code)
+                {
+                    // (a site's facts are the state before the site: its container and its value as they were)
+                    if (facts != null && IsSiteNode(n))
+                        foreach (var a in n.A)
+                            if (tracked.Contains(a)) facts[(n, a)] = st.TryGetValue(a, out var e) ? (true, e) : (false, false);
+                    for (int j = 0; j < n.A.Length; j++)
+                    {
+                        var o = n.A[j];
+                        if (!st.ContainsKey(o)) continue;
+                        switch (n.Op)
+                        {
+                            case Opc.StFld when j == 0 && n.A.Length > 1:
+                            case Opc.StElem when j == 0 && n.A.Length > 2:
+                            {
+                                var v = n.Op == Opc.StFld ? n.A[1] : n.A[2];
+                                if (v.Op != Opc.LdNull && (v.Kind is VK.Ref or VK.Struct)) st[o] = false;
+                                continue;
+                            }
+                            case Opc.LdFld or Opc.LdElem or Opc.LdLen when j == 0:
+                            case Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release:
+                                continue;
+                            case Opc.Call when j == 0 && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc c && G.KeepsArg0(c):
+                                // (a method that keeps its object in: a constructor handing over, a field-only accessor; it
+                                // may store into the object)
+                                st[o] = false;
+                                continue;
+                            case Opc.Call when n.X is MethodDesc ac && ArrayCopyRole(ac, j) is int role && role > 0:
+                                // (Array.Copy reads its source and stores into its destination: it keeps both in)
+                                if (role == 2) st[o] = false;
+                                continue;
+                        }
+                        st.Remove(o);
+                    }
+                    if (tracked.Contains(n)) st[n] = Empty(n);
+                }
+                // (a value that is a phi's input on an edge out of the block goes into the phi: let out)
+                if (st.Count > 0)
+                    foreach (var succ in b.Succs)
+                    {
+                        for (int k = 0; k < succ.Preds.Count; k++)
+                            if (succ.Preds[k] == b) foreach (var ph in succ.Phis) if (k < ph.A.Length) st.Remove(ph.A[k]);
+                    }
+            }
+
+            /// <summary>The value is an object a persistent static holds (ProgramSolution.Persistent: only its type's static
+            /// constructor stores it, once; nothing takes its address): it lives as long as the program, under .NET too, so
+            /// a cycle through it frees nothing that .NET would free (2.5, 5.1's Persistent objects). Through casts and
+            /// phis of such values.</summary>
+            bool PersistentValue(Node v, int depth)
+            {
+                if (depth > 6) return false;
+                switch (v.Op)
+                {
+                    case Opc.LdSFld when v.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic:
+                        return G.S.Persistent(f);
+                    case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
+                        return PersistentValue(v.A[0], depth + 1);
+                    case Opc.Phi:
+                        foreach (var a in v.A) if (a.Op != Opc.LdNull && !PersistentValue(a, depth + 1)) return false;
+                        return v.A.Length > 0;
+                    default: return false;
+                }
+            }
+
+            /// <summary>Array.Copy and Array.ConstrainedCopy: 1 for the source array argument, 2 for the destination, 0 else.</summary>
+            static int ArrayCopyRole(MethodDesc m, int j)
+            {
+                if (m.OwningType is not MetadataType { } t || t.GetName() != "Array" || t.GetNamespace() != "System" || m.GetName() is not ("Copy" or "ConstrainedCopy") || !m.Signature.IsStatic) return 0;
+                int n = m.Signature.Length;
+                if (n == 3) return j == 0 ? 1 : j == 1 ? 2 : 0;
+                if (n == 5) return j == 0 ? 1 : j == 2 ? 2 : 0;
+                return 0;
+            }
+
+            /// <summary>The flow of a constructor's <c>this</c> alone (EntryFresh's callers).</summary>
+            public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? SelfFlow(Node self)
+            {
+                if ((long)B.Blocks.Count > 20_000) return null;
+                return Flow([self], [self]);
+            }
+
+            static bool IsSiteNode(Node n) => n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Call or Opc.Ret;
+
+            const int Inf = int.MaxValue - 1, No = int.MaxValue;
+
+            /// <summary>(c) the fewest field or element reads from x that give v on every path (ChainStores' Below on SSA
+            /// def chains): 0 when v is x itself, No when some path gives something else. A phi in progress is Inf (a loop
+            /// adds reads only); the budget bounds the walk.</summary>
+            /// <summary>(c) on a fresh value (ChainStores' CtorHolds, ReturnsBelowReceiver): everything the value holds was
+            /// read out of x (or is x itself where the value only holds what it read out of it). What it holds: what its
+            /// constructor, or the fresh-returning call that made it, keeps of its arguments (GroupBuilder.Holds), and what
+            /// this body stores into it, anywhere (flow-insensitive: a superset).</summary>
+            bool HoldsOnlyBelow(Node v, Node x)
+            {
+                byte[]? holds = v.Op switch
+                {
+                    Opc.NewObj when v.X is MethodDesc c => G.CtorHolds(c, _calls),
+                    Opc.NewArr => [],
+                    Opc.Call when v.X is MethodDesc rm => G.CallHolds(M, v, rm, _calls),
+                    _ => null,
+                };
+                if (holds == null) return false;
+                for (int k = 0; k < holds.Length && k < v.A.Length; k++)
+                {
+                    if (holds[k] == 0) continue;
+                    int budget = 64;
+                    int d = Steps(v.A[k], x, new HashSet<Node>(), ref budget);
+                    if (d >= Inf || d < (holds[k] == 2 ? 1 : 0)) return false;
+                }
+                foreach (var (u, j) in UsersOf(v))
+                {
+                    if (j != 0 || u.Op is not (Opc.StFld or Opc.StElem)) continue;
+                    var w = u.Op == Opc.StFld ? u.A[1] : u.A[2];
+                    if (w.Op == Opc.LdNull || w.Kind is not (VK.Ref or VK.Struct)) continue;
+                    if (w.Kind == VK.Struct) return false;
+                    int budget = 64;
+                    int d = Steps(w, x, new HashSet<Node>(), ref budget);
+                    if (d < 1 || d >= Inf) return false;
+                }
+                return true;
+            }
+
+            /// <summary>Per argument of a constructor or a method: what of it the object made keeps (0 nothing, 1 only what
+            /// was read out of it, 2 the argument itself), from its stores into its own fresh object. Null: something else.</summary>
+            internal byte[]? HoldsOf(bool ctor)
+            {
+                var self = ctor ? B.Args.FirstOrDefault(a => a.I == 0) : null;
+                if (ctor && self == null) return null;
+                var args = B.Args.Where(a => !(ctor && a.I == 0)).OrderBy(a => a.I).ToList();
+                int n = M.Signature.Length + (ctor || M.Signature.IsStatic ? 0 : 1);
+                var held = new byte[n];
+                byte? Classify(Node w)
+                {
+                    if (w.Op == Opc.LdNull || w.Kind is not (VK.Ref or VK.Struct)) return 0;
+                    if (w.Kind == VK.Struct) return null;
+                    foreach (var a in B.Args)
+                    {
+                        if (ctor && a == self) continue;
+                        int budget = 64;
+                        int d = Steps(w, a, new HashSet<Node>(), ref budget);
+                        if (d >= Inf) continue;
+                        int idx = (int)a.I - (ctor ? 1 : 0);
+                        if (idx < 0 || idx >= n) return null;
+                        held[idx] = Math.Max(held[idx], (byte)(d == 0 ? 2 : 1));
+                        return 0;
+                    }
+                    return null;
+                }
+                if (ctor)
+                {
+                    // (this: stores into it of what its arguments give, a constructor handing over with the same)
+                    foreach (var b in B.Blocks)
+                        foreach (var nd in b.Code)
+                        {
+                            if (nd.Op == Opc.StFld && nd.A.Length > 1 && nd.A[0] == self) { if (Classify(nd.A[1]) == null) return null; continue; }
+                            if (nd.Op == Opc.Call && nd.A.Length > 0 && nd.A[0] == self && nd.X is MethodDesc bc && bc.IsConstructor)
+                            {
+                                if (bc.OwningType.IsObject) continue;
+                                if (G.CtorHolds(bc, _calls) is not { } bh) return null;
+                                for (int k = 0; k < bh.Length; k++) if (bh[k] != 0) { if (k + 1 >= nd.A.Length || Classify(nd.A[k + 1]) == null) return null; }
+                            }
+                        }
+                    return held;
+                }
+                // (a method: each return is null, or a fresh object made here whose holds are its arguments')
+                foreach (var b in B.Blocks)
+                    if (b.Term is { Op: Opc.Ret } ret && ret.A.Length == 1)
+                    {
+                        var v = ret.A[0];
+                        if (v.Op == Opc.LdNull) continue;
+                        byte[]? h = v.Op switch
+                        {
+                            Opc.NewObj when v.X is MethodDesc c => G.CtorHolds(c, _calls),
+                            Opc.NewArr => [],
+                            _ => null,
+                        };
+                        if (h == null) return null;
+                        for (int k = 0; k < h.Length; k++) if (h[k] != 0) { if (k >= v.A.Length || Classify(v.A[k]) == null) return null; }
+                        foreach (var (u, j) in UsersOf(v))
+                            if (j == 0 && u.Op is Opc.StFld or Opc.StElem && Classify(u.Op == Opc.StFld ? u.A[1] : u.A[2]) == null) return null;
+                    }
+                return held;
+            }
+
+            static int Steps(Node v, Node x, HashSet<Node> onPath, ref int budget)
+            {
+                if (v == x) return 0;
+                if (--budget <= 0) return No;
+                switch (v.Op)
+                {
+                    case Opc.LdFld when v.A.Length > 0:
+                    {
+                        int s = v.A[0].Kind == VK.Ref ? Steps(v.A[0], x, onPath, ref budget) : AddrSteps(v.A[0], x, onPath, ref budget);
+                        return s >= Inf ? s : s + 1;
+                    }
+                    case Opc.LdElem when v.A.Length > 0:
+                    {
+                        int s = Steps(v.A[0], x, onPath, ref budget);
+                        return s >= Inf ? s : s + 1;
+                    }
+                    case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
+                        return Steps(v.A[0], x, onPath, ref budget);
+                    case Opc.Phi:
+                    {
+                        if (!onPath.Add(v)) return Inf;
+                        int r = Inf;
+                        foreach (var a in v.A)
+                        {
+                            int s = Steps(a, x, onPath, ref budget);
+                            if (s == No) { r = No; break; }
+                            r = Math.Min(r, s);
+                        }
+                        onPath.Remove(v);
+                        return r;
+                    }
+                    default: return No;
+                }
+            }
+
+            /// <summary>The reads from x to the struct an address names inside an object (x.S.T's address: x and one read).</summary>
+            static int AddrSteps(Node a, Node x, HashSet<Node> onPath, ref int budget)
+            {
+                if (--budget <= 0) return No;
+                switch (a.Op)
+                {
+                    case Opc.LdFldA when a.A.Length > 0:
+                        return a.A[0].Kind == VK.Ref ? Steps(a.A[0], x, onPath, ref budget) : AddrSteps(a.A[0], x, onPath, ref budget);
+                    case Opc.LdElemA when a.A.Length > 0:
+                        return Steps(a.A[0], x, onPath, ref budget);
+                    default: return No;
+                }
+            }
+        }
+
+        static bool IsRef(Node n) => n.Kind == VK.Ptr && n.Type is ByRefType;
+
+        static TypeDesc? IsArrayDataReference(MethodDesc cm) =>
+            cm.HasInstantiation && cm.Instantiation.Length == 1 && cm.GetName() == "GetArrayDataReference" && cm.Signature.Length == 1 && cm.Signature[0] is ArrayType
+            && cm.OwningType is MetadataType { } t && t.GetName() == "MemoryMarshal" && t.GetNamespace() == "System.Runtime.InteropServices" ? cm.Instantiation[0] : null;
+
+        /// <summary>The dependent handles' values (5.5's pseudo-hub): a dependent is held for its target, which can be
+        /// any object; what it holds is what DependentHandle passes to WeakSlots.ExchangeDependent (Rt.AddressOf of
+        /// the dependent), else anything.</summary>
+        void AddDependents()
+        {
+            if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
+            IdSet? values = IdSet.Empty;
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (n.Op != Opc.Call || n.X is not MethodDesc cm || cm.GetName() != "ExchangeDependent" || !ProgramState.IsDependentSetter(cm)) continue;
+                        IdSet? v = null;
+                        if (n.A.Length > 1 && AddressOfArg(n.A[1]) is { } obj && S.ExactTypes(m, obj) is { } ex)
+                            v = S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
+                        values = values is { } a && v is { } c ? S.Pool.Join(a, c) : null;
+                    }
+            }
+            var obj0 = _all[0].Context.GetWellKnownType(WellKnownType.Object);
+            var h = NewHub(HubKind.Dependent, "dependent handles' values", values is { } vs ? SetNode(vs) : ConeNode(obj0));
+            Close(h, "a dependent handle's value (held for its target)");
+            Edge(ConeNode(obj0), h.Node);
+        }
+
+        /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
+        static Node? AddressOfArg(Node a)
+        {
+            if (a.Op == Opc.Call && a.X is MethodDesc am && am.GetName() == "AddressOf" && a.A.Length == 1) return a.A[0];
+            if (a.Op == Opc.Phi)
+            {
+                Node? r = null;
+                foreach (var x in a.A)
+                {
+                    if (x.Op == Opc.Const) continue;
+                    var o = AddressOfArg(x);
+                    if (o == null || r != null && r != o) return null;
+                    r = o;
+                }
+                return r;
+            }
+            return null;
+        }
+
+        /// <summary>The slot type of a hub (a field's type, a box's struct, an array's element type), null for the
+        /// dependents' pseudo-hub.</summary>
+        static TypeDesc? SlotType(Hub h) => h.Kind switch
+        {
+            HubKind.Field or HubKind.Box => h.Type,
+            HubKind.Elem or HubKind.MdElem => ((ArrayType)h.Type!).ElementType,
+            _ => null,
+        };
+
+        /// <summary>A slot of the type may hold a value of type t (a struct: the slot's struct is or contains it).</summary>
+        bool MayHold(Hub h, TypeDesc t)
+        {
+            var slot = SlotType(h);
+            if (slot == null) return false;
+            if (slot == t || h.Struct && HoldsStruct(h, t)) return true;
+            if (slot.IsValueType || t.IsValueType) return false;
+            return slot.IsObject || t.IsObject || slot.IsInterface || t.IsInterface || slot.CanCastTo(t) || t.CanCastTo(slot);
+        }
+
+        /// <summary>Each unproven store closes its hubs; a counted move nothing places closes every slot whose address
+        /// escaped that may hold its type.</summary>
+        void CloseFromSites()
+        {
+            var movedTypes = new HashSet<TypeDesc>();
+            bool anyMove = false;
+            foreach (var s in _sites)
+            {
+                foreach (var h in s.Hubs) { h.Stores++; if (s.Reason != StoreReason.Fallback) h.Proven++; }
+                if (s.Reason != StoreReason.Fallback) continue;
+                foreach (var h in s.Hubs) Close(h, "an unproven store in " + StableKey.Of(s.M));
+                if (s.Unknown && s.Shape == Shape.Move) { if (s.ValueType != null) movedTypes.Add(s.ValueType); else anyMove = true; }
+            }
+            foreach (var h in _hubs)
+            {
+                if (h.Closing || !h.AddressEscaped || SlotType(h) == null) continue;
+                if (anyMove) { Close(h, "a block move of references nothing places"); continue; }
+                foreach (var t in movedTypes)
+                    if (MayHold(h, t)) { Close(h, "a block move of " + StableKey.Of(t) + " nothing places"); break; }
+            }
+        }
+
+        int[] _comp = [];
+        readonly List<List<int>> _members = [];
+        readonly List<bool> _capable = [];
+
+        /// <summary>Tarjan's strongly connected components (iterative), over every node; a component of one node without
+        /// an edge to itself is no component (a type's own cycle passes through a hub).</summary>
+        void Components()
+        {
+            int total = _adj.Count;
+            _comp = new int[total];
+            Array.Fill(_comp, -1);
+            var index = new int[total]; var low = new int[total]; var onStack = new bool[total];
+            Array.Fill(index, -1);
+            var stack = new Stack<int>();
+            int next = 0;
+            var work = new Stack<(int v, int i)>();
+            for (int root = 0; root < total; root++)
+            {
+                if (index[root] >= 0 || _adj[root].Count == 0) continue;
+                work.Push((root, 0));
+                index[root] = low[root] = next++; stack.Push(root); onStack[root] = true;
+                while (work.Count > 0)
+                {
+                    var (v, i) = work.Pop();
+                    if (i < _adj[v].Count)
+                    {
+                        work.Push((v, i + 1));
+                        int w = _adj[v][i];
+                        if (index[w] < 0) { index[w] = low[w] = next++; stack.Push(w); onStack[w] = true; work.Push((w, 0)); }
+                        else if (onStack[w]) low[v] = Math.Min(low[v], index[w]);
+                        continue;
+                    }
+                    if (work.Count > 0) { var p = work.Peek().v; low[p] = Math.Min(low[p], low[v]); }
+                    if (low[v] != index[v]) continue;
+                    var comp = new List<int>();
+                    int x;
+                    do { x = stack.Pop(); onStack[x] = false; comp.Add(x); } while (x != v);
+                    if (comp.Count < 2) continue;
+                    int id = _members.Count;
+                    _members.Add(comp);
+                    _capable.Add(comp.Any(m => _hubOfNode[m] is { Closing: true }));
+                    foreach (int m in comp) _comp[m] = id;
+                }
+            }
+        }
+
+        bool HubCapable(Hub h) => _comp[h.Node] >= 0 && _capable[_comp[h.Node]];
+
+        // ---- the exclusive-part and up-reference proofs (5.2 a, b), measured: lowering has no part kinds yet (the
+        // part protocol's calls are in Runtime.cs; PartAttach, PartDetach and UpStore are not lowered), so the proven
+        // up edges are not taken out of the graph; the report says what taking them out would change
+
+        internal string UpReport = "";
+
+        /// <summary>The type nodes a hub's slots can hold (through the pass-through nodes), or null past the limit.</summary>
+        HashSet<int>? TargetTypes(Hub h, int limit)
+        {
+            var r = new HashSet<int>();
+            var seen = new HashSet<int>();
+            var work = new Stack<int>(_adj[h.Node]);
+            while (work.Count > 0)
+            {
+                int x = work.Pop();
+                if (!seen.Add(x)) continue;
+                if (x < N) { r.Add(x); if (r.Count > limit) return null; continue; }
+                if (_hubOfNode[x] != null) continue;
+                foreach (int y in _adj[x]) work.Push(y);
+            }
+            return r;
+        }
+
+        List<int>[]? _rev;
+
+        /// <summary>The hubs whose slots can hold type t (back through the pass-through nodes).</summary>
+        IEnumerable<Hub> HoldersOf(int t)
+        {
+            if (_rev == null)
+            {
+                _rev = new List<int>[_adj.Count];
+                for (int i = 0; i < _adj.Count; i++) foreach (int j in _adj[i]) (_rev[j] ??= []).Add(i);
+            }
+            var seen = new HashSet<int>();
+            var work = new Stack<int>(_rev[t] ?? []);
+            while (work.Count > 0)
+            {
+                int x = work.Pop();
+                if (!seen.Add(x) || x < N) continue;
+                if (_hubOfNode[x] is { } h) { yield return h; continue; }
+                foreach (int y in _rev[x] ?? []) work.Push(y);
+            }
+        }
+
+        /// <summary>The proofs, and what removing the up edges they prove would do to the components and the sites.</summary>
+        void MeasureUp()
+        {
+            if (Groups.NoChainProofs) return;
+            var byHub = new Dictionary<Hub, List<Site>>();
+            foreach (var s in _sites) foreach (var h in s.Hubs) { if (!byHub.TryGetValue(h, out var l)) byHub[h] = l = []; l.Add(s); }
+            // (a) part slots: a class's reference field every store into which is of null or of a fresh object, whose
+            // targets no other slot of any object can hold, and whose address goes nowhere
+            var parts = new Dictionary<Hub, HashSet<int>>();
+            foreach (var h in _hubs)
+            {
+                if (h.Kind != HubKind.Field || h.Struct || h.AddressEscaped || h.Why is { } w && !w.StartsWith("an unproven store")) continue;
+                if (!byHub.TryGetValue(h, out var ss) || ss.Any(s => s.Shape != Shape.Direct || s.Hubs.Length != 1 || !(s.Reason == StoreReason.Null || s.ValueFresh))) continue;
+                if (TargetTypes(h, 64) is not { Count: > 0 } ts) continue;
+                if (ts.Any(t => HoldersOf(t).Any(o => o != h))) continue;
+                parts[h] = ts;
+            }
+            // (b) up slots: a field of the parts' types holding their containers, each store of which is of null or
+            // paired with the part store of the same object into that container, in the same block with no call between
+            var ups = new List<Hub>();
+            var upSet = new HashSet<Hub>();
+            var usedAsPart = new HashSet<Hub>();
+            var containersOf = new Dictionary<Hub, HashSet<int>>();
+            foreach (var d in parts.Keys)
+                containersOf[d] = [.. (_rev![d.Node] ?? []).Where(x => x < N)];
+            foreach (var u in _hubs)
+            {
+                if (u.Kind != HubKind.Field || u.Struct || u.AddressEscaped || usedAsPart.Contains(u) || u.Why is { } w && !w.StartsWith("an unproven store")) continue;
+                if (!byHub.TryGetValue(u, out var ss) || ss.Count == 0) continue;
+                var uTargets = TargetTypes(u, 64);
+                var uContainers = (_rev![u.Node] ?? []).Where(x => x < N).ToHashSet();
+                if (uTargets == null) continue;
+                bool ok = true;
+                var paired = new HashSet<Hub>();
+                foreach (var s in ss)
+                {
+                    if (s.Reason == StoreReason.Null) continue;
+                    if (s.Shape != Shape.Direct || s.Base == null || s.Value == null) { ok = false; break; }
+                    var pair = _sites.FirstOrDefault(t => t.M == s.M && t.Hubs.Length == 1 && t.Hubs[0] != u && parts.ContainsKey(t.Hubs[0]) && !upSet.Contains(t.Hubs[0])
+                        && t.Base == s.Value && t.Value == s.Base && t.N.Block == s.N.Block
+                        && NoCallBetween(s.N, t.N) && uContainers.IsSubsetOf(parts[t.Hubs[0]]) && uTargets.IsSubsetOf(containersOf[t.Hubs[0]]));
+                    if (pair == null) { ok = false; break; }
+                    paired.Add(pair.Hubs[0]);
+                }
+                // (an up slot is not also a part slot another up slot pairs with: a ring of two picks one)
+                if (ok) { ups.Add(u); upSet.Add(u); usedAsPart.UnionWith(paired); }
+            }
+            int typesBefore = Enumerable.Range(0, N).Count(t => _comp[t] >= 0 && _capable[_comp[t]]);
+            int sitesBefore = _sites.Count(s => s.Hubs.Any(HubCapable));
+            // (what if: the up hubs' edges out; components again, then back)
+            var saved = ups.ToDictionary(u => u, u => _adj[u.Node].ToList());
+            var comp0 = _comp; var members0 = _members.ToList(); var capable0 = _capable.ToList();
+            foreach (var u in ups) _adj[u.Node].Clear();
+            _members.Clear(); _capable.Clear();
+            Components();
+            int typesAfter = Enumerable.Range(0, N).Count(t => _comp[t] >= 0 && _capable[_comp[t]]);
+            int sitesAfter = _sites.Count(s => s.Hubs.Any(HubCapable));
+            foreach (var (u, e) in saved) _adj[u.Node].AddRange(e);
+            _comp = comp0; _members.Clear(); _members.AddRange(members0); _capable.Clear(); _capable.AddRange(capable0);
+            if (Groups.Trace == "2") foreach (var d in parts.Keys) UpReport += $"  part slot {d.Name}\n";
+            UpReport += $"groups: up proof (measured, not applied): {parts.Count} part slots, {ups.Count} up slots ({string.Join(", ", ups.Take(6).Select(u => u.Name))}); removing them: cycle-capable types {typesBefore} -> {typesAfter}, sites in capable components {sitesBefore} -> {sitesAfter}\n";
+        }
+
+        static bool NoCallBetween(Node a, Node b)
+        {
+            var code = a.Block.Code;
+            int i = code.IndexOf(a), j = code.IndexOf(b);
+            if (i < 0 || j < 0) return false;
+            for (int k = Math.Min(i, j) + 1; k < Math.Max(i, j); k++)
+                if (code[k].Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.Throw or Opc.Intrinsic or Opc.StFld or Opc.StElem or Opc.StInd) return false;
+            return true;
+        }
+
+        public GroupFacts Run()
+        {
+            var facts = new GroupFacts(S);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            BuildGraph();
+            AddDependents();
+            long graphMs = clock.ElapsedMilliseconds;
+            ScanBodies();
+            CloseFromSites();
+            SealOwnedArrays();
+            long scanMs = clock.ElapsedMilliseconds - graphMs;
+            Components();
+            UnsealCapable();
+            if (Groups.Trace != null) MeasureUp();
+            long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
+            // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
+            var capableComps = Enumerable.Range(0, _members.Count).Where(c => _capable[c])
+                .Select(c => (c, types: _members[c].Where(m => m < N).OrderBy(m => m).ToList())).Where(x => x.types.Count > 0)
+                .OrderBy(x => x.types[0]).ToList();
+            var number = new Dictionary<int, int>();
+            foreach (var (c, types) in capableComps)
+            {
+                number[c] = number.Count + 1;
+                foreach (int t in types) { facts.SccByType[_all[t]] = number[c]; facts.CapableTypes.Add(_all[t]); }
+            }
+            foreach (var h in _hubs)
+            {
+                if (!HubCapable(h)) continue;
+                if (h.Kind == HubKind.Field) facts.CyclicFieldSet.Add(h.Field!);
+                else if (h.Kind is HubKind.Elem or HubKind.MdElem) facts.CyclicElementSet.Add(((ArrayType)h.Type!).ElementType);
+                else if (h.Kind == HubKind.Box) facts.CyclicBoxSet.Add(h.Type!);
+                if (h.AddressEscaped) facts.AnyAddressCyclic = true;
+            }
+            // the kinds (5.3)
+            foreach (var s in _sites)
+            {
+                bool capable = s.Unknown ? UnknownCapable(s, facts) : s.Hubs.Any(HubCapable);
+                if (!capable) { if (s.Reason == StoreReason.Fallback) s.Reason = StoreReason.Acyclic; s.Kind = StoreKind.Plain; continue; }
+                s.Kind = s.Shape switch
+                {
+                    Shape.Move => StoreKind.Move,
+                    // (the run-time fallback visits no reference inside a struct: a store into a struct's slot of a known
+                    // object is a plain counted reference, as Memory/StoreKinds.cs's contract has it)
+                    Shape.Address when !s.Unknown && s.Hubs.Length > 0 && s.Hubs.All(h => h.Struct) => StoreKind.Plain,
+                    Shape.Address => StoreKind.LinkAt,
+                    _ => s.Reason switch { StoreReason.Fresh or StoreReason.Construction => StoreKind.Fresh, StoreReason.Iso => StoreKind.Iso, _ => StoreKind.Link },
+                };
+                if (!facts.Kinds.TryGetValue(s.M, out var ks)) facts.Kinds[s.M] = ks = new();
+                ks[s.N.Id] = (s.Kind, s.N.Op);
+            }
+            foreach (var m in S_Analyzed) facts.Analyzed.Add(m);
+            foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
+            if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs);
+            return facts;
+        }
+
+        /// <summary>A store through an address nothing places is a group's when some escaped slot of a cycle-capable
+        /// component may hold its type.</summary>
+        bool UnknownCapable(Site s, GroupFacts facts)
+        {
+            if (!facts.AnyCycles) return false;
+            // (the slot holds values of the address's type, the old one as the new: none can be a member)
+            if (s.ValueType != null && !MayBeMember(s.ValueType, facts, 0)) return false;
+            foreach (var h in _hubs)
+                if (h.AddressEscaped && HubCapable(h) && (s.ValueType == null || MayHold(h, s.ValueType))) return true;
+            return false;
+        }
+
+        /// <summary>A value of the static type (a struct: one of its references) may be of a cycle-capable type.</summary>
+        bool MayBeMember(TypeDesc t, GroupFacts facts, int depth)
+        {
+            if (depth > 8) return true;
+            if (Il2Wasm.IL.Ir.Kinds.IsStruct(t))
+            {
+                foreach (var f in InstanceFields(t))
+                    if (Counted(f.FieldType) && MayBeMember(f.FieldType, facts, depth + 1)) return true;
+                return false;
+            }
+            foreach (int i in ConeIds(t)) if (facts.CapableTypes.Contains(_all[i])) return true;
+            return false;
+        }
+
+        string Report(List<(int c, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
+        {
+            var sb = new StringBuilder();
+            int closing = _hubs.Count(h => h.Closing);
+            sb.Append($"groups: graph {N} types, {_hubs.Count} hubs ({closing} can close a cycle), {_adj.Count} nodes, {_edges} edges; {_bodies} bodies ({_skippedBodies} past the flow's budget); {graphMs} ms graph, {scanMs} ms proofs, {sccMs} ms components\n");
+            var sizes = capable.Select(x => x.types.Count).OrderByDescending(x => x).ToList();
+            var cyclic = Enumerable.Range(0, _members.Count).Select(c => _members[c].Count(x => x < N)).Where(x => x > 0).OrderByDescending(x => x).ToList();
+            sb.Append($"groups: {capable.Count} cycle-capable components, {sizes.Sum()} types, largest {string.Join(", ", sizes.Take(10))}; on cycles of the graph {cyclic.Count} components, {cyclic.Sum()} types, largest {string.Join(", ", cyclic.Take(5))}\n");
+            int total = _sites.Count;
+            string Share(int n) => total == 0 ? "0" : (100.0 * n / total).ToString("F1") + "%";
+            var byReason = _sites.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Count()} ({Share(g.Count())})");
+            sb.Append($"groups: {total} store sites by reason: {string.Join(", ", byReason)}\n");
+            var byKind = _sites.GroupBy(s => s.Kind).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Count()} ({Share(g.Count())})");
+            sb.Append($"groups: by kind: {string.Join(", ", byKind)}; fallback (Link, LinkAt, Move) {Share(_sites.Count(s => s.Kind is StoreKind.Link or StoreKind.LinkAt or StoreKind.Move))}\n");
+            var inCap = _sites.Where(s => s.Kind != StoreKind.Plain).ToList();
+            sb.Append($"groups: in capable components {inCap.Count} sites: {string.Join(", ", inCap.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count()))}\n");
+            sb.Append(UpReport);
+            sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates ({_unsealed} unsealed: their arrays were on a capable component)\n");
+            sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
+            var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
+            sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
+            if (Groups.Trace == "2")
+                foreach (var (c, types) in capable)
+                {
+                    sb.Append($"group {types.Count} types: {string.Join(", ", types.Take(30).Select(t => StableKey.Of(_all[t])))}{(types.Count > 30 ? ", ..." : "")}\n");
+                    foreach (var h in _members[c].Select(m => _hubOfNode[m]).Where(h => h is { Closing: true }).Take(40))
+                        sb.Append($"  closing {h!.Name}: {h.Why} ({h.Proven}/{h.Stores} stores proven)\n");
+                }
+            return sb.ToString();
+        }
+
+        static string WhyClass(string? why) => why == null ? "?" : why.StartsWith("an unproven store") ? "unproven store" : why.StartsWith("a struct stored") ? "struct through an address" : why.StartsWith("a block move") ? "block move" : why;
+
+        public void Dump(string file)
+        {
+            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}").OrderBy(l => l, StringComparer.Ordinal);
+            var sb = new StringBuilder("# groups\n");
+            foreach (var h in _hubs.OrderBy(h => h.Name, StringComparer.Ordinal)) sb.Append($"hub {h.Name} closing={h.Closing} capable={HubCapable(h)} escaped={h.AddressEscaped} {h.Why}\n");
+            foreach (var l in lines) sb.Append(l).Append('\n');
+            System.IO.File.AppendAllText(file, sb.ToString());
+        }
+    }
+}
+
+/// <summary>The groups as lowering reads them (Memory/StoreKinds.cs's IGroupFacts), within what the run-time fallback
+/// does today:
+/// <list type="bullet">
+/// <item>the cycle-capable types are the classes and the single-dimensional arrays of references of the components (a
+/// box or an array of structs, whose references the group visitor does not see, is not a member: a reference inside a
+/// struct stays a plain counted reference, as in SimpleGroups);</item>
+/// <item>a class's reference field is Inside when its hub is in a cycle-capable component; an array type's elements
+/// exactly when the array type is cycle-capable;</item>
+/// <item>every store into an Inside slot through the object is Link (the proofs' Fresh and Iso stores too, until the
+/// lowering has Rt.ArenaLinkFresh and the isolated link); a store through an address that may land in one is LinkAt;
+/// every other store Plain (Init where the plan says so).</item>
+/// </list></summary>
+public sealed class GroupFactsAdapter : IGroupFacts
+{
+    readonly GroupFacts _g;
+    readonly List<TypeDesc> _cycleTypes;
+    readonly Dictionary<TypeDesc, bool> _addr = new();
+
+    public GroupFactsAdapter(GroupFacts g)
+    {
+        _g = g;
+        _cycleTypes = [.. g.CycleTypes.Where(IsMemberType)];
+        AnyArray = _cycleTypes.Any(t => t is ArrayType);
+    }
+
+    static bool IsMemberType(TypeDesc t) => t is ArrayType at ? at.IsSzArray && Il2Wasm.IL.Ir.Kinds.Of(at.ElementType) == VK.Ref
+        : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
+
+    public bool Any => _cycleTypes.Count > 0;
+    public bool AnyArray { get; }
+    public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
+    public int SccOf(TypeDesc t) => IsMemberType(t) ? _g.SccOf(t) : 0;
+    public bool IsInsideField(FieldDesc f) => Any && Il2Wasm.IL.Ir.Kinds.Of(f.FieldType) == VK.Ref && !f.OwningType.IsValueType && _g.CyclicField(f);
+    public bool IsInsideElements(TypeDesc arrayType) => arrayType is ArrayType at && IsMemberType(at) && _g.SccOf(at) > 0;
+
+    public StoreKind KindOf(MethodDesc m, Node n)
+    {
+        if (!Any) return StoreKind.Plain;
+        var k = _g.KindOf(m, n);
+        switch (n.Op)
+        {
+            case Opc.StFld when n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc f:
+                return IsInsideField(f) ? StoreKind.Link : StoreKind.Plain;
+            case Opc.StElem when n.A.Length > 2:
+                // (an array the static type admits whose elements are Inside: the same answer as the analysis's, and one
+                // that holds for an inlined copy too)
+                return n.X is TypeDesc et && Il2Wasm.IL.Ir.Kinds.Of(et) == VK.Ref && ArrayMayLink(n.A[0].Type) ? StoreKind.Link : StoreKind.Plain;
+        }
+        // (a node the analysis did not see: by the value's type alone, as the default does)
+        if (!_g.Knows(m, n))
+            return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.A[0].Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
+        return k == StoreKind.LinkAt ? StoreKind.LinkAt : k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso ? StoreKind.LinkAt : StoreKind.Plain;
+    }
+
+    readonly Dictionary<TypeDesc, bool> _arrays = new();
+
+    bool ArrayMayLink(TypeDesc? staticType)
+    {
+        if (staticType == null) return AnyArray;
+        if (_arrays.TryGetValue(staticType, out var r)) return r;
+        r = _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(staticType));
+        return _arrays[staticType] = r;
+    }
+
+    public bool AddressStoreMayLink(TypeDesc valueType)
+    {
+        if (!Any || Il2Wasm.IL.Ir.Kinds.Of(valueType) != VK.Ref) return false;
+        if (_addr.TryGetValue(valueType, out var r)) return r;
+        r = _cycleTypes.Any(c => c.CanCastTo(valueType));
+        return _addr[valueType] = r;
+    }
+}
