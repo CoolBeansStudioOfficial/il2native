@@ -210,8 +210,8 @@ public sealed partial class ProgramSolution
         // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
         // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
         // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
-        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => sol?.GroupFacts is { } gf
-            ? (HasGroupRuntime(constructed) ? new GroupFactsAdapter(gf) : NoGroups.Instance) : SimpleGroups.Build(sol, constructed);
+        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
+            : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_DUMP") is { Length: > 0 } file) g.Dump(file);
     }
 
