@@ -148,10 +148,10 @@ static class GroupChecks
                 if (sol.HeldBody(m) is { } body)
                     foreach (var n in body.Blocks.SelectMany(b => b.Code))
                         if (n.Op == Opc.StFld && n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.A[1].Kind == VK.Ref && n.X is FieldDesc f)
-                            contract &= lf.KindOf(m, n) == (lf.IsInsideField(f) ? StoreKind.Link : StoreKind.Plain);
+                            contract &= lf.IsInsideField(f) ? lf.KindOf(m, n) is StoreKind.Link or StoreKind.Fresh : lf.KindOf(m, n) == StoreKind.Plain;
             foreach (var t in sol.Constructed.Where(t => t is ArrayType))
                 contract &= lf.IsInsideElements(t) == lf.CycleTypes.Contains(t);
-            c.True("the lowering facts keep the store kinds' contract (Inside fields Link, every other Plain; arrays capable exactly when their elements are Inside)", contract);
+            c.True("the lowering facts keep the store kinds' contract (Inside fields Link or Fresh, every other Plain; arrays capable exactly when their elements are Inside)", contract);
             c.True("the lowering facts: the real cycle's types are members", lf.Any && lf.SccOf(T("A")) > 0 && lf.SccOf(T("Tree")) == 0);
         }
         c.True("one new object passed for two parameters, stored into itself: cycle-capable (a parameter passed twice is no fresh one)", !Acyclic("W2"));

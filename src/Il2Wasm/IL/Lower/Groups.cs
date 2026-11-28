@@ -383,6 +383,9 @@ public sealed partial class IlCompiler
     void EmitArenaClear(Emitter e, TypeDesc x)
     {
         if (_marks) { e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop); }
+        // (the checked build: a reference to a member that dies with this one, its count zero already, is let go as
+        // the shipped build's rt.release lets it go, with nothing done, not as a release too many)
+        if (Checked) { EmitArenaClearChecked(e, x); return; }
         if (x is ArrayType at)
         {
             if (Kinds.Of(at.ElementType) == VK.Ref || Kinds.Counted(at.ElementType))
@@ -397,6 +400,51 @@ public sealed partial class IlCompiler
                 if (fd.IsStatic) continue;
                 if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release); }
                 else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
+            }
+    }
+
+    WasmFunction? _releaseLive;
+    /// <summary>(p): rt.release unless p is null or its count is zero (a member dying with the one being cleared).</summary>
+    WasmFunction ReleaseLiveFn
+    {
+        get
+        {
+            if (_releaseLive != null) return _releaseLive;
+            _releaseLive = Module.AddFunction("rt.release_live", s_i_v);
+            var e = new Emitter(_releaseLive);
+            e.Get(0); e.If(); e.Get(0); e.Load(WOp.I32Load); e.If(); e.Get(0); e.Call(Rt.Release); e.End(); e.End();
+            return _releaseLive;
+        }
+    }
+
+    void EmitArenaClearChecked(Emitter e, TypeDesc x)
+    {
+        void Leaves(TypeDesc st, int at, int baseLocal)
+        {
+            foreach (var (off, _) in ReferenceLeaves(st)) { e.Get(baseLocal); e.Load(WOp.I32Load, at + off); e.Call(ReleaseLiveFn); }
+        }
+        if (x is ArrayType arr)
+        {
+            var et = arr.ElementType;
+            if (!Kinds.Counted(et)) return;
+            int es = Kinds.Of(et) == VK.Ref ? 4 : ((DefType)et).InstanceFieldSize.AsInt;
+            int p = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
+            e.Get(0); e.I32(ArrayDataOffset(arr)); e.Op(WOp.I32Add); e.Set(p);
+            e.Get(p); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
+            var exit = e.Block(); var top = e.Loop();
+            e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(exit);
+            if (Kinds.Of(et) == VK.Ref) { e.Get(p); e.Load(WOp.I32Load); e.Call(ReleaseLiveFn); } else Leaves(et, 0, p);
+            e.Get(p); e.I32(es); e.Op(WOp.I32Add); e.Set(p);
+            e.Br(top);
+            e.End(); e.End();
+            return;
+        }
+        for (TypeDesc? c = x; c != null; c = c.BaseType)
+            foreach (var fd in c.GetFields())
+            {
+                if (fd.IsStatic) continue;
+                if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseLiveFn); }
+                else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) Leaves(fd.FieldType, IlContext.FieldOffset(fd), 0);
             }
     }
 
