@@ -330,6 +330,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2WASM_MEM_TRACE=2: each method lowering imports itself (not reached by the reach phase), with what
     /// reached it.</summary>
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "2";
+    static readonly bool s_noDataPacking = Environment.GetEnvironmentVariable("IL2WASM_NO_DATA_PACKING") == "1";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Wasm.IL.Memory.ProgramSolution? Solution;
 
@@ -1428,20 +1429,37 @@ public sealed partial class IlCompiler
         _staticsEnd = at;
         int stackTop = ((at + 15) & ~15) + StackSize;
         _heapBase = stackTop + 1024;
+        // (SPEC 5, packing data: the segment travels LZ-packed when that is smaller with the expander, docs/SIZE-HELLO.md
+        // cause 8; IL2WASM_NO_DATA_PACKING=1 keeps it plain)
+        byte[] raw = [.. data];
+        byte[]? packed = !s_noDataPacking && raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
+        if (packed != null && packed.Length + 256 >= raw.Length) packed = null;
         var seg = new DataSegment();
-        seg.Bytes.AddRange(data);
+        seg.Bytes.AddRange(packed ?? raw);
         Module.Data.Add(seg);
         // init: the data in place
         var init = Module.AddFunction("init", new FuncType([], []));
         init.Exports.Add("init");
         var e = new Emitter(init);
         e.I32(stackTop); e.GSet(StackPointer);
-        if (data.Count > 0)
+        if (packed != null)
+        {
+            // the packed bytes to the heap's start, which nothing uses yet, expanded into place, and that memory zeroed
+            // again (the allocator takes fresh memory as zeros)
+            var unpack = Module.AddFunction("rt.data_unpack", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+            DataCompression.EmitDecoder(new Emitter(unpack));
+            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(WOp.MemoryInit, 0, 0, seg);
+            e.Emit(WOp.DataDrop, 0, 0, seg);
+            e.I32(_heapBase); e.I32(dataBase); e.I32(dataBase + raw.Length); e.Call(unpack);
+            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(WOp.MemoryFill);
+        }
+        else if (data.Count > 0)
         {
             e.I32(dataBase); e.I32(0); e.I32(data.Count); e.Emit(WOp.MemoryInit, 0, 0, seg);
             e.Emit(WOp.DataDrop, 0, 0, seg);
         }
-        if ((long)_heapBase + (1 << 20) > (long)Module.MemoryMinPages * 65536) Module.MemoryMinPages = (_heapBase + (1 << 20) + 65535) / 65536;
+        long need = (long)_heapBase + Math.Max(1 << 20, packed?.Length ?? 0);
+        if (need > (long)Module.MemoryMinPages * 65536) Module.MemoryMinPages = (int)((need + 65535) / 65536);
     }
 
     internal sealed class RtFns(IlCompiler c)
