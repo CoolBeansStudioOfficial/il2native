@@ -38,6 +38,7 @@ static class GroupChecks
         // a store into what a fresh-returning method gave; a store into a parameter every caller passes fresh
         public class Q { public Q Next; }
         public class W { public W Next; }
+        public class W2 { public W2 Next; }
         // StringBuilder's chunks: a new chunk made from this, holding what it read out of this, stored into this
         public class Chunk
         {
@@ -72,6 +73,8 @@ static class GroupChecks
             static Q MakeQ() => new Q();
             static void Chain() { var q0 = new Q(); q0.Next = new Q(); var q = MakeQ(); q.Next = q0; Console.WriteLine(q.Next != null); }
             static void Hook(W w, W v) { w.Next = v; }
+            static void Self(W2 p, W2 q) { p.Next = q; }
+            static void Selfs() { var o = new W2(); Self(o, o); }
             static void Hooks() { var v = new W(); v.Next = new W(); Hook(new W(), v); Hook(new W(), v); }
             static void Tie(A a, B b) { a.B = b; b.A = a; }
             static void Tie2(A2 a) { var b = new B2(); b.A = a; a.B = b; }
@@ -84,7 +87,7 @@ static class GroupChecks
                 Tie2(new A2());
                 new Parent().Add(new Child());
                 var ch = new Chunk(4); ch.Expand(); ch.Expand(); var lp = new Loop(); lp.Expand();
-                Chain(); Hooks();
+                Chain(); Hooks(); Selfs();
                 var hold = new Holder(2); var bag = new Bag(); bag.Put(new Item(hold)); bag.Put(hold.Items[0]);
                 Console.WriteLine(r.V + c.V + l.V);
             }
@@ -151,6 +154,7 @@ static class GroupChecks
             c.True("the lowering facts keep the store kinds' contract (Inside fields Link, every other Plain; arrays capable exactly when their elements are Inside)", contract);
             c.True("the lowering facts: the real cycle's types are members", lf.Any && lf.SccOf(T("A")) > 0 && lf.SccOf(T("Tree")) == 0);
         }
+        c.True("one new object passed for two parameters, stored into itself: cycle-capable (a parameter passed twice is no fresh one)", !Acyclic("W2"));
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }

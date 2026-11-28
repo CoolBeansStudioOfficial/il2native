@@ -591,7 +591,7 @@ public sealed partial class ProgramSolution
                 {
                     if (call.Op != Opc.Call || !caller.IsConstructor || caller.Signature.IsStatic || S.HeldBody(caller) is not { } cb
                         || call.A.Length == 0 || cb.Args.FirstOrDefault(a => a.I == 0) is not { } self || call.A[0] != self
-                        || !SelfFreshAt(caller, cb, call, self, calls)) { r = false; break; }
+                        || call.A.Count(x => x == self) != 1 || !SelfFreshAt(caller, cb, call, self, calls)) { r = false; break; }
                 }
             return _entryFresh[c] = r;
         }
@@ -665,6 +665,8 @@ public sealed partial class ProgramSolution
                     if (call.Op != Opc.Call || call.Sub != (byte)CallKind.Direct || k < 0 || k >= call.A.Length || S.HeldBody(caller) is not { } cb) { r = false; break; }
                     var a = call.A[k];
                     if (a.Op == Opc.LdNull) continue;
+                    // (passed once: two parameters naming one object would be two names of it in the callee)
+                    if (call.A.Count(x => x == a) != 1) { r = false; break; }
                     if (FullFlowOf(caller, cb, calls) is not { } facts || !facts.TryGetValue((call, a), out var f) || !f.Fresh) { r = false; break; }
                 }
             return _argFresh[(m, i)] = r;
