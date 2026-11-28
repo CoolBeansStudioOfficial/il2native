@@ -1839,14 +1839,15 @@ public sealed class GroupFactsAdapter : IGroupFacts
         AnyArray = _cycleTypes.Any(t => t is ArrayType);
     }
 
-    static bool IsMemberType(TypeDesc t) => t is ArrayType at ? at.IsSzArray && Il2Wasm.IL.Ir.Kinds.Of(at.ElementType) == VK.Ref
+    static bool IsMemberType(TypeDesc t) => t is ArrayType at ? at.IsSzArray && Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
 
     public bool Any => _cycleTypes.Count > 0;
     public bool AnyArray { get; }
     public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
     public int SccOf(TypeDesc t) => IsMemberType(t) ? _g.SccOf(t) : 0;
-    public bool IsInsideField(FieldDesc f) => Any && Il2Wasm.IL.Ir.Kinds.Of(f.FieldType) == VK.Ref && !f.OwningType.IsValueType && _g.CyclicField(f);
+    // (a struct-typed field's hub stands for the references inside it: its leaves are Inside slots, Lower/Groups.cs)
+    public bool IsInsideField(FieldDesc f) => Any && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType) && !f.OwningType.IsValueType && _g.CyclicField(f);
     public bool IsInsideElements(TypeDesc arrayType) => arrayType is ArrayType at && IsMemberType(at) && _g.SccOf(at) > 0;
 
     public StoreKind KindOf(MethodDesc m, Node n)

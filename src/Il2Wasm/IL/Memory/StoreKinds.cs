@@ -31,11 +31,12 @@ public interface IGroupFacts
     IReadOnlyList<TypeDesc> CycleTypes { get; }
     /// <summary>A cycle-capable type's component (1 and up, the same number for the types of one SCC); 0 for any other.</summary>
     int SccOf(TypeDesc t);
-    /// <summary>An instance reference field (the FieldDesc as declared on its owning type's instantiation; a struct's
-    /// field for a reference inside a struct that is itself a field) is an Inside slot of every cycle-capable type that
-    /// has it.</summary>
+    /// <summary>An instance field of a class (the FieldDesc as declared on its owning type's instantiation) is an Inside
+    /// slot of every cycle-capable type that has it: a reference field itself, a struct-typed field every reference
+    /// inside it (its leaves, Lower/Groups.cs's ReferenceLeaves).</summary>
     bool IsInsideField(FieldDesc f);
-    /// <summary>The elements of a cycle-capable array type are Inside slots (true exactly for the cycle-capable arrays).</summary>
+    /// <summary>The elements of a cycle-capable array type are Inside slots, every reference inside them for an array of
+    /// structs (true exactly for the cycle-capable arrays).</summary>
     bool IsInsideElements(TypeDesc arrayType);
     /// <summary>The lowering of a store site (StFld, StElem, StInd, StSFld, or a struct store) of method m.</summary>
     StoreKind KindOf(MethodDesc m, Node store);
@@ -120,7 +121,8 @@ sealed class SimpleGroups : IGroupFacts
                 // (through an object: the field's own answer. Through an address it is a struct's field, wherever the
                 // struct is: no reference inside a struct is an edge here, so it is a plain counted reference)
                 if (n.A[0].Kind == VK.Ref) return IsInsideField((FieldDesc)n.X!) ? StoreKind.Link : StoreKind.Plain;
-                return StoreKind.Plain;
+                // (through an address: a struct's field, wherever the struct is, which may be an Inside slot's leaf)
+                return AddressStoreMayLink(((FieldDesc)n.X!).FieldType) ? StoreKind.LinkAt : StoreKind.Plain;
             case Opc.StElem when n.A[2].Kind == VK.Ref:
             {
                 // (the array's static type, or any cycle-capable array a covariant reference can be)
@@ -164,14 +166,21 @@ sealed class SimpleGroups : IGroupFacts
             if (holds == null) return Cone(declared);
             return holds.Where(t => index.ContainsKey(t) && t.CanCastTo(declared)).Select(t => index[t]).Distinct().OrderBy(i => i).ToArray();
         }
+        // (a struct's references, each by its own key: what a struct slot can hold)
+        // (by the declared types: a struct's fields are written through addresses the type sets do not place)
+        int[] LeafTargets(TypeDesc st) => Leaves(st).SelectMany(lf => Cone(lf.FieldType)).Distinct().OrderBy(i => i).ToArray();
         // each node's slots: (the field, or null for an array's elements; the node indices it can hold)
         var slots = new List<(FieldDesc? Field, int[] To)>[nodes.Count];
         for (int i = 0; i < nodes.Count; i++)
         {
             var t = nodes[i];
             var l = slots[i] = [];
-            if (t is ArrayType at) { l.Add((null, Targets(sol?.ElementsHold(at.ElementType), at.ElementType))); continue; }
-            foreach (var f in RefFields(t)) l.Add((f, Targets(sol?.FieldHolds(f), f.FieldType)));
+            if (t is ArrayType at)
+            {
+                l.Add((null, Kinds.Of(at.ElementType) == VK.Ref ? Targets(sol?.ElementsHold(at.ElementType), at.ElementType) : LeafTargets(at.ElementType)));
+                continue;
+            }
+            foreach (var f in RefFields(t)) l.Add((f, Kinds.Of(f.FieldType) == VK.Ref ? Targets(sol?.FieldHolds(f), f.FieldType) : LeafTargets(f.FieldType)));
         }
         // (5.5: a ConditionalWeakTable<K, V>'s entries are key-to-value edges, a pseudo-hub on each type a K can be,
         // to the types a V can be: a dependent handle's slot, which the solve does not see; IL2WASM_NO_DEPENDENT_EDGES=1:
@@ -268,14 +277,26 @@ sealed class SimpleGroups : IGroupFacts
     /// <summary>A node of the type graph: a class (not string, not a delegate's own runtime fields' types aside) or a
     /// single-dimension array of references.</summary>
     static bool IsNode(TypeDesc t) =>
-        t is ArrayType at ? at.IsSzArray && Kinds.Of(at.ElementType) == VK.Ref
+        t is ArrayType at ? at.IsSzArray && Kinds.Counted(at.ElementType)
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString && !t.IsGenericDefinition;
 
-    /// <summary>The instance reference fields of a class, its bases' too.</summary>
+    /// <summary>The instance fields of a class that hold references (reference fields and structs with references),
+    /// its bases' too.</summary>
     internal static IEnumerable<FieldDesc> RefFields(TypeDesc t)
     {
         for (TypeDesc? c = t; c != null; c = c.BaseType)
             foreach (var f in c.GetFields())
-                if (!f.IsStatic && Kinds.Of(f.FieldType) == VK.Ref) yield return f;
+                if (!f.IsStatic && Kinds.Counted(f.FieldType)) yield return f;
+    }
+
+    /// <summary>The reference fields inside a struct, nested structs' too.</summary>
+    internal static IEnumerable<FieldDesc> Leaves(TypeDesc st)
+    {
+        foreach (var f in st.GetFields())
+        {
+            if (f.IsStatic) continue;
+            if (Kinds.Of(f.FieldType) == VK.Ref) yield return f;
+            else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) foreach (var l in Leaves(f.FieldType)) yield return l;
+        }
     }
 }

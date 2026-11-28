@@ -257,13 +257,115 @@ public sealed partial class IlCompiler
 
     /// <summary>The offsets of a class's Inside slots, in field order.</summary>
     static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) =>
-        SimpleGroupsFields(x).Where(g.IsInsideField).Select(IlContext.FieldOffset);
+        SimpleGroupsFields(x).Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
+            ? [IlContext.FieldOffset(f)] : ReferenceLeaves(f.FieldType).Select(l => IlContext.FieldOffset(f) + l.Off));
+
+    /// <summary>The references inside a struct (nested structs' too): their offsets from the struct's start, and types.</summary>
+    internal static List<(int Off, TypeDesc Type)> ReferenceLeaves(TypeDesc st)
+    {
+        var r = new List<(int, TypeDesc)>();
+        void Walk(TypeDesc t, int at)
+        {
+            foreach (var f in t.GetFields())
+            {
+                if (f.IsStatic) continue;
+                if (Kinds.Of(f.FieldType) == VK.Ref) r.Add((at + IlContext.FieldOffset(f), f.FieldType));
+                else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) Walk(f.FieldType, at + IlContext.FieldOffset(f));
+            }
+        }
+        Walk(st, 0);
+        return r;
+    }
+
+    readonly Dictionary<TypeDesc, bool> _linksLeaves = new();
+
+    /// <summary>A struct some reference of which a copy of it can store into an Inside slot (the struct is in a class's
+    /// Inside field, an array's Inside elements, wherever it is copied to): its stores go through arena.link at, leaf
+    /// by leaf. IL2WASM_NO_STRUCT_LINKS=1: never (a cycle through a struct is not collected).</summary>
+    internal bool LinksLeaves(TypeDesc st)
+    {
+        if (s_noStructLinks || !Groups.Any || Kinds.Of(st) != VK.Struct || !Kinds.Counted(st)) return false;
+        if (_linksLeaves.TryGetValue(st, out var r)) return r;
+        r = ReferenceLeaves(st).Any(l => Groups.AddressStoreMayLink(l.Type));
+        return _linksLeaves[st] = r;
+    }
+    static readonly bool s_noStructLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_STRUCT_LINKS") == "1";
+
+    /// <summary>(dst, src): a struct copied over another in place, each reference stored as a store through its
+    /// address (counted, linked at its slot, the old one unlinked), then the bytes.</summary>
+    internal WasmFunction CopyAssignFn(TypeDesc st) => LinkedStructFn("rt.copy_assign_linked ", st, true);
+    /// <summary>(dst): a struct's references let go as stores of null through their addresses, then its bytes zeroed.</summary>
+    internal WasmFunction ClearLinkedFn(TypeDesc st) => LinkedStructFn("rt.clear_linked ", st, false);
+
+    readonly Dictionary<(TypeDesc, bool), WasmFunction> _linkedStructFns = new();
+    WasmFunction LinkedStructFn(string name, TypeDesc st, bool copy)
+    {
+        if (_linkedStructFns.TryGetValue((st, copy), out var f)) return f;
+        f = Module.AddFunction(name + TypeName(st), copy ? new FuncType([ValType.I32, ValType.I32], []) : new FuncType([ValType.I32], []));
+        _linkedStructFns[(st, copy)] = f;
+        var e = new Emitter(f);
+        int v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32);
+        int size = ((DefType)st).InstanceFieldSize.AsInt;
+        foreach (var (off, _) in ReferenceLeaves(st))
+        {
+            void Slot() { e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } }
+            if (copy) { e.Get(1); e.Load(WOp.I32Load, off); e.Call(Rt.Retain); } else e.I32(0);
+            Slot(); e.Call(LinkAtFn); e.Set(v);
+            e.Get(0); e.Load(WOp.I32Load, off); e.Set(old);
+            e.Get(0); e.Get(v); e.Store(WOp.I32Store, off);
+            e.Get(old); Slot(); e.Call(UnlinkAtFn);
+        }
+        // (the other bytes; the references are the same words by now)
+        if (copy) { e.Get(0); e.Get(1); e.I32(size); e.Emit(WOp.MemoryCopy); }
+        else { e.Get(0); e.I32(0); e.I32(size); e.Emit(WOp.MemoryFill); }
+        return f;
+    }
+
+    /// <summary>(dst, src, count) -> 1: count structs moved over count others as copies (in the order that keeps
+    /// overlapping ranges right), each by CopyAssignFn (Buffer.Memmove's Rt.MoveStructs; Array.Copy of an array of
+    /// structs whose elements are Inside).</summary>
+    internal WasmFunction MoveStructsFn(TypeDesc st)
+    {
+        if (_moveStructs.TryGetValue(st, out var f)) return f;
+        f = Module.AddFunction("rt.move_structs " + TypeName(st), new FuncType([ValType.I32, ValType.I32, ValType.I32], [ValType.I32]));
+        _moveStructs[st] = f;
+        var e = new Emitter(f);
+        int size = ((DefType)st).InstanceFieldSize.AsInt, k = e.AddLocal(ValType.I32);
+        var copy = CopyAssignFn(st);
+        void One() { e.Get(0); e.Get(k); e.I32(size); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Get(1); e.Get(k); e.I32(size); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Call(copy); }
+        e.Get(0); e.Get(1); e.Op(WOp.I32LeU);
+        e.If();
+        { var ex = e.Block(); var tp = e.Loop(); e.Get(k); e.Get(2); e.Op(WOp.I32GeS); e.BrIf(ex); One(); e.Get(k); e.I32(1); e.Op(WOp.I32Add); e.Set(k); e.Br(tp); e.End(); e.End(); }
+        e.Else();
+        { e.Get(2); e.Set(k); var ex = e.Block(); var tp = e.Loop(); e.Get(k); e.I32(0); e.Op(WOp.I32LeS); e.BrIf(ex); e.Get(k); e.I32(1); e.Op(WOp.I32Sub); e.Set(k); One(); e.Br(tp); e.End(); e.End(); }
+        e.End();
+        e.I32(1);
+        return f;
+    }
+    readonly Dictionary<TypeDesc, WasmFunction> _moveStructs = new();
+
+    /// <summary>(addr, count): count structs let go as ClearLinkedFn each.</summary>
+    internal WasmFunction ClearStructsFn(TypeDesc st)
+    {
+        if (_clearStructs.TryGetValue(st, out var f)) return f;
+        f = Module.AddFunction("rt.clear_structs " + TypeName(st), new FuncType([ValType.I32, ValType.I32], []));
+        _clearStructs[st] = f;
+        var e = new Emitter(f);
+        int size = ((DefType)st).InstanceFieldSize.AsInt, k = e.AddLocal(ValType.I32);
+        var ex = e.Block(); var tp = e.Loop();
+        e.Get(k); e.Get(1); e.Op(WOp.I32GeS); e.BrIf(ex);
+        e.Get(0); e.Get(k); e.I32(size); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Call(ClearLinkedFn(st));
+        e.Get(k); e.I32(1); e.Op(WOp.I32Add); e.Set(k); e.Br(tp);
+        e.End(); e.End();
+        return f;
+    }
+    readonly Dictionary<TypeDesc, WasmFunction> _clearStructs = new();
 
     static IEnumerable<FieldDesc> SimpleGroupsFields(TypeDesc x)
     {
         for (TypeDesc? c = x; c != null; c = c.BaseType)
             foreach (var f in c.GetFields())
-                if (!f.IsStatic && Kinds.Of(f.FieldType) == VK.Ref) yield return f;
+                if (!f.IsStatic && Kinds.Counted(f.FieldType)) yield return f;
     }
 
     /// <summary>The size an object of x was allocated with (the object in local 0), as its destroy case frees it.</summary>
@@ -323,11 +425,13 @@ public sealed partial class IlCompiler
             if (!g.IsInsideElements(x)) { EmitVisitDependents(e, x, g); return; }
             int i = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
             e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Set(i);
-            e.Get(i); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(4); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
+            int es = Kinds.Of(at.ElementType) == VK.Ref ? 4 : ((DefType)at.ElementType).InstanceFieldSize.AsInt;
+            var leaves = Kinds.Of(at.ElementType) == VK.Ref ? [0] : ReferenceLeaves(at.ElementType).Select(l => l.Off).ToList();
+            e.Get(i); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
             var exit = e.Block(); var top = e.Loop();
             e.Get(i); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(exit);
-            e.Get(i); e.Call(ArenaRt("ArenaVisitElement"));
-            e.Get(i); e.I32(4); e.Op(WOp.I32Add); e.Set(i);
+            foreach (var lo in leaves) { e.Get(i); if (lo != 0) { e.I32(lo); e.Op(WOp.I32Add); } e.Call(ArenaRt("ArenaVisitElement")); }
+            e.Get(i); e.I32(es); e.Op(WOp.I32Add); e.Set(i);
             e.Br(top);
             e.End(); e.End();
             EmitVisitDependents(e, x, g);
@@ -354,7 +458,18 @@ public sealed partial class IlCompiler
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { e.I32(0); return; }
-            e.Get(1); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32GeU); e.I32(1); e.Op(WOp.I32Shl);
+            e.Get(1); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32GeU);
+            if (Kinds.Of(at.ElementType) != VK.Ref)
+            {
+                // (the offset within its element is one of the struct's references)
+                int es = ((DefType)at.ElementType).InstanceFieldSize.AsInt, r = e.AddLocal(ValType.I32);
+                var leaves = ReferenceLeaves(at.ElementType);
+                e.Get(1); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Sub); e.I32(es); e.Op(WOp.I32RemU); e.Set(r);
+                for (int k = 0; k < leaves.Count; k++) { e.Get(r); e.I32(leaves[k].Off); e.Op(WOp.I32Eq); if (k > 0) e.Op(WOp.I32Or); }
+                if (leaves.Count == 0) e.I32(0);
+                e.Op(WOp.I32And);
+            }
+            e.I32(1); e.Op(WOp.I32Shl);
             return;
         }
         var offs = InsideOffsets(x, g).ToList();

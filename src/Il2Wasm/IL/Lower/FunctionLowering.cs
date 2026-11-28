@@ -126,6 +126,14 @@ sealed partial class FunctionLowering
         int dst = E.AddLocal(ValType.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
         E.Set(dst);
+        if (C.LinksLeaves(t))
+        {
+            // (a struct whose references may land in Inside slots: each stored through its address, Lower/Groups.cs;
+            // the copy counts its own, so a moved value's counts go)
+            E.Get(dst); Get(v); E.Call(C.CopyAssignFn(t));
+            if (moved) { Get(v); StructCounts(t, false); Clear(v); }
+            return;
+        }
         if (Kinds.Counted(t) && OldReleased(site)) { Rc(site, RcCategory.StoreOld); E.Get(dst); StructCounts(t, false); }
         E.Get(dst); Get(v); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryCopy);
         if (Kinds.Counted(t)) { if (moved) Clear(v); else { Rc(site, RcCategory.StoreRetain); E.Get(dst); StructCounts(t, true); } }
@@ -891,7 +899,8 @@ sealed partial class FunctionLowering
                 var t = (TypeDesc)n.X!;
                 int a = E.AddLocal(ValType.I32);
                 Get(n.A[0]); E.Set(a);
-                if (Kinds.Of(t) == VK.Struct)
+                if (Kinds.Of(t) == VK.Struct && C.LinksLeaves(t)) { E.Get(a); E.Call(C.ClearLinkedFn(t)); }
+                else if (Kinds.Of(t) == VK.Struct)
                 {
                     if (Kinds.Counted(t)) { E.Get(a); StructCounts(t, false); }
                     E.Get(a); E.I32(0); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryFill);

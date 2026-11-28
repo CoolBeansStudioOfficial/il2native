@@ -118,7 +118,7 @@ public static class IntrinsicSignatures
         (Waits, "Atomic.Wait32"),
         // ---- Il2WasmArrays (6): copies and clears release the old elements of an array of any element type
         (Pure, "Il2WasmArrays.RankOf Il2WasmArrays.ElementSize Il2WasmArrays.HasCountedElements Il2WasmArrays.BoxesElements"),
-        (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements"),
+        (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements Rt.MoveStructs"),
         // ---- Generics (6): folded by the instantiation. New allocates and runs the default constructor of a type
         // named by a literal: the constructor is a call edge of the caller's summary (Summary.cs), so the allocation
         // itself writes nothing

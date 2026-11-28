@@ -1098,6 +1098,10 @@ public sealed partial class IlCompiler
             case "Rt.LinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); break;
             case "Rt.UnlinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); e.Call(Rt.Release); break;
             case "Rt.MoveRefs": e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); break;
+            case "Rt.MoveStructs":
+                if (LinksLeaves(m.Instantiation[0])) e.Call(MoveStructsFn(m.Instantiation[0]));
+                else { e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); }
+                break;
             // (the shared memory's atomic instructions: right with one thread, and with more)
             case "Atomic.Load32": e.Load(WOp.I32AtomicLoad); break;
             case "Atomic.Store32": e.Store(WOp.I32AtomicStore); break;

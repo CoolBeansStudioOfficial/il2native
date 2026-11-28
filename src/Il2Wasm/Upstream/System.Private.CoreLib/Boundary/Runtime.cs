@@ -5157,6 +5157,9 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int LinkAt(int val, int slot);
         [Intrinsic] public static extern void UnlinkAt(int old, int slot);
         [Intrinsic] public static extern bool MoveRefs(int dst, int src, int count);
+        /// <summary>A block of structs whose references may land in slots a cycle can close through, moved one by one
+        /// as struct copies (the compiler's rt.move_structs, Lower/Groups.cs); false, nothing done, for any other T.</summary>
+        [Intrinsic] public static extern bool MoveStructs<T>(int dst, int src, int count);
         [System.ThreadStatic] static int t_atSlot, t_atOwner;
 
         /// <summary>Threads: a store into a slot of the container that can close a cycle is one step (link, exchange,

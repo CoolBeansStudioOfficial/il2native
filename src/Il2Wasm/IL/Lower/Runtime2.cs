@@ -652,6 +652,14 @@ public sealed partial class IlCompiler
                     case "rank": e.I32(a.Rank); e.Op(WOp.Return); break;
                     case "elem_size": e.I32(es); e.Op(WOp.Return); break;
                     case "counted": e.I32(Kinds.Counted(et) ? 1 : 0); e.Op(WOp.Return); break;
+                    case "copy" when _groups is { } g3 && g3.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
+                        // (an array of structs whose references are Inside: element by element, each a struct's copy)
+                        Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4);
+                        e.Call(MoveStructsFn(et)); e.Op(WOp.Drop); e.Op(WOp.Return);
+                        break;
+                    case "clear" when _groups is { } g4 && g4.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
+                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(2); e.Call(ClearStructsFn(et)); e.Op(WOp.Return);
+                        break;
                     case "copy" when _groups is { } g1 && g1.IsInsideElements(a):
                         // (an array whose elements can close a cycle: element by element, as stores, Lower/Groups.cs)
                         for (int k = 0; k < 5; k++) e.Get(k);
