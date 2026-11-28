@@ -164,6 +164,11 @@ public sealed partial class ProgramSolution
 
     // ------------------------------------------------------------------ the type sets' side (TypeSets.cs's state)
 
+    /// <summary>The CoreLib has the group fallback's runtime (Il2Wasm.Runtime.Rt.ArenaLink).</summary>
+    static bool HasGroupRuntime(IReadOnlyList<TypeDesc> constructed) =>
+        constructed.Count > 0 && constructed[0].Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "Rt"u8, throwIfNotFound: false) is MetadataType rt
+        && rt.GetMethods().Any(m => m.GetName() == "ArenaLink");
+
     /// <summary>A key's solved set joined with the slot-like keys that may alias it (as a read sees it); null: Top.</summary>
     IdSet? HoldsIds(MemKey k)
     {
@@ -204,7 +209,9 @@ public sealed partial class ProgramSolution
         if (Groups.Trace != null) Console.Error.WriteLine(GroupFacts.Report + $"groups: {GroupFacts.Ms} ms");
         // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
         // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
-        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
+        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
+        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => sol?.GroupFacts is { } gf
+            ? (HasGroupRuntime(constructed) ? new GroupFactsAdapter(gf) : NoGroups.Instance) : SimpleGroups.Build(sol, constructed);
         if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_DUMP") is { Length: > 0 } file) g.Dump(file);
     }
 
