@@ -301,6 +301,7 @@ public sealed partial class Importer
     /// switch, IsSupported, IsHardwareAccelerated), on a type whose initializer such a call cannot start: its value.</summary>
     public static long? ConstantGetter(MethodDesc m)
     {
+        if (GenericTypeQuery(m) is long gq) return gq;
         if (!m.Signature.IsStatic || m.Signature.Length != 0 || m.HasInstantiation && m.IsCanonicalMethod(CanonicalFormKind.Any)) return null;
         if (Constants.OfIntrinsic(m) is long k) return k;
         if (Constants.Known(m) is long kn) return kn;
@@ -314,6 +315,26 @@ public sealed partial class Importer
         if (b.Length == 2 && b[1] == (byte)ILOpcode.ret && b[0] >= (byte)ILOpcode.ldc_i4_m1 && b[0] <= (byte)ILOpcode.ldc_i4_8) return b[0] - (byte)ILOpcode.ldc_i4_0;
         if (b.Length == 3 && b[0] == (byte)ILOpcode.ldc_i4_s && b[2] == (byte)ILOpcode.ret) return (sbyte)b[1];
         return null;
+    }
+
+    static readonly bool s_noTypeQueries = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_QUERY_FOLD") == "1";
+
+    /// <summary>RuntimeHelpers.IsReferenceOrContainsReferences&lt;T&gt;() and IsBitwiseEquatable&lt;T&gt;() of a type
+    /// argument the instantiation fixes: the value lowering gives them (Lower/Runtime2.cs's upstream intrinsics), known
+    /// at import, so the branch they guard (Span's ThrowArgument_TypeContainsReferences, for one) is not imported, as the
+    /// JIT and NativeAOT fold them. IL2WASM_NO_TYPE_QUERY_FOLD=1 leaves them to lowering.</summary>
+    static long? GenericTypeQuery(MethodDesc m)
+    {
+        if (s_noTypeQueries || !m.HasInstantiation || m.Instantiation.Length != 1 || m.Signature.Length != 0 || !m.Signature.IsStatic) return null;
+        if (m.OwningType is not MetadataType ot || ot.GetName() != "RuntimeHelpers" || ot.GetNamespace() != "System.Runtime.CompilerServices") return null;
+        var t = m.Instantiation[0];
+        if (t.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsGenericParameter || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
+        return m.GetName() switch
+        {
+            "IsReferenceOrContainsReferences" => Kinds.Counted(t) ? 1 : 0,
+            "IsBitwiseEquatable" => (t.IsPrimitive || t.IsEnum || t.IsPointer) && t.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0,
+            _ => null,
+        };
     }
 
     /// <summary>Reverse postorder over the flow edges, with each handler entered from its try's entry.</summary>
