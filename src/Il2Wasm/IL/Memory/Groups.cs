@@ -476,6 +476,33 @@ public sealed partial class ProgramSolution
         readonly Dictionary<FieldDesc, List<FieldDesc>> _ownedDeps = new();
         readonly HashSet<FieldDesc> _ownedStored = new();
         internal readonly List<FieldDesc> Sealed = [];
+        readonly Dictionary<FieldDesc, (Hub Hub, int Own, List<int> Edges)> _sealedEdges = new();
+
+        /// <summary>A sealed field's arrays on a cycle-capable component after all: they are of the array type whose
+        /// objects the run time makes members or not (no array of its own type exists), so the field is unsealed and
+        /// the components made again (at most once per sealed field).</summary>
+        void UnsealCapable()
+        {
+            for (int round = 0; round <= _sealedEdges.Count; round++)
+            {
+                var bad = _sealedEdges.Where(e => _comp[e.Value.Own] >= 0 && _capable[_comp[e.Value.Own]]).Select(e => e.Key).ToList();
+                if (bad.Count == 0) return;
+                foreach (var f in bad)
+                {
+                    var (h, _, edges) = _sealedEdges[f];
+                    _edges -= _adj[h.Node].Count;
+                    _adj[h.Node].Clear();
+                    foreach (int e in edges) Edge(h.Node, e);
+                    _sealedEdges.Remove(f);
+                    Sealed.Remove(f);
+                    _unsealed++;
+                }
+                _members.Clear(); _capable.Clear();
+                Components();
+            }
+        }
+
+        int _unsealed;
 
         /// <summary>An instance field of a single-dimensional array type of references, with a hub.</summary>
         internal bool IsOwnedCandidate(FieldDesc f) => !f.IsStatic && f.FieldType is ArrayType { IsSzArray: true } at && !at.ElementType.IsValueType && Counted(at.ElementType) && _fieldHubs.ContainsKey(f);
@@ -519,6 +546,7 @@ public sealed partial class ProgramSolution
                 var eh = NewHub(HubKind.Elem, "owned arrays of " + StableKey.Of(f), TargetsNode(MemKey.Elem(at.ElementType), at.ElementType));
                 eh.Type = at;
                 Edge(own, eh.Node);
+                _sealedEdges[f] = (h, own, _adj[h.Node].ToList());
                 _edges -= _adj[h.Node].Count;
                 _adj[h.Node].Clear();
                 Edge(h.Node, own);
@@ -1649,6 +1677,7 @@ public sealed partial class ProgramSolution
             SealOwnedArrays();
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
+            UnsealCapable();
             if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
@@ -1734,7 +1763,7 @@ public sealed partial class ProgramSolution
             var inCap = _sites.Where(s => s.Kind != StoreKind.Plain).ToList();
             sb.Append($"groups: in capable components {inCap.Count} sites: {string.Join(", ", inCap.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count()))}\n");
             sb.Append(UpReport);
-            sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates\n");
+            sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates ({_unsealed} unsealed: their arrays were on a capable component)\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
