@@ -502,12 +502,13 @@ public sealed partial class ProgramSolution
         readonly Dictionary<MethodDesc, bool> _entryFresh = new();
 
         /// <summary>At a class constructor's entry, nothing refers to <c>this</c>: every call that runs it is a newobj
-        /// (a fresh object), or a constructor handing over to it on its own <c>this</c>, which keeps <c>this</c> in
-        /// (InitStores.KeepsThis) and is itself entered fresh. The construction-only edge of 5.1 (Arenas.ImmutableEdge
-        /// and KeepsThis), as a fact of the constructor rather than of a readonly field.</summary>
+        /// (a fresh object), or a constructor handing over to it on its own <c>this</c> while that is still fresh there
+        /// (the caller's own flow at the call, the caller entered fresh in turn). The construction-only edge of 5.1
+        /// (Arenas.ImmutableEdge and KeepsThis), as a fact of the constructor rather than of a readonly field: a field
+        /// its constructors store into their own new object before letting it out closes no cycle.</summary>
         internal bool EntryFresh(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
         {
-            if (Groups.NoConstruction) return false;
+            if (Groups.NoConstruction || Groups.NoFresh) return false;
             if (_entryFresh.TryGetValue(c, out bool r)) return r;
             _entryFresh[c] = false;
             r = c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } dt && !dt.IsString && !dt.IsDelegate && c.OwningType is not ArrayType;
@@ -516,9 +517,61 @@ public sealed partial class ProgramSolution
                 {
                     if (call.Op != Opc.Call || !caller.IsConstructor || caller.Signature.IsStatic || S.HeldBody(caller) is not { } cb
                         || call.A.Length == 0 || cb.Args.FirstOrDefault(a => a.I == 0) is not { } self || call.A[0] != self
-                        || !InitStores.KeepsThis(S, caller) || !EntryFresh(caller, calls)) { r = false; break; }
+                        || !SelfFreshAt(caller, cb, call, self, calls)) { r = false; break; }
                 }
             return _entryFresh[c] = r;
+        }
+
+        readonly Dictionary<MethodDesc, Dictionary<(Node, Node), (bool Fresh, bool Empty)>?> _selfFlows = new();
+
+        /// <summary>The constructor's <c>this</c> is fresh at the call (its own flow, tracking only <c>this</c>).</summary>
+        bool SelfFreshAt(MethodDesc d, Body body, Node call, Node self, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (!_selfFlows.TryGetValue(d, out var facts))
+            {
+                _selfFlows[d] = null;
+                facts = EntryFresh(d, calls) ? new BodyScan(this, d, body, calls).SelfFlow(self) : null;
+                _selfFlows[d] = facts;
+            }
+            return facts != null && facts.TryGetValue((call, self), out var f) && f.Fresh;
+        }
+
+        readonly Dictionary<MethodDesc, bool> _keepsArg0 = new();
+
+        /// <summary>A method called directly that uses its first argument only as the object of its field accesses, in
+        /// comparisons and as the first argument of such methods: it lets the object out to nothing (the old front end's
+        /// FieldOnlyProperty, HResult's setter; a constructor handing over to its base). It may store into the object.</summary>
+        internal bool KeepsArg0(MethodDesc m)
+        {
+            if (_keepsArg0.TryGetValue(m, out bool r)) return r;
+            _keepsArg0[m] = false;
+            r = false;
+            if (m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
+            {
+                r = true;
+                foreach (var b in body.Blocks)
+                {
+                    foreach (var p in b.Phis) if (p.A.Contains(self)) r = false;
+                    foreach (var n in b.Code)
+                    {
+                        if (!r) break;
+                        for (int j = 0; j < n.A.Length && r; j++)
+                        {
+                            if (n.A[j] != self) continue;
+                            r = n.Op switch
+                            {
+                                Opc.LdFld or Opc.LdFldA => j == 0,
+                                Opc.StFld => j == 0 && n.A[1] != self,
+                                Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release => true,
+                                Opc.Call => j == 0 && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc c && KeepsArg0(c),
+                                _ => false,
+                            };
+                        }
+                    }
+                    if (!r) break;
+                }
+            }
+            return _keepsArg0[m] = r;
         }
 
         // ------------------------------------------------------------------ one body
@@ -647,7 +700,9 @@ public sealed partial class ProgramSolution
                     if (o.Kind != Origin.Heap && Il2Wasm.IL.Ir.Kinds.IsStruct(t)) { G._wildStructStores++; G._wildStructTypes.Add(t); }
                     return;
                 }
-                if (moveRefs) Add(n, Shape.Move, [], null, null, null, unknown: true);
+                // (inside Buffer.Memmove<T> itself the move is its callers': their calls are the sites)
+                if (moveRefs && !(M.GetName() == "Memmove" && M.OwningType is MetadataType { } mo && mo.GetName() == "Buffer" && mo.GetNamespace() == "System"))
+                    Add(n, Shape.Move, [], null, null, null, unknown: true);
             }
 
             // ---- the proofs
@@ -834,10 +889,14 @@ public sealed partial class ProgramSolution
                             case Opc.LdFld or Opc.LdElem or Opc.LdLen when j == 0:
                             case Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release:
                                 continue;
-                            case Opc.Call when j == 0 && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc c && c.IsConstructor && !c.Signature.IsStatic
-                                && o.Op == Opc.Arg && M.IsConstructor && InitStores.KeepsThis(G.S, c):
-                                // (this constructor hands over to another one on its own object, which may store into it)
+                            case Opc.Call when j == 0 && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc c && G.KeepsArg0(c):
+                                // (a method that keeps its object in: a constructor handing over, a field-only accessor; it
+                                // may store into the object)
                                 st[o] = false;
+                                continue;
+                            case Opc.Call when n.X is MethodDesc ac && ArrayCopyRole(ac, j) is int role && role > 0:
+                                // (Array.Copy reads its source and stores into its destination: it keeps both in)
+                                if (role == 2) st[o] = false;
                                 continue;
                         }
                         st.Remove(o);
@@ -851,6 +910,23 @@ public sealed partial class ProgramSolution
                         for (int k = 0; k < succ.Preds.Count; k++)
                             if (succ.Preds[k] == b) foreach (var ph in succ.Phis) if (k < ph.A.Length) st.Remove(ph.A[k]);
                     }
+            }
+
+            /// <summary>Array.Copy and Array.ConstrainedCopy: 1 for the source array argument, 2 for the destination, 0 else.</summary>
+            static int ArrayCopyRole(MethodDesc m, int j)
+            {
+                if (m.OwningType is not MetadataType { } t || t.GetName() != "Array" || t.GetNamespace() != "System" || m.GetName() is not ("Copy" or "ConstrainedCopy") || !m.Signature.IsStatic) return 0;
+                int n = m.Signature.Length;
+                if (n == 3) return j == 0 ? 1 : j == 1 ? 2 : 0;
+                if (n == 5) return j == 0 ? 1 : j == 2 ? 2 : 0;
+                return 0;
+            }
+
+            /// <summary>The flow of a constructor's <c>this</c> alone (EntryFresh's callers).</summary>
+            public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? SelfFlow(Node self)
+            {
+                if ((long)B.Blocks.Count > 20_000) return null;
+                return Flow([self], self);
             }
 
             static bool IsSiteNode(Node n) => n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Call;
@@ -1104,8 +1180,24 @@ public sealed partial class ProgramSolution
         bool UnknownCapable(Site s, GroupFacts facts)
         {
             if (!facts.AnyCycles) return false;
+            // (the slot holds values of the address's type, the old one as the new: none can be a member)
+            if (s.ValueType != null && !MayBeMember(s.ValueType, facts, 0)) return false;
             foreach (var h in _hubs)
                 if (h.AddressEscaped && HubCapable(h) && (s.ValueType == null || MayHold(h, s.ValueType))) return true;
+            return false;
+        }
+
+        /// <summary>A value of the static type (a struct: one of its references) may be of a cycle-capable type.</summary>
+        bool MayBeMember(TypeDesc t, GroupFacts facts, int depth)
+        {
+            if (depth > 8) return true;
+            if (Il2Wasm.IL.Ir.Kinds.IsStruct(t))
+            {
+                foreach (var f in InstanceFields(t))
+                    if (Counted(f.FieldType) && MayBeMember(f.FieldType, facts, depth + 1)) return true;
+                return false;
+            }
+            foreach (int i in ConeIds(t)) if (facts.CapableTypes.Contains(_all[i])) return true;
             return false;
         }
 
