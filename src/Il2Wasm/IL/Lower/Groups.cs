@@ -52,6 +52,13 @@ public sealed partial class IlCompiler
     /// <summary>Rt.ArenaLink(value, container, slot) -> value and Rt.ArenaUnlink(old, container, slot).</summary>
     internal WasmFunction ArenaLinkFn => ArenaRt("ArenaLink");
     internal WasmFunction ArenaUnlinkFn => ArenaRt("ArenaUnlink");
+    internal WasmFunction ArenaPinFn => ArenaRt("ArenaPin");
+
+    /// <summary>A store into this static pins its object (Rt.ArenaPin): a static readonly field that can hold a
+    /// cycle-capable type. IL2WASM_NO_STATIC_PIN=1: never (such an object joins groups as any).</summary>
+    internal bool PinsStatic(FieldDesc f) =>
+        !s_noStaticPin && f.IsInitOnly && Kinds.Of(f.FieldType) == VK.Ref && Groups.Any && Groups.AddressStoreMayLink(f.FieldType);
+    static readonly bool s_noStaticPin = Environment.GetEnvironmentVariable("IL2WASM_NO_STATIC_PIN") == "1";
 
     WasmFunction? _linkAt, _unlinkAt, _sccOfFn, _finTypeFn, _slotsFn, _clearDisp, _finDisp, _freeDisp, _visitDisp, _isSlotDisp, _weakAnyFn, _weakDyingFn;
 

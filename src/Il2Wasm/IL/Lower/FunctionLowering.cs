@@ -869,6 +869,9 @@ sealed partial class FunctionLowering
                 var f = (FieldDesc)n.X!;
                 C.CctorCheck(E, f.OwningType);
                 int addr = Temp(ValType.I32);
+                // (a static readonly field's object stays out of groups: it lasts as long as the program, and what
+                // many structures share from such fields does not make one group of them all, Rt.ArenaPin)
+                if (C.PinsStatic(f)) { Get(n.A[0]); E.Call(C.ArenaPinFn); E.Op(WOp.Drop); }
                 E.I32Addr(C.StaticAddress(f)); E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);

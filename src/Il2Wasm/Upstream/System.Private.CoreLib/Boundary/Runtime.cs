@@ -2753,16 +2753,16 @@ namespace Il2Wasm.Runtime
             PS(container, 28, (w & ~(3 << (2 * i))) | (b << (2 * i)));
         }
 
-        /// <summary>The owner's ruling on the fallback (docs/MEMORY-IR.md 5.4, Q1): no run-time walk up the owner chain,
-        /// so no up-reference is made at run time and every inside reference is counted; a group goes when its last
-        /// outside reference does. 1 with IL2WASM_CHAIN_WALK=1 at compile time (the operation-tree front end's walk, to
-        /// measure); the IL front end's default is 0 (Ir/Constants.cs).</summary>
+        /// <summary>The owner's ruling on the fallback (docs/MEMORY-IR.md 5.4, Q1): no up-reference is made at run time
+        /// (a store's value found on the container's owner chain, OnChainOwned, or a slot of a member that got an owner,
+        /// ReevaluateSlot), so every inside reference is counted and a group goes when its last outside reference does;
+        /// the owner bookkeeping stays as it is. 1 with IL2WASM_CHAIN_WALK=1 at compile time (the operation-tree front
+        /// end's up-references, to measure); the IL front end's default is 0 (Ir/Constants.cs).</summary>
         [Intrinsic] static extern bool ChainWalk();
 
         /// <summary>The target is the member itself or one of its owners (ChainMax steps up).</summary>
         static bool OnChain(int from, int target)
         {
-            if (!ChainWalk()) return false;
             int v = from;
             for (int k = 0; k <= ChainMax; k++)
             {
@@ -3014,7 +3014,7 @@ namespace Il2Wasm.Runtime
         static void ReevaluateSlot(int obj, int i, int child)
         {
             // a counted reference of the member's own to a member on its chain: an up-reference from now on
-            if (child == 0 || Mem.LoadI32(child) >= -1) return;
+            if (child == 0 || Mem.LoadI32(child) >= -1 || !ChainWalk()) return;
             if (SlotBits(obj, i) != 1 || PL(child, 20) == obj || !OnChain(obj, child)) return;
             if (PL(child, 4) + (-Mem.LoadI32(child) - 2) <= 1) return;
             PS(child, 4, PL(child, 4) - 1);
@@ -4724,7 +4724,7 @@ namespace Il2Wasm.Runtime
             // ownership turns nothing round. The walks up the chain that asked, three for a tree's leaf with its list,
             // each to the top of the reach, were a fifth of the links' time in the scene tree of tools/frames.mjs.)
             bool fresh = joined && !NoFreshJoin();
-            if (i >= 0 && !fresh && OnChainOwned(container, val))
+            if (i >= 0 && !fresh && ChainWalk() && OnChainOwned(container, val))
             {
                 // an up-reference: not counted (the chain from the container to the value keeps the value)
                 OpStat(23);
