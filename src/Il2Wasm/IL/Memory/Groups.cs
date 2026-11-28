@@ -200,6 +200,11 @@ public sealed partial class ProgramSolution
     /// per body (its fresh-object analysis is a fixed point capped like InitStores'), one Tarjan.</summary>
     internal void SolveGroups()
     {
+        // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
+        // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
+        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
+        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
+            : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         GroupFacts = null;
         if (Groups.Off || !TypeSetsSolved) return;
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -207,11 +212,7 @@ public sealed partial class ProgramSolution
         GroupFacts = g.Run();
         GroupFacts.Ms = clock.ElapsedMilliseconds;
         if (Groups.Trace != null) Console.Error.WriteLine(GroupFacts.Report + $"groups: {GroupFacts.Ms} ms");
-        // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
-        // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
-        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
-        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
-            : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
+
         if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_DUMP") is { Length: > 0 } file) g.Dump(file);
     }
 
