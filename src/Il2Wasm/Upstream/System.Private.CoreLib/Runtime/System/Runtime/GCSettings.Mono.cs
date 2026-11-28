@@ -7,22 +7,20 @@ namespace System.Runtime
     {
         public static bool IsServerGC => false;
 
-        private static GCLatencyMode GetGCLatencyMode() => GCLatencyMode.Batch;
+        // il2wasm: the modes as .NET's workstation collector keeps them (Interactive at first; NoGCRegion while one is
+        // in progress, when no other may be set); no collector runs, so a mode changes nothing else a program sees
+        private static GCLatencyMode GetGCLatencyMode() => GC.InNoGCRegion ? GCLatencyMode.NoGCRegion : (GCLatencyMode)GC.LatencyMode;
 
         private static SetLatencyModeStatus SetGCLatencyMode(GCLatencyMode newLatencyMode)
         {
-            if (newLatencyMode != GCLatencyMode.Batch)
-                throw new PlatformNotSupportedException();
-
+            if (GC.InNoGCRegion) return SetLatencyModeStatus.NoGCInProgress;
+            GC.LatencyMode = (int)newLatencyMode;
             return SetLatencyModeStatus.Succeeded;
         }
 
-        private static GCLargeObjectHeapCompactionMode GetLOHCompactionMode() => GCLargeObjectHeapCompactionMode.Default;
+        // il2wasm: CompactOnce lasts until the next full blocking collection, as on .NET
+        private static GCLargeObjectHeapCompactionMode GetLOHCompactionMode() => GC.CompactLohOnce ? GCLargeObjectHeapCompactionMode.CompactOnce : GCLargeObjectHeapCompactionMode.Default;
 
-        private static void SetLOHCompactionMode(GCLargeObjectHeapCompactionMode newLOHCompactionMode)
-        {
-            if (newLOHCompactionMode != GCLargeObjectHeapCompactionMode.Default)
-                throw new PlatformNotSupportedException();
-        }
+        private static void SetLOHCompactionMode(GCLargeObjectHeapCompactionMode newLOHCompactionMode) => GC.CompactLohOnce = newLOHCompactionMode == GCLargeObjectHeapCompactionMode.CompactOnce;
     }
 }

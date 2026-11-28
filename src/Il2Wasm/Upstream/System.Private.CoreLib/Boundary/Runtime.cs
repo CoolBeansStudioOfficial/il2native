@@ -1241,6 +1241,7 @@ namespace Il2Wasm.Runtime
             if (list != 0) { Mem.StoreI32(shared, Mem.LoadI32(list + 12)); Mem.StoreI32(slot, list); }
             else Mem.StoreI32(slot + CurTable, NewOwnedPage(size, kind));
             HeapUnlock();
+            FlushAllocated();
         }
 
         static void FreeLocal(int addr, int size, int kind)
@@ -1266,6 +1267,7 @@ namespace Il2Wasm.Runtime
         /// shared lists, with the blocks of its list.</summary>
         internal static void EndThreadCache()
         {
+            FlushAllocated();
             int heads = t_heads;
             if (heads == 0) return;
             for (int kind = 0; kind < 2; kind++)
@@ -1854,9 +1856,36 @@ namespace Il2Wasm.Runtime
             for (int p = addr + size - 8; (uint)p >= (uint)addr; p -= 8) Mem.StoreI64(p, 0);
         }
 
+        // ------------------------------------------------------------------
+        // The bytes the program has allocated (GC.GetAllocatedBytesForCurrentThread, GC.GetTotalAllocatedBytes, and the
+        // generation 0 collections .NET makes as a program allocates: GC.Mono.cs). Every object's size is added as it is
+        // made, in program order, so the count depends on what the program allocates and nothing else (not on frees,
+        // pages or other threads' timing: section 7). A frame object is none, as .NET's objects on the stack are none.
+        // s_allocated is the thread's own (an [Intrinsic] field: a thread static with threads); a thread's count goes
+        // into s_allocRetired when it ends, and what it has added since its last flush there at each refill.
+        // ------------------------------------------------------------------
+        [Intrinsic] static long s_allocated, s_allocFlushed;
+        static long s_allocRetired;
+
+        /// <summary>The bytes this thread has allocated.</summary>
+        public static long AllocatedBytes() => s_allocated;
+
+        /// <summary>The bytes every thread has allocated (another thread's since its last refill not yet among them).</summary>
+        public static long AllocatedBytesTotal() => SingleThreaded() ? s_allocated : Atomic.Load64(ref s_allocRetired) + (s_allocated - s_allocFlushed);
+
+        /// <summary>Threads: what this thread allocated since its last flush into the total.</summary>
+        internal static void FlushAllocated()
+        {
+            long d = s_allocated - s_allocFlushed;
+            if (d == 0) return;
+            Atomic.Add64(ref s_allocRetired, d);
+            s_allocFlushed = s_allocated;
+        }
+
         [DeclaredEffects]
         public static int AllocObject(int size, int typeId)
         {
+            s_allocated += size;
             // The usual case in one small piece, without a call (an engine puts a small function into its callers, a
             // large one it calls): the block last freed of the size is taken, cleared and given its header. (An
             // object's identity hash is made when it is first asked for: HashOf.)
@@ -2346,6 +2375,7 @@ namespace Il2Wasm.Runtime
         /// sends AllocObject here for such a type).</summary>
         public static int AllocObjectArena(int size, int typeId)
         {
+            s_allocated += size;
             // (the usual case in one piece, as AllocObject: a freed block of the size, cleared, its header set)
             if (SingleThreaded())
             {
@@ -6514,6 +6544,8 @@ namespace Il2Wasm.Runtime
                 Atomic.Add32(ref s_live, -1);
                 System.Threading.Thread.OnThreadExiting(t);
                 System.Threading.Thread.SetCurrent(null);
+                // (what it allocated stays among every thread's: GC.GetTotalAllocatedBytes)
+                Rt.FlushAllocated();
                 // the thread's statics die with it (as .NET's become unreachable)
                 Rt.ReleaseThreadStatics();
                 if (Rt.ThreadMode()) Rt.EndGroupLocks();
