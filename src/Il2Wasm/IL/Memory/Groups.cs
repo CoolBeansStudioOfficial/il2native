@@ -52,6 +52,7 @@ public static class Groups
     public static readonly bool NoConstruction = NoChainProofs || Flag("IL2WASM_NO_CONSTRUCTION_EDGES");
     public static readonly bool NoOwnedArrays = Flag("IL2WASM_NO_OWNED_ARRAYS");
     public static readonly bool NoTypeSetHubs = Flag("IL2WASM_NO_TYPESET_HUBS");
+    public static readonly bool NoPersistent = Flag("IL2WASM_NO_PERSISTENT");
     public static readonly bool DownBreak = Flag("IL2WASM_DOWN_BREAK");
     public static readonly bool FreshBreak = Flag("IL2WASM_FRESH_BREAK");
     public static readonly bool IsoBreak = Flag("IL2WASM_ISO_BREAK");
@@ -79,6 +80,8 @@ public enum StoreReason : byte
     Down,
     /// <summary>A store of null: it closes no cycle.</summary>
     Null,
+    /// <summary>The value is a persistent static's object (2.5): a cycle through it frees nothing .NET would free.</summary>
+    Persistent,
     /// <summary>The run-time fallback: nothing proves the store.</summary>
     Fallback,
 }
@@ -626,9 +629,13 @@ public sealed partial class ProgramSolution
                             case Opc.StElem when n.A.Length > 2 && n.X is TypeDesc et && Counted(et):
                                 Add(n, Shape.Direct, G.ElemHubsOf(n.A[0].Type), n.A[0], n.A[2], et);
                                 break;
-                            case Opc.StInd when n.A.Length > 1 && n.Type is { } st && Counted(st):
+                            case Opc.StInd when n.A.Length > 1 && n.Type is { } st0 && Counted(st0):
+                            {
+                                // (the slot's type is the address's, when it has one: stind.ref names none, object)
+                                var st = n.A[0].Type is ByRefType sbr && Counted(sbr.ParameterType) ? sbr.ParameterType : st0;
                                 Through(n, n.A[0], n.A[1], st, Il2Wasm.IL.Ir.Kinds.IsStruct(st) ? st : null);
                                 break;
+                            }
                             case Opc.InitObj when n.A.Length > 0 && n.X is TypeDesc it && Counted(it):
                                 Through(n, n.A[0], null, it, it);
                                 break;
@@ -744,6 +751,7 @@ public sealed partial class ProgramSolution
                     if (v == null) continue;
                     if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && (vf.Empty || Groups.IsoBreak) && !Groups.NoIso)
                     { s.Reason = StoreReason.Iso; continue; }
+                    if (!Groups.NoPersistent && PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
                     if (bo != null && !Groups.NoDown && v.Kind == VK.Ref)
                     {
                         int budget = 64;
@@ -910,6 +918,26 @@ public sealed partial class ProgramSolution
                         for (int k = 0; k < succ.Preds.Count; k++)
                             if (succ.Preds[k] == b) foreach (var ph in succ.Phis) if (k < ph.A.Length) st.Remove(ph.A[k]);
                     }
+            }
+
+            /// <summary>The value is an object a persistent static holds (ProgramSolution.Persistent: only its type's static
+            /// constructor stores it, once; nothing takes its address): it lives as long as the program, under .NET too, so
+            /// a cycle through it frees nothing that .NET would free (2.5, 5.1's Persistent objects). Through casts and
+            /// phis of such values.</summary>
+            bool PersistentValue(Node v, int depth)
+            {
+                if (depth > 6) return false;
+                switch (v.Op)
+                {
+                    case Opc.LdSFld when v.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic:
+                        return G.S.Persistent(f);
+                    case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
+                        return PersistentValue(v.A[0], depth + 1);
+                    case Opc.Phi:
+                        foreach (var a in v.A) if (a.Op != Opc.LdNull && !PersistentValue(a, depth + 1)) return false;
+                        return v.A.Length > 0;
+                    default: return false;
+                }
             }
 
             /// <summary>Array.Copy and Array.ConstrainedCopy: 1 for the source array argument, 2 for the destination, 0 else.</summary>
