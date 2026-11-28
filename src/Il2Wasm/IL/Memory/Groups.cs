@@ -381,6 +381,10 @@ public sealed partial class ProgramSolution
             public TypeDesc? ValueType;
             public StoreReason Reason = StoreReason.Fallback;
             public StoreKind Kind = StoreKind.Plain;
+            /// <summary>The container object and the value (SSA), and whether the value was fresh at the store: what the
+            /// part and up-reference proofs pair (5.2 a, b).</summary>
+            public Node? Base, Value;
+            public bool ValueFresh;
         }
 
         readonly List<Site> _sites = [];
@@ -974,6 +978,8 @@ public sealed partial class ProgramSolution
                 _atSite = atSite;
                 foreach (var (s, bo, v) in _local)
                 {
+                    s.Base = bo; s.Value = v;
+                    s.ValueFresh = v != null && atSite != null && atSite.TryGetValue((s.N, v), out var vff) && vff.Fresh;
                     s.Reason = StoreReason.Fallback;
                     if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
                     if (s.Unknown) continue;
@@ -1512,6 +1518,123 @@ public sealed partial class ProgramSolution
 
         bool HubCapable(Hub h) => _comp[h.Node] >= 0 && _capable[_comp[h.Node]];
 
+        // ---- the exclusive-part and up-reference proofs (5.2 a, b), measured: lowering has no part kinds yet (the
+        // part protocol's calls are in Runtime.cs; PartAttach, PartDetach and UpStore are not lowered), so the proven
+        // up edges are not taken out of the graph; the report says what taking them out would change
+
+        internal string UpReport = "";
+
+        /// <summary>The type nodes a hub's slots can hold (through the pass-through nodes), or null past the limit.</summary>
+        HashSet<int>? TargetTypes(Hub h, int limit)
+        {
+            var r = new HashSet<int>();
+            var seen = new HashSet<int>();
+            var work = new Stack<int>(_adj[h.Node]);
+            while (work.Count > 0)
+            {
+                int x = work.Pop();
+                if (!seen.Add(x)) continue;
+                if (x < N) { r.Add(x); if (r.Count > limit) return null; continue; }
+                if (_hubOfNode[x] != null) continue;
+                foreach (int y in _adj[x]) work.Push(y);
+            }
+            return r;
+        }
+
+        List<int>[]? _rev;
+
+        /// <summary>The hubs whose slots can hold type t (back through the pass-through nodes).</summary>
+        IEnumerable<Hub> HoldersOf(int t)
+        {
+            if (_rev == null)
+            {
+                _rev = new List<int>[_adj.Count];
+                for (int i = 0; i < _adj.Count; i++) foreach (int j in _adj[i]) (_rev[j] ??= []).Add(i);
+            }
+            var seen = new HashSet<int>();
+            var work = new Stack<int>(_rev[t] ?? []);
+            while (work.Count > 0)
+            {
+                int x = work.Pop();
+                if (!seen.Add(x) || x < N) continue;
+                if (_hubOfNode[x] is { } h) { yield return h; continue; }
+                foreach (int y in _rev[x] ?? []) work.Push(y);
+            }
+        }
+
+        /// <summary>The proofs, and what removing the up edges they prove would do to the components and the sites.</summary>
+        void MeasureUp()
+        {
+            if (Groups.NoChainProofs) return;
+            var byHub = new Dictionary<Hub, List<Site>>();
+            foreach (var s in _sites) foreach (var h in s.Hubs) { if (!byHub.TryGetValue(h, out var l)) byHub[h] = l = []; l.Add(s); }
+            // (a) part slots: a class's reference field every store into which is of null or of a fresh object, whose
+            // targets no other slot of any object can hold, and whose address goes nowhere
+            var parts = new Dictionary<Hub, HashSet<int>>();
+            foreach (var h in _hubs)
+            {
+                if (h.Kind != HubKind.Field || h.Struct || h.AddressEscaped || h.Why is { } w && !w.StartsWith("an unproven store")) continue;
+                if (!byHub.TryGetValue(h, out var ss) || ss.Any(s => s.Shape != Shape.Direct || s.Hubs.Length != 1 || !(s.Reason == StoreReason.Null || s.ValueFresh))) continue;
+                if (TargetTypes(h, 64) is not { Count: > 0 } ts) continue;
+                if (ts.Any(t => HoldersOf(t).Any(o => o != h))) continue;
+                parts[h] = ts;
+            }
+            // (b) up slots: a field of the parts' types holding their containers, each store of which is of null or
+            // paired with the part store of the same object into that container, in the same block with no call between
+            var ups = new List<Hub>();
+            var upSet = new HashSet<Hub>();
+            var usedAsPart = new HashSet<Hub>();
+            var containersOf = new Dictionary<Hub, HashSet<int>>();
+            foreach (var d in parts.Keys)
+                containersOf[d] = [.. (_rev![d.Node] ?? []).Where(x => x < N)];
+            foreach (var u in _hubs)
+            {
+                if (u.Kind != HubKind.Field || u.Struct || u.AddressEscaped || usedAsPart.Contains(u) || u.Why is { } w && !w.StartsWith("an unproven store")) continue;
+                if (!byHub.TryGetValue(u, out var ss) || ss.Count == 0) continue;
+                var uTargets = TargetTypes(u, 64);
+                var uContainers = (_rev![u.Node] ?? []).Where(x => x < N).ToHashSet();
+                if (uTargets == null) continue;
+                bool ok = true;
+                var paired = new HashSet<Hub>();
+                foreach (var s in ss)
+                {
+                    if (s.Reason == StoreReason.Null) continue;
+                    if (s.Shape != Shape.Direct || s.Base == null || s.Value == null) { ok = false; break; }
+                    var pair = _sites.FirstOrDefault(t => t.M == s.M && t.Hubs.Length == 1 && t.Hubs[0] != u && parts.ContainsKey(t.Hubs[0]) && !upSet.Contains(t.Hubs[0])
+                        && t.Base == s.Value && t.Value == s.Base && t.N.Block == s.N.Block
+                        && NoCallBetween(s.N, t.N) && uContainers.IsSubsetOf(parts[t.Hubs[0]]) && uTargets.IsSubsetOf(containersOf[t.Hubs[0]]));
+                    if (pair == null) { ok = false; break; }
+                    paired.Add(pair.Hubs[0]);
+                }
+                // (an up slot is not also a part slot another up slot pairs with: a ring of two picks one)
+                if (ok) { ups.Add(u); upSet.Add(u); usedAsPart.UnionWith(paired); }
+            }
+            int typesBefore = Enumerable.Range(0, N).Count(t => _comp[t] >= 0 && _capable[_comp[t]]);
+            int sitesBefore = _sites.Count(s => s.Hubs.Any(HubCapable));
+            // (what if: the up hubs' edges out; components again, then back)
+            var saved = ups.ToDictionary(u => u, u => _adj[u.Node].ToList());
+            var comp0 = _comp; var members0 = _members.ToList(); var capable0 = _capable.ToList();
+            foreach (var u in ups) _adj[u.Node].Clear();
+            _members.Clear(); _capable.Clear();
+            Components();
+            int typesAfter = Enumerable.Range(0, N).Count(t => _comp[t] >= 0 && _capable[_comp[t]]);
+            int sitesAfter = _sites.Count(s => s.Hubs.Any(HubCapable));
+            foreach (var (u, e) in saved) _adj[u.Node].AddRange(e);
+            _comp = comp0; _members.Clear(); _members.AddRange(members0); _capable.Clear(); _capable.AddRange(capable0);
+            if (Groups.Trace == "2") foreach (var d in parts.Keys) UpReport += $"  part slot {d.Name}\n";
+            UpReport += $"groups: up proof (measured, not applied): {parts.Count} part slots, {ups.Count} up slots ({string.Join(", ", ups.Take(6).Select(u => u.Name))}); removing them: cycle-capable types {typesBefore} -> {typesAfter}, sites in capable components {sitesBefore} -> {sitesAfter}\n";
+        }
+
+        static bool NoCallBetween(Node a, Node b)
+        {
+            var code = a.Block.Code;
+            int i = code.IndexOf(a), j = code.IndexOf(b);
+            if (i < 0 || j < 0) return false;
+            for (int k = Math.Min(i, j) + 1; k < Math.Max(i, j); k++)
+                if (code[k].Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.Throw or Opc.Intrinsic or Opc.StFld or Opc.StElem or Opc.StInd) return false;
+            return true;
+        }
+
         public GroupFacts Run()
         {
             var facts = new GroupFacts(S);
@@ -1524,6 +1647,7 @@ public sealed partial class ProgramSolution
             SealOwnedArrays();
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
+            if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
             var capableComps = Enumerable.Range(0, _members.Count).Where(c => _capable[c])
@@ -1607,6 +1731,7 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: by kind: {string.Join(", ", byKind)}; fallback (Link, LinkAt, Move) {Share(_sites.Count(s => s.Kind is StoreKind.Link or StoreKind.LinkAt or StoreKind.Move))}\n");
             var inCap = _sites.Where(s => s.Kind != StoreKind.Plain).ToList();
             sb.Append($"groups: in capable components {inCap.Count} sites: {string.Join(", ", inCap.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count()))}\n");
+            sb.Append(UpReport);
             sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
