@@ -31,6 +31,10 @@ static class GroupChecks
         // a parent pointer stored by the parent (no proof yet: the up-reference proof, 5.2 b)
         public class Parent { public Child First; public void Add(Child c) { c.Up = this; First = c; } }
         public class Child { public Parent Up; }
+        // owned arrays: a holder fills a new array and keeps it; arrays of the same type elsewhere are written later
+        public class Item { public readonly Holder Owner; public Item(Holder h) { Owner = h; } }
+        public class Holder { public Item[] Items; public Holder(int n) { var a = new Item[n]; for (int i = 0; i < n; i++) a[i] = new Item(null); Items = a; } }
+        public class Bag { public Item[] Slots = new Item[2]; public void Put(Item x) { Slots[0] = x; } }
         public static class P
         {
             static Tree Insert(Tree root, int v)
@@ -56,6 +60,7 @@ static class GroupChecks
                 Tie(new A(), new B());
                 Tie2(new A2());
                 new Parent().Add(new Child());
+                var hold = new Holder(2); var bag = new Bag(); bag.Put(new Item(hold)); bag.Put(hold.Items[0]);
                 Console.WriteLine(r.V + c.V + l.V);
             }
         }
@@ -101,6 +106,7 @@ static class GroupChecks
         c.True("a new object that holds the container is not isolated: A2 and B2 cycle-capable (IL2WASM_ISO_BREAK breaks this)", !Acyclic("A2"));
         c.True("the store into the new object is Fresh, the store of it into the container Link", Stores("Tie2", "A").SequenceEqual([StoreKind.Fresh]) && Stores("Tie2", "B").SequenceEqual([StoreKind.Link]));
         c.True("a parent pointer stored by the parent: cycle-capable (no up-reference proof yet)", !Acyclic("Parent") && !Acyclic("Child"));
+        c.True("an array field filled while fresh and never written again (owned arrays): Holder and Item acyclic though Item[] elements are written elsewhere (IL2WASM_NO_OWNED_ARRAYS makes them capable)", Acyclic("Holder") && Acyclic("Item"));
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }

@@ -456,6 +456,65 @@ public sealed partial class ProgramSolution
 
         internal readonly HashSet<MethodDesc> S_Analyzed = new();
 
+        // ---- owned arrays (5.1): the array fields whose arrays are filled while only their maker knows them, then never
+        // written. The evidence is gathered per body (BodyScan.OwnedArrays); the fields that lean on each other stand
+        // or fall together (connected components of the dependencies: a greatest fixed point in one pass)
+
+        readonly Dictionary<FieldDesc, string?> _ownedBad = new();
+        readonly Dictionary<FieldDesc, List<FieldDesc>> _ownedDeps = new();
+        readonly HashSet<FieldDesc> _ownedStored = new();
+        internal readonly List<FieldDesc> Sealed = [];
+
+        /// <summary>An instance field of a single-dimensional array type of references, with a hub.</summary>
+        internal bool IsOwnedCandidate(FieldDesc f) => !f.IsStatic && f.FieldType is ArrayType { IsSzArray: true } at && !at.ElementType.IsValueType && Counted(at.ElementType) && _fieldHubs.ContainsKey(f);
+
+        internal void OwnedBad(FieldDesc f, string why) { if (!_ownedBad.ContainsKey(f) || _ownedBad[f] == null) _ownedBad[f] = why; }
+
+        internal void OwnedDepends(FieldDesc a, FieldDesc b)
+        {
+            if (!_ownedDeps.TryGetValue(a, out var l)) _ownedDeps[a] = l = [];
+            l.Add(b);
+            if (!_ownedDeps.TryGetValue(b, out var m)) _ownedDeps[b] = m = [];
+            m.Add(a);
+        }
+
+        /// <summary>Seals the candidates with no evidence against them: hub F then leads to arrays of its own, whose
+        /// elements were all stored while fresh (no store into them closes a cycle), instead of the array type's node.</summary>
+        void SealOwnedArrays()
+        {
+            if (Groups.NoOwnedArrays) return;
+            foreach (var (f, h) in _fieldHubs)
+            {
+                if (!IsOwnedCandidate(f)) continue;
+                if (h.Closing && h.Why != null && !h.Why.StartsWith("an unproven store")) OwnedBad(f, h.Why);
+                if (h.AddressEscaped) OwnedBad(f, "its address escapes");
+                if (_reflectionSets) OwnedBad(f, "reflection");
+            }
+            // (badness spreads over the dependencies)
+            var work = new Queue<FieldDesc>(_ownedBad.Where(e => e.Value != null).Select(e => e.Key));
+            while (work.Count > 0)
+            {
+                var f = work.Dequeue();
+                foreach (var g in _ownedDeps.GetValueOrDefault(f) ?? [])
+                    if (!_ownedBad.TryGetValue(g, out var w) || w == null) { _ownedBad[g] = "leans on " + StableKey.Of(f); work.Enqueue(g); }
+            }
+            foreach (var (f, h) in _fieldHubs.OrderBy(e => e.Value.Node))
+            {
+                if (!IsOwnedCandidate(f) || _ownedBad.TryGetValue(f, out var why) && why != null) continue;
+                var at = (ArrayType)f.FieldType;
+                // (hub F -> its own arrays -> their elements, through a hub no store closes)
+                int own = NewNode();
+                var eh = NewHub(HubKind.Elem, "owned arrays of " + StableKey.Of(f), TargetsNode(MemKey.Elem(at.ElementType), at.ElementType));
+                eh.Type = at;
+                Edge(own, eh.Node);
+                _edges -= _adj[h.Node].Count;
+                _adj[h.Node].Clear();
+                Edge(h.Node, own);
+                // (the field's own stores stay as they are: a sealed array may hold the object it is stored into)
+                Sealed.Add(f);
+            }
+        }
+
         readonly Dictionary<(TypeDesc, TypeDesc), bool> _contains = new();
 
         /// <summary>The hub's struct (its slot's, or its elements', or the box's) is or contains the struct type t.</summary>
@@ -649,6 +708,73 @@ public sealed partial class ProgramSolution
                                 foreach (var h in o.Hubs) h.AddressEscaped = true;
                     }
                 Prove();
+                if (!Groups.NoOwnedArrays) OwnedArrays();
+            }
+
+            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? _atSite;
+
+            /// <summary>Owned arrays (5.1; OwnedArrays.cs): the evidence against an array field being sealed, from this
+            /// body. A store into the field must be of null, of an array this body made, filled while it was fresh and let
+            /// out to nothing but this store, or of what another candidate field holds (then the two stand or fall
+            /// together); every read of the field must only read the array (elements, the length, a copy's source) or
+            /// store it into another candidate field (the same).</summary>
+            void OwnedArrays()
+            {
+                foreach (var (s, bo, v) in _local)
+                {
+                    if (s.Shape != Shape.Direct || s.N.Op != Opc.StFld || s.N.X is not FieldDesc f || !G.IsOwnedCandidate(f) || v == null) continue;
+                    if (v.Op == Opc.LdNull) continue;
+                    if (v.Op == Opc.LdFld && v.A.Length > 0 && v.A[0].Kind == VK.Ref && v.X is FieldDesc g && G.IsOwnedCandidate(g)) { G.OwnedDepends(f, g); continue; }
+                    if (v.Op == Opc.NewArr && _atSite != null && _atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && OnlyFilledThenStored(v, s.N)) continue;
+                    G.OwnedBad(f, "a store of something else in " + StableKey.Of(M));
+                }
+                foreach (var bl in B.Blocks)
+                    foreach (var n in bl.Code)
+                        if (n.Op == Opc.LdFld && n.X is FieldDesc f && G.IsOwnedCandidate(f) && n.A.Length > 0 && n.A[0].Kind == VK.Ref && !OnlyRead(f, n, 0))
+                            G.OwnedBad(f, "a read used otherwise in " + StableKey.Of(M));
+            }
+
+            /// <summary>The new array's uses are element stores while it is fresh, reads, a copy into it while fresh, and
+            /// the one store into the field.</summary>
+            bool OnlyFilledThenStored(Node arr, Node store)
+            {
+                foreach (var (u, j) in UsersOf(arr))
+                {
+                    if (u == store && j == 1) continue;
+                    switch (u.Op)
+                    {
+                        case Opc.StElem when j == 0:
+                            if (_atSite != null && _atSite.TryGetValue((u, arr), out var f) && f.Fresh) continue;
+                            return false;
+                        case Opc.LdElem or Opc.LdLen when j == 0: continue;
+                        case Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release: continue;
+                        case Opc.Call when u.X is MethodDesc c && ArrayCopyRole(c, j) == 2:
+                            if (_atSite != null && _atSite.TryGetValue((u, arr), out var cf) && cf.Fresh) continue;
+                            return false;
+                        case Opc.Call when u.X is MethodDesc c2 && ArrayCopyRole(c2, j) == 1: continue;
+                    }
+                    return false;
+                }
+                return true;
+            }
+
+            /// <summary>A read of the field (or a cast of it) is only read, or stored into another candidate.</summary>
+            bool OnlyRead(FieldDesc f, Node r, int depth)
+            {
+                if (depth > 6) return false;
+                foreach (var (u, j) in UsersOf(r))
+                {
+                    switch (u.Op)
+                    {
+                        case Opc.LdElem or Opc.LdLen when j == 0: continue;
+                        case Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release: continue;
+                        case Opc.CastClass or Opc.IsInst when j == 0: if (!OnlyRead(f, u, depth + 1)) return false; continue;
+                        case Opc.StFld when j == 1 && u.X is FieldDesc g && G.IsOwnedCandidate(g): G.OwnedDepends(f, g); continue;
+                        case Opc.Call when u.X is MethodDesc c && ArrayCopyRole(c, j) == 1: continue;
+                    }
+                    return false;
+                }
+                return true;
             }
 
             /// <summary>An address's uses go beyond reads and writes the analysis places (a call's argument, a stored
@@ -740,6 +866,7 @@ public sealed partial class ProgramSolution
                     if ((long)B.Blocks.Count * tracked.Count > 20_000) G._skippedBodies++;
                     else atSite = Flow(tracked, self);
                 }
+                _atSite = atSite;
                 foreach (var (s, bo, v) in _local)
                 {
                     s.Reason = StoreReason.Fallback;
@@ -1163,6 +1290,7 @@ public sealed partial class ProgramSolution
             long graphMs = clock.ElapsedMilliseconds;
             ScanBodies();
             CloseFromSites();
+            SealOwnedArrays();
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
@@ -1245,6 +1373,7 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: by kind: {string.Join(", ", byKind)}; fallback (Link, LinkAt, Move) {Share(_sites.Count(s => s.Kind is StoreKind.Link or StoreKind.LinkAt or StoreKind.Move))}\n");
             var inCap = _sites.Where(s => s.Kind != StoreKind.Plain).ToList();
             sb.Append($"groups: in capable components {inCap.Count} sites: {string.Join(", ", inCap.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count()))}\n");
+            sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
