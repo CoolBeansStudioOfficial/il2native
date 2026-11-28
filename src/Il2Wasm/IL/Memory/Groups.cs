@@ -98,6 +98,9 @@ public sealed class GroupFacts
     readonly ProgramSolution _sol;
     internal readonly Dictionary<MethodDesc, Dictionary<int, (StoreKind Kind, Opc Op)>> Kinds = new();
     internal readonly HashSet<MethodDesc> Analyzed = new();
+    /// <summary>Per analysed method, the node count of the body analysed: a node past it (the inliner's copy of a
+    /// callee's, Canon's) is not one the analysis saw.</summary>
+    internal readonly Dictionary<MethodDesc, int> NodeCounts = new();
     internal readonly Dictionary<TypeDesc, int> SccByType = new();
     internal readonly HashSet<FieldDesc> CyclicFieldSet = new();
     internal readonly HashSet<TypeDesc> CyclicElementSet = new();
@@ -136,12 +139,15 @@ public sealed class GroupFacts
     /// <summary>The method's store sites were analysed.</summary>
     public bool Covers(MethodDesc m) => Analyzed.Contains(m);
 
+    /// <summary>The node is one of the body the analysis saw (not one an inlining or Canon added since).</summary>
+    public bool Knows(MethodDesc m, Node n) => NodeCounts.TryGetValue(m, out int c) && n.Id < c;
+
     /// <summary>The kind of a store node (StFld, StElem, StInd, InitObj, a reference-slot API call, a counted block
     /// move). Plain for anything that is not a counted heap store or is one no group is involved in.</summary>
     public StoreKind KindOf(MethodDesc m, Node n)
     {
-        if (Kinds.TryGetValue(m, out var ks) && ks.TryGetValue(n.Id, out var k) && k.Op == n.Op) return k.Kind;
-        if (Analyzed.Contains(m)) return StoreKind.Plain;
+        if (Kinds.TryGetValue(m, out var ks) && ks.TryGetValue(n.Id, out var k) && k.Op == n.Op && Knows(m, n)) return k.Kind;
+        if (Knows(m, n)) return StoreKind.Plain;
         // (a method the analysis did not see: a store into a slot that may be a group's links)
         if (!AnyCycles) return StoreKind.Plain;
         Late++;
@@ -459,6 +465,7 @@ public sealed partial class ProgramSolution
                 if (S.HeldBody(m) is not { } body) continue;
                 _bodies++;
                 S_Analyzed.Add(m);
+                _nodeCounts[m] = body.ValueCount;
                 new BodyScan(this, m, body, ctorCalls).Run();
             }
             foreach (var t in _wildStructTypes)
@@ -467,6 +474,7 @@ public sealed partial class ProgramSolution
         }
 
         internal readonly HashSet<MethodDesc> S_Analyzed = new();
+        readonly Dictionary<MethodDesc, int> _nodeCounts = new();
 
         // ---- owned arrays (5.1): the array fields whose arrays are filled while only their maker knows them, then never
         // written. The evidence is gathered per body (BodyScan.OwnedArrays); the fields that lean on each other stand
@@ -1716,6 +1724,7 @@ public sealed partial class ProgramSolution
                 ks[s.N.Id] = (s.Kind, s.N.Op);
             }
             foreach (var m in S_Analyzed) facts.Analyzed.Add(m);
+            foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
             if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs);
             return facts;
         }
@@ -1833,10 +1842,25 @@ public sealed class GroupFactsAdapter : IGroupFacts
         {
             case Opc.StFld when n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc f:
                 return IsInsideField(f) ? StoreKind.Link : StoreKind.Plain;
-            case Opc.StElem:
-                return k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso && n.X is TypeDesc et && Il2Wasm.IL.Ir.Kinds.Of(et) == VK.Ref ? StoreKind.Link : StoreKind.Plain;
+            case Opc.StElem when n.A.Length > 2:
+                // (an array the static type admits whose elements are Inside: the same answer as the analysis's, and one
+                // that holds for an inlined copy too)
+                return n.X is TypeDesc et && Il2Wasm.IL.Ir.Kinds.Of(et) == VK.Ref && ArrayMayLink(n.A[0].Type) ? StoreKind.Link : StoreKind.Plain;
         }
+        // (a node the analysis did not see: by the value's type alone, as the default does)
+        if (!_g.Knows(m, n))
+            return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.A[0].Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
         return k == StoreKind.LinkAt ? StoreKind.LinkAt : k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso ? StoreKind.LinkAt : StoreKind.Plain;
+    }
+
+    readonly Dictionary<TypeDesc, bool> _arrays = new();
+
+    bool ArrayMayLink(TypeDesc? staticType)
+    {
+        if (staticType == null) return AnyArray;
+        if (_arrays.TryGetValue(staticType, out var r)) return r;
+        r = _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(staticType));
+        return _arrays[staticType] = r;
     }
 
     public bool AddressStoreMayLink(TypeDesc valueType)
