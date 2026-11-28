@@ -1856,17 +1856,23 @@ public sealed class GroupFactsAdapter : IGroupFacts
         switch (n.Op)
         {
             case Opc.StFld when n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc f:
-                return IsInsideField(f) ? StoreKind.Link : StoreKind.Plain;
+                return IsInsideField(f) ? Linked(m, n, k) : StoreKind.Plain;
             case Opc.StElem when n.A.Length > 2:
                 // (an array the static type admits whose elements are Inside: the same answer as the analysis's, and one
                 // that holds for an inlined copy too)
-                return n.X is TypeDesc et && Il2Wasm.IL.Ir.Kinds.Of(et) == VK.Ref && ArrayMayLink(n.A[0].Type) ? StoreKind.Link : StoreKind.Plain;
+                return n.X is TypeDesc et && Il2Wasm.IL.Ir.Kinds.Of(et) == VK.Ref && ArrayMayLink(n.A[0].Type) ? Linked(m, n, k) : StoreKind.Plain;
         }
         // (a node the analysis did not see: by the value's type alone, as the default does)
         if (!_g.Knows(m, n))
             return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.A[0].Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
         return k == StoreKind.LinkAt ? StoreKind.LinkAt : k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso ? StoreKind.LinkAt : StoreKind.Plain;
     }
+
+    /// <summary>A store into an Inside slot through its object: Fresh where the analysis proved the container fresh
+    /// there (Rt.ArenaLinkFresh, a plain store while the container is plain), else Link (an isolated value's store
+    /// too: the general link at a cyclic site, 5.3). IL2WASM_NO_FRESH_LINKS=1: always Link.</summary>
+    StoreKind Linked(MethodDesc m, Node n, StoreKind k) => k == StoreKind.Fresh && !s_noFreshLinks && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
+    static readonly bool s_noFreshLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_LINKS") == "1";
 
     readonly Dictionary<TypeDesc, bool> _arrays = new();
 

@@ -1066,7 +1066,7 @@ sealed partial class FunctionLowering
         {
             // (a store into a slot a cycle can close through: the group fallback, Lower/Groups.cs)
             var gk = C.Groups.Any ? C.Groups.KindOf(_body.Method, site) : StoreKind.Plain;
-            if (gk is StoreKind.Link or StoreKind.LinkAt) { StoreLinked(addr, offset, v, moved, site, gk); return; }
+            if (gk is StoreKind.Link or StoreKind.LinkAt or StoreKind.Fresh) { StoreLinked(addr, offset, v, moved, site, gk); return; }
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
@@ -1089,7 +1089,7 @@ sealed partial class FunctionLowering
         void Container() => Get(site.A[0]);
         Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
         E.Get(val);
-        if (gk == StoreKind.Link) { Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaLinkFn); }
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaLinkFreshFn : C.ArenaLinkFn); }
         else { Slot(); E.Call(C.LinkAtFn); }
         E.Set(val);
         bool oldGoes = OldReleased(site);
@@ -1098,7 +1098,7 @@ sealed partial class FunctionLowering
         E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
         if (oldGoes) Rc(site, RcCategory.StoreOld);
         E.Get(old);
-        if (gk == StoreKind.Link) { Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaUnlinkFn); }
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaUnlinkFreshFn : C.ArenaUnlinkFn); }
         else { Slot(); E.Call(C.UnlinkAtFn); }
     }
 

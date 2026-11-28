@@ -54,6 +54,10 @@ public sealed partial class IlCompiler
     internal WasmFunction ArenaLinkFn => ArenaRt("ArenaLink");
     internal WasmFunction ArenaUnlinkFn => ArenaRt("ArenaUnlink");
     internal WasmFunction ArenaPinFn => ArenaRt("ArenaPin");
+    /// <summary>A store into a container the analysis proved fresh (StoreKind.Fresh): a plain counted store while the
+    /// container is a plain object, else the general link (Rt.ArenaLinkFresh, ArenaUnlinkFresh).</summary>
+    internal WasmFunction ArenaLinkFreshFn => ArenaRt("ArenaLinkFresh");
+    internal WasmFunction ArenaUnlinkFreshFn => ArenaRt("ArenaUnlinkFresh");
 
     /// <summary>A store into this static pins its object (Rt.ArenaPin): a static readonly field that can hold a
     /// cycle-capable type. IL2WASM_NO_STATIC_PIN=1: never (such an object joins groups as any).</summary>
