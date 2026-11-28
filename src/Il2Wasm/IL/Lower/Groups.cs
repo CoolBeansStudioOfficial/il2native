@@ -141,9 +141,8 @@ public sealed partial class IlCompiler
                 ArenaRt(n);
             any = true;
         }
-        // (dependent handles in the program, and a key type of a group: the keys' visits go through their dependents)
-        if (_visitDependents == null && TryCoreMethod("Il2Wasm.Runtime", "WeakSlots", "LinkDependent") is { } ld && _functions.ContainsKey(ld)
-            && Groups.CycleTypes.Any(Groups.VisitsDependents))
+        // (a ConditionalWeakTable whose key type is of a group: the keys' visits go through their dependents)
+        if (_visitDependents == null && Groups.CycleTypes.Any(Groups.VisitsDependents))
         {
             _visitDependents = FunctionFor(CoreMethod("Il2Wasm.Runtime", "WeakSlots", "VisitDependents"));
             any = true;
