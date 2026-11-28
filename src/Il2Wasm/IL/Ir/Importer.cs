@@ -569,7 +569,7 @@ public sealed partial class Importer
         /// Type.FromId call and a release per test, 62% of ListSort's count operations through GenericArraySortHelper).</summary>
         void DropFolded(Node n)
         {
-            if (n.Op is not (Opc.TypeOf or Opc.Box) || !Unused(n)) return;
+            if (n.Op is not (Opc.TypeOf or Opc.Box or Opc.LdStr) || !Unused(n)) return;
             B.Code.Remove(n);
         }
 
@@ -1257,6 +1257,20 @@ public sealed partial class Importer
                 bool same = a2.X == b2.X;
                 DropFolded(b2); DropFolded(a2);
                 Push(Const(VK.I32, (m.GetName() == "op_Equality") == same ? 1 : 0));
+                return;
+            }
+            // a stock library's SR.GetResourceString of a constant key: the neutral resource string (Reach/ResourceStrings.cs);
+            // the (key, default) form gives the default when the string is the key, as its body does
+            if (_constrained == null && Il2Wasm.IL.Reach.ResourceStrings.IsGetResourceString(m) && S.Count >= m.Signature.Length
+                && S[^m.Signature.Length] is { Op: Opc.LdStr, X: string key } && (m.Signature.Length == 1 || S[^1].Op == Opc.LdStr)
+                && Il2Wasm.IL.Reach.ResourceStrings.Value(m, key) is string text)
+            {
+                var dflt = m.Signature.Length == 2 ? Pop() : null;
+                var k = Pop();
+                if (dflt != null && text == key) { DropFolded(k); Push(dflt); return; }
+                if (dflt != null) DropFolded(dflt);
+                DropFolded(k);
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(text));
                 return;
             }
             var sig = m.Signature;

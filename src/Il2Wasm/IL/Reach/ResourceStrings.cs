@@ -1,0 +1,85 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
+
+namespace Il2Wasm.IL.Reach;
+
+/// <summary>Compile-time SR folding (docs/SIZE-HELLO.md, cause 1). A stock library's <c>SR.GetResourceString(key)</c>
+/// with a constant key is the string its neutral <c>FxResources.&lt;Assembly&gt;.SR.resources</c> holds for the key:
+/// what CoreLib's Generated/SR.g.cs is at build time, done for the IL of the libraries above it. Exact because:
+/// <list type="bullet">
+/// <item>the library's ILLink substitution fixes <c>SR.UsingResourceKeys()</c> to false (System.Resources.UseSystemResourceKeys
+/// is false: Features); with the switch true, or the substitution absent, nothing is folded;</item>
+/// <item>globalization is invariant (SPEC 9), so CurrentUICulture is the invariant culture and ResourceManager reads the
+/// neutral resources of the assembly itself; there are no satellite assemblies;</item>
+/// <item>only a key the .resources has, with a string value, is folded: a missing key (GetResourceString's null) and a
+/// non-constant key keep the call.</item>
+/// </list>
+/// IL2WASM_NO_SR_FOLD=1 turns it off (IL2WASM_NO_SUBSTITUTIONS=1 too, since it reads the substitution).</summary>
+public static class ResourceStrings
+{
+    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SR_FOLD") == "1";
+    static readonly Substitutions s_subs = new();
+    static readonly Dictionary<EcmaModule, Dictionary<string, string>?> s_tables = new();
+    static readonly object s_lock = new();
+
+    /// <summary>Whether m is one of a library's SR.GetResourceString(string) or (string, string).</summary>
+    public static bool IsGetResourceString(MethodDesc m) =>
+        m.Signature.IsStatic && m.Signature.Length is 1 or 2 && m.GetName() == "GetResourceString"
+        && m.OwningType is EcmaType { Name: var _ } t && t.GetName() == "SR" && t.GetNamespace() == "System"
+        && Enumerable.Range(0, m.Signature.Length).All(i => m.Signature[i].IsString) && m.Signature.ReturnType.IsString;
+
+    /// <summary>The neutral resource string of key in the assembly of m (an SR.GetResourceString), or null when it is not
+    /// to be folded.</summary>
+    public static string? Value(MethodDesc m, string key)
+    {
+        if (Off || !IsGetResourceString(m)) return null;
+        var t = (EcmaType)m.OwningType;
+        var module = (EcmaModule)t.Module;
+        lock (s_lock)
+        {
+            if (!s_tables.TryGetValue(module, out var table)) s_tables[module] = table = Load(module, t);
+            return table != null && table.TryGetValue(key, out var v) ? v : null;
+        }
+    }
+
+    /// <summary>Whether a library's SR has its resource keys off for good: the trimmer's substitution stubs
+    /// UsingResourceKeys() false (System.Resources.UseSystemResourceKeys false), so SR.GetResourceString and SR.Format
+    /// never take their keys-only paths.</summary>
+    public static bool KeysOff(EcmaType sr)
+    {
+        lock (s_lock)
+        {
+            if (s_keysOff.TryGetValue(sr, out bool v)) return v;
+            var urk = sr.GetMethods().FirstOrDefault(x => x.GetName() == "UsingResourceKeys" && x.Signature.IsStatic && x.Signature.Length == 0);
+            return s_keysOff[sr] = urk != null && s_subs.Method(urk) is { HasValue: true, Value: 0 };
+        }
+    }
+    static readonly Dictionary<EcmaType, bool> s_keysOff = new();
+
+    static Dictionary<string, string>? Load(EcmaModule module, EcmaType sr)
+    {
+        if (!KeysOff(sr)) return null;
+        var name = "FxResources." + module.Assembly.GetName().Name + ".SR.resources";
+        var md = module.MetadataReader;
+        foreach (var h in md.ManifestResources)
+        {
+            var r = md.GetManifestResource(h);
+            if (!r.Implementation.IsNil || md.GetString(r.Name) != name) continue;
+            var dir = module.PEReader.PEHeaders.CorHeader!.ResourcesDirectory;
+            var block = module.PEReader.GetSectionData(dir.RelativeVirtualAddress);
+            var reader = block.GetReader((int)r.Offset, block.Length - (int)r.Offset);
+            int len = reader.ReadInt32();
+            var table = new Dictionary<string, string>(StringComparer.Ordinal);
+            using var rr = new System.Resources.ResourceReader(new MemoryStream(reader.ReadBytes(len)));
+            var e = rr.GetEnumerator();
+            while (e.MoveNext()) if (e.Key is string k && e.Value is string v) table[k] = v;
+            return table;
+        }
+        return null;
+    }
+}
