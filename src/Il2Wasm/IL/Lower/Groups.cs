@@ -43,7 +43,8 @@ public sealed partial class IlCompiler
 
     IGroupFacts MakeGroups()
     {
-        if (Solution == null) return StoreKinds.For(null, []);
+        // (a core library without the group fallback, the tests' stub CoreLib: no groups, cycles leak as before)
+        if (Solution == null || TryCoreMethod("Il2Wasm.Runtime", "Rt", "ArenaLink") == null) return StoreKinds.For(null, []);
         return StoreKinds.For(Solution, Solution.Constructed);
     }
 
@@ -116,6 +117,8 @@ public sealed partial class IlCompiler
             case "Rt.MoveRefs":
                 if (!Groups.AnyArray && !s_moveRefsAlways) return false;
                 e.Call(ArenaRt("ArenaMove")); return true;
+            case "Rt.LinkDependent": e.Call(ArenaRt("ArenaLinkDependent")); return true;
+            case "Rt.UnlinkDependent": e.Call(ArenaRt("ArenaUnlinkDependent")); return true;
             case "Rt.WeakAny": e.Call(LateFn(ref _weakAnyFn, "rt.weak_any", new FuncType([], [ValType.I32]))); return true;
             case "Rt.WeakDying": e.Call(LateFn(ref _weakDyingFn, "rt.weak_dying", s_i_v)); return true;
         }
@@ -129,11 +132,23 @@ public sealed partial class IlCompiler
     /// <summary>The runtime's group fallback compiled (ResolveDispatch's fixed point): true when anything new was queued.</summary>
     bool RequestGroupRuntime()
     {
-        if (_groupRuntime || !Groups.Any) return false;
-        _groupRuntime = true;
-        foreach (var n in new[] { "ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement", "ArenaArrayCopy", "ArenaArrayClear" })
-            ArenaRt(n);
-        return true;
+        if (!Groups.Any) return false;
+        bool any = false;
+        if (!_groupRuntime)
+        {
+            _groupRuntime = true;
+            foreach (var n in new[] { "ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement", "ArenaArrayCopy", "ArenaArrayClear" })
+                ArenaRt(n);
+            any = true;
+        }
+        // (dependent handles in the program, and a key type of a group: the keys' visits go through their dependents)
+        if (_visitDependents == null && TryCoreMethod("Il2Wasm.Runtime", "WeakSlots", "LinkDependent") is { } ld && _functions.ContainsKey(ld)
+            && Groups.CycleTypes.Any(Groups.VisitsDependents))
+        {
+            _visitDependents = FunctionFor(CoreMethod("Il2Wasm.Runtime", "WeakSlots", "VisitDependents"));
+            any = true;
+        }
+        return any;
     }
     bool _groupRuntime;
 
@@ -293,7 +308,7 @@ public sealed partial class IlCompiler
     {
         if (x is ArrayType at)
         {
-            if (!g.IsInsideElements(x)) return;
+            if (!g.IsInsideElements(x)) { EmitVisitDependents(e, x, g); return; }
             int i = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
             e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Set(i);
             e.Get(i); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(4); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
@@ -303,10 +318,23 @@ public sealed partial class IlCompiler
             e.Get(i); e.I32(4); e.Op(WOp.I32Add); e.Set(i);
             e.Br(top);
             e.End(); e.End();
+            EmitVisitDependents(e, x, g);
             return;
         }
         foreach (var off in InsideOffsets(x, g)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(ArenaRt("ArenaVisit")); }
+        EmitVisitDependents(e, x, g);
     }
+
+    /// <summary>A key's dependents' slots in its visit (5.5), when the program has dependent handles: for a marked
+    /// object (the hash word's MarkedBit), WeakSlots.VisitDependents.</summary>
+    void EmitVisitDependents(Emitter e, TypeDesc x, IGroupFacts g)
+    {
+        if (_visitDependents == null || !g.VisitsDependents(x)) return;
+        const int markedBit = 0x40000000;
+        e.Get(0); e.Load(WOp.I32Load, 8); e.I32(markedBit); e.Op(WOp.I32And);
+        e.If(); e.Get(0); e.Call(_visitDependents); e.End();
+    }
+    WasmFunction? _visitDependents;
 
     /// <summary>arena.is_slot (object, offset): 1 for an Inside slot of a class, 2 for an array's element, else 0.</summary>
     void EmitArenaIsSlot(Emitter e, TypeDesc x, IGroupFacts g)

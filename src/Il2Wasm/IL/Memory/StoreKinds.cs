@@ -44,6 +44,9 @@ public interface IGroupFacts
     bool AddressStoreMayLink(TypeDesc valueType);
     /// <summary>Some array type is cycle-capable (Array.Copy, Array.Clear and block moves of references go element by element).</summary>
     bool AnyArray { get; }
+    /// <summary>A cycle-capable type whose objects can be a dependent handle's target (a ConditionalWeakTable's key)
+    /// with a dependent of its own component (5.5's pseudo-hub): its visit goes through its dependents' slots too.</summary>
+    bool VisitsDependents(TypeDesc t);
 }
 
 /// <summary>The store kinds' entry point: the facts for a round (made once from its solution), the hook Groups.cs sets,
@@ -81,6 +84,7 @@ sealed class NoGroups : IGroupFacts
     public bool IsInsideElements(TypeDesc arrayType) => false;
     public StoreKind KindOf(MethodDesc m, Node store) => StoreKind.Plain;
     public bool AddressStoreMayLink(TypeDesc valueType) => false;
+    public bool VisitsDependents(TypeDesc t) => false;
 }
 
 /// <summary>The conservative default (5.1 with no edge removed): the nodes are the constructed reference types (classes
@@ -96,6 +100,9 @@ sealed class SimpleGroups : IGroupFacts
     readonly HashSet<FieldDesc> _insideFields = new();
     readonly List<TypeDesc> _cycleTypes = [];
     readonly Dictionary<TypeDesc, bool> _addrLinks = new();
+    readonly HashSet<TypeDesc> _visitsDependents = new();
+    static readonly bool s_noDependentEdges = Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_EDGES") == "1";
+    public bool VisitsDependents(TypeDesc t) => _visitsDependents.Contains(t);
     public bool Any => _cycleTypes.Count > 0;
     public bool AnyArray { get; private set; }
     public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
@@ -166,6 +173,19 @@ sealed class SimpleGroups : IGroupFacts
             if (t is ArrayType at) { l.Add((null, Targets(sol?.ElementsHold(at.ElementType), at.ElementType))); continue; }
             foreach (var f in RefFields(t)) l.Add((f, Targets(sol?.FieldHolds(f), f.FieldType)));
         }
+        // (5.5: a ConditionalWeakTable<K, V>'s entries are key-to-value edges, a pseudo-hub on each type a K can be,
+        // to the types a V can be: a dependent handle's slot, which the solve does not see; IL2WASM_NO_DEPENDENT_EDGES=1:
+        // none, a value that holds its key keeps both as before)
+        var dependentFrom = new HashSet<int>();
+        if (!s_noDependentEdges)
+            foreach (var cwt in constructed)
+            {
+                if (cwt is not MetadataType { HasInstantiation: true } mt || mt.Instantiation.Length != 2) continue;
+                var def = (MetadataType)mt.GetTypeDefinition();
+                if (def.GetName() != "ConditionalWeakTable`2" || def.GetNamespace() != "System.Runtime.CompilerServices") continue;
+                var to = Cone(mt.Instantiation[1]);
+                foreach (int k in Cone(mt.Instantiation[0])) { slots[k].Add((null, to)); dependentFrom.Add(k); }
+            }
         // Tarjan, iterative (the graph can be deep)
         var comp = new int[nodes.Count];
         Array.Fill(comp, -1);
@@ -236,6 +256,7 @@ sealed class SimpleGroups : IGroupFacts
             if (!g._scc.ContainsKey(nodes[i])) continue;
             foreach (var (f, to) in slots[i])
                 if (f != null && to.Any(w => comp[w] == comp[i])) g._insideFields.Add(f);
+            if (dependentFrom.Contains(i)) g._visitsDependents.Add(nodes[i]);
         }
         // (an array type is cycle-capable through its elements alone: they hold its component)
         if (s_trace)

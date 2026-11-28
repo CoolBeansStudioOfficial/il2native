@@ -5113,6 +5113,39 @@ namespace Il2Wasm.Runtime
         /// <summary>A part's destruction (its count gone): whether its U holds a count to release.</summary>
         public static bool UpCountedAtDeath(int p) => (Mem.LoadI32(p + 8) & UpCountedBit) != 0;
 
+        // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
+        // A dependent handle's dependent (a ConditionalWeakTable's value) is a key-to-value edge: the handle's slot
+        // [target, dependent] is a slot of the target (the key) for the groups. Where the key and the value can be on a
+        // cycle (their types of one group), the store of the dependent is linked with the key as its container, so a
+        // value's references back to its key are inside references and the value never keeps its own key alive; the
+        // key's visit goes through its dependents' slots too (WeakSlots.VisitDependents, from arena.visit). Elsewhere,
+        // and in a program with no groups, the dependent is a plain counted reference, let go when the key goes
+        // (ObjectMarks.OnDestroy). The two calls are intrinsics: plain counting while no type is cycle-capable.
+
+        /// <summary>A dependent (counted by the caller) about to be stored in a handle's slot `slot` (its dependent
+        /// word) for the target: linked as a store into the target. Returns the value to store. Follow it with
+        /// UnlinkDependent of the slot's old value (0 for none).</summary>
+        [Intrinsic] public static extern int LinkDependent(int dependent, int target, int slot);
+
+        /// <summary>A dependent's count let go (an old value of the slot, or the slot's own going), as the unlink of a
+        /// store into the target.</summary>
+        [Intrinsic] public static extern void UnlinkDependent(int old, int target, int slot);
+
+        /// <summary>LinkDependent with groups: ArenaLink with the target as the container (the slot lies outside it).</summary>
+        public static int ArenaLinkDependent(int dependent, int target, int slot)
+        {
+            if (dependent == 0 || target == 0 || dependent == target) { t_prevSlot = 0; return dependent; }
+            return ArenaLink(dependent, target, slot);
+        }
+
+        /// <summary>UnlinkDependent with groups: ArenaUnlink with the target as the container (a target that is gone:
+        /// a plain release).</summary>
+        public static void ArenaUnlinkDependent(int old, int target, int slot)
+        {
+            if (target == 0 || old == target) { if (old != 0 && old != target) Release(Borrow<object>(old)); if (t_prevSlot == slot) t_prevSlot = 0; return; }
+            ArenaUnlink(old, target, slot);
+        }
+
         // ------------------------------------------------------------------
         // A store that has only the slot's address: through a `ref`, a span, a pointer, a struct's own method, an
         // exchange. Which object the slot is in is the allocator's to say (ObjectOf), and whether the slot is one a

@@ -1094,6 +1094,9 @@ public sealed partial class IlCompiler
             case "Rt.ThreadId": e.I32(1); break;
             case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
             case "Rt.PartWeak": e.Op(WOp.Drop); break;
+            // (no groups: a dependent is a plain counted reference, Runtime.cs's dependents)
+            case "Rt.LinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); break;
+            case "Rt.UnlinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); e.Call(Rt.Release); break;
             case "Rt.MoveRefs": e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); break;
             // (the shared memory's atomic instructions: right with one thread, and with more)
             case "Atomic.Load32": e.Load(WOp.I32AtomicLoad); break;

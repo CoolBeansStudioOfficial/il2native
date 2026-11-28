@@ -35,8 +35,18 @@ namespace System.Runtime
                 Il2Wasm.Runtime.Rt.Share(dependent);
                 // (a dependent that is its own target is not counted: the slot holds it for as long as the target
                 // lives, which is as long as it lives; counted, it kept itself for good, where .NET frees it)
-                if (!ReferenceEquals(dependent, target)) Il2Wasm.Runtime.Rt.Retain(dependent);
-                Il2Wasm.Runtime.Mem.StoreI32(slot + 4, Il2Wasm.Runtime.Rt.AddressOf(dependent));
+                int d = Il2Wasm.Runtime.Rt.AddressOf(dependent);
+                if (!ReferenceEquals(dependent, target))
+                {
+                    Il2Wasm.Runtime.Rt.Retain(dependent);
+                    // (a key-to-value edge: linked as a store into the target where the two can be on a cycle,
+                    // Runtime.cs's dependents; a plain counted reference otherwise)
+                    int t = Il2Wasm.Runtime.Rt.AddressOf(target);
+                    d = Il2Wasm.Runtime.Rt.LinkDependent(d, t, slot + 4);
+                    Il2Wasm.Runtime.Mem.StoreI32(slot + 4, d);
+                    Il2Wasm.Runtime.Rt.UnlinkDependent(0, t, slot + 4);
+                }
+                else Il2Wasm.Runtime.Mem.StoreI32(slot + 4, d);
             }
             Il2Wasm.Runtime.WeakSlots.LinkDependent(slot, target);
         }
@@ -187,9 +197,13 @@ namespace System.Runtime
                 Il2Wasm.Runtime.Rt.Share(dependent);
                 Il2Wasm.Runtime.Rt.Retain(dependent);
             }
-            // (a target that is gone keeps no dependent)
-            int old = Il2Wasm.Runtime.WeakSlots.ExchangeDependent(slot, dependent is null ? 0 : Il2Wasm.Runtime.Rt.AddressOf(dependent), out bool stored);
-            if (old != 0) Il2Wasm.Runtime.Rt.Release(Il2Wasm.Runtime.Rt.Borrow<object>(old));
+            // (a target that is gone keeps no dependent; the store is linked as one into the target, and its old value
+            // unlinked, Runtime.cs's dependents)
+            int target = Il2Wasm.Runtime.Mem.LoadI32(slot);
+            int d = dependent is null ? 0 : Il2Wasm.Runtime.Rt.AddressOf(dependent);
+            if (target != 0 && d != 0 && d != target) d = Il2Wasm.Runtime.Rt.LinkDependent(d, target, slot + 4);
+            int old = Il2Wasm.Runtime.WeakSlots.ExchangeDependent(slot, d, out bool stored);
+            Il2Wasm.Runtime.Rt.UnlinkDependent(old, target, slot + 4);
             if (!stored && dependent is not null) Il2Wasm.Runtime.Rt.Release(dependent);
         }
 
