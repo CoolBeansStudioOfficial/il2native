@@ -896,6 +896,14 @@ sealed partial class FunctionLowering
                     if (Kinds.Counted(t)) { E.Get(a); StructCounts(t, false); }
                     E.Get(a); E.I32(0); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryFill);
                 }
+                else if (Kinds.Of(t) == VK.Ref && C.Groups.AddressStoreMayLink(t))
+                {
+                    // (null stored through an address that can be an Inside slot: as any such store, Lower/Groups.cs)
+                    int old = E.AddLocal(ValType.I32);
+                    E.I32(0); E.Get(a); E.Call(C.LinkAtFn); E.Op(WOp.Drop);
+                    E.Get(a); E.Load(WOp.I32Load); E.Set(old); E.Get(a); E.I32(0); E.Store(WOp.I32Store);
+                    E.Get(old); E.Get(a); E.Call(C.UnlinkAtFn);
+                }
                 else if (Kinds.Of(t) == VK.Ref) { int old = E.AddLocal(ValType.I32); E.Get(a); E.Load(WOp.I32Load); E.Set(old); E.Get(a); E.I32(0); E.Store(WOp.I32Store); E.Get(old); E.Call(C.Rt.Release); }
                 else { E.Get(a); ZeroOf(t); Store(t, 0); }
                 return;
