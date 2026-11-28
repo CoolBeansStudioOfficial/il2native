@@ -136,6 +136,21 @@ static class GroupChecks
         c.True("a store into a parameter every caller passes a new object for: acyclic (IL2WASM_NO_FRESH_PARAMS makes it capable)", Acyclic("W"));
         c.True("a new object holding only what it read out of the container, stored into it (StringBuilder's chunks): acyclic (IL2WASM_NO_DOWN_STORES makes it capable)", Acyclic("Chunk"));
         c.True("a new object holding the container itself, stored into it: cycle-capable", !Acyclic("Loop"));
+        {
+            // the facts as lowering reads them (Memory/StoreKinds.cs's contract): a store through the object into an Inside
+            // field is Link and into any other field Plain; an array type is cycle-capable exactly when its elements are Inside
+            var lf = new GroupFactsAdapter(g);
+            bool contract = true;
+            foreach (var m in sol!.Methods.Items)
+                if (sol.HeldBody(m) is { } body)
+                    foreach (var n in body.Blocks.SelectMany(b => b.Code))
+                        if (n.Op == Opc.StFld && n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.A[1].Kind == VK.Ref && n.X is FieldDesc f)
+                            contract &= lf.KindOf(m, n) == (lf.IsInsideField(f) ? StoreKind.Link : StoreKind.Plain);
+            foreach (var t in sol.Constructed.Where(t => t is ArrayType))
+                contract &= lf.IsInsideElements(t) == lf.CycleTypes.Contains(t);
+            c.True("the lowering facts keep the store kinds' contract (Inside fields Link, every other Plain; arrays capable exactly when their elements are Inside)", contract);
+            c.True("the lowering facts: the real cycle's types are members", lf.Any && lf.SccOf(T("A")) > 0 && lf.SccOf(T("Tree")) == 0);
+        }
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }
