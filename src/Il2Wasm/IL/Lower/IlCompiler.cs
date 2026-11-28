@@ -74,6 +74,7 @@ public sealed partial class IlCompiler
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
         Facts.Resolve = Implementation;
+        Facts.Native = NativeMethod;
         if (RcStats.On) RcStats = new RcStats(this);
         _literalAt = [];
         // (string's type id is fixed at 1: the CoreLib's string allocation writes it)

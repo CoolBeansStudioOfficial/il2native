@@ -87,6 +87,13 @@ public sealed class Sccp
     readonly HashSet<Node> _removable = [];
     readonly Dictionary<Node, Block> _blockOf = new();
     readonly Dictionary<Node, int> _widened = new();
+    /// <summary>Each variable's loads (VarLd), and the stores that can run (VarSt), by slot: a load's value is every
+    /// store's met, with the zero a local starts with (flow-insensitive: an exception may leave a protected region
+    /// between any two instructions, so any store may be the one a load sees). A variable whose address is taken (in
+    /// the frame) or a struct argument's storage: anything. IL2WASM_NO_VAR_VALUES=1: anything.</summary>
+    readonly Dictionary<int, List<Node>> _varLoads = new();
+    readonly Dictionary<int, List<Node>> _varStores = new();
+    static readonly bool s_noVarValues = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
 
     Sccp(Body body, ISccpOracle oracle) { _body = body; _oracle = oracle; }
 
@@ -98,6 +105,92 @@ public sealed class Sccp
     }
 
     public Val ValueOf(Node n) => _val.GetValueOrDefault(n, Val.Top);
+
+    /// <summary>The value of n's operand i where n uses it: its value narrowed by the branches that lead to n's block
+    /// (Refined), or, for a phi, to the edge the operand comes in on.</summary>
+    public Val Operand(Node n, int i)
+    {
+        var x = n.A[i];
+        var v = ValueOf(x);
+        if (s_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
+        if (n.Op == Opc.Phi) return i < b.Preds.Count ? Refined(x, v, b.Preds[i], b) : v;
+        return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
+    }
+
+    static readonly bool s_noRefine = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
+    HashSet<Block>? _regionEntries;
+
+    /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
+    /// edge from..to, and through each single-predecessor edge above it, is narrowed by every conditional branch on
+    /// those edges that compares x with a constant (`if (n &lt;= 0) return 0; ... return n`: n is 1 or more after it).
+    /// A handler's entry, whose predecessors are not its only way in, stops the walk. IL2WASM_NO_BRANCH_REFINE=1: off.</summary>
+    Val Refined(Node x, Val v, Block from, Block to)
+    {
+        if (x.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return v;
+        bool w32 = Is32(x.Kind);
+        long lo, hi;
+        if (v.IsInt(out long vl, out long vh)) { lo = vl; hi = vh; }
+        else if (v.State == Val.S.Bottom) { lo = w32 ? int.MinValue : long.MinValue; hi = w32 ? int.MaxValue : long.MaxValue; }
+        else return v;
+        long olo = lo, ohi = hi;
+        if (_regionEntries == null) { _regionEntries = []; foreach (var r in _body.Regions) if (r.Entry != null) _regionEntries.Add(r.Entry); }
+        for (int step = 0; step < 32; step++)
+        {
+            if (_regionEntries.Contains(to)) break;
+            Constrain(x, from, to, w32, ref lo, ref hi);
+            if (from.Preds.Count != 1 || _regionEntries.Contains(from)) break;
+            to = from;
+            from = from.Preds[0];
+        }
+        if (lo > hi) return v; // (an edge no value takes: left to the edges' own executability)
+        if (lo == olo && hi == ohi) return v;
+        return Val.Between(lo, hi);
+    }
+
+    void Constrain(Node x, Block from, Block to, bool w32, ref long lo, ref long hi)
+    {
+        if (from.Term is not { Op: Opc.BrIf } t || from.Succs.Count != 2 || from.Succs[0] == from.Succs[1]) return;
+        if (t.A[0] is not { Op: Opc.Cmp } c || c.A.Length != 2) return;
+        bool taken = from.Succs[0] == to;
+        var op = (CmpOp)c.Sub;
+        long k;
+        if (c.A[0] == x && c.A[1] is { Op: Opc.Const } k1) k = c.A[1].I;
+        else if (c.A[1] == x && c.A[0] is { Op: Opc.Const })
+        {
+            k = c.A[0].I;
+            op = op switch
+            {
+                CmpOp.Lt => CmpOp.Gt, CmpOp.Gt => CmpOp.Lt, CmpOp.Le => CmpOp.Ge, CmpOp.Ge => CmpOp.Le,
+                CmpOp.LtUn => CmpOp.GtUn, CmpOp.GtUn => CmpOp.LtUn, CmpOp.LeUn => CmpOp.GeUn, CmpOp.GeUn => CmpOp.LeUn, _ => op,
+            };
+        }
+        else return;
+        if (Is32(c.A[0].Kind) != Is32(c.A[1].Kind)) return;
+        if (w32) k = (int)k;
+        long min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
+        // (the constraint the edge gives, as a range; none when it says nothing a range can hold)
+        long cl = min, ch = max;
+        if (!taken) op = op switch
+        {
+            CmpOp.Lt => CmpOp.Ge, CmpOp.Ge => CmpOp.Lt, CmpOp.Gt => CmpOp.Le, CmpOp.Le => CmpOp.Gt,
+            CmpOp.Eq => CmpOp.Ne, CmpOp.Ne => CmpOp.Eq,
+            CmpOp.LtUn => CmpOp.GeUn, CmpOp.GeUn => CmpOp.LtUn, CmpOp.GtUn => CmpOp.LeUn, CmpOp.LeUn => CmpOp.GtUn, _ => op,
+        };
+        switch (op)
+        {
+            case CmpOp.Lt: if (k == min) return; ch = k - 1; break;
+            case CmpOp.Le: ch = k; break;
+            case CmpOp.Gt: if (k == max) return; cl = k + 1; break;
+            case CmpOp.Ge: cl = k; break;
+            case CmpOp.Eq: cl = ch = k; break;
+            // (unsigned against a non-negative constant: x below it is x in 0 .. k - 1)
+            case CmpOp.LtUn when k > 0: cl = 0; ch = k - 1; break;
+            case CmpOp.LeUn when k >= 0: cl = 0; ch = k; break;
+            default: return;
+        }
+        lo = Math.Max(lo, cl);
+        hi = Math.Min(hi, ch);
+    }
     public bool Executable(Block b) => _exec.Contains(b);
     public bool IsRemovable(Node call) => _removable.Contains(call);
     public IEnumerable<Block> ExecutableBlocks => _body.Blocks.Where(_exec.Contains);
@@ -123,6 +216,8 @@ public sealed class Sccp
         {
             foreach (var n in b.Phis.Concat(b.Code))
             {
+                if (n.Op == Opc.VarLd) { if (!_varLoads.TryGetValue((int)n.I, out var vl)) _varLoads[(int)n.I] = vl = []; vl.Add(n); }
+                if (n.Op == Opc.VarSt) { if (!_varStores.TryGetValue((int)n.I, out var vs)) _varStores[(int)n.I] = vs = []; vs.Add(n); }
                 _blockOf[n] = b;
                 foreach (var a in n.A) if (a != null) { if (!_uses.TryGetValue(a, out var l)) _uses[a] = l = []; l.Add(n); }
             }
@@ -161,6 +256,8 @@ public sealed class Sccp
     void Visit(Node n)
     {
         if (n.IsTerminator) { Branch(n); return; }
+        // (a store that can run: the variable's loads again)
+        if (n.Op == Opc.VarSt) { if (_varLoads.TryGetValue((int)n.I, out var lds)) foreach (var l in lds) _ssa.Enqueue(l); return; }
         if (!n.HasValue && n.Op != Opc.Call) return;
         var v = Eval(n);
         var old = ValueOf(n);
@@ -197,7 +294,7 @@ public sealed class Sccp
 
     Val Eval(Node n)
     {
-        Val A(int i) => ValueOf(n.A[i]);
+        Val A(int i) => Operand(n, i);
         switch (n.Op)
         {
             case Opc.Const: return n.Kind is VK.I32 or VK.Ptr ? Val.Of((int)n.I) : n.Kind == VK.I64 ? Val.Of(n.I) : Val.Bottom;
@@ -213,7 +310,7 @@ public sealed class Sccp
                 var b = _blockOf[n];
                 var v = Val.Top;
                 for (int i = 0; i < n.A.Length; i++)
-                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b))) v = Val.Meet(v, ValueOf(n.A[i]));
+                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b))) v = Val.Meet(v, Operand(n, i));
                 return v;
             }
             case Opc.Bin: return Bin(n, A(0), A(1));
@@ -237,6 +334,7 @@ public sealed class Sccp
                     return a.Type.CanCastTo(u) ? a : n.Op == Opc.IsInst ? Val.Null : Val.Bottom;
                 return Val.Bottom;
             }
+            case Opc.VarLd: return VarValue((int)n.I);
             case Opc.LdSFld: return _oracle.StaticField(n);
             case Opc.LdFld: return _oracle.InstanceField(n);
             case Opc.Call:
@@ -249,6 +347,18 @@ public sealed class Sccp
             }
             default: return Val.Bottom;
         }
+    }
+
+    Val VarValue(int slot)
+    {
+        if (s_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
+        var var = _body.Vars[slot];
+        if (var.InFrame || var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
+        var v = var.Kind == VK.Ref ? Val.Null : Val.Of(0);
+        if (_varStores.TryGetValue(slot, out var sts))
+            foreach (var st in sts)
+                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));
+        return v;
     }
 
     static bool Is32(VK k) => k is VK.I32 or VK.Ptr;

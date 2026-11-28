@@ -68,6 +68,15 @@ public sealed class ProgramFacts : ISccpOracle
         if (Off) return;
         var m = sum.Method;
         _directCallees[m] = sum.Direct;
+        // (a P/Invoke the runtime serves is a direct call of the runtime's method with the same arguments: its
+        // arguments meet there, and the caller's lowering calls it directly, NativeFunction)
+        if (Native != null && !s_noNativeFacts)
+            foreach (var (c, args) in sum.ArgMeets)
+                if (Opaque(c) && Native(c) is { } nt && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
+                {
+                    if (sum.Direct.Contains(c) && !_directCallees[m].Contains(nt)) _directCallees[m] = new HashSet<MethodDesc>(_directCallees[m]) { nt };
+                    Meet(nt, args);
+                }
         foreach (var (f, v, address) in sum.FieldStores)
             _fields[f] = address ? Val.Bottom : _fields.TryGetValue(f, out var fv) ? Val.Meet(fv, v) : v;
         foreach (var f in sum.StaticsWritten) { _written.Add(f); _written.Add(f.GetTypicalFieldDefinition()); }
@@ -107,6 +116,10 @@ public sealed class ProgramFacts : ISccpOracle
 
     /// <summary>The implementation a virtual slot has on an object of this exact type (the compiler's dispatch).</summary>
     public Func<TypeDesc, MethodDesc, MethodDesc?>? Resolve;
+    /// <summary>The runtime's method that serves a P/Invoke or an internal call (il2wasm.natives.txt), or null: its
+    /// arguments and value are the call's (IL2WASM_NO_NATIVE_FACTS=1: not used).</summary>
+    public Func<MethodDesc, MethodDesc?>? Native;
+    static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1";
 
     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
     /// all its returns.</summary>
@@ -146,7 +159,9 @@ public sealed class ProgramFacts : ISccpOracle
     {
         // (the runtime's own methods are called by the generated code with arguments of its own)
         foreach (var m in _args.Keys)
-            if (m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal)))
+            if (m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal))
+                // (the natives are called only as the P/Invokes they serve, or directly: their arguments are the calls')
+                && !(Native != null && !s_noNativeFacts && t.GetNamespace() == "Il2Wasm.Runtime.Natives"))
                 _indirect.Add(m);
         var classes = new HashSet<TypeDesc>();
         foreach (var t in constructed) for (TypeDesc? b = t; b != null; b = b.BaseType) classes.Add(b);
@@ -160,7 +175,10 @@ public sealed class ProgramFacts : ISccpOracle
         var v = Pure.CallValue(call, args, out removable);
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
         if ((CallKind)call.Sub == CallKind.Direct)
+        {
+            if (Previous != null && Opaque(m) && !s_noNativeFacts && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
+        }
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
         // a virtual call on an object of a known exact type: its one implementation's value
         if (args.Length > 0 && args[0].Type is { IsValueType: false } exact && Resolve?.Invoke(exact, m) is { } one)

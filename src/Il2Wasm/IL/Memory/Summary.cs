@@ -180,13 +180,13 @@ public sealed class MethodSummary
                 switch (n.Op)
                 {
                     case Opc.StFld when n.X is FieldDesc sf:
-                        FieldStores.Add((sf, s.ValueOf(n.A[1]), false));
+                        FieldStores.Add((sf, s.Operand(n, 1), false));
                         break;
                     case Opc.LdFldA when n.X is FieldDesc af:
                         FieldStores.Add((af, Val.Bottom, true));
                         break;
                     case Opc.Ret when n.A.Length > 0:
-                        ret = Val.Meet(ret, s.ValueOf(n.A[0]));
+                        ret = Val.Meet(ret, s.Operand(n, 0));
                         break;
                     case Opc.StSFld: case Opc.LdSFldA:
                         if (n.X is FieldDesc f) StaticsWritten.Add(f);
@@ -201,18 +201,18 @@ public sealed class MethodSummary
                         && am.OwningType is MetadataType { Name: var _ } amt && amt.GetNamespace() == "System" && amt.GetName() is "Array" or "Type" or "RuntimeType" or "Activator":
                         // (an array made at run time of a type the code names: Array.CreateInstance(typeof(X), n), typeof(X).MakeArrayType())
                         ArrayElementTypes.Add(et);
-                        if ((CallKind)n.Sub == CallKind.Direct) { Direct.Add(am); ArgMeets.Add((am, n.A.Select(s.ValueOf).ToArray())); }
+                        if ((CallKind)n.Sub == CallKind.Direct) { Direct.Add(am); ArgMeets.Add((am, n.A.Select((_, i) => s.Operand(n, i)).ToArray())); }
                         break;
                     case Opc.Call when (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc cm:
                         // (a removed call is never reached, but its arguments only weaken the meet)
                         Direct.Add(cm);
-                        ArgMeets.Add((cm, n.A.Select(s.ValueOf).ToArray()));
+                        ArgMeets.Add((cm, n.A.Select((_, i) => s.Operand(n, i)).ToArray()));
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe")
                             for (int k = 0; k < cm.Instantiation.Length; k++) Aliased.Add(cm.Instantiation[k]);
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
                         Direct.Add(ctor);
-                        ArgMeets.Add((ctor, [Val.NonNull, .. n.A.Select(s.ValueOf)]));
+                        ArgMeets.Add((ctor, [Val.NonNull, .. n.A.Select((_, i) => s.Operand(n, i))]));
                         break;
                 }
             }
