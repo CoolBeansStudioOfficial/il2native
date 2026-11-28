@@ -31,17 +31,63 @@ namespace System
         // left to free, but it still counts as .NET's does: GC.Collect(n) raises the count of every generation <= n.
         // The counters live in a nested class with no initializers: touching a static field of GC itself would run
         // GC's static constructor (one more live object, which the IL tests' leak checks see).
+        // .NET also collects generation 0 on its own as a program allocates, each time the allocations since the last
+        // one pass its budget. Here that is a count of the bytes allocated (Rt.AllocatedBytesTotal: every object's
+        // size, in program order) over a fixed budget, read when asked: the allocator does no more than add the size,
+        // and the count depends on the program's allocations alone (section 7), never on time or threads' timing.
         private const int MaxGen = 2;
+        private const int Gen0BudgetShift = 22; // 4 MiB, Mono's nursery
+        // (the module's largest memory: WasmModule.MemoryMaxPages)
+        private const long MemoryLimit = 16384L * 65536;
         private static class CollectionCounts
         {
+            // the induced collections (GC.Collect and what counts as one)
             public static int Gen0, Gen1, Gen2, LastCollected;
+            // the allocation collections there had been at the last induced one, the index of the last allocation
+            // collection before it, the last induced ephemeral collection's index and generation, the last full one's
+            public static int TicksAtInduced;
+            public static long LastTickIndex, LastEphemeralIndex, LastFullIndex;
+            public static int LastEphemeralGen;
+            // bytes allocated in no GC regions, which made no collection
+            public static long Skipped;
+            // the no GC region: on, its start (allocated bytes), its size
+            public static int RegionOn;
+            public static long RegionStart, RegionSize;
+            public static Action? RegionCallback;
+            public static long RegionCallbackSize;
+            // full GC notification: registered
+            public static int Notify;
+            // GCSettings: the latency mode (Interactive, .NET's with its concurrent collector), the LOH compaction mode
+            // was set to CompactOnce (until the next full blocking collection)
+            // (no initializer, as above: the mode is kept as its value ^ 1, so 0 is Interactive)
+            public static int LatencyModeX, CompactOnce;
+        }
+
+        internal static bool InNoGCRegion => CollectionCounts.RegionOn != 0 && !RegionExceeded();
+        internal static int LatencyMode { get => CollectionCounts.LatencyModeX ^ 1; set => CollectionCounts.LatencyModeX = value ^ 1; }
+        internal static bool CompactLohOnce { get => CollectionCounts.CompactOnce != 0; set => CollectionCounts.CompactOnce = value ? 1 : 0; }
+
+        private static bool RegionExceeded() => Il2Wasm.Runtime.Rt.AllocatedBytesTotal() - CollectionCounts.RegionStart > CollectionCounts.RegionSize;
+
+        /// <summary>The collections allocation has made (generation 0, none in a no GC region until it is exceeded).</summary>
+        private static int AllocationCollections()
+        {
+            long a = Il2Wasm.Runtime.Rt.AllocatedBytesTotal(), d = a - CollectionCounts.Skipped;
+            if (CollectionCounts.RegionOn != 0)
+            {
+                long inRegion = a - CollectionCounts.RegionStart;
+                // (allocating past the region's size makes a collection, which ends it, as .NET's)
+                if (inRegion > CollectionCounts.RegionSize) return (int)((d - CollectionCounts.RegionSize) >> Gen0BudgetShift) + 1;
+                d -= inRegion;
+            }
+            return (int)(d >> Gen0BudgetShift);
         }
 
         private static int GetCollectionCount(int generation)
         {
             switch (generation)
             {
-                case 0: return System.Threading.Volatile.Read(ref CollectionCounts.Gen0);
+                case 0: return System.Threading.Volatile.Read(ref CollectionCounts.Gen0) + AllocationCollections();
                 case 1: return System.Threading.Volatile.Read(ref CollectionCounts.Gen1);
                 case 2: return System.Threading.Volatile.Read(ref CollectionCounts.Gen2);
                 default: return 0;
@@ -54,10 +100,34 @@ namespace System
         {
             // .NET collects the oldest generation it has when asked for an older one
             int top = generation > MaxGen ? MaxGen : generation;
+            // (a collection in a no GC region ends it, as .NET's)
+            if (CollectionCounts.RegionOn != 0) CloseRegion();
+            int ticks = AllocationCollections();
+            long before = CollectionCounts.Gen0 + ticks;
+            if (ticks > CollectionCounts.TicksAtInduced) CollectionCounts.LastTickIndex = before;
+            CollectionCounts.TicksAtInduced = ticks;
             if (top >= 0) System.Threading.Interlocked.Increment(ref CollectionCounts.Gen0);
             if (top >= 1) System.Threading.Interlocked.Increment(ref CollectionCounts.Gen1);
             if (top >= 2) System.Threading.Interlocked.Increment(ref CollectionCounts.Gen2);
+            if (top < 2) { CollectionCounts.LastEphemeralIndex = before + 1; CollectionCounts.LastEphemeralGen = top; }
+            else { CollectionCounts.LastFullIndex = before + 1; CollectionCounts.CompactOnce = 0; }
             System.Threading.Volatile.Write(ref CollectionCounts.LastCollected, top);
+        }
+
+        /// <summary>Ends the no GC region: what was allocated in it made no collection (past its size, one).</summary>
+        private static bool CloseRegion()
+        {
+            long inRegion = Il2Wasm.Runtime.Rt.AllocatedBytesTotal() - CollectionCounts.RegionStart;
+            bool exceeded = inRegion > CollectionCounts.RegionSize;
+            if (exceeded) { CollectionCounts.Skipped += CollectionCounts.RegionSize; CollectionCounts.Gen0++; }
+            else CollectionCounts.Skipped += inRegion;
+            CollectionCounts.RegionOn = 0;
+            if (CollectionCounts.RegionCallback is Action callback)
+            {
+                CollectionCounts.RegionCallback = null;
+                if (inRegion >= CollectionCounts.RegionCallbackSize) callback();
+            }
+            return exceeded;
         }
 
         // il2wasm: no collector; counting frees objects as they become unreachable
@@ -75,11 +145,12 @@ namespace System
 
         internal static readonly object EPHEMERON_TOMBSTONE = get_ephemeron_tombstone();
 
-        // il2wasm: no collector; counting frees objects as they become unreachable
-        public static long GetAllocatedBytesForCurrentThread() => Il2Wasm.Runtime.Rt.HeapUsed();
+        // il2wasm: the bytes of the objects the thread has made, as .NET's (an object's size is il2wasm's own)
+        public static long GetAllocatedBytesForCurrentThread() => Il2Wasm.Runtime.Rt.AllocatedBytes();
 
-        // il2wasm: no collector; counting frees objects as they become unreachable
-        public static long GetTotalAllocatedBytes(bool precise = false) => Il2Wasm.Runtime.Rt.HeapUsed();
+        // il2wasm: the bytes of the objects every thread has made (precise or not: another thread's since its last
+        // refill are not yet among them, as .NET's imprecise count leaves out what is in the threads' allocation contexts)
+        public static long GetTotalAllocatedBytes(bool precise = false) => Il2Wasm.Runtime.Rt.AllocatedBytesTotal();
 
         public static void AddMemoryPressure(long bytesAllocated)
         {
@@ -101,8 +172,18 @@ namespace System
             RemovePressure((ulong)bytesAllocated);
         }
 
-        // il2wasm: no collector; counting frees objects as they become unreachable
-        public static int GetGeneration(object obj) => 0;
+        // il2wasm: an object of 85,000 bytes or more is generation 2 from the start, as on .NET's large object heap
+        // (its size as on 32-bit .NET, the wasm32 semantics: an array's header 12 bytes, a string's 14). Any other is
+        // 0: how many collections it has lived through would be a word of its own, written as it is made (.NET's
+        // promotion is a move; nothing moves here).
+        public static int GetGeneration(object obj)
+        {
+            ArgumentNullException.ThrowIfNull(obj);
+            const long LohThreshold = 85000;
+            if (obj is Array a) return 12 + (long)a.Length * a.GetElementSize() >= LohThreshold ? MaxGen : 0;
+            if (obj is string s) return 14 + 2L * s.Length >= LohThreshold ? MaxGen : 0;
+            return 0;
+        }
 
         public static void Collect(int generation)
         {
@@ -202,25 +283,37 @@ namespace System
             return Il2Wasm.Runtime.Rt.HeapUsed();
         }
 
+        // il2wasm: a full GC notification is .NET's for the full blocking collections allocation makes; allocation
+        // makes none here (its collections are of generation 0), so a registered wait sees none coming: it waits out
+        // its timeout (an infinite one for ever, unless the notification is cancelled), as on .NET when none comes
         private static bool _RegisterForFullGCNotification(int maxGenerationPercentage, int largeObjectHeapPercentage)
         {
-            throw new NotImplementedException();
+            System.Threading.Volatile.Write(ref CollectionCounts.Notify, 1);
+            return true;
         }
 
         private static bool _CancelFullGCNotification()
         {
-            throw new NotImplementedException();
+            System.Threading.Volatile.Write(ref CollectionCounts.Notify, 0);
+            return true;
         }
 
-        private static GCNotificationStatus _WaitForFullGCApproach(int millisecondsTimeout)
+        private static GCNotificationStatus WaitForFullGC(int millisecondsTimeout)
         {
-            throw new NotImplementedException();
+            if (System.Threading.Volatile.Read(ref CollectionCounts.Notify) == 0) return GCNotificationStatus.NotApplicable;
+            long start = Environment.TickCount64;
+            while (true)
+            {
+                int left = millisecondsTimeout < 0 ? 10 : (int)Math.Min(10, millisecondsTimeout - (Environment.TickCount64 - start));
+                if (left <= 0) return GCNotificationStatus.Timeout;
+                System.Threading.Thread.Sleep(left);
+                if (System.Threading.Volatile.Read(ref CollectionCounts.Notify) == 0) return GCNotificationStatus.Canceled;
+            }
         }
 
-        private static GCNotificationStatus _WaitForFullGCComplete(int millisecondsTimeout)
-        {
-            throw new NotImplementedException();
-        }
+        private static GCNotificationStatus _WaitForFullGCApproach(int millisecondsTimeout) => WaitForFullGC(millisecondsTimeout);
+
+        private static GCNotificationStatus _WaitForFullGCComplete(int millisecondsTimeout) => WaitForFullGC(millisecondsTimeout);
 
         public static void RegisterForFullGCNotification(int maxGenerationThreshold, int largeObjectHeapThreshold)
         {
@@ -264,9 +357,31 @@ namespace System
             return _WaitForFullGCComplete(millisecondsTimeout);
         }
 
+        // il2wasm: a no GC region as .NET's: no collection while the program allocates up to its size (allocation
+        // makes none in it); a collection induced in it, allocating past its size, or asking for another ends it.
+        // Starting one is a full blocking collection, as on .NET, which collects to make the room; a size the
+        // module's memory cannot have is refused (false), as .NET refuses one it has no room for.
         private static bool StartNoGCRegion(long totalSize, bool hasLohSize, long lohSize, bool disallowFullBlockingGC)
         {
-            throw new NotImplementedException();
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalSize);
+            if (hasLohSize)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lohSize);
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(lohSize, totalSize);
+            }
+            if (CollectionCounts.RegionOn != 0)
+            {
+                // (one that was exceeded has ended: a new one may start; asking while one is on ends it)
+                bool on = !RegionExceeded();
+                CloseRegion();
+                if (on) throw new InvalidOperationException(SR.InvalidOperationException_AlreadyInNoGCRegion);
+            }
+            if (totalSize > MemoryLimit - (long)Il2Wasm.Runtime.Mem.Size() * 65536) return false;
+            if (!disallowFullBlockingGC) InternalCollect(MaxGen);
+            CollectionCounts.RegionSize = totalSize;
+            CollectionCounts.RegionStart = Il2Wasm.Runtime.Rt.AllocatedBytesTotal();
+            CollectionCounts.RegionOn = 1;
+            return true;
         }
 
         public static bool TryStartNoGCRegion(long totalSize) => StartNoGCRegion(totalSize, false, 0, false);
@@ -279,7 +394,10 @@ namespace System
 
         public static void EndNoGCRegion()
         {
-            throw new NotImplementedException();
+            // (one a collection or allocating past its size ended is not in progress, as on .NET)
+            bool on = CollectionCounts.RegionOn != 0;
+            if (on && CloseRegion()) on = false;
+            if (!on) throw new InvalidOperationException(SR.InvalidOperationException_NoGCRegionNotInProgress);
         }
 
         internal static ulong GetSegmentSize()
@@ -295,35 +413,62 @@ namespace System
                                         out long totalCommittedBytes,
                                         out long heapSizeBytes,
                                         out long fragmentedBytes) {
-            highMemoryLoadThresholdBytes = memoryLoadBytes = totalAvailableMemoryBytes = fragmentedBytes = 0;
-            totalCommittedBytes = heapSizeBytes = Il2Wasm.Runtime.Rt.HeapUsed();
+            // (the memory the module may have, as .NET's is the machine's; its load is the linear memory it has now, the
+            // threshold .NET's 90 percent; the heap is all in use, freed blocks included: nothing is collected later)
+            totalAvailableMemoryBytes = MemoryLimit;
+            highMemoryLoadThresholdBytes = MemoryLimit / 100 * 90;
+            memoryLoadBytes = totalCommittedBytes = (long)Il2Wasm.Runtime.Mem.Size() * 65536;
+            heapSizeBytes = Il2Wasm.Runtime.Rt.HeapUsed();
+            fragmentedBytes = 0;
         }
 
-        public static GCMemoryInfo GetGCMemoryInfo()
-        {
-            var data = new GCMemoryInfoData();
-
-            _GetGCMemoryInfo(out data._highMemoryLoadThresholdBytes,
-                             out data._memoryLoadBytes,
-                             out data._totalAvailableMemoryBytes,
-                             out data._totalCommittedBytes,
-                             out data._heapSizeBytes,
-                             out data._fragmentedBytes);
-
-            // the last collection: its index is the collections so far, its generation the oldest it collected
-            data._index = GetCollectionCount(0);
-            data._generation = System.Threading.Volatile.Read(ref CollectionCounts.LastCollected);
-
-            return new GCMemoryInfo(data);
-        }
+        public static GCMemoryInfo GetGCMemoryInfo() => GetGCMemoryInfo(GCKind.Any);
 
         public static GCMemoryInfo GetGCMemoryInfo(GCKind kind)
         {
-            throw new PlatformNotSupportedException();
+            if ((kind < GCKind.Any) || (kind > GCKind.Background))
+                throw new ArgumentOutOfRangeException(nameof(kind), SR.Format(SR.ArgumentOutOfRange_Bounds_Lower_Upper, GCKind.Any, GCKind.Background));
+
+            // the last collection of the kind: its index (1 for the first collection; 0: there was none of the kind) and
+            // the oldest generation it collected. An allocation collection is of generation 0; a background one there never is.
+            int ticks = AllocationCollections();
+            long total = System.Threading.Volatile.Read(ref CollectionCounts.Gen0) + ticks;
+            bool tickLast = ticks > CollectionCounts.TicksAtInduced;
+            long index = 0;
+            int generation = 0;
+            switch (kind)
+            {
+                case GCKind.Any:
+                    index = total;
+                    generation = tickLast ? 0 : System.Threading.Volatile.Read(ref CollectionCounts.LastCollected);
+                    break;
+                case GCKind.Ephemeral:
+                    if (tickLast) index = total;
+                    else if (CollectionCounts.LastEphemeralIndex > CollectionCounts.LastTickIndex) { index = CollectionCounts.LastEphemeralIndex; generation = CollectionCounts.LastEphemeralGen; }
+                    else index = CollectionCounts.LastTickIndex;
+                    break;
+                case GCKind.FullBlocking:
+                    index = CollectionCounts.LastFullIndex;
+                    generation = index != 0 ? MaxGen : 0;
+                    break;
+            }
+
+            var data = new GCMemoryInfoData();
+            if (index != 0)
+            {
+                _GetGCMemoryInfo(out data._highMemoryLoadThresholdBytes,
+                                 out data._memoryLoadBytes,
+                                 out data._totalAvailableMemoryBytes,
+                                 out data._totalCommittedBytes,
+                                 out data._heapSizeBytes,
+                                 out data._fragmentedBytes);
+                data._index = index;
+                data._generation = generation;
+                // (a full blocking collection compacts on .NET; here nothing moves)
+            }
+            return new GCMemoryInfo(data);
         }
 
-        // il2wasm: no collector; counting frees objects as they become unreachable
-        private static Array AllocPinnedArray(Type t, int length) => throw new NotSupportedException("il2wasm: pinned arrays are not supported yet");
 
         public static T[] AllocateUninitializedArray<T>(int length, bool pinned = false)
         {
@@ -337,10 +482,7 @@ namespace System
 
         public static T[] AllocateArray<T>(int length, bool pinned = false)
         {
-            if (pinned) {
-                return Unsafe.As<T[]>(AllocPinnedArray(typeof(T[]), length));
-            }
-
+            // il2wasm: no object ever moves, so every array is pinned
             return new T[length];
         }
 
@@ -377,15 +519,23 @@ namespace System
             return new System.Collections.Generic.Dictionary<string, object>();
         }
 
+        // il2wasm: the module's memory limit is fixed when it is compiled: nothing to read again
         public static void RefreshMemoryLimit()
         {
-            throw new PlatformNotSupportedException();
         }
 
+        // il2wasm: .NET calls the callback on its finalizer thread once the region's allocations pass totalSize; here it
+        // is called when the region ends (EndNoGCRegion, a collection, another region) having passed it
         public static void RegisterNoGCRegionCallback(long totalSize, Action callback)
         {
-            throw new PlatformNotSupportedException();
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalSize);
+            ArgumentNullException.ThrowIfNull(callback);
+            if (!InNoGCRegion) throw new InvalidOperationException(SR.InvalidOperationException_NoGCRegionNotInProgress);
+            if (CollectionCounts.RegionCallback != null) throw new InvalidOperationException(SR.InvalidOperationException_NoGCRegionCallbackAlreadyRegistered);
+            CollectionCounts.RegionCallbackSize = totalSize;
+            CollectionCounts.RegionCallback = callback;
         }
+
 
         internal static long GetGenerationBudget(int generation)
         {
