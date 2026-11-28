@@ -21,8 +21,25 @@ class Val
     ~Val() { Dead++; }
 }
 
+// (a group with finalizers: the short weak references to all its members are cleared before any finalizer runs)
+class Fin
+{
+    public static int Ran, SawCleared;
+    public Fin? Peer;
+    public WeakReference? W;
+    ~Fin() { Ran++; if (W == null || W.Target == null) SawCleared++; }
+}
+
 static class Program
 {
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void FinPair()
+    {
+        var a = new Fin(); var b = new Fin();
+        a.Peer = b; b.Peer = a;
+        a.W = new WeakReference(b); b.W = new WeakReference(a);
+    }
+
     static readonly ConditionalWeakTable<Key, Val> s_table = new();
     static Key? s_keep;
 
@@ -76,5 +93,9 @@ static class Program
         var wr = Replaced();
         Collect();
         Console.WriteLine($"replaced: alive {wr.IsAlive}, keys dead {Key.Dead}, values dead {Val.Dead}");
+
+        FinPair();
+        Collect();
+        Console.WriteLine($"finalizers {Fin.Ran}, each saw its peer's weak reference cleared: {Fin.SawCleared == Fin.Ran}");
     }
 }
