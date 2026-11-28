@@ -160,6 +160,7 @@ public sealed partial class ProgramSolution
 {
     /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
     public GroupFacts? GroupFacts { get; private set; }
+    static readonly bool s_simpleGroups = Environment.GetEnvironmentVariable("IL2WASM_SIMPLE_GROUPS") == "1";
 
     // ------------------------------------------------------------------ the type sets' side (TypeSets.cs's state)
 
@@ -202,7 +203,8 @@ public sealed partial class ProgramSolution
         GroupFacts.Ms = clock.ElapsedMilliseconds;
         if (Groups.Trace != null) Console.Error.WriteLine(GroupFacts.Report + $"groups: {GroupFacts.Ms} ms");
         // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
-        StoreKinds.Provider ??= (sol, constructed) => sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
+        // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
+        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_DUMP") is { Length: > 0 } file) g.Dump(file);
     }
 
