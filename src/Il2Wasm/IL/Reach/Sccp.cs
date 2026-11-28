@@ -8,35 +8,59 @@ using Internal.TypeSystem;
 namespace Il2Wasm.IL.Reach;
 
 /// <summary>A value as the constant propagation knows it: not yet seen (Top), one integer constant (a null reference is
-/// the constant 0 of a reference), a reference known not null, or anything (Bottom).</summary>
+/// the constant 0 of a reference), an integer in a signed range (Range: V to Hi, both in the value's own width), a
+/// reference known not null, or anything (Bottom).</summary>
 public readonly struct Val : IEquatable<Val>
 {
     /// <summary>Typed: null, or an object of exactly Type.</summary>
-    public enum S : byte { Top, Const, NonNull, Typed, Bottom }
+    public enum S : byte { Top, Const, NonNull, Typed, Bottom, Range }
     public readonly S State;
     public readonly long V;
+    /// <summary>A Range's upper end (its lower is V).</summary>
+    public readonly long Hi;
     /// <summary>A non-null reference's exact type, when known (a new object's, a literal's).</summary>
     public readonly Internal.TypeSystem.TypeDesc? Type;
-    Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null) { State = s; V = v; Type = t; }
+    /// <summary>A non-null reference that is a known object: the Type object of a type (a TypeDesc), or a string
+    /// literal's text (a string).</summary>
+    public readonly object? Obj;
+    Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null, long hi = 0, object? obj = null) { State = s; V = v; Type = t; Hi = hi; Obj = obj; }
+    /// <summary>A known object (Obj), of the exact type t when given.</summary>
+    public static Val Object(object obj, Internal.TypeSystem.TypeDesc? t) => new(S.NonNull, 0, t, 0, obj);
     public static readonly Val Top = new(S.Top, 0), Bottom = new(S.Bottom, 0), NonNull = new(S.NonNull, 0), Null = new(S.Const, 0);
     public static Val Of(long v) => new(S.Const, v);
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
+    /// <summary>An integer from lo to hi (a constant when they are one). Off by default, IL2WASM_RANGES=1 to turn on (with
+    /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time
+    /// (docs/SIZE-HELLO.md 7.7); IL2WASM_NO_RANGES=1 keeps them off.</summary>
+    public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
+    public static readonly bool NoRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1" || Environment.GetEnvironmentVariable("IL2WASM_RANGES") != "1";
     public bool IsConst => State == S.Const;
+    /// <summary>An integer constant or range: its ends.</summary>
+    public bool IsInt(out long lo, out long hi)
+    {
+        if (State == S.Const) { lo = hi = V; return true; }
+        if (State == S.Range) { lo = V; hi = Hi; return true; }
+        lo = hi = 0;
+        return false;
+    }
     public static Val Meet(Val a, Val b)
     {
         if (a.State == S.Top) return b;
         if (b.State == S.Top) return a;
         if (a.Equals(b)) return a;
-        if (a.State == S.NonNull && b.State == S.NonNull) return NonNull;
+        // (two integers: the range of both; a null and a constant never meet here, references only have the constant 0)
+        if (a.Type == null && b.Type == null && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+            return Between(Math.Min(al, bl), Math.Max(ah, bh));
+        if (a.State == S.NonNull && b.State == S.NonNull) return a.Type != null && a.Type == b.Type ? Exact(a.Type) : NonNull;
         // (null, or one exact type: a receiver whose call has one implementation, or throws)
         var t = a.Type ?? b.Type;
         if (t != null && (a.Type == t || a.Equals(Null)) && (b.Type == t || b.Equals(Null))) return new(S.Typed, 0, t);
         return Bottom;
     }
-    public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type;
+    public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type && Hi == o.Hi && Equals(Obj, o.Obj);
     public override bool Equals(object? o) => o is Val v && Equals(v);
-    public override int GetHashCode() => HashCode.Combine(State, V, Type);
-    public override string ToString() => State == S.Const ? V.ToString() : Type != null ? State + " " + Type : State.ToString();
+    public override int GetHashCode() => HashCode.Combine(State, V, Type, Hi, Obj);
+    public override string ToString() => State == S.Const ? V.ToString() : State == S.Range ? V + ".." + Hi : Obj is Internal.TypeSystem.TypeDesc ot ? "typeof " + ot : Obj is string os ? "\"" + os + "\"" : Type != null ? State + " " + Type : State.ToString();
 }
 
 /// <summary>What the constant propagation asks of the whole program: an argument's value (constant arguments), a
@@ -69,6 +93,14 @@ public sealed class Sccp
     readonly Dictionary<Block, List<Block>> _handlersOf = new();
     readonly HashSet<Node> _removable = [];
     readonly Dictionary<Node, Block> _blockOf = new();
+    readonly Dictionary<Node, int> _widened = new();
+    /// <summary>Each variable's loads (VarLd), and the stores that can run (VarSt), by slot: a load's value is every
+    /// store's met, with the zero a local starts with (flow-insensitive: an exception may leave a protected region
+    /// between any two instructions, so any store may be the one a load sees). A variable whose address is taken (in
+    /// the frame) or a struct argument's storage: anything. IL2WASM_NO_VAR_VALUES=1: anything.</summary>
+    readonly Dictionary<int, List<Node>> _varLoads = new();
+    readonly Dictionary<int, List<Node>> _varStores = new();
+    static readonly bool s_noVarValues = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
 
     Sccp(Body body, ISccpOracle oracle) { _body = body; _oracle = oracle; }
 
@@ -80,6 +112,95 @@ public sealed class Sccp
     }
 
     public Val ValueOf(Node n) => _val.GetValueOrDefault(n, Val.Top);
+
+    /// <summary>The value of n's operand i where n uses it: its value narrowed by the branches that lead to n's block
+    /// (Refined), or, for a phi, to the edge the operand comes in on.</summary>
+    public Val Operand(Node n, int i)
+    {
+        var x = n.A[i];
+        var v = ValueOf(x);
+        if (s_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
+        if (n.Op == Opc.Phi) return i < b.Preds.Count ? Refined(x, v, b.Preds[i], b) : v;
+        return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
+    }
+
+    /// <summary>IL2WASM_NO_TYPE_OBJECTS=1: a Type object or a literal is only a non-null reference (no GetType and
+    /// FullName folds).</summary>
+    internal static readonly bool s_noTypeObjects = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_OBJECTS") == "1";
+    static readonly bool s_noRefine = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
+    HashSet<Block>? _regionEntries;
+
+    /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
+    /// edge from..to, and through each single-predecessor edge above it, is narrowed by every conditional branch on
+    /// those edges that compares x with a constant (`if (n &lt;= 0) return 0; ... return n`: n is 1 or more after it).
+    /// A handler's entry, whose predecessors are not its only way in, stops the walk. IL2WASM_NO_BRANCH_REFINE=1: off.</summary>
+    Val Refined(Node x, Val v, Block from, Block to)
+    {
+        if (x.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return v;
+        bool w32 = Is32(x.Kind);
+        long lo, hi;
+        if (v.IsInt(out long vl, out long vh)) { lo = vl; hi = vh; }
+        else if (v.State == Val.S.Bottom) { lo = w32 ? int.MinValue : long.MinValue; hi = w32 ? int.MaxValue : long.MaxValue; }
+        else return v;
+        long olo = lo, ohi = hi;
+        if (_regionEntries == null) { _regionEntries = []; foreach (var r in _body.Regions) if (r.Entry != null) _regionEntries.Add(r.Entry); }
+        for (int step = 0; step < 32; step++)
+        {
+            if (_regionEntries.Contains(to)) break;
+            Constrain(x, from, to, w32, ref lo, ref hi);
+            if (from.Preds.Count != 1 || _regionEntries.Contains(from)) break;
+            to = from;
+            from = from.Preds[0];
+        }
+        if (lo > hi) return v; // (an edge no value takes: left to the edges' own executability)
+        if (lo == olo && hi == ohi) return v;
+        return Val.Between(lo, hi);
+    }
+
+    void Constrain(Node x, Block from, Block to, bool w32, ref long lo, ref long hi)
+    {
+        if (from.Term is not { Op: Opc.BrIf } t || from.Succs.Count != 2 || from.Succs[0] == from.Succs[1]) return;
+        if (t.A[0] is not { Op: Opc.Cmp } c || c.A.Length != 2) return;
+        bool taken = from.Succs[0] == to;
+        var op = (CmpOp)c.Sub;
+        long k;
+        if (c.A[0] == x && c.A[1] is { Op: Opc.Const } k1) k = c.A[1].I;
+        else if (c.A[1] == x && c.A[0] is { Op: Opc.Const })
+        {
+            k = c.A[0].I;
+            op = op switch
+            {
+                CmpOp.Lt => CmpOp.Gt, CmpOp.Gt => CmpOp.Lt, CmpOp.Le => CmpOp.Ge, CmpOp.Ge => CmpOp.Le,
+                CmpOp.LtUn => CmpOp.GtUn, CmpOp.GtUn => CmpOp.LtUn, CmpOp.LeUn => CmpOp.GeUn, CmpOp.GeUn => CmpOp.LeUn, _ => op,
+            };
+        }
+        else return;
+        if (Is32(c.A[0].Kind) != Is32(c.A[1].Kind)) return;
+        if (w32) k = (int)k;
+        long min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
+        // (the constraint the edge gives, as a range; none when it says nothing a range can hold)
+        long cl = min, ch = max;
+        if (!taken) op = op switch
+        {
+            CmpOp.Lt => CmpOp.Ge, CmpOp.Ge => CmpOp.Lt, CmpOp.Gt => CmpOp.Le, CmpOp.Le => CmpOp.Gt,
+            CmpOp.Eq => CmpOp.Ne, CmpOp.Ne => CmpOp.Eq,
+            CmpOp.LtUn => CmpOp.GeUn, CmpOp.GeUn => CmpOp.LtUn, CmpOp.GtUn => CmpOp.LeUn, CmpOp.LeUn => CmpOp.GtUn, _ => op,
+        };
+        switch (op)
+        {
+            case CmpOp.Lt: if (k == min) return; ch = k - 1; break;
+            case CmpOp.Le: ch = k; break;
+            case CmpOp.Gt: if (k == max) return; cl = k + 1; break;
+            case CmpOp.Ge: cl = k; break;
+            case CmpOp.Eq: cl = ch = k; break;
+            // (unsigned against a non-negative constant: x below it is x in 0 .. k - 1)
+            case CmpOp.LtUn when k > 0: cl = 0; ch = k - 1; break;
+            case CmpOp.LeUn when k >= 0: cl = 0; ch = k; break;
+            default: return;
+        }
+        lo = Math.Max(lo, cl);
+        hi = Math.Min(hi, ch);
+    }
     public bool Executable(Block b) => _exec.Contains(b);
     public bool IsRemovable(Node call) => _removable.Contains(call);
     public IEnumerable<Block> ExecutableBlocks => _body.Blocks.Where(_exec.Contains);
@@ -95,6 +216,9 @@ public sealed class Sccp
             foreach (var n in b.Code)
                 if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
+                // (a call whose value is a known object: the Type object of a type, a string)
+                else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
+                    f.Objects[n.ILOffset] = obj;
         }
         return f.IsEmpty ? null : f;
     }
@@ -105,6 +229,8 @@ public sealed class Sccp
         {
             foreach (var n in b.Phis.Concat(b.Code))
             {
+                if (n.Op == Opc.VarLd) { if (!_varLoads.TryGetValue((int)n.I, out var vl)) _varLoads[(int)n.I] = vl = []; vl.Add(n); }
+                if (n.Op == Opc.VarSt) { if (!_varStores.TryGetValue((int)n.I, out var vs)) _varStores[(int)n.I] = vs = []; vs.Add(n); }
                 _blockOf[n] = b;
                 foreach (var a in n.A) if (a != null) { if (!_uses.TryGetValue(a, out var l)) _uses[a] = l = []; l.Add(n); }
             }
@@ -143,12 +269,16 @@ public sealed class Sccp
     void Visit(Node n)
     {
         if (n.IsTerminator) { Branch(n); return; }
+        // (a store that can run: the variable's loads again)
+        if (n.Op == Opc.VarSt) { if (_varLoads.TryGetValue((int)n.I, out var lds)) foreach (var l in lds) _ssa.Enqueue(l); return; }
         if (!n.HasValue && n.Op != Opc.Call) return;
         var v = Eval(n);
         var old = ValueOf(n);
         // (monotone: a value only goes down)
         v = Val.Meet(old, v);
         if (v.Equals(old) && _val.ContainsKey(n)) return;
+        // (a range that keeps widening, a loop's counter: anything, after a few steps, so the solve ends)
+        if (v.State == Val.S.Range && old.State is Val.S.Range or Val.S.Const && (_widened[n] = _widened.GetValueOrDefault(n) + 1) > 3) v = Val.Bottom;
         _val[n] = v;
         if (_uses.TryGetValue(n, out var us)) foreach (var u in us) _ssa.Enqueue(u);
     }
@@ -177,14 +307,15 @@ public sealed class Sccp
 
     Val Eval(Node n)
     {
-        Val A(int i) => ValueOf(n.A[i]);
+        Val A(int i) => Operand(n, i);
         switch (n.Op)
         {
             case Opc.Const: return n.Kind is VK.I32 or VK.Ptr ? Val.Of((int)n.I) : n.Kind == VK.I64 ? Val.Of(n.I) : Val.Bottom;
             case Opc.LdNull: return Val.Null;
             // (a box of a Nullable<T> without a value is null)
             case Opc.Box: return n.X is TypeDesc bt && bt.IsNullable || n.Type is { IsNullable: true } ? Val.Bottom : Val.NonNull;
-            case Opc.TypeOf: return Val.NonNull;
+            case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
+            case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;
             case Opc.NewObj: return n.Kind == VK.Ref ? (n.Type is { } nt ? Val.Exact(nt) : Val.NonNull) : Val.Bottom;
             case Opc.Arg: return _oracle.Arg(_body, (int)n.I);
@@ -193,7 +324,7 @@ public sealed class Sccp
                 var b = _blockOf[n];
                 var v = Val.Top;
                 for (int i = 0; i < n.A.Length; i++)
-                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b))) v = Val.Meet(v, ValueOf(n.A[i]));
+                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b))) v = Val.Meet(v, Operand(n, i));
                 return v;
             }
             case Opc.Bin: return Bin(n, A(0), A(1));
@@ -217,6 +348,7 @@ public sealed class Sccp
                     return a.Type.CanCastTo(u) ? a : n.Op == Opc.IsInst ? Val.Null : Val.Bottom;
                 return Val.Bottom;
             }
+            case Opc.VarLd: return VarValue((int)n.I);
             case Opc.LdSFld: return _oracle.StaticField(n);
             case Opc.LdFld: return _oracle.InstanceField(n);
             case Opc.Call:
@@ -231,12 +363,29 @@ public sealed class Sccp
         }
     }
 
+    Val VarValue(int slot)
+    {
+        if (s_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
+        var var = _body.Vars[slot];
+        if (var.InFrame || var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
+        // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start
+        // with; a local starts as zero)
+        bool isArg = _varStores.TryGetValue(slot, out var first) && first.Any(st => st.A.Length > 0 && st.A[0].Op == Opc.Arg && _blockOf[st] == _body.Blocks[0]);
+        var v = isArg ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
+        if (_varStores.TryGetValue(slot, out var sts))
+            foreach (var st in sts)
+                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));
+        return v;
+    }
+
     static bool Is32(VK k) => k is VK.I32 or VK.Ptr;
     static long Narrow(long v, VK k) => Is32(k) ? (int)v : v;
 
     static Val Bin(Node n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
+        if (n.Kind is VK.I32 or VK.I64 or VK.Ptr && !(a.IsConst && b.IsConst) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+            return BinRange(n, al, ah, bl, bh);
         if (!a.IsConst || !b.IsConst || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
         bool w32 = Is32(n.Kind);
         long x = a.V, y = b.V;
@@ -283,6 +432,48 @@ public sealed class Sccp
         return Val.Of(Narrow(res, n.Kind));
     }
 
+    /// <summary>A binary operation of two integer ranges: add and sub when no value of the ranges can wrap (nor, for
+    /// the checked forms, throw), and and with a non-negative constant; anything else is not known.</summary>
+    static Val BinRange(Node n, long al, long ah, long bl, long bh)
+    {
+        bool w32 = Is32(n.Kind);
+        Int128 min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
+        if (n.Unsigned) return Val.Bottom;
+        Int128 lo, hi;
+        switch ((BinOp)n.Sub)
+        {
+            case BinOp.Add: lo = (Int128)al + bl; hi = (Int128)ah + bh; break;
+            case BinOp.Sub: lo = (Int128)al - bh; hi = (Int128)ah - bl; break;
+            case BinOp.And when !n.Ovf && bl == bh && bl >= 0: lo = 0; hi = al >= 0 ? Math.Min(ah, bl) : bl; break;
+            case BinOp.And when !n.Ovf && al == ah && al >= 0: lo = 0; hi = bl >= 0 ? Math.Min(bh, al) : al; break;
+            default: return Val.Bottom;
+        }
+        if (lo < min || hi > max) return Val.Bottom;
+        return Val.Between((long)lo, (long)hi);
+    }
+
+    /// <summary>A comparison of two integer ranges: decided when it holds for every pair of their values or for none
+    /// (an unsigned one only when both ranges are non-negative, where it is the signed one).</summary>
+    static Val CmpRange(CmpOp op, long al, long ah, long bl, long bh)
+    {
+        if (op is CmpOp.GtUn or CmpOp.GeUn or CmpOp.LtUn or CmpOp.LeUn)
+        {
+            if (al < 0 || bl < 0) return Val.Bottom;
+            op = op switch { CmpOp.GtUn => CmpOp.Gt, CmpOp.GeUn => CmpOp.Ge, CmpOp.LtUn => CmpOp.Lt, _ => CmpOp.Le };
+        }
+        bool? r = op switch
+        {
+            CmpOp.Lt => ah < bl ? true : al >= bh ? false : null,
+            CmpOp.Le => ah <= bl ? true : al > bh ? false : null,
+            CmpOp.Gt => al > bh ? true : ah <= bl ? false : null,
+            CmpOp.Ge => al >= bh ? true : ah < bl ? false : null,
+            CmpOp.Eq => ah < bl || bh < al ? false : null,
+            CmpOp.Ne => ah < bl || bh < al ? true : null,
+            _ => null,
+        };
+        return r is bool v ? Val.Of(v ? 1 : 0) : Val.Bottom;
+    }
+
     static Val Cmp(Node n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
@@ -303,7 +494,10 @@ public sealed class Sccp
                 _ => Val.Bottom,
             };
         }
-        if (!a.IsConst || !b.IsConst || k is not (VK.I32 or VK.I64 or VK.Ptr) || n.A[1].Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
+        if (k is not (VK.I32 or VK.I64 or VK.Ptr) || n.A[1].Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
+        if (!(a.IsConst && b.IsConst) && Is32(k) == Is32(n.A[1].Kind) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+            return CmpRange(op, al, ah, bl, bh);
+        if (!a.IsConst || !b.IsConst) return Val.Bottom;
         bool w32 = Is32(k) && Is32(n.A[1].Kind);
         long x = a.V, y = b.V;
         ulong ux = w32 ? (uint)x : (ulong)x, uy = w32 ? (uint)y : (ulong)y;
@@ -322,6 +516,17 @@ public sealed class Sccp
         if (a.State == Val.S.Top) return Val.Top;
         var from = n.A[0].Kind;
         var to = (VK)n.Sub;
+        if (a.State == Val.S.Range && from is VK.I32 or VK.I64 or VK.Ptr && to is VK.I32 or VK.I64 or VK.Ptr && !n.Ovf)
+        {
+            // (a range keeps its values through a conversion whose target holds them all, read as its source reads
+            // them: a non-negative range is the same read signed or unsigned)
+            int tbits = to == VK.I64 ? 64 : to == VK.Ptr ? 32 : n.Small switch { 1 => 8, 2 => 16, _ => 32 };
+            long tlo = n.Unsigned ? 0 : tbits == 64 ? long.MinValue : -(1L << (tbits - 1));
+            long thi = tbits == 64 ? long.MaxValue : n.Unsigned ? (1L << tbits) - 1 : (1L << (tbits - 1)) - 1;
+            if (to != VK.I64 && thi > int.MaxValue) thi = int.MaxValue;
+            bool read = n.I != 1 || a.V >= 0;
+            return read && a.V >= tlo && a.Hi <= thi ? a : Val.Bottom;
+        }
         if (!a.IsConst || from is not (VK.I32 or VK.I64 or VK.Ptr) || to is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
         bool fromUn = n.I == 1;
         long s = a.V;

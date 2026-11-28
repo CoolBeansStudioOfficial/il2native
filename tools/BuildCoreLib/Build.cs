@@ -35,8 +35,10 @@ static class Build
     /// <summary>CoreLib's ILLink substitution files as its project includes them for a 32-bit little-endian target
     /// with no Arm, x86 or WASM hardware intrinsics (System.Private.CoreLib.Shared.projitems). The build embeds them
     /// as one ILLink.Substitutions.xml resource, as the runtime's own build does; the compiler applies every
-    /// assembly's. (Copies of v11.0.0's files are in Upstream/System.Private.CoreLib/ILLink.)</summary>
-    static readonly string[] IlLinkSubstitutions = [.. new[] { "Shared", "LittleEndian", "32bit", "NoArmIntrinsics", "NoX86Intrinsics", "NoWasmIntrinsics" }
+    /// assembly's. (Copies of v11.0.0's files are in Upstream/System.Private.CoreLib/ILLink; Resources is the one the
+    /// runtime's build generates from eng/ILLink.Substitutions.Resources.template, GenerateResourcesSubstitutions being
+    /// true for CoreLib: SR.UsingResourceKeys() under System.Resources.UseSystemResourceKeys.)</summary>
+    static readonly string[] IlLinkSubstitutions = [.. new[] { "Shared", "LittleEndian", "32bit", "NoArmIntrinsics", "NoX86Intrinsics", "NoWasmIntrinsics", "Resources" }
         .Select(n => $"ILLink.Substitutions.{n}.xml")];
 
     static byte[] MergedSubstitutions()

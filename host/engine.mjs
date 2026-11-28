@@ -7,6 +7,7 @@ import { httpImports, ioShared } from './http.mjs';
 // An embedder (Bazoodle's engine) supplies the same functions; this one is used by the tests.
 //
 //   write(ptr, len)                        console output, UTF-16
+//   write_utf8(ptr, len)                   console output, UTF-8 bytes (decoded with U+FFFD for ill-formed input)
 //   report_exception(tp, tl, mp, ml, sp, sl) an exception escaped an export
 //   now_ms() -> f64, monotonic_ns() -> i64, random_seed() -> i32, utc_offset_minutes(f64) -> i32
 //   capture_stack(ptr, cap) -> len         C# stack trace of the caller, .NET format
@@ -203,6 +204,9 @@ export function il2wasmImports(module, getMemory, out) {
   let infoCache = null;
   const info = { get frames() { return (infoCache ??= debugInfo(module)).frames; }, lineAt: (o) => (infoCache ??= debugInfo(module)).lineAt(o), framesAt: (i, o, w) => (infoCache ??= debugInfo(module)).framesAt(i, o, w), countAt: (i, o) => (infoCache ??= debugInfo(module)).countAt(i, o) };
   // (an address comes as a signed 32-bit number: above 2 GB it is negative, hence `>>> 0` wherever one is used)
+  // (a copy: TextDecoder takes no view of shared memory)
+  const utf8Decoder = new TextDecoder();
+  const utf8 = (ptr, len) => utf8Decoder.decode(new Uint8Array(getMemory().buffer, ptr >>> 0, len).slice());
   const str = (ptr, len) => {
     const u16 = new Uint16Array(getMemory().buffer, ptr >>> 0, len);
     let s = '';
@@ -247,6 +251,7 @@ export function il2wasmImports(module, getMemory, out) {
     ...fsImports(getMemory),
     ...httpImports(getMemory),
     write: (ptr, len) => out.write(str(ptr, len)),
+    write_utf8: (ptr, len) => out.write(utf8(ptr, len)),
     // the environment (name=value, each ended by a zero byte, UTF-8) and the command line (a string block), the
     // process's: shared with the workers through globalThis.__il2wasmArgs
     env_block: (buf, size) => {

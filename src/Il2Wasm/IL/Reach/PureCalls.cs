@@ -118,7 +118,7 @@ public sealed class PureCalls
             foreach (var n in b.Code)
             {
                 if (!Allowed(n, s)) return (false, Val.Bottom);
-                if (n.Op == Opc.Ret) { anyRet = true; if (n.A.Length > 0) ret = Val.Meet(ret, s.ValueOf(n.A[0])); }
+                if (n.Op == Opc.Ret) { anyRet = true; if (n.A.Length > 0) ret = Val.Meet(ret, s.Operand(n, 0)); }
             }
         if (!anyRet || HasCycle(body, s)) return (false, Val.Bottom);
         if (m.Signature.ReturnType.IsVoid) return (true, Val.Bottom);

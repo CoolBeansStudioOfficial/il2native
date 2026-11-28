@@ -75,6 +75,9 @@ namespace Il2Wasm.Runtime
         [Import("il2wasm", "main_can_block")] public static extern int MainCanBlock();
         /// <summary>Console output: UTF-16 text at (ptr, length in chars).</summary>
         [Import("il2wasm", "write")] public static extern void Write(int ptr, int len);
+        /// <summary>Console output: UTF-8 bytes at (ptr, length in bytes), which the host decodes as UTF8Encoding does
+        /// with its replacement fallback (each maximal ill-formed subpart one U+FFFD; WHATWG's decoder is the same).</summary>
+        [Import("il2wasm", "write_utf8")] public static extern void WriteUtf8(int ptr, int len);
         /// <summary>An exception escaped an export: type name, message, stack trace (UTF-16 ptr/len pairs).</summary>
         [Import("il2wasm", "report_exception")] public static extern void ReportException(int typePtr, int typeLen, int msgPtr, int msgLen, int stackPtr, int stackLen);
         /// <summary>Wall-clock time, milliseconds since the Unix epoch.</summary>
@@ -728,6 +731,9 @@ namespace Il2Wasm.Runtime
 
         /// <summary>The module is built for an engine without threads (IL2WASM_NO_THREADS): starting one throws.</summary>
         [Intrinsic] public static extern bool NoThreads();
+        /// <summary>IL2WASM_NO_UTF8_WRITE=1 (at compile time): console bytes are decoded here and given to the write
+        /// import as UTF-16, as before write_utf8.</summary>
+        [Intrinsic] public static extern bool NoUtf8Write();
         /// <summary>IL2WASM_NO_DROP_CHECK=1 (a measurement, at compile time: what a let-go structure kept by its own
         /// holds leaves is not freed): the check at the drop is off.</summary>
         [Intrinsic] static extern bool NoDropCheck();

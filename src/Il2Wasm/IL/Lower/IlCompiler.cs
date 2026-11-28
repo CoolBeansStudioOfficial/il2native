@@ -74,6 +74,7 @@ public sealed partial class IlCompiler
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
         Facts.Resolve = Implementation;
+        Facts.Native = NativeMethod;
         if (RcStats.On) RcStats = new RcStats(this);
         _literalAt = [];
         // (string's type id is fixed at 1: the CoreLib's string allocation writes it)
@@ -330,6 +331,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2WASM_MEM_TRACE=2: each method lowering imports itself (not reached by the reach phase), with what
     /// reached it.</summary>
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "2";
+    static readonly bool s_noDataPacking = Environment.GetEnvironmentVariable("IL2WASM_NO_DATA_PACKING") == "1";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Wasm.IL.Memory.ProgramSolution? Solution;
 
@@ -458,6 +460,7 @@ public sealed partial class IlCompiler
         _queue.Enqueue((m, f));
         _why[m] = _compiling;
         if (_dispatchWhy.slot != null) _whyDispatch[m] = _dispatchWhy;
+        else if (_compiling == null && s_reachFile) _whyGen[m] = GeneratedBy();
         return f;
     }
 
@@ -502,11 +505,23 @@ public sealed partial class IlCompiler
     void WriteReach(string path)
     {
         var lines = new List<string>();
-        string N(MethodDesc? c) => c != null && _functions.TryGetValue(c, out var cf) ? cf.Name : "";
+        // (a method compiled only as a specialization variant has no entry function: its first variant names it)
+        var variantName = new Dictionary<MethodDesc, string>();
+        foreach (var ((vm, _), vf) in _variantFns) variantName.TryAdd(vm, vf.Name);
+        string N(MethodDesc? c) => c == null ? "" : _functions.TryGetValue(c, out var cf) ? cf.Name : variantName.GetValueOrDefault(c, "nofn " + c);
         foreach (var (m, f) in _functions)
         {
             if (_whyDispatch.TryGetValue(m, out var d)) lines.Add($"M\t{f.Name}\tD\tdispatch {d.slot}\t{d.type}");
+            else if (_whyGen.TryGetValue(m, out var g)) lines.Add($"M\t{f.Name}\tG\t\t{g}");
             else lines.Add($"M\t{f.Name}\tC\t{N(_why.GetValueOrDefault(m))}");
+        }
+        // (each variant is reached as its method is; a variant other than the first is reached by the first)
+        foreach (var ((vm, _), vf) in _variantFns)
+        {
+            string first = variantName[vm];
+            if (_functions.TryGetValue(vm, out var entry)) lines.Add($"M\t{vf.Name}\tC\t{entry.Name}");
+            else if (vf.Name != first) lines.Add($"M\t{vf.Name}\tC\t{first}");
+            else lines.Add($"M\t{vf.Name}\tC\t{N(_why.GetValueOrDefault(vm))}");
         }
         foreach (var (slot, f) in _stubs) lines.Add($"M\t{f.Name}\tC\t{N(_whyStub.GetValueOrDefault(slot))}");
         foreach (var (t, c) in _whyConstructed) lines.Add($"T\t{t}\t{N(c)}");
@@ -514,11 +529,34 @@ public sealed partial class IlCompiler
         foreach (var (fd, b) in _rva) lines.Add($"D\t{b.Bytes.Length}\tfield {fd}");
         lines.Add($"D\t{_literalOrder.Sum(s => 18 + 2 * s.Length)}\t{_literalOrder.Count} literals");
         lines.Add($"D\t{_blobs.Where(b => !_rva.ContainsValue(b)).Sum(b => b.Bytes.Length)}\tother blobs");
+        // each literal (its bytes, who asked for it first, its text's start) and each other blob (who made it)
+        for (int i = 0; i < _literalOrder.Count; i++)
+            lines.Add($"L\t{18 + 2 * _literalOrder[i].Length}\t{_literalWhy.GetValueOrDefault(i)}\t{Clip(_literalOrder[i])}");
+        foreach (var b in _blobs.Where(b => !_rva.ContainsValue(b))) lines.Add($"B\t{b.Bytes.Length}\t{b.Why}");
         System.IO.File.WriteAllLines(path, lines);
+        static string Clip(string s) => (s.Length > 80 ? s[..80] : s).Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
     }
 
     readonly Dictionary<MethodDesc, MethodDesc?> _why = new();
     MethodDesc? _compiling;
+    internal static readonly bool s_reachFile = Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 };
+    readonly Dictionary<MethodDesc, string> _whyGen = new();
+    readonly Dictionary<int, string> _literalWhy = new();
+
+    /// <summary>For IL2WASM_IL_REACH: the compiler's own methods that asked for a function or data no method's code
+    /// reached (the generated code: runtime tables, static initializers, destroy functions), innermost first.</summary>
+    internal static string GeneratedBy()
+    {
+        var names = new List<string>();
+        foreach (var fr in new System.Diagnostics.StackTrace(2, false).GetFrames())
+        {
+            var mb = fr.GetMethod();
+            if (mb == null || mb.Name is "FunctionFor" or "VariantFor" or "StringLiteral" or "DataBlob") continue;
+            names.Add(mb.DeclaringType?.Name + "." + mb.Name);
+            if (names.Count == 4) break;
+        }
+        return "gen " + string.Join(" < ", names);
+    }
 
     /// <summary>For an error's message: the chain of methods whose code first reached this one.</summary>
     string WhyReached(MethodDesc m)
@@ -830,6 +868,7 @@ public sealed partial class IlCompiler
         if (_literals.TryGetValue(s, out var l)) return l.addr;
         int i = _literalOrder.Count;
         _literalOrder.Add(s);
+        if (s_reachFile) _literalWhy[i] = _compiling?.ToString() ?? GeneratedBy();
         var a = new LateAddr(() => _literalOffsets[i]);
         _literals[s] = (a, i);
         return a;
@@ -1400,20 +1439,37 @@ public sealed partial class IlCompiler
         _staticsEnd = at;
         int stackTop = ((at + 15) & ~15) + StackSize;
         _heapBase = stackTop + 1024;
+        // (SPEC 5, packing data: the segment travels LZ-packed when that is smaller with the expander, docs/SIZE-HELLO.md
+        // cause 8; IL2WASM_NO_DATA_PACKING=1 keeps it plain)
+        byte[] raw = [.. data];
+        byte[]? packed = !s_noDataPacking && raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
+        if (packed != null && packed.Length + 256 >= raw.Length) packed = null;
         var seg = new DataSegment();
-        seg.Bytes.AddRange(data);
+        seg.Bytes.AddRange(packed ?? raw);
         Module.Data.Add(seg);
         // init: the data in place
         var init = Module.AddFunction("init", new FuncType([], []));
         init.Exports.Add("init");
         var e = new Emitter(init);
         e.I32(stackTop); e.GSet(StackPointer);
-        if (data.Count > 0)
+        if (packed != null)
+        {
+            // the packed bytes to the heap's start, which nothing uses yet, expanded into place, and that memory zeroed
+            // again (the allocator takes fresh memory as zeros)
+            var unpack = Module.AddFunction("rt.data_unpack", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+            DataCompression.EmitDecoder(new Emitter(unpack));
+            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(WOp.MemoryInit, 0, 0, seg);
+            e.Emit(WOp.DataDrop, 0, 0, seg);
+            e.I32(_heapBase); e.I32(dataBase); e.I32(dataBase + raw.Length); e.Call(unpack);
+            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(WOp.MemoryFill);
+        }
+        else if (data.Count > 0)
         {
             e.I32(dataBase); e.I32(0); e.I32(data.Count); e.Emit(WOp.MemoryInit, 0, 0, seg);
             e.Emit(WOp.DataDrop, 0, 0, seg);
         }
-        if ((long)_heapBase + (1 << 20) > (long)Module.MemoryMinPages * 65536) Module.MemoryMinPages = (_heapBase + (1 << 20) + 65535) / 65536;
+        long need = (long)_heapBase + Math.Max(1 << 20, packed?.Length ?? 0);
+        if (need > (long)Module.MemoryMinPages * 65536) Module.MemoryMinPages = (int)((need + 65535) / 65536);
     }
 
     internal sealed class RtFns(IlCompiler c)

@@ -68,6 +68,15 @@ public sealed class ProgramFacts : ISccpOracle
         if (Off) return;
         var m = sum.Method;
         _directCallees[m] = sum.Direct;
+        // (a P/Invoke the runtime serves is a direct call of the runtime's method with the same arguments: its
+        // arguments meet there, and the caller's lowering calls it directly, NativeFunction)
+        if (Native != null && !s_noNativeFacts)
+            foreach (var (c, args) in sum.ArgMeets)
+                if (Opaque(c) && Native(c) is { } nt && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
+                {
+                    if (sum.Direct.Contains(c) && !_directCallees[m].Contains(nt)) _directCallees[m] = new HashSet<MethodDesc>(_directCallees[m]) { nt };
+                    Meet(nt, args);
+                }
         foreach (var (f, v, address) in sum.FieldStores)
             _fields[f] = address ? Val.Bottom : _fields.TryGetValue(f, out var fv) ? Val.Meet(fv, v) : v;
         foreach (var f in sum.StaticsWritten) { _written.Add(f); _written.Add(f.GetTypicalFieldDefinition()); }
@@ -113,6 +122,11 @@ public sealed class ProgramFacts : ISccpOracle
 
     /// <summary>The implementation a virtual slot has on an object of this exact type (the compiler's dispatch).</summary>
     public Func<TypeDesc, MethodDesc, MethodDesc?>? Resolve;
+    /// <summary>The runtime's method that serves a P/Invoke or an internal call (il2wasm.natives.txt), or null: its
+    /// arguments and value are the call's. Off by default (IL2WASM_NATIVE_FACTS=1 to use them: they pay only with more
+    /// rounds than the default six, docs/SIZE-HELLO.md 7.7).</summary>
+    public Func<MethodDesc, MethodDesc?>? Native;
+    static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2WASM_NATIVE_FACTS") != "1";
 
     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
     /// all its returns.</summary>
@@ -152,11 +166,13 @@ public sealed class ProgramFacts : ISccpOracle
     {
         // (the runtime's own methods are called by the generated code with arguments of its own)
         foreach (var m in _args.Keys)
-            if (m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal)))
+            if (m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal))
+                // (the natives are called only as the P/Invokes they serve, or directly: their arguments are the calls')
+                && !(Native != null && !s_noNativeFacts && t.GetNamespace() == "Il2Wasm.Runtime.Natives"))
                 _indirect.Add(m);
         var classes = new HashSet<TypeDesc>();
         foreach (var t in constructed) for (TypeDesc? b = t; b != null; b = b.BaseType) classes.Add(b);
-        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, ConstructedClasses = classes, Aliased = _aliased };
+        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
     }
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
@@ -165,8 +181,12 @@ public sealed class ProgramFacts : ISccpOracle
     {
         var v = Pure.CallValue(call, args, out removable);
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
+        if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         if ((CallKind)call.Sub == CallKind.Direct)
+        {
+            if (Previous != null && Opaque(m) && !s_noNativeFacts && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
+        }
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
         // a virtual call on an object of a known exact type: its one implementation's value
         if (args.Length > 0 && args[0].Type is { IsValueType: false } exact && Resolve?.Invoke(exact, m) is { } one)
@@ -187,6 +207,42 @@ public sealed class ProgramFacts : ISccpOracle
             return r;
         }
         return Val.Bottom;
+    }
+
+    /// <summary>GetType() of an object of a known exact type is that type's Type object; FullName, Name and Namespace of
+    /// the Type object of a type whose name is plain (not generic, not an array, a pointer or a by-ref: the namespace,
+    /// the containing types joined with '+', the name, as .NET's RuntimeType gives them) are its text. Both calls have
+    /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects; IL2WASM_NO_TYPE_OBJECTS=1: not).</summary>
+    static Val? TypeObjectCall(MethodDesc m, Val[] args)
+    {
+        if (Sccp.s_noTypeObjects || args.Length != 1 || m.Signature.Length != 0 || m.Signature.IsStatic) return null;
+        if (m.OwningType is not MetadataType ot) return null;
+        string owner = ot.GetNamespace() + "." + ot.GetName();
+        if (owner == "System.Object" && m.GetName() == "GetType" && args[0].State == Val.S.NonNull && args[0].Type is MetadataType exact && args[0].Obj == null
+            && !exact.IsNullable && !exact.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+            return Val.Object(exact, null);
+        if (owner is "System.Type" or "System.RuntimeType" or "System.Reflection.MemberInfo" && args[0].Obj is MetadataType t && PlainName(t) is var (ns, name, full))
+            return m.GetName() switch
+            {
+                "get_FullName" => Val.Object(full, null),
+                "get_Name" => Val.Object(name, null),
+                "get_Namespace" when ns != null => Val.Object(ns, null),
+                _ => null,
+            };
+        return null;
+    }
+
+    static (string? Ns, string Name, string Full)? PlainName(MetadataType t)
+    {
+        if (t.HasInstantiation || t.IsGenericDefinition || t is not Internal.TypeSystem.Ecma.EcmaType) return null;
+        var name = t.GetName();
+        if (t.ContainingType is MetadataType outer)
+        {
+            if (PlainName(outer) is not var (ons, _, ofull)) return null;
+            return (ons, name, ofull + "+" + name);
+        }
+        var ns = t.GetNamespace();
+        return (ns.Length == 0 ? null : ns, name, ns.Length == 0 ? name : ns + "." + name);
     }
 
     public Val StaticField(Node load)
