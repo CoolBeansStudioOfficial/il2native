@@ -117,9 +117,10 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The implementation a virtual slot has on an object of this exact type (the compiler's dispatch).</summary>
     public Func<TypeDesc, MethodDesc, MethodDesc?>? Resolve;
     /// <summary>The runtime's method that serves a P/Invoke or an internal call (il2wasm.natives.txt), or null: its
-    /// arguments and value are the call's (IL2WASM_NO_NATIVE_FACTS=1: not used).</summary>
+    /// arguments and value are the call's. Off by default (IL2WASM_NATIVE_FACTS=1 to use them: they pay only with more
+    /// rounds than the default six, docs/SIZE-HELLO.md 7.7).</summary>
     public Func<MethodDesc, MethodDesc?>? Native;
-    static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1";
+    static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2WASM_NATIVE_FACTS") != "1";
 
     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
     /// all its returns.</summary>

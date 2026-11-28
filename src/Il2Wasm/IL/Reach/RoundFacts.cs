@@ -21,7 +21,7 @@ namespace Il2Wasm.IL.Reach;
 /// </list></summary>
 public sealed class RoundFacts
 {
-    public static readonly int Rounds = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS"), out var r) && r > 0 ? r : 12;
+    public static readonly int Rounds = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS"), out var r) && r > 0 ? r : 6;
     public static readonly bool NoUnwrittenStatics = Environment.GetEnvironmentVariable("IL2WASM_NO_UNWRITTEN_STATICS") == "1";
     public static readonly bool NoConstantArgs = Environment.GetEnvironmentVariable("IL2WASM_NO_CONSTANT_ARGS") == "1";
     public static readonly bool NoDevirtValues = Environment.GetEnvironmentVariable("IL2WASM_NO_DEVIRT_VALUES") == "1";

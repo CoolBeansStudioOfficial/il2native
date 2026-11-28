@@ -1,6 +1,6 @@
-// Branch refinement and variable values in the constant propagation (Reach/Sccp.cs: IL2WASM_NO_BRANCH_REFINE=1,
-// IL2WASM_NO_VAR_VALUES=1), and the arguments and value of a P/Invoke the runtime serves (ProgramFacts.Native,
-// IL2WASM_NO_NATIVE_FACTS=1): a value is narrowed only on the edges its comparison decides, a variable written in a try
+// Branch refinement and variable values in the constant propagation (Reach/Sccp.cs: on with IL2WASM_RANGES=1,
+// off by default), and the arguments and value of a P/Invoke the runtime serves (ProgramFacts.Native,
+// IL2WASM_NATIVE_FACTS=1 to turn on): a value is narrowed only on the edges its comparison decides, a variable written in a try
 // is every value it may hold (the zero it starts with included), and an exception between two stores leaves the first.
 using System;
 using System.Runtime.CompilerServices;

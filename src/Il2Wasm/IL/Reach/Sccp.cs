@@ -29,9 +29,11 @@ public readonly struct Val : IEquatable<Val>
     public static readonly Val Top = new(S.Top, 0), Bottom = new(S.Bottom, 0), NonNull = new(S.NonNull, 0), Null = new(S.Const, 0);
     public static Val Of(long v) => new(S.Const, v);
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
-    /// <summary>An integer from lo to hi (a constant when they are one; IL2WASM_NO_RANGES=1: Bottom).</summary>
+    /// <summary>An integer from lo to hi (a constant when they are one). Off by default, IL2WASM_RANGES=1 to turn on (with
+    /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time
+    /// (docs/SIZE-HELLO.md 7.7); IL2WASM_NO_RANGES=1 keeps them off.</summary>
     public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
-    public static readonly bool NoRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1";
+    public static readonly bool NoRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1" || Environment.GetEnvironmentVariable("IL2WASM_RANGES") != "1";
     public bool IsConst => State == S.Const;
     /// <summary>An integer constant or range: its ends.</summary>
     public bool IsInt(out long lo, out long hi)

@@ -1,4 +1,4 @@
-// Integer ranges in the constant propagation (Reach/Sccp.cs, IL2WASM_NO_RANGES=1 to turn off): a method's argument met
+// Integer ranges in the constant propagation (Reach/Sccp.cs, off by default, IL2WASM_RANGES=1 to turn on): a method's argument met
 // over its direct calls is a range, comparisons decided for all of it fold, and nothing else may: values at the range's
 // ends, sums that would wrap, unsigned comparisons of negative values, a loop counter (widened to unknown), conversions.
 using System;
