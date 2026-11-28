@@ -82,6 +82,9 @@ public sealed class RoundFacts
     public TypeDesc? ThisType(MethodDesc m)
     {
         if (NoExactThis || m.OwningType is not MetadataType owner || owner.IsValueType || owner.IsInterface || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
+        // (the bases of value types, strings, arrays and delegates: their objects are boxes and the runtime's own
+        // allocations, which the constructed classes do not list)
+        if (owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String") return null;
         if (_thisTypes.TryGetValue(owner, out var t)) return t;
         TypeDesc? one = null;
         int n = 0;
@@ -89,9 +92,6 @@ public sealed class RoundFacts
             foreach (var c in Constructed)
                 if (c is MetadataType { IsValueType: false } mc && !c.IsArray && Derives(mc, owner)) { one = c; if (++n > 1) break; }
         // (an array, a string or a delegate is made without new: only a class some new made is known)
-        // (no constructed type at all: no object it can run on, so any type holds; the method's own, which keeps the
-        // facts from one round to the next only ever narrowing, as the rounds need)
-        if (n == 0 && !Aliased.Contains(owner) && owner is { IsDelegate: false } && !owner.IsString) { _thisTypes[owner] = owner; return owner; }
         t = n == 1 && one is MetadataType { IsDelegate: false } && !one.IsString && !Aliased.Contains(one) ? one : null;
         _thisTypes[owner] = t;
         return t;
