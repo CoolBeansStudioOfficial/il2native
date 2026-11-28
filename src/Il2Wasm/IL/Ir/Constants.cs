@@ -72,6 +72,9 @@ public static class Constants
         // (no walk up the owner chain at all: no up-references, Rt.OnChain; nor AddNode's walk, Rt.NoNodePath)
         if (name == "ChainWalk") return Env("CHAIN_WALK") == "1" ? 1 : 0;
         if (name == "NoNodePath") return Env("NODE_PATH") == "1" ? 0 : 1;
+        // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
+        // up-references it left an arena an outside count it never gave back, c017; IL2WASM_ARRAY_REPLACE=1 turns it on)
+        if (name == "NoArrayReplace") return Env("ARRAY_REPLACE") == "1" ? 0 : 1;
         // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
         if (name == "NoFreeList" && ObjectsCounted) return 1;
         if (name == "NoDropCheck") return Env("DROP_CHECK") == "1" ? 0 : 1;
