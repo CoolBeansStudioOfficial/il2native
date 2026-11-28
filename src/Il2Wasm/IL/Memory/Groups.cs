@@ -53,6 +53,8 @@ public static class Groups
     public static readonly bool NoOwnedArrays = Flag("IL2WASM_NO_OWNED_ARRAYS");
     public static readonly bool NoTypeSetHubs = Flag("IL2WASM_NO_TYPESET_HUBS");
     public static readonly bool NoPersistent = Flag("IL2WASM_NO_PERSISTENT");
+    public static readonly bool NoFreshReturns = Flag("IL2WASM_NO_FRESH_RETURNS");
+    public static readonly bool NoFreshParams = Flag("IL2WASM_NO_FRESH_PARAMS");
     public static readonly bool DownBreak = Flag("IL2WASM_DOWN_BREAK");
     public static readonly bool FreshBreak = Flag("IL2WASM_FRESH_BREAK");
     public static readonly bool IsoBreak = Flag("IL2WASM_ISO_BREAK");
@@ -74,6 +76,8 @@ public enum StoreReason : byte
     Fresh,
     /// <summary>the container is <c>this</c> of a constructor that has not let it out (the construction-only edge).</summary>
     Construction,
+    /// <summary>(d) the container is a parameter every caller passes a fresh object for.</summary>
+    FreshParameter,
     /// <summary>(d) the value is an object that refers to nothing.</summary>
     Iso,
     /// <summary>(c) the value was read out of the container.</summary>
@@ -552,7 +556,7 @@ public sealed partial class ProgramSolution
                 if (S.HeldBody(m) is not { } body) continue;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
-                        if ((n.Op == Opc.Call || n.Op == Opc.LdFtn || n.Op == Opc.LdVirtFtn) && n.X is MethodDesc c && c.IsConstructor && !c.Signature.IsStatic)
+                        if ((n.Op == Opc.Call || n.Op == Opc.LdFtn || n.Op == Opc.LdVirtFtn) && n.X is MethodDesc c)
                         {
                             if (!r.TryGetValue(c, out var l)) r[c] = l = [];
                             l.Add((m, n));
@@ -596,6 +600,65 @@ public sealed partial class ProgramSolution
                 _selfFlows[d] = facts;
             }
             return facts != null && facts.TryGetValue((call, self), out var f) && f.Fresh;
+        }
+
+        readonly Dictionary<MethodDesc, bool> _freshReturn = new();
+        readonly Dictionary<MethodDesc, Dictionary<(Node, Node), (bool Fresh, bool Empty)>?> _fullFlows = new();
+
+        Dictionary<(Node, Node), (bool Fresh, bool Empty)>? FullFlowOf(MethodDesc m, Body body, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_fullFlows.TryGetValue(m, out var f)) return f;
+            _fullFlows[m] = null;
+            f = new BodyScan(this, m, body, calls).FullFlow();
+            return _fullFlows[m] = f;
+        }
+
+        /// <summary>Every return of the method gives an object nothing else refers to (FreshReturn, 2.8): one it made, or
+        /// one a fresh-returning call gave it, still fresh at the return; or null.</summary>
+        internal bool FreshReturn(MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_freshReturn.TryGetValue(m, out bool r)) return r;
+            _freshReturn[m] = false;
+            r = false;
+            if (S.HeldBody(m) is { } body && !m.Signature.ReturnType.IsValueType && FullFlowOf(m, body, calls) is { } facts)
+            {
+                r = true;
+                bool any = false;
+                foreach (var b in body.Blocks)
+                    if (b.Term is { Op: Opc.Ret } ret && ret.A.Length == 1)
+                    {
+                        var v = ret.A[0];
+                        if (v.Op == Opc.LdNull) continue;
+                        any = true;
+                        if (!facts.TryGetValue((ret, v), out var f) || !f.Fresh) { r = false; break; }
+                    }
+                r &= any;
+            }
+            return _freshReturn[m] = r;
+        }
+
+        readonly Dictionary<(MethodDesc, int), bool> _argFresh = new();
+
+        /// <summary>Every call of the method passes, for parameter i, an object nothing else refers to at the call (the
+        /// caller's own flow): the method is called only directly from the IR (not an external root, not address-taken,
+        /// not virtual), so its callers are all known.</summary>
+        internal bool ArgFresh(MethodDesc m, int i, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        {
+            if (_argFresh.TryGetValue((m, i), out bool r)) return r;
+            _argFresh[(m, i)] = false;
+            r = !m.IsVirtual && !(m.IsConstructor && i == 0) && S._externalParams is { } ext && !ext.Contains(m);
+            var sites = calls.GetValueOrDefault(m) ?? [];
+            if (r && sites.Count == 0) r = false;
+            if (r)
+                foreach (var (caller, call) in sites)
+                {
+                    int k = i - (m.IsConstructor ? 1 : 0);
+                    if (call.Op != Opc.Call || call.Sub != (byte)CallKind.Direct || k < 0 || k >= call.A.Length || S.HeldBody(caller) is not { } cb) { r = false; break; }
+                    var a = call.A[k];
+                    if (a.Op == Opc.LdNull) continue;
+                    if (FullFlowOf(caller, cb, calls) is not { } facts || !facts.TryGetValue((call, a), out var f) || !f.Fresh) { r = false; break; }
+                }
+            return _argFresh[(m, i)] = r;
         }
 
         readonly Dictionary<MethodDesc, bool> _keepsArg0 = new();
@@ -854,17 +917,18 @@ public sealed partial class ProgramSolution
                 foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
                 Node? self = null;
                 if (!Groups.NoFresh && G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                var entry = EntrySet(inPhi, self);
                 foreach (var (_, bo, v) in _local)
                 {
                     if (bo != null && Trackable(bo) && !inPhi.Contains(bo)) tracked.Add(bo);
                     if (v != null && Trackable(v) && !inPhi.Contains(v)) tracked.Add(v);
                 }
-                if (self != null) tracked.Add(self);
+                tracked.UnionWith(entry);
                 Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite = null;
                 if (tracked.Count > 0 && !(Groups.NoFresh && Groups.NoIso))
                 {
                     if ((long)B.Blocks.Count * tracked.Count > 20_000) G._skippedBodies++;
-                    else atSite = Flow(tracked, self);
+                    else atSite = Flow(tracked, entry);
                 }
                 _atSite = atSite;
                 foreach (var (s, bo, v) in _local)
@@ -874,7 +938,7 @@ public sealed partial class ProgramSolution
                     if (s.Unknown) continue;
                     if (Groups.FreshBreak && bo != null) { s.Reason = StoreReason.Fresh; continue; }
                     if (bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var cf) && cf.Fresh && !Groups.NoFresh && v != bo)
-                    { s.Reason = bo == self ? StoreReason.Construction : StoreReason.Fresh; continue; }
+                    { s.Reason = bo == self ? StoreReason.Construction : bo.Op == Opc.Arg ? StoreReason.FreshParameter : StoreReason.Fresh; continue; }
                     if (v == null) continue;
                     if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && (vf.Empty || Groups.IsoBreak) && !Groups.NoIso)
                     { s.Reason = StoreReason.Iso; continue; }
@@ -888,8 +952,36 @@ public sealed partial class ProgramSolution
                 }
             }
 
+            /// <summary>The values fresh at the body's entry: <c>this</c> of a constructor entered fresh, and the parameters
+            /// every caller passes a fresh object for (GroupBuilder.ArgFresh).</summary>
+            HashSet<Node> EntrySet(HashSet<Node> inPhi, Node? self)
+            {
+                var r = new HashSet<Node>();
+                if (self != null) r.Add(self);
+                if (Groups.NoFresh || Groups.NoFreshParams) return r;
+                foreach (var a in B.Args)
+                    if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && G.ArgFresh(M, (int)a.I, _calls)) r.Add(a);
+                return r;
+            }
+
+            /// <summary>The flow with every object this body makes, gets from a fresh-returning call or is given fresh
+            /// (the callers' side of ArgFresh, the returns of FreshReturn). Memoised per body.</summary>
+            public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? FullFlow()
+            {
+                var inPhi = new HashSet<Node>();
+                foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
+                Node? self = null;
+                if (!Groups.NoFresh && G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                var entry = EntrySet(inPhi, self);
+                var tracked = new HashSet<Node>(entry);
+                foreach (var bl in B.Blocks) foreach (var n in bl.Code) if (Trackable(n)) tracked.Add(n);
+                if (tracked.Count == 0 || (long)B.Blocks.Count * tracked.Count > 20_000) return null;
+                return Flow(tracked, entry);
+            }
+
             bool Trackable(Node n) => n.Op switch
             {
+                Opc.Call => n.Kind == VK.Ref && n.Sub == (byte)CallKind.Direct && n.X is MethodDesc fc && !Groups.NoFreshReturns && G.FreshReturn(fc, _calls),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
                 Opc.Box => true,
@@ -906,7 +998,7 @@ public sealed partial class ProgramSolution
 
             /// <summary>Runs the flow to its fixed point, then once more recording each site's facts. Null: no fixed
             /// point within the passes (no proofs for the body).</summary>
-            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? Flow(HashSet<Node> tracked, Node? self)
+            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? Flow(HashSet<Node> tracked, HashSet<Node> self)
             {
                 var ends = Ownership.FinallyEnds(B);
                 var succs = new Dictionary<Block, List<Block>>();
@@ -971,12 +1063,12 @@ public sealed partial class ProgramSolution
             }
 
             // (a state: the fresh objects, each with whether it is still empty)
-            static Dictionary<Node, bool> In(Block b, Block entry, List<Block> preds, Dictionary<Block, Dictionary<Node, bool>> outs, Node? self)
+            static Dictionary<Node, bool> In(Block b, Block entry, List<Block> preds, Dictionary<Block, Dictionary<Node, bool>> outs, HashSet<Node> self)
             {
                 var st = new Dictionary<Node, bool>();
                 if (b == entry)
                 {
-                    if (self != null && preds.Count == 0) st[self] = false;
+                    if (preds.Count == 0) foreach (var x in self) st[x] = false;
                     return st;
                 }
                 bool first = true;
@@ -1081,10 +1173,10 @@ public sealed partial class ProgramSolution
             public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? SelfFlow(Node self)
             {
                 if ((long)B.Blocks.Count > 20_000) return null;
-                return Flow([self], self);
+                return Flow([self], [self]);
             }
 
-            static bool IsSiteNode(Node n) => n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Call;
+            static bool IsSiteNode(Node n) => n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Call or Opc.Ret;
 
             const int Inf = int.MaxValue - 1, No = int.MaxValue;
 

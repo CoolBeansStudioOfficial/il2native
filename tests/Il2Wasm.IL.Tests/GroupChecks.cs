@@ -35,6 +35,9 @@ static class GroupChecks
         public class Item { public readonly Holder Owner; public Item(Holder h) { Owner = h; } }
         public class Holder { public Item[] Items; public Holder(int n) { var a = new Item[n]; for (int i = 0; i < n; i++) a[i] = new Item(null); Items = a; } }
         public class Bag { public Item[] Slots = new Item[2]; public void Put(Item x) { Slots[0] = x; } }
+        // a store into what a fresh-returning method gave; a store into a parameter every caller passes fresh
+        public class Q { public Q Next; }
+        public class W { public W Next; }
         public static class P
         {
             static Tree Insert(Tree root, int v)
@@ -50,6 +53,10 @@ static class GroupChecks
             }
             static Link MakeLinks(int n) { Link h = null; for (int i = 0; i < n; i++) { var l = new Link(); l.V = i; l.Next = h; h = l; } return h; }
             static void RemoveNext(Link x) { if (x.Next != null) x.Next = x.Next.Next; }
+            static Q MakeQ() => new Q();
+            static void Chain() { var q0 = new Q(); q0.Next = new Q(); var q = MakeQ(); q.Next = q0; Console.WriteLine(q.Next != null); }
+            static void Hook(W w, W v) { w.Next = v; }
+            static void Hooks() { var v = new W(); v.Next = new W(); Hook(new W(), v); Hook(new W(), v); }
             static void Tie(A a, B b) { a.B = b; b.A = a; }
             static void Tie2(A2 a) { var b = new B2(); b.A = a; a.B = b; }
             public static void Main()
@@ -60,6 +67,7 @@ static class GroupChecks
                 Tie(new A(), new B());
                 Tie2(new A2());
                 new Parent().Add(new Child());
+                Chain(); Hooks();
                 var hold = new Holder(2); var bag = new Bag(); bag.Put(new Item(hold)); bag.Put(hold.Items[0]);
                 Console.WriteLine(r.V + c.V + l.V);
             }
@@ -107,6 +115,8 @@ static class GroupChecks
         c.True("the store into the new object is Fresh, the store of it into the container Link", Stores("Tie2", "A").SequenceEqual([StoreKind.Fresh]) && Stores("Tie2", "B").SequenceEqual([StoreKind.Link]));
         c.True("a parent pointer stored by the parent: cycle-capable (no up-reference proof yet)", !Acyclic("Parent") && !Acyclic("Child"));
         c.True("an array field filled while fresh and never written again (owned arrays): Holder and Item acyclic though Item[] elements are written elsewhere (IL2WASM_NO_OWNED_ARRAYS makes them capable)", Acyclic("Holder") && Acyclic("Item"));
+        c.True("a store into the object a fresh-returning method gave: acyclic (IL2WASM_NO_FRESH_RETURNS makes it capable)", Acyclic("Q"));
+        c.True("a store into a parameter every caller passes a new object for: acyclic (IL2WASM_NO_FRESH_PARAMS makes it capable)", Acyclic("W"));
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }
