@@ -1460,7 +1460,9 @@ public sealed partial class ProgramSolution
             var obj0 = _all[0].Context.GetWellKnownType(WellKnownType.Object);
             var h = NewHub(HubKind.Dependent, "dependent handles' values", values is { } vs ? SetNode(vs) : ConeNode(obj0));
             Close(h, "a dependent handle's value (held for its target)");
-            Edge(ConeNode(obj0), h.Node);
+            // (each object can be a target: an edge from each type to the hub. An edge from the cone node, which points
+            // to the types and from which no type points, left the hub unreached: a value that held its key, c200)
+            foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
         }
 
         /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
@@ -1866,7 +1868,11 @@ public sealed class GroupFactsAdapter : IGroupFacts
         // (a node the analysis did not see: by the value's type alone, as the default does)
         if (!_g.Knows(m, n))
             return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.A[0].Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
-        return k == StoreKind.LinkAt ? StoreKind.LinkAt : k is StoreKind.Link or StoreKind.Fresh or StoreKind.Iso ? StoreKind.LinkAt : StoreKind.Plain;
+        if (k is StoreKind.LinkAt or StoreKind.Link or StoreKind.Fresh or StoreKind.Iso) return StoreKind.LinkAt;
+        // (a store through an address the analysis calls plain, of a value a member's slot can hold: the slot may be a
+        // struct's reference inside an Inside slot (c201), so the run time asks, Rt.SlotOwner; IL2WASM_TRUST_ADDRESS_KINDS=1:
+        // the analysis's answer)
+        return !s_trustAddressKinds && StoreKinds.RefStore(n) is { } r && AddressStoreMayLink(r.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
     }
 
     /// <summary>A store into an Inside slot through its object: Fresh where the analysis proved the container fresh
@@ -1876,6 +1882,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
     static readonly bool s_noFreshLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_LINKS") == "1";
 
     readonly Dictionary<TypeDesc, bool> _arrays = new();
+    static readonly bool s_trustAddressKinds = Environment.GetEnvironmentVariable("IL2WASM_TRUST_ADDRESS_KINDS") == "1";
 
     bool ArrayMayLink(TypeDesc? staticType)
     {
