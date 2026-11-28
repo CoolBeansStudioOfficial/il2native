@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Internal.IL;
 using Internal.TypeSystem;
 
@@ -15,6 +16,7 @@ namespace Il2Wasm.IL.Ir;
 /// last written, which no SSA value names. Every other variable keeps its try-entry value in the handlers.</summary>
 public sealed partial class Importer
 {
+    static readonly bool s_noFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
     readonly MethodDesc _method;
     readonly MethodIL _il;
     readonly byte[] _code;
@@ -1231,6 +1233,65 @@ public sealed partial class Importer
             n.Ovf = checkType;
         }
 
+        /// <summary>Format lowering (docs/SIZE-HELLO.md, cause 4; the old front end's FormatLowering.cs):
+        /// <c>string.Format(fmt, a[, b[, c]])</c>, and a library SR's <c>SR.Format</c> whose resource keys are off for good
+        /// (ResourceStrings.KeysOff), with a constant format of plain holes (<c>{n}</c>, <c>{{</c>, <c>}}</c>: no alignment, no
+        /// format string) and every argument a string (or null): string.Concat8 of the pieces. Exact: a string argument
+        /// formats as itself and a null one as nothing, there is no provider (so no custom formatter), and Concat8 makes one
+        /// new string, or Empty, as the formatter's builder does. A format .NET would refuse is left to the call, which
+        /// throws. IL2WASM_NO_FORMAT_LOWERING=1 turns it off.</summary>
+        bool LowerFormat(MethodDesc m)
+        {
+            var sig = m.Signature;
+            if (s_noFormatLowering || !sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
+            for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
+            if (m.OwningType is not MetadataType ot) return false;
+            if (!(ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Wasm.IL.Reach.ResourceStrings.KeysOff(et))) return false;
+            if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
+            int argc = sig.Length - 1;
+            var holes = new Node[argc];
+            for (int i = 0; i < argc; i++)
+            {
+                var a = S[S.Count - argc + i];
+                if (!(a.Op == Opc.LdNull || a.Type is { IsString: true })) return false;
+                holes[i] = a;
+            }
+            // the pieces: literal text, or an argument's index
+            var pieces = new List<object>();
+            var lit = new StringBuilder();
+            for (int i = 0; i < fmt.Length; i++)
+            {
+                char ch = fmt[i];
+                if (ch == '{')
+                {
+                    if (i + 1 < fmt.Length && fmt[i + 1] == '{') { lit.Append('{'); i++; continue; }
+                    int j = i + 1, idx = 0;
+                    while (j < fmt.Length && fmt[j] >= '0' && fmt[j] <= '9' && j - i <= 6) { idx = idx * 10 + (fmt[j] - '0'); j++; }
+                    if (j == i + 1 || j >= fmt.Length || fmt[j] != '}' || idx >= argc) return false;
+                    if (lit.Length > 0) { pieces.Add(lit.ToString()); lit.Clear(); }
+                    pieces.Add(idx);
+                    i = j;
+                }
+                else if (ch == '}')
+                {
+                    if (i + 1 < fmt.Length && fmt[i + 1] == '}') { lit.Append('}'); i++; continue; }
+                    return false;
+                }
+                else lit.Append(ch);
+            }
+            if (lit.Length > 0) pieces.Add(lit.ToString());
+            if (pieces.Count > 8) return false;
+            var concat = ((MetadataType)Ctx.GetWellKnownType(WellKnownType.String)).GetMethods().FirstOrDefault(x => x.GetName() == "Concat8" && x.Signature.IsStatic && x.Signature.Length == 8);
+            if (concat == null) return false;
+            for (int i = 0; i < argc; i++) Pop();
+            DropFolded(Pop());
+            foreach (var p in pieces)
+                Push(p is int idx ? holes[idx] : Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX((string)p));
+            for (int i = pieces.Count; i < 8; i++) Push(Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object)));
+            Call(concat, false);
+            return true;
+        }
+
         void Call(MethodDesc m, bool virt)
         {
             if (_constrained == null && Importer.ConstantGetter(m) is long cv) { Push(Const(VK.I32, cv)); return; }
@@ -1273,6 +1334,7 @@ public sealed partial class Importer
                 Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(text));
                 return;
             }
+            if (_constrained == null && LowerFormat(m)) return;
             var sig = m.Signature;
             int n = sig.Length + (sig.IsStatic ? 0 : 1);
             var args = new Node[n];
