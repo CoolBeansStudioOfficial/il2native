@@ -52,16 +52,23 @@ namespace Il2Wasm.Runtime.Natives
         }
 
         // ---------------- pal_io.c: descriptors ----------------
-        /// <summary>write(2). Descriptors 0 to 2 are the console: their UTF-8 goes to the engine's log import as UTF-16
-        /// (as Emscripten's TTY sends stdout and stderr to the console); others are the host's files.</summary>
+        /// <summary>write(2). Descriptors 0 to 2 are the console: their UTF-8 goes to the engine's log import as it is,
+        /// and the host decodes it (as Emscripten's TTY sends stdout and stderr to the console); others are the host's
+        /// files. (No decoding here: the decoder and its fallback's message formatting stay out of every module that
+        /// writes to the console; docs/SIZE-HELLO.md, cause 3.)</summary>
         public static int SystemNative_Write(int fd, byte* buffer, int bufferSize)
         {
             if (fd < 0) { SetErrno(Errno.EBADF); return -1; }
             if (fd > 2) return R(Interop.Sys.Fs.Write(fd, buffer, bufferSize));
             if (bufferSize <= 0) return 0;
-            char[] text = new char[bufferSize];
-            int n = System.Text.Encoding.UTF8.GetChars(buffer, bufferSize, (char*)Rt.ArrayData(text), bufferSize);
-            Engine.Write(Rt.ArrayData(text), n);
+            if (Rt.NoUtf8Write())
+            {
+                char[] text = new char[bufferSize];
+                int n = System.Text.Encoding.UTF8.GetChars(buffer, bufferSize, (char*)Rt.ArrayData(text), bufferSize);
+                Engine.Write(Rt.ArrayData(text), n);
+                return bufferSize;
+            }
+            Engine.WriteUtf8((int)buffer, bufferSize);
             return bufferSize;
         }
 

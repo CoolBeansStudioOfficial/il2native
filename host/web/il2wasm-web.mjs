@@ -32,6 +32,9 @@ export function memoryLimits(bytes) {
 export function webImports(module, getMemory, out, options = {}) {
   let infoCache = null;
   const info = () => (infoCache ??= debugInfo(module));
+  // (a copy: TextDecoder takes no view of shared memory)
+  const utf8Decoder = new TextDecoder();
+  const utf8 = (ptr, len) => utf8Decoder.decode(new Uint8Array(getMemory().buffer, ptr >>> 0, len).slice());
   const str = (ptr, len) => {
     const u16 = new Uint16Array(getMemory().buffer, ptr >>> 0, len);
     let s = '';
@@ -54,6 +57,7 @@ export function webImports(module, getMemory, out, options = {}) {
   const epoch = options.epoch ?? performance.timeOrigin;
   const imports = {
     write: (ptr, len) => out.write(str(ptr, len)),
+    write_utf8: (ptr, len) => out.write(utf8(ptr, len)),
     env_block: (buf, size) => {
       const bytes = new TextEncoder().encode(Object.entries(options.env ?? {}).map(([k, v]) => `${k}=${v}\0`).join(''));
       if (buf && size >= bytes.length) new Uint8Array(getMemory().buffer).set(bytes, buf >>> 0);

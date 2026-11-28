@@ -20,6 +20,8 @@ sealed class Blob : IAddress
     public int Align = 4;
     public List<(int Off, IAddress Addr)> Relocs = [];
     public int Offset;
+    /// <summary>IL2WASM_IL_REACH: the compiler's methods that made it.</summary>
+    public string? Why;
     public int Address => Offset;
     public bool Immortal => true;
 }
@@ -33,7 +35,7 @@ public sealed partial class IlCompiler
 
     internal Blob DataBlob(byte[] bytes, int align, List<(int, IAddress)>? relocs = null)
     {
-        var b = new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [] };
+        var b = new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [], Why = s_reachFile ? GeneratedBy() : null };
         _blobs.Add(b);
         return b;
     }
@@ -117,6 +119,24 @@ public sealed partial class IlCompiler
 
     /// <summary>A P/Invoke or an internal call: the runtime method that serves it, or the function that throws what
     /// .NET throws when the library or its entry point is missing (SPEC 8: a build warning names it).</summary>
+    /// <summary>The CoreLib method that serves a P/Invoke or an internal call, by the natives table, or null.</summary>
+    internal MethodDesc? NativeMethod(MethodDesc m)
+    {
+        if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return null;
+        if (em.IsPInvoke)
+        {
+            var md = em.GetPInvokeMethodMetadata();
+            var entry = string.IsNullOrEmpty(md.Name) ? em.GetName() : md.Name;
+            return _pinvokes.TryGetValue((Strip(md.Module), entry), out var target) ? CoreByMetadataName(target.type, target.method) : null;
+        }
+        if (em.IsInternalCall)
+        {
+            var key = (((EcmaModule)em.Module).Assembly.GetName().Name!, MetadataName((MetadataType)em.OwningType), em.GetName());
+            return _internalCalls.TryGetValue(key, out var target) ? CoreByMetadataName(target.type, target.method) : null;
+        }
+        return null;
+    }
+
     WasmFunction? NativeFunction(MethodDesc m, EcmaMethod em)
     {
         if (em.IsPInvoke)

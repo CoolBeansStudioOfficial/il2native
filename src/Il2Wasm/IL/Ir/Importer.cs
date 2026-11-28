@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Internal.IL;
 using Internal.TypeSystem;
 
@@ -15,6 +16,7 @@ namespace Il2Wasm.IL.Ir;
 /// last written, which no SSA value names. Every other variable keeps its try-entry value in the handlers.</summary>
 public sealed partial class Importer
 {
+    static readonly bool s_noFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
     readonly MethodDesc _method;
     readonly MethodIL _il;
     readonly byte[] _code;
@@ -299,6 +301,7 @@ public sealed partial class Importer
     /// switch, IsSupported, IsHardwareAccelerated), on a type whose initializer such a call cannot start: its value.</summary>
     public static long? ConstantGetter(MethodDesc m)
     {
+        if (GenericTypeQuery(m) is long gq) return gq;
         if (!m.Signature.IsStatic || m.Signature.Length != 0 || m.HasInstantiation && m.IsCanonicalMethod(CanonicalFormKind.Any)) return null;
         if (Constants.OfIntrinsic(m) is long k) return k;
         if (Constants.Known(m) is long kn) return kn;
@@ -312,6 +315,26 @@ public sealed partial class Importer
         if (b.Length == 2 && b[1] == (byte)ILOpcode.ret && b[0] >= (byte)ILOpcode.ldc_i4_m1 && b[0] <= (byte)ILOpcode.ldc_i4_8) return b[0] - (byte)ILOpcode.ldc_i4_0;
         if (b.Length == 3 && b[0] == (byte)ILOpcode.ldc_i4_s && b[2] == (byte)ILOpcode.ret) return (sbyte)b[1];
         return null;
+    }
+
+    static readonly bool s_noTypeQueries = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_QUERY_FOLD") == "1";
+
+    /// <summary>RuntimeHelpers.IsReferenceOrContainsReferences&lt;T&gt;() and IsBitwiseEquatable&lt;T&gt;() of a type
+    /// argument the instantiation fixes: the value lowering gives them (Lower/Runtime2.cs's upstream intrinsics), known
+    /// at import, so the branch they guard (Span's ThrowArgument_TypeContainsReferences, for one) is not imported, as the
+    /// JIT and NativeAOT fold them. IL2WASM_NO_TYPE_QUERY_FOLD=1 leaves them to lowering.</summary>
+    static long? GenericTypeQuery(MethodDesc m)
+    {
+        if (s_noTypeQueries || !m.HasInstantiation || m.Instantiation.Length != 1 || m.Signature.Length != 0 || !m.Signature.IsStatic) return null;
+        if (m.OwningType is not MetadataType ot || ot.GetName() != "RuntimeHelpers" || ot.GetNamespace() != "System.Runtime.CompilerServices") return null;
+        var t = m.Instantiation[0];
+        if (t.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsGenericParameter || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
+        return m.GetName() switch
+        {
+            "IsReferenceOrContainsReferences" => Kinds.Counted(t) ? 1 : 0,
+            "IsBitwiseEquatable" => (t.IsPrimitive || t.IsEnum || t.IsPointer) && t.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0,
+            _ => null,
+        };
     }
 
     /// <summary>Reverse postorder over the flow edges, with each handler entered from its try's entry.</summary>
@@ -569,7 +592,7 @@ public sealed partial class Importer
         /// Type.FromId call and a release per test, 62% of ListSort's count operations through GenericArraySortHelper).</summary>
         void DropFolded(Node n)
         {
-            if (n.Op is not (Opc.TypeOf or Opc.Box) || !Unused(n)) return;
+            if (n.Op is not (Opc.TypeOf or Opc.Box or Opc.LdStr) || !Unused(n)) return;
             B.Code.Remove(n);
         }
 
@@ -1231,9 +1254,76 @@ public sealed partial class Importer
             n.Ovf = checkType;
         }
 
+        /// <summary>Format lowering (docs/SIZE-HELLO.md, cause 4; the old front end's FormatLowering.cs):
+        /// <c>string.Format(fmt, a[, b[, c]])</c>, and a library SR's <c>SR.Format</c> whose resource keys are off for good
+        /// (ResourceStrings.KeysOff), with a constant format of plain holes (<c>{n}</c>, <c>{{</c>, <c>}}</c>: no alignment, no
+        /// format string) and every argument a string (or null): string.Concat8 of the pieces. Exact: a string argument
+        /// formats as itself and a null one as nothing, there is no provider (so no custom formatter), and Concat8 makes one
+        /// new string, or Empty, as the formatter's builder does. A format .NET would refuse is left to the call, which
+        /// throws. IL2WASM_NO_FORMAT_LOWERING=1 turns it off.</summary>
+        bool LowerFormat(MethodDesc m)
+        {
+            var sig = m.Signature;
+            if (s_noFormatLowering || !sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
+            for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
+            if (m.OwningType is not MetadataType ot) return false;
+            if (!(ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Wasm.IL.Reach.ResourceStrings.KeysOff(et))) return false;
+            if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
+            int argc = sig.Length - 1;
+            var holes = new Node[argc];
+            for (int i = 0; i < argc; i++)
+            {
+                var a = S[S.Count - argc + i];
+                if (!(a.Op == Opc.LdNull || a.Type is { IsString: true })) return false;
+                holes[i] = a;
+            }
+            // the pieces: literal text, or an argument's index
+            var pieces = new List<object>();
+            var lit = new StringBuilder();
+            for (int i = 0; i < fmt.Length; i++)
+            {
+                char ch = fmt[i];
+                if (ch == '{')
+                {
+                    if (i + 1 < fmt.Length && fmt[i + 1] == '{') { lit.Append('{'); i++; continue; }
+                    int j = i + 1, idx = 0;
+                    while (j < fmt.Length && fmt[j] >= '0' && fmt[j] <= '9' && j - i <= 6) { idx = idx * 10 + (fmt[j] - '0'); j++; }
+                    if (j == i + 1 || j >= fmt.Length || fmt[j] != '}' || idx >= argc) return false;
+                    if (lit.Length > 0) { pieces.Add(lit.ToString()); lit.Clear(); }
+                    pieces.Add(idx);
+                    i = j;
+                }
+                else if (ch == '}')
+                {
+                    if (i + 1 < fmt.Length && fmt[i + 1] == '}') { lit.Append('}'); i++; continue; }
+                    return false;
+                }
+                else lit.Append(ch);
+            }
+            if (lit.Length > 0) pieces.Add(lit.ToString());
+            if (pieces.Count > 8) return false;
+            var concat = ((MetadataType)Ctx.GetWellKnownType(WellKnownType.String)).GetMethods().FirstOrDefault(x => x.GetName() == "Concat8" && x.Signature.IsStatic && x.Signature.Length == 8);
+            if (concat == null) return false;
+            for (int i = 0; i < argc; i++) Pop();
+            DropFolded(Pop());
+            foreach (var p in pieces)
+                Push(p is int idx ? holes[idx] : Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX((string)p));
+            for (int i = pieces.Count; i < 8; i++) Push(Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object)));
+            Call(concat, false);
+            return true;
+        }
+
         void Call(MethodDesc m, bool virt)
         {
             if (_constrained == null && Importer.ConstantGetter(m) is long cv) { Push(Const(VK.I32, cv)); return; }
+            // (a call the constant propagation proved gives a known object: GetType of an exact type, a Type's name)
+            if (_constrained == null && I._facts?.Objects.TryGetValue(_at, out var knownObj) == true)
+            {
+                for (int i = 0; i < m.Signature.Length + (m.Signature.IsStatic ? 0 : 1); i++) Pop();
+                if (knownObj is TypeDesc kt) Push(Add(Opc.TypeOf, VK.Ref, StackType.ObjRef, Ctx.SystemModule.GetType("System"u8, "Type"u8)).WithX(kt));
+                else Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX((string)knownObj));
+                return;
+            }
             // (a static call the facts prove pure under its constant arguments: its value, or nothing for a void one)
             if (_constrained == null && m.Signature.IsStatic && I._facts?.Calls.TryGetValue(_at, out var cf) == true)
             {
@@ -1259,6 +1349,21 @@ public sealed partial class Importer
                 Push(Const(VK.I32, (m.GetName() == "op_Equality") == same ? 1 : 0));
                 return;
             }
+            // a stock library's SR.GetResourceString of a constant key: the neutral resource string (Reach/ResourceStrings.cs);
+            // the (key, default) form gives the default when the string is the key, as its body does
+            if (_constrained == null && Il2Wasm.IL.Reach.ResourceStrings.IsGetResourceString(m) && S.Count >= m.Signature.Length
+                && S[^m.Signature.Length] is { Op: Opc.LdStr, X: string key } && (m.Signature.Length == 1 || S[^1].Op == Opc.LdStr)
+                && Il2Wasm.IL.Reach.ResourceStrings.Value(m, key) is string text)
+            {
+                var dflt = m.Signature.Length == 2 ? Pop() : null;
+                var k = Pop();
+                if (dflt != null && text == key) { DropFolded(k); Push(dflt); return; }
+                if (dflt != null) DropFolded(dflt);
+                DropFolded(k);
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(text));
+                return;
+            }
+            if (_constrained == null && LowerFormat(m)) return;
             var sig = m.Signature;
             int n = sig.Length + (sig.IsStatic ? 0 : 1);
             var args = new Node[n];
