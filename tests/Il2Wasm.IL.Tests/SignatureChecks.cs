@@ -62,7 +62,8 @@ static class SignatureChecks
                 Console.WriteLine(W(t));
                 Console.WriteLine(Walk());
                 Console.WriteLine(Pin(n) + PinField(n) + PinNew(2));
-                n.Chain(1); n.Chain(2);
+                // (arguments no constant propagation knows: with 1 and 2, the ranges prove Touch cannot throw and Chain is inlined)
+                n.Chain(n.X); n.Chain(n.X - 2);
                 Console.WriteLine(n.X);
                 Console.WriteLine(Pick(true) + Pick(false));
             }
