@@ -142,7 +142,6 @@ public sealed partial class IlCompiler
         if (_groups is not { Any: true } g) return;
         var cycle = _constructedOrder.Where(x => g.SccOf(x) != 0).ToList();
         RewriteCounts();
-        PrefixAlloc();
         var clear = new Dictionary<TypeDesc, WasmFunction>();
         var free = new Dictionary<TypeDesc, WasmFunction>();
         var visit = new Dictionary<TypeDesc, WasmFunction>();

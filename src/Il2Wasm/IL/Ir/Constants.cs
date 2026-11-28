@@ -13,6 +13,8 @@ public static class Constants
 {
     /// <summary>il-runtime: the module is the checked build (Rt.Checked is 1: Lower/Checks.cs).</summary>
     public static bool CheckedBuild;
+    /// <summary>The module counts its objects (IlCompiler.CountObjects, the tests' leak check).</summary>
+    public static bool ObjectsCounted;
 
     public static long? OfIntrinsic(MethodDesc m)
     {
@@ -67,6 +69,8 @@ public static class Constants
         // (the owner's ruling on the group fallback, docs/MEMORY-IR.md 5.4, Q1-Q2: no run-time owner-chain walk and no
         // drop check in the IL front end; IL2WASM_OWNED_CHAIN=1 and IL2WASM_DROP_CHECK=1 turn them on, to measure)
         if (name == "NoOwnedChain") return Env("OWNED_CHAIN") == "1" ? 0 : 1;
+        // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
+        if (name == "NoFreeList" && ObjectsCounted) return 1;
         if (name == "NoDropCheck") return Env("DROP_CHECK") == "1" ? 0 : 1;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")

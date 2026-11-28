@@ -56,7 +56,15 @@ public sealed partial class IlCompiler
     public MethodDesc? LiveCounter;
     /// <summary>Count the objects the runtime allocates and frees (Rt.AllocObject, FreeObject, FreeFixed), exported as
     /// il2wasm_live: the tests' leak check on the IL CoreLib (IL2WASM_IL_COUNT_OBJECTS=1).</summary>
-    public bool CountObjects = Environment.GetEnvironmentVariable("IL2WASM_IL_COUNT_OBJECTS") == "1";
+    public bool CountObjects
+    {
+        get => _countObjects;
+        // (a group's members are freed one by one through Rt.FreeObjectArena, which counts, not in a list by their
+        // pages: Rt.NoFreeList reads 1, Ir/Constants.cs)
+        set { _countObjects = value; Ir.Constants.ObjectsCounted = value; }
+    }
+    bool _countObjects = SetCounted(Environment.GetEnvironmentVariable("IL2WASM_IL_COUNT_OBJECTS") == "1");
+    static bool SetCounted(bool v) { Ir.Constants.ObjectsCounted = v; return v; }
     bool _countWrapping;
     IAddress? _counted;
     /// <summary>What is not compiled yet traps where it is reached (each one a warning), instead of failing the build:
@@ -1185,6 +1193,9 @@ public sealed partial class IlCompiler
         // il-runtime: the first pass's functions (before the type tests: they make some)
         EmitEhSupport();
         // (the executed-count table and its dump: Lower/RcStats.cs)
+        // (an object of a cycle-capable type gets the arena prefix, Lower/Groups.cs: before the counters RcStats puts at
+        // Rt.AllocObject's start, which count it as any)
+        if (_groups is { Any: true }) PrefixAlloc();
         RcStats?.EmitLate();
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
