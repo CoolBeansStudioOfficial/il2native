@@ -479,6 +479,7 @@ Declared in these files (the "file:line" column). Full type names: `Engine`, `Co
 | Engine.ProcessorCount | `int ProcessorCount()` | il2wasm | processor_count | System.Private.CoreLib/Boundary/Runtime.cs:51 |
 | Engine.MainCanBlock | `int MainCanBlock()` | il2wasm | main_can_block | System.Private.CoreLib/Boundary/Runtime.cs:54 |
 | Engine.Write | `void Write(int ptr, int len)` | il2wasm | write | System.Private.CoreLib/Boundary/Runtime.cs:56 |
+| Engine.WriteUtf8 | `void WriteUtf8(int ptr, int len)` | il2wasm | write_utf8 | System.Private.CoreLib/Boundary/Runtime.cs |
 | Engine.ReportException | `void ReportException(int typePtr, int typeLen, int msgPtr, int msgLen, int stackPtr, int stackLen)` | il2wasm | report_exception | System.Private.CoreLib/Boundary/Runtime.cs:58 |
 | Engine.NowMs | `double NowMs()` | il2wasm | now_ms | System.Private.CoreLib/Boundary/Runtime.cs:60 |
 | Engine.MonotonicNs | `long MonotonicNs()` | il2wasm | monotonic_ns | System.Private.CoreLib/Boundary/Runtime.cs:62 |
