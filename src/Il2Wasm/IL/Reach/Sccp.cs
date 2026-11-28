@@ -366,7 +366,10 @@ public sealed class Sccp
         if (s_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
         var var = _body.Vars[slot];
         if (var.InFrame || var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
-        var v = var.Kind == VK.Ref ? Val.Null : Val.Of(0);
+        // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start
+        // with; a local starts as zero)
+        bool isArg = _varStores.TryGetValue(slot, out var first) && first.Any(st => st.A.Length > 0 && st.A[0].Op == Opc.Arg && _blockOf[st] == _body.Blocks[0]);
+        var v = isArg ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
         if (_varStores.TryGetValue(slot, out var sts))
             foreach (var st in sts)
                 if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));

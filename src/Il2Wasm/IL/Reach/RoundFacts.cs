@@ -89,6 +89,9 @@ public sealed class RoundFacts
             foreach (var c in Constructed)
                 if (c is MetadataType { IsValueType: false } mc && !c.IsArray && Derives(mc, owner)) { one = c; if (++n > 1) break; }
         // (an array, a string or a delegate is made without new: only a class some new made is known)
+        // (no constructed type at all: no object it can run on, so any type holds; the method's own, which keeps the
+        // facts from one round to the next only ever narrowing, as the rounds need)
+        if (n == 0 && !Aliased.Contains(owner) && owner is { IsDelegate: false } && !owner.IsString) { _thisTypes[owner] = owner; return owner; }
         t = n == 1 && one is MetadataType { IsDelegate: false } && !one.IsString && !Aliased.Contains(one) ? one : null;
         _thisTypes[owner] = t;
         return t;
@@ -114,8 +117,9 @@ public sealed class RoundFacts
         // when there is one such type, it is that type exactly, however the method is called)
         if (i == 0 && !m.Signature.IsStatic && ThisType(m) is { } exact)
         {
-            var d = NoConstantArgs || Indirect.Contains(m) || !Args.TryGetValue(m, out var da) || da.Length == 0 || da[0].State == Val.S.Top ? Val.Bottom : da[0];
-            return d.Type == exact ? d : Val.Exact(exact);
+            // (never null: an instance method is called on an object; and never less than the calls' own meet, which
+            // could be null-or-this-type, so the fact only narrows from one round to the next)
+            return Val.Exact(exact);
         }
         if (NoConstantArgs || Indirect.Contains(m) || !Args.TryGetValue(m, out var a) || i >= a.Length) return Val.Bottom;
         // (IL2WASM_IL_ARGS_ONLY=text, a debugging aid: argument facts only for the methods whose name contains it)
