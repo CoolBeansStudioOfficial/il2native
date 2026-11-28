@@ -60,6 +60,7 @@ namespace System.Runtime.InteropServices
             int rec = MarshalLayout.RecordOrThrow(id);
             if (fDeleteOld) MarshalLayout.Destroy(ptr.ToInt32(), rec);
             MarshalLayout.ToNative(Il2Wasm.Runtime.Rt.AddressOf(structure) + Il2Wasm.Runtime.TypeInfo.BoxOffset(id), rec, ptr.ToInt32());
+            GC.KeepAlive(structure); // read through its raw address above
         }
 
         internal static bool IsPinnable(object? obj)
@@ -85,6 +86,7 @@ namespace System.Runtime.InteropServices
             int id = Il2Wasm.Runtime.Rt.TypeId(structure);
             if (!allowValueClasses && Il2Wasm.Runtime.TypeInfo.Type(id).IsValueType) throw new ArgumentException(SR.Argument_StructMustNotBeValueClass, nameof(structure));
             MarshalLayout.FromNative(ptr.ToInt32(), MarshalLayout.RecordOrThrow(id), Il2Wasm.Runtime.Rt.AddressOf(structure) + Il2Wasm.Runtime.TypeInfo.BoxOffset(id));
+            GC.KeepAlive(structure); // written through its raw address above
         }
 
                 [Il2Wasm.Runtime.MissingCapability("platform invoke")]        private static extern void GetDelegateForFunctionPointerInternal(QCallTypeHandle t, IntPtr ptr, ObjectHandleOnStack res);
