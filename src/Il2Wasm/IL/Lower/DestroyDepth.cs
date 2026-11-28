@@ -159,7 +159,7 @@ public sealed partial class IlCompiler
                 else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
             }
         e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(tail)); e.Set(next);
-        e.Get(0); e.I32(IlContext.InstanceSize((DefType)x)); e.Call(Rt.Free);
+        e.Get(0); e.I32(IlContext.InstanceSize((DefType)x)); e.Call(FreeFor(x));
         e.Get(next);
         e.If();
         e.Get(next); e.Load(WOp.I32Load); e.Tee(c); e.I32(1); e.Op(WOp.I32GtS);

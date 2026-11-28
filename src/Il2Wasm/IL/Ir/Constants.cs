@@ -23,9 +23,12 @@ public static class Constants
         {
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "ThreadMode": case "ShareCheck": case "MemStatsOn": case "WideSizes": case "RuntimeLockHeld":
-            case "FirstChanceWanted": case "FramesWanted": case "WeakAny": case "DeadlockDump": case "ArrayMoveMode":
+            case "FirstChanceWanted": case "FramesWanted": case "DeadlockDump": case "ArrayMoveMode":
+            // (S2, Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
+            // handle's target is the marks' answer, Rt.WeakAny, lowered)
+            case "FusedDrop":
                 return 0;
-            case "SingleThreaded": case "RipePages": case "HoldPages": case "FusedDrop":
+            case "SingleThreaded": case "RipePages": case "HoldPages":
                 return 1;
         }
         return Switch(name);
@@ -61,6 +64,10 @@ public static class Constants
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2WASM_" + s);
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
+        // (the owner's ruling on the group fallback, docs/MEMORY-IR.md 5.4, Q1-Q2: no run-time owner-chain walk and no
+        // drop check in the IL front end; IL2WASM_OWNED_CHAIN=1 and IL2WASM_DROP_CHECK=1 turn them on, to measure)
+        if (name == "NoOwnedChain") return Env("OWNED_CHAIN") == "1" ? 0 : 1;
+        if (name == "NoDropCheck") return Env("DROP_CHECK") == "1" ? 0 : 1;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
             return Env(Snake(name)) == "1" ? 1 : 0;

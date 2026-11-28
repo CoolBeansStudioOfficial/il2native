@@ -1,0 +1,384 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Memory;
+using Il2Wasm.IL.Types;
+using Il2Wasm.Wasm;
+using Internal.TypeSystem;
+using WOp = Il2Wasm.Wasm.Op;
+
+namespace Il2Wasm.IL.Lower;
+
+// Cycle groups, the run-time fallback (docs/MEMORY-IR.md 5.3, 5.4; ported from the operation-tree front end's
+// RuntimeGen.EmitArenaSupport and Arenas.Resolve). Lowering reads the round's IGroupFacts (Memory/StoreKinds.cs): a
+// store into an Inside slot is Rt.ArenaLink(value, container, slot), the store, then Rt.ArenaUnlink(old, container,
+// slot); a store through an address that can land in one goes through "arena.link at"/"arena.unlink at" (the runtime
+// finds the slot's object, Rt.SlotOwner). Everything else stays as it was. Once the program is lowered, and only when
+// some type is cycle-capable (a program with no groups pays nothing and is byte for byte as before):
+//   - rt.retain and rt.release count a member (a count word below -1, -(outside count + 2)) on its arena: the first
+//     outside reference and the last go to Rt.ArenaRetain and Rt.ArenaRelease, the others change the word;
+//   - Rt.AllocObject gives a cycle-capable type's object the arena prefix (Rt.AllocObjectArena), and its destroy
+//     case frees it with Rt.FreeObjectArena;
+//   - each cycle-capable type gets arena.clear (its references released: the finalizer is not run, a group runs its
+//     members' finalizers first, Rt.FinPhase), arena.free, arena.visit (Rt.ArenaVisit on each Inside slot),
+//     arena.is_slot (whether an offset is an Inside slot: 1, or 2 for an array's element), and arena.finalize when it
+//     has a finalizer (GC.SuppressFinalize and the finalized bit as in a single object's destruction, the count raised
+//     by 0x40000000 while it runs, so the group's look at the counts afterwards sees what the finalizer stored);
+//   - the dispatchers the runtime calls (Rt.ArenaClearObject and the rest) switch on the type id; Rt.SccOf,
+//     Rt.ArenaFinType and Rt.ArenaSlots are tables by type id;
+//   - Array.Copy and Array.Clear of a cycle-capable array go element by element (Rt.ArenaArrayCopy, ArenaArrayClear),
+//     and so do block moves of references (Rt.MoveRefs: Rt.ArenaMove).
+// IL2WASM_NO_GROUPS=1: no type is cycle-capable (StoreKinds.Off).
+// The owner rulings (5.4, Q1-Q2): the run-time owner-chain walk (Rt.OnChainOwned) and the drop check (Rt.Dropped)
+// are off in the IL front end (Rt.NoOwnedChain and Rt.NoDropCheck read 1; IL2WASM_OWNED_CHAIN=1 and
+// IL2WASM_DROP_CHECK=1 turn them on, for measurement only). A group is freed when its last outside reference goes.
+public sealed partial class IlCompiler
+{
+    IGroupFacts? _groups;
+
+    /// <summary>The round's cycle-group facts (made once from the round's solution).</summary>
+    internal IGroupFacts Groups => _groups ??= MakeGroups();
+
+    IGroupFacts MakeGroups()
+    {
+        if (Solution == null) return StoreKinds.For(null, []);
+        return StoreKinds.For(Solution, Solution.Constructed);
+    }
+
+    WasmFunction ArenaRt(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", name));
+
+    /// <summary>Rt.ArenaLink(value, container, slot) -> value and Rt.ArenaUnlink(old, container, slot).</summary>
+    internal WasmFunction ArenaLinkFn => ArenaRt("ArenaLink");
+    internal WasmFunction ArenaUnlinkFn => ArenaRt("ArenaUnlink");
+
+    WasmFunction? _linkAt, _unlinkAt, _sccOfFn, _finTypeFn, _slotsFn, _clearDisp, _finDisp, _freeDisp, _visitDisp, _isSlotDisp, _weakAnyFn, _weakDyingFn;
+
+    /// <summary>(value, slot address) -> value: a store through an address, linked when the slot is an Inside slot of a
+    /// member (below the heap, a static's or the stack's: no object's).</summary>
+    internal WasmFunction LinkAtFn
+    {
+        get
+        {
+            if (_linkAt != null) return _linkAt;
+            _linkAt = Module.AddFunction("arena.link at", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+            var e = new Emitter(_linkAt);
+            e.Get(1); e.I32Addr(new LateAddr(() => _heapBase)); e.Op(WOp.I32LtU);
+            e.If(); e.Get(0); e.Op(WOp.Return); e.End();
+            e.Get(0); e.Get(1); e.Call(ArenaRt("ArenaLinkAt"));
+            return _linkAt;
+        }
+    }
+
+    /// <summary>(old, slot address): the old value of a store through an address let go (after LinkAtFn).</summary>
+    internal WasmFunction UnlinkAtFn
+    {
+        get
+        {
+            if (_unlinkAt != null) return _unlinkAt;
+            _unlinkAt = Module.AddFunction("arena.unlink at", new FuncType([ValType.I32, ValType.I32], []));
+            var e = new Emitter(_unlinkAt);
+            e.Get(1); e.I32Addr(new LateAddr(() => _heapBase)); e.Op(WOp.I32LtU);
+            e.If(); e.Get(0); e.Call(Rt.Release); e.Op(WOp.Return); e.End();
+            e.Get(0); e.Get(1); e.Call(ArenaRt("ArenaUnlinkAt"));
+            return _unlinkAt;
+        }
+    }
+
+    static readonly FuncType s_i_i = new([ValType.I32], [ValType.I32]), s_i_v = new([ValType.I32], []), s_ii_i = new([ValType.I32, ValType.I32], [ValType.I32]);
+    WasmFunction LateFn(ref WasmFunction? f, string name, FuncType t) => f ??= Module.AddFunction(name, t);
+
+    /// <summary>The group intrinsics (Runtime.cs's arena block) when some type is cycle-capable; false: the caller's
+    /// stub (no groups).</summary>
+    bool TryGroupIntrinsic(Emitter e, string key)
+    {
+        if (!Groups.Any) return false;
+        switch (key)
+        {
+            case "Rt.LinkAt": e.Call(LinkAtFn); return true;
+            case "Rt.UnlinkAt": e.Call(UnlinkAtFn); return true;
+            case "Rt.SccOf": e.Call(LateFn(ref _sccOfFn, "rt.scc_of", s_i_i)); return true;
+            case "Rt.ArenaFinType": e.Call(LateFn(ref _finTypeFn, "rt.arena_fin_type", s_i_i)); return true;
+            case "Rt.ArenaSlots": e.Call(LateFn(ref _slotsFn, "rt.arena_slots", s_i_i)); return true;
+            case "Rt.ArenaClearObject": e.Call(LateFn(ref _clearDisp, "rt.arena_clear", s_i_v)); return true;
+            case "Rt.ArenaFinalizeObject": e.Call(LateFn(ref _finDisp, "rt.arena_finalize", s_i_v)); return true;
+            case "Rt.ArenaFreeObject": e.Call(LateFn(ref _freeDisp, "rt.arena_free", s_i_v)); return true;
+            case "Rt.ArenaVisitObject": e.Call(LateFn(ref _visitDisp, "rt.arena_visit", s_i_v)); return true;
+            case "Rt.ArenaIsSlot": e.Call(LateFn(ref _isSlotDisp, "rt.arena_is_slot", s_ii_i)); return true;
+            case "Rt.MoveRefs":
+                if (!Groups.AnyArray && !s_moveRefsAlways) return false;
+                e.Call(ArenaRt("ArenaMove")); return true;
+            case "Rt.WeakAny": e.Call(LateFn(ref _weakAnyFn, "rt.weak_any", new FuncType([], [ValType.I32]))); return true;
+            case "Rt.WeakDying": e.Call(LateFn(ref _weakDyingFn, "rt.weak_dying", s_i_v)); return true;
+        }
+        return false;
+    }
+
+    /// <summary>IL2WASM_MOVE_REFS_ALWAYS=1 (a test hook): block moves of references go through Rt.ArenaMove whenever
+    /// a type is cycle-capable, not only an array type.</summary>
+    static readonly bool s_moveRefsAlways = Environment.GetEnvironmentVariable("IL2WASM_MOVE_REFS_ALWAYS") == "1";
+
+    /// <summary>The runtime's group fallback compiled (ResolveDispatch's fixed point): true when anything new was queued.</summary>
+    bool RequestGroupRuntime()
+    {
+        if (_groupRuntime || !Groups.Any) return false;
+        _groupRuntime = true;
+        foreach (var n in new[] { "ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement", "ArenaArrayCopy", "ArenaArrayClear" })
+            ArenaRt(n);
+        return true;
+    }
+    bool _groupRuntime;
+
+    /// <summary>The free of an object of type x by its destroy function.</summary>
+    WasmFunction FreeFor(TypeDesc x) => _groups is { Any: true } g && g.SccOf(x) != 0 ? ArenaRt("FreeObjectArena") : Rt.Free;
+
+    /// <summary>The group parts of GenerateLate (types final): only when some type is cycle-capable.</summary>
+    void EmitGroupsLate(Func<TypeDesc, int> final, int idCount)
+    {
+        // (the weak handles' hooks the runtime calls: the marks' when the program sets one)
+        if (_weakAnyFn != null) { var e = new Emitter(_weakAnyFn); if (_marks) e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ObjectMarks", "Any"))); else e.I32(0); }
+        if (_weakDyingFn != null && _marks) { var e = new Emitter(_weakDyingFn); e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ObjectMarks", "WeakDying"))); }
+        if (_groups is not { Any: true } g) return;
+        var cycle = _constructedOrder.Where(x => g.SccOf(x) != 0).ToList();
+        RewriteCounts();
+        PrefixAlloc();
+        var clear = new Dictionary<TypeDesc, WasmFunction>();
+        var free = new Dictionary<TypeDesc, WasmFunction>();
+        var visit = new Dictionary<TypeDesc, WasmFunction>();
+        var fin = new Dictionary<TypeDesc, WasmFunction>();
+        var isSlot = new Dictionary<TypeDesc, WasmFunction>();
+        foreach (var x in cycle)
+        {
+            var name = TypeName(x);
+            if (FinalizerOf(x) is { } fm)
+            {
+                var f = Module.AddFunction("arena.finalize " + name, s_i_v);
+                EmitArenaFinalize(new Emitter(f), fm);
+                fin[x] = f;
+            }
+            var c = Module.AddFunction("arena.clear " + name, s_i_v);
+            EmitArenaClear(new Emitter(c), x);
+            clear[x] = c;
+            var fr = Module.AddFunction("arena.free " + name, s_i_v);
+            { var e = new Emitter(fr); e.Get(0); EmitObjectSize(e, x); e.Call(ArenaRt("FreeObjectArena")); }
+            free[x] = fr;
+            var v = Module.AddFunction("arena.visit " + name, s_i_v);
+            EmitArenaVisit(new Emitter(v), x, g);
+            visit[x] = v;
+            var s = Module.AddFunction("arena.is_slot " + name, s_ii_i);
+            EmitArenaIsSlot(new Emitter(s), x, g);
+            isSlot[x] = s;
+        }
+        void Dispatch(WasmFunction? fn, Dictionary<TypeDesc, WasmFunction> per, bool withOffset = false)
+        {
+            if (fn == null) return;
+            var e = new Emitter(fn);
+            int tid = e.AddLocal(ValType.I32);
+            e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
+            foreach (var (x, f) in per)
+            {
+                e.Get(tid); e.I32(final(x)); e.Op(WOp.I32Eq);
+                e.If(); e.Get(0); if (withOffset) e.Get(1); e.Call(f); e.Op(WOp.Return); e.End();
+            }
+            if (withOffset) e.I32(0);
+        }
+        Dispatch(_clearDisp, clear);
+        Dispatch(_freeDisp, free);
+        Dispatch(_visitDisp, visit);
+        Dispatch(_finDisp, fin);
+        Dispatch(_isSlotDisp, isSlot, withOffset: true);
+        IdTable(_sccOfFn, idCount, final, cycle, x => g.SccOf(x));
+        IdTable(_finTypeFn, idCount, final, cycle, x => fin.ContainsKey(x) ? 1 : 0);
+        // (the slots a new object's links are read from as it joins, Rt.JoinFresh: a class whose Inside slots are at
+        // most eight, each among the first fifteen words; 0 for an array and any other type, visited by its function)
+        IdTable(_slotsFn, idCount, final, cycle, x =>
+        {
+            if (x is ArrayType) return 0;
+            var offs = InsideOffsets(x, g).ToList();
+            if (offs.Count == 0 || offs.Count > 8) return 0;
+            int w = 0;
+            for (int k = 0; k < offs.Count; k++)
+            {
+                int o = offs[k];
+                if (o < 12 || o > 68 || (o & 3) != 0) return 0;
+                w |= (((o - 12) >> 2) + 1) << (4 * k);
+            }
+            return w;
+        });
+    }
+
+    /// <summary>A table by final type id (out of range: 0) as the function's body.</summary>
+    void IdTable(WasmFunction? fn, int idCount, Func<TypeDesc, int> final, List<TypeDesc> types, Func<TypeDesc, int> value)
+    {
+        if (fn == null) return;
+        var bytes = new byte[idCount * 4];
+        foreach (var x in types) BitConverter.GetBytes(value(x)).CopyTo(bytes, final(x) * 4);
+        var blob = DataBlob(bytes, 4);
+        var e = new Emitter(fn);
+        e.Get(0); e.I32(idCount); e.Op(WOp.I32LtU);
+        e.If(ValType.I32);
+        e.Get(0); e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(blob); e.Op(WOp.I32Add); e.Load(WOp.I32Load);
+        e.Else(); e.I32(0); e.End();
+    }
+
+    /// <summary>The offsets of a class's Inside slots, in field order.</summary>
+    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) =>
+        SimpleGroupsFields(x).Where(g.IsInsideField).Select(IlContext.FieldOffset);
+
+    static IEnumerable<FieldDesc> SimpleGroupsFields(TypeDesc x)
+    {
+        for (TypeDesc? c = x; c != null; c = c.BaseType)
+            foreach (var f in c.GetFields())
+                if (!f.IsStatic && Kinds.Of(f.FieldType) == VK.Ref) yield return f;
+    }
+
+    /// <summary>The size an object of x was allocated with (the object in local 0), as its destroy case frees it.</summary>
+    void EmitObjectSize(Emitter e, TypeDesc x)
+    {
+        if (x is ArrayType at)
+        {
+            e.Get(0); e.Load(WOp.I32Load, 12); e.I32(Kinds.SizeOf(at.ElementType)); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add);
+        }
+        else e.I32(x.IsValueType ? IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(x)) : IlContext.InstanceSize((DefType)x));
+    }
+
+    /// <summary>arena.clear: a member's references released (its inside references were taken out of its slots
+    /// first, Rt.ArenaVisit), and the weak handles left (its finalizer, if any, ran in the group's finalizer phase).</summary>
+    void EmitArenaClear(Emitter e, TypeDesc x)
+    {
+        if (_marks) { e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop); }
+        if (x is ArrayType at)
+        {
+            if (Kinds.Of(at.ElementType) == VK.Ref || Kinds.Counted(at.ElementType))
+            {
+                e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false));
+            }
+            return;
+        }
+        for (TypeDesc? c = x; c != null; c = c.BaseType)
+            foreach (var fd in c.GetFields())
+            {
+                if (fd.IsStatic) continue;
+                if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release); }
+                else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
+            }
+    }
+
+    /// <summary>arena.finalize: a dying member's finalizer (Rt.FinPhase runs them all before any member is cleared):
+    /// unless GC.SuppressFinalize skipped it or it ran before (the finalized bit), with its count raised meanwhile.</summary>
+    void EmitArenaFinalize(Emitter e, MethodDesc fin)
+    {
+        const int finalizedBit = 0x20000000, raise = 0x40000000;
+        if (_marks) { e.Get(0); e.Call(FunctionFor(_onFinalize!)); } else e.I32(1);
+        e.If();
+        e.Get(0); e.Load(WOp.I32Load, 8); e.I32(finalizedBit); e.Op(WOp.I32And); e.Op(WOp.I32Eqz);
+        e.If();
+        e.Get(0); e.Get(0); e.Load(WOp.I32Load, 8); e.I32(finalizedBit); e.Op(WOp.I32Or); e.Store(WOp.I32Store, 8);
+        e.Get(0); e.Get(0); e.Load(WOp.I32Load); e.I32(raise); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Get(0); e.Call(FunctionFor(fin));
+        e.Get(0); e.Get(0); e.Load(WOp.I32Load); e.I32(raise); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.End();
+        e.End();
+    }
+
+    /// <summary>arena.visit: Rt.ArenaVisit on each Inside slot (Rt.ArenaVisitElement on each element of an array).</summary>
+    void EmitArenaVisit(Emitter e, TypeDesc x, IGroupFacts g)
+    {
+        if (x is ArrayType at)
+        {
+            if (!g.IsInsideElements(x)) return;
+            int i = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
+            e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Set(i);
+            e.Get(i); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(4); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
+            var exit = e.Block(); var top = e.Loop();
+            e.Get(i); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(exit);
+            e.Get(i); e.Call(ArenaRt("ArenaVisitElement"));
+            e.Get(i); e.I32(4); e.Op(WOp.I32Add); e.Set(i);
+            e.Br(top);
+            e.End(); e.End();
+            return;
+        }
+        foreach (var off in InsideOffsets(x, g)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(ArenaRt("ArenaVisit")); }
+    }
+
+    /// <summary>arena.is_slot (object, offset): 1 for an Inside slot of a class, 2 for an array's element, else 0.</summary>
+    void EmitArenaIsSlot(Emitter e, TypeDesc x, IGroupFacts g)
+    {
+        if (x is ArrayType at)
+        {
+            if (!g.IsInsideElements(x)) { e.I32(0); return; }
+            e.Get(1); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32GeU); e.I32(1); e.Op(WOp.I32Shl);
+            return;
+        }
+        var offs = InsideOffsets(x, g).ToList();
+        if (offs.Count == 0) { e.I32(0); return; }
+        for (int k = 0; k < offs.Count; k++) { e.Get(1); e.I32(offs[k]); e.Op(WOp.I32Eq); if (k > 0) e.Op(WOp.I32Or); }
+    }
+
+    /// <summary>rt.retain and rt.release with the member counts (RuntimeGen.EmitArenaSupport, without the fused drop):
+    /// a member's count word is -(outside count + 2); -1 is immortal, 0 dead.</summary>
+    void RewriteCounts()
+    {
+        var retainSlow = ArenaRt("ArenaRetain");
+        var releaseSlow = ArenaRt("ArenaRelease");
+        {
+            var f = Rt.Retain; f.Body.Clear(); f.Locals.Clear();
+            var e = new Emitter(f);
+            int r = e.AddLocal(ValType.I32);
+            WatchEvent(e, 1);
+            CheckedCount(e, false);
+            e.Get(0); e.If();
+            e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+            e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+            e.Else();
+            // (a member with outside references takes one more in its own word; its first goes to its arena's record)
+            e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+            e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+            e.Else(); e.Get(r); e.I32(-2); e.Op(WOp.I32Eq); e.If(); e.Get(0); e.Call(retainSlow); e.End();
+            e.End();
+            e.End();
+            e.End();
+            e.Get(0);
+        }
+        {
+            var f = Rt.Release; f.Body.Clear(); f.Locals.Clear();
+            var e = new Emitter(f);
+            int r = e.AddLocal(ValType.I32);
+            WatchEvent(e, 2);
+            CheckedCount(e, true);
+            e.Get(0); e.If();
+            e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(1); e.Op(WOp.I32GtS);
+            e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+            e.Else();
+            e.Get(r); e.I32(1); e.Op(WOp.I32Eq); e.If(); e.Get(0); e.I32(0); e.Store(WOp.I32Store); e.Get(0); e.Call(Rt.Destroy);
+            e.Else();
+            e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
+            e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+            e.Else();
+            // (its last outside reference, or a release too many, which the checked runtime reports)
+            e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
+            e.If(); e.Get(0); e.Call(releaseSlow); e.End();
+            e.End();
+            e.End();
+            e.End();
+            e.End();
+        }
+    }
+
+    /// <summary>Rt.AllocObject's start: an object of a cycle-capable type is made with the arena prefix.</summary>
+    void PrefixAlloc()
+    {
+        var m = CoreMethod("Il2Wasm.Runtime", "Rt", "AllocObject");
+        var alloc = _countInner.TryGetValue(m, out var inner) ? inner : FunctionFor(m);
+        var tmp = new WasmFunction("tmp", alloc.Type);
+        var pre = new Emitter(tmp);
+        pre.Get(1); pre.Call(LateFn(ref _sccOfFn, "rt.scc_of", s_i_i));
+        pre.If();
+        pre.Get(0); pre.Get(1); pre.Call(ArenaRt("AllocObjectArena")); pre.Op(WOp.Return);
+        pre.End();
+        alloc.Body.InsertRange(0, tmp.Body);
+    }
+
+    readonly Dictionary<MethodDesc, WasmFunction> _countInner = new();
+}
