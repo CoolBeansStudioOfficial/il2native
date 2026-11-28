@@ -343,7 +343,7 @@ public sealed partial class IlCompiler
             return true;
         }
         if (name is "NodePathBreak" or "PlainPartsBreak") { value = int.TryParse(Env(Snake(name)), out var v) ? v : 0; return true; }
-        if (name is "NoOwnedChain" or "NoDropCheck") { value = (int)Ir.Constants.Switch(name)!.Value; return true; }
+        if (name is "NoOwnedChain" or "NoDropCheck" or "ChainWalk" or "NoNodePath" or "NoFreeList") { value = (int)Ir.Constants.Switch(name)!.Value; return true; }
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
         {
             value = Env(Snake(name)) == "1" ? 1 : 0;

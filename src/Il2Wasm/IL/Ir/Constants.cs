@@ -69,6 +69,9 @@ public static class Constants
         // (the owner's ruling on the group fallback, docs/MEMORY-IR.md 5.4, Q1-Q2: no run-time owner-chain walk and no
         // drop check in the IL front end; IL2WASM_OWNED_CHAIN=1 and IL2WASM_DROP_CHECK=1 turn them on, to measure)
         if (name == "NoOwnedChain") return Env("OWNED_CHAIN") == "1" ? 0 : 1;
+        // (no walk up the owner chain at all: no up-references, Rt.OnChain; nor AddNode's walk, Rt.NoNodePath)
+        if (name == "ChainWalk") return Env("CHAIN_WALK") == "1" ? 1 : 0;
+        if (name == "NoNodePath") return Env("NODE_PATH") == "1" ? 0 : 1;
         // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
         if (name == "NoFreeList" && ObjectsCounted) return 1;
         if (name == "NoDropCheck") return Env("DROP_CHECK") == "1" ? 0 : 1;
