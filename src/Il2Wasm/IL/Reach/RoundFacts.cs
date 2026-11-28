@@ -107,7 +107,7 @@ public sealed class RoundFacts
     MethodDesc[]? ImplsCore(MethodDesc slot) => Implementations.TryGetValue(slot, out var i) ? i : null;
 
     Val ReturnCore(MethodDesc m) =>
-        !NoReturnValues && Returns.TryGetValue(m, out var v) && v.State is Val.S.Const or Val.S.NonNull or Val.S.Typed ? v : Val.Bottom;
+        !NoReturnValues && Returns.TryGetValue(m, out var v) && v.State is Val.S.Const or Val.S.NonNull or Val.S.Typed or Val.S.Range ? v : Val.Bottom;
 
     /// <summary>Each class instance field's stored values met (a field whose address was taken: Bottom).</summary>
     public Dictionary<FieldDesc, Val> Fields = new();

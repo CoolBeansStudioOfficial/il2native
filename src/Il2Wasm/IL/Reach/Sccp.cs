@@ -8,35 +8,52 @@ using Internal.TypeSystem;
 namespace Il2Wasm.IL.Reach;
 
 /// <summary>A value as the constant propagation knows it: not yet seen (Top), one integer constant (a null reference is
-/// the constant 0 of a reference), a reference known not null, or anything (Bottom).</summary>
+/// the constant 0 of a reference), an integer in a signed range (Range: V to Hi, both in the value's own width), a
+/// reference known not null, or anything (Bottom).</summary>
 public readonly struct Val : IEquatable<Val>
 {
     /// <summary>Typed: null, or an object of exactly Type.</summary>
-    public enum S : byte { Top, Const, NonNull, Typed, Bottom }
+    public enum S : byte { Top, Const, NonNull, Typed, Bottom, Range }
     public readonly S State;
     public readonly long V;
+    /// <summary>A Range's upper end (its lower is V).</summary>
+    public readonly long Hi;
     /// <summary>A non-null reference's exact type, when known (a new object's, a literal's).</summary>
     public readonly Internal.TypeSystem.TypeDesc? Type;
-    Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null) { State = s; V = v; Type = t; }
+    Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null, long hi = 0) { State = s; V = v; Type = t; Hi = hi; }
     public static readonly Val Top = new(S.Top, 0), Bottom = new(S.Bottom, 0), NonNull = new(S.NonNull, 0), Null = new(S.Const, 0);
     public static Val Of(long v) => new(S.Const, v);
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
+    /// <summary>An integer from lo to hi (a constant when they are one; IL2WASM_NO_RANGES=1: Bottom).</summary>
+    public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
+    public static readonly bool NoRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1";
     public bool IsConst => State == S.Const;
+    /// <summary>An integer constant or range: its ends.</summary>
+    public bool IsInt(out long lo, out long hi)
+    {
+        if (State == S.Const) { lo = hi = V; return true; }
+        if (State == S.Range) { lo = V; hi = Hi; return true; }
+        lo = hi = 0;
+        return false;
+    }
     public static Val Meet(Val a, Val b)
     {
         if (a.State == S.Top) return b;
         if (b.State == S.Top) return a;
         if (a.Equals(b)) return a;
+        // (two integers: the range of both; a null and a constant never meet here, references only have the constant 0)
+        if (a.Type == null && b.Type == null && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+            return Between(Math.Min(al, bl), Math.Max(ah, bh));
         if (a.State == S.NonNull && b.State == S.NonNull) return NonNull;
         // (null, or one exact type: a receiver whose call has one implementation, or throws)
         var t = a.Type ?? b.Type;
         if (t != null && (a.Type == t || a.Equals(Null)) && (b.Type == t || b.Equals(Null))) return new(S.Typed, 0, t);
         return Bottom;
     }
-    public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type;
+    public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type && Hi == o.Hi;
     public override bool Equals(object? o) => o is Val v && Equals(v);
-    public override int GetHashCode() => HashCode.Combine(State, V, Type);
-    public override string ToString() => State == S.Const ? V.ToString() : Type != null ? State + " " + Type : State.ToString();
+    public override int GetHashCode() => HashCode.Combine(State, V, Type, Hi);
+    public override string ToString() => State == S.Const ? V.ToString() : State == S.Range ? V + ".." + Hi : Type != null ? State + " " + Type : State.ToString();
 }
 
 /// <summary>What the constant propagation asks of the whole program: an argument's value (constant arguments), a
@@ -69,6 +86,7 @@ public sealed class Sccp
     readonly Dictionary<Block, List<Block>> _handlersOf = new();
     readonly HashSet<Node> _removable = [];
     readonly Dictionary<Node, Block> _blockOf = new();
+    readonly Dictionary<Node, int> _widened = new();
 
     Sccp(Body body, ISccpOracle oracle) { _body = body; _oracle = oracle; }
 
@@ -149,6 +167,8 @@ public sealed class Sccp
         // (monotone: a value only goes down)
         v = Val.Meet(old, v);
         if (v.Equals(old) && _val.ContainsKey(n)) return;
+        // (a range that keeps widening, a loop's counter: anything, after a few steps, so the solve ends)
+        if (v.State == Val.S.Range && old.State is Val.S.Range or Val.S.Const && (_widened[n] = _widened.GetValueOrDefault(n) + 1) > 3) v = Val.Bottom;
         _val[n] = v;
         if (_uses.TryGetValue(n, out var us)) foreach (var u in us) _ssa.Enqueue(u);
     }
@@ -237,6 +257,8 @@ public sealed class Sccp
     static Val Bin(Node n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
+        if (n.Kind is VK.I32 or VK.I64 or VK.Ptr && !(a.IsConst && b.IsConst) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+            return BinRange(n, al, ah, bl, bh);
         if (!a.IsConst || !b.IsConst || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
         bool w32 = Is32(n.Kind);
         long x = a.V, y = b.V;
@@ -283,6 +305,48 @@ public sealed class Sccp
         return Val.Of(Narrow(res, n.Kind));
     }
 
+    /// <summary>A binary operation of two integer ranges: add and sub when no value of the ranges can wrap (nor, for
+    /// the checked forms, throw), and and with a non-negative constant; anything else is not known.</summary>
+    static Val BinRange(Node n, long al, long ah, long bl, long bh)
+    {
+        bool w32 = Is32(n.Kind);
+        Int128 min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
+        if (n.Unsigned) return Val.Bottom;
+        Int128 lo, hi;
+        switch ((BinOp)n.Sub)
+        {
+            case BinOp.Add: lo = (Int128)al + bl; hi = (Int128)ah + bh; break;
+            case BinOp.Sub: lo = (Int128)al - bh; hi = (Int128)ah - bl; break;
+            case BinOp.And when !n.Ovf && bl == bh && bl >= 0: lo = 0; hi = al >= 0 ? Math.Min(ah, bl) : bl; break;
+            case BinOp.And when !n.Ovf && al == ah && al >= 0: lo = 0; hi = bl >= 0 ? Math.Min(bh, al) : al; break;
+            default: return Val.Bottom;
+        }
+        if (lo < min || hi > max) return Val.Bottom;
+        return Val.Between((long)lo, (long)hi);
+    }
+
+    /// <summary>A comparison of two integer ranges: decided when it holds for every pair of their values or for none
+    /// (an unsigned one only when both ranges are non-negative, where it is the signed one).</summary>
+    static Val CmpRange(CmpOp op, long al, long ah, long bl, long bh)
+    {
+        if (op is CmpOp.GtUn or CmpOp.GeUn or CmpOp.LtUn or CmpOp.LeUn)
+        {
+            if (al < 0 || bl < 0) return Val.Bottom;
+            op = op switch { CmpOp.GtUn => CmpOp.Gt, CmpOp.GeUn => CmpOp.Ge, CmpOp.LtUn => CmpOp.Lt, _ => CmpOp.Le };
+        }
+        bool? r = op switch
+        {
+            CmpOp.Lt => ah < bl ? true : al >= bh ? false : null,
+            CmpOp.Le => ah <= bl ? true : al > bh ? false : null,
+            CmpOp.Gt => al > bh ? true : ah <= bl ? false : null,
+            CmpOp.Ge => al >= bh ? true : ah < bl ? false : null,
+            CmpOp.Eq => ah < bl || bh < al ? false : null,
+            CmpOp.Ne => ah < bl || bh < al ? true : null,
+            _ => null,
+        };
+        return r is bool v ? Val.Of(v ? 1 : 0) : Val.Bottom;
+    }
+
     static Val Cmp(Node n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
@@ -303,7 +367,10 @@ public sealed class Sccp
                 _ => Val.Bottom,
             };
         }
-        if (!a.IsConst || !b.IsConst || k is not (VK.I32 or VK.I64 or VK.Ptr) || n.A[1].Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
+        if (k is not (VK.I32 or VK.I64 or VK.Ptr) || n.A[1].Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
+        if (!(a.IsConst && b.IsConst) && Is32(k) == Is32(n.A[1].Kind) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+            return CmpRange(op, al, ah, bl, bh);
+        if (!a.IsConst || !b.IsConst) return Val.Bottom;
         bool w32 = Is32(k) && Is32(n.A[1].Kind);
         long x = a.V, y = b.V;
         ulong ux = w32 ? (uint)x : (ulong)x, uy = w32 ? (uint)y : (ulong)y;
@@ -322,6 +389,17 @@ public sealed class Sccp
         if (a.State == Val.S.Top) return Val.Top;
         var from = n.A[0].Kind;
         var to = (VK)n.Sub;
+        if (a.State == Val.S.Range && from is VK.I32 or VK.I64 or VK.Ptr && to is VK.I32 or VK.I64 or VK.Ptr && !n.Ovf)
+        {
+            // (a range keeps its values through a conversion whose target holds them all, read as its source reads
+            // them: a non-negative range is the same read signed or unsigned)
+            int tbits = to == VK.I64 ? 64 : to == VK.Ptr ? 32 : n.Small switch { 1 => 8, 2 => 16, _ => 32 };
+            long tlo = n.Unsigned ? 0 : tbits == 64 ? long.MinValue : -(1L << (tbits - 1));
+            long thi = tbits == 64 ? long.MaxValue : n.Unsigned ? (1L << tbits) - 1 : (1L << (tbits - 1)) - 1;
+            if (to != VK.I64 && thi > int.MaxValue) thi = int.MaxValue;
+            bool read = n.I != 1 || a.V >= 0;
+            return read && a.V >= tlo && a.Hi <= thi ? a : Val.Bottom;
+        }
         if (!a.IsConst || from is not (VK.I32 or VK.I64 or VK.Ptr) || to is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
         bool fromUn = n.I == 1;
         long s = a.V;
