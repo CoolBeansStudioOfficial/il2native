@@ -24,7 +24,7 @@ World._coins[id] in World.Join (line 95): Input, marked; from join
 World._owner[cell] in World.Claim (line 114): InputGated, marked; from input under _players.TryGetValue(id, ref p) and p.Alive and (action & 32) != 0 and _owner[cell] == 0
 World._coins[id] in World.Claim (line 115): InputGated, marked; from input under _players.TryGetValue(id, ref p) and p.Alive and (action & 32) != 0 and _owner[cell] == 0
 World._tick in World.Step (line 120): Tick; from tick only
-World._coins[var3] in World.Step (line 126): Tick; from tick only
+World._coins[(ref var1).Current] in World.Step (line 126): Tick; from tick only
 Game.s_world in Game..cctor (line 143): Setup; while the world is set up
 unknown: Player._hp: Reference in Hit, _hp: passed as a ref argument to World.ClampHp
 gate: (self._cooldown <= 0) && (self._hp > 0)
