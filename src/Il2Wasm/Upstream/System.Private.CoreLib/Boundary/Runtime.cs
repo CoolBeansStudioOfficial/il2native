@@ -1848,10 +1848,45 @@ namespace Il2Wasm.Runtime
                 Mem.StoreI32(addr, SingleThreaded() ? 0x0EAD0000 : 0);
                 Mem.StoreI32(addr + 4, 0x7EAD0000);
                 if (whole > 8) Mem.Fill(addr + 8, 0xDD, whole - 8);
+                // (no threads: the block waits in a quarantine, so a reference used soon after the free still traps, and goes back to the
+                // heap when it is the oldest of more than QuarantineBytes: a checked run that frees without end must not run out of memory
+                // (f25: 400,000 exceptions). A block written to while it waited is a write after the free: it traps there)
+                if (SingleThreaded()) QuarantinePush(addr, size, kind);
                 return;
             }
             if (ShareCheck() && size >= 8) { Mem.StoreI32(addr, 0x0EAD0000 | (ThreadId() & 0xFFFF)); Mem.StoreI32(addr + 4, 0x7EAD0000); return; }
             if (!SingleThreaded() && size <= MaxSmall) { FreeLocal(addr, size, kind); return; }
+            HeapLock();
+            FreeCore(addr, size, kind);
+            HeapUnlock();
+        }
+
+        // The checked build's quarantine of freed blocks (single thread): a ring of (block, size, kind), the oldest let go when the
+        // bytes in it pass the limit or the ring is full.
+        const int QuarantineBytes = 16 * 1024 * 1024, QuarantineSlots = 1 << 16;
+        static int s_qRing, s_qHead, s_qCount, s_qBytes;
+
+        static void QuarantinePush(int addr, int size, int kind)
+        {
+            if (s_qRing == 0) s_qRing = Alloc(QuarantineSlots * 12);
+            while (s_qCount > 0 && (s_qBytes + size > QuarantineBytes || s_qCount == QuarantineSlots)) QuarantineRelease();
+            int at = s_qRing + ((s_qHead + s_qCount) & (QuarantineSlots - 1)) * 12;
+            Mem.StoreI32(at, addr); Mem.StoreI32(at + 4, size); Mem.StoreI32(at + 8, kind);
+            s_qCount++;
+            s_qBytes += size;
+        }
+
+        static void QuarantineRelease()
+        {
+            int at = s_qRing + s_qHead * 12;
+            int addr = Mem.LoadI32(at), size = Mem.LoadI32(at + 4), kind = Mem.LoadI32(at + 8);
+            s_qHead = (s_qHead + 1) & (QuarantineSlots - 1);
+            s_qCount--;
+            s_qBytes -= size;
+            // (still as the free left it: its count word and type word, and the fill)
+            int whole = RoundSmall(size);
+            if (Mem.LoadI32(addr) != 0x0EAD0000 || Mem.LoadI32(addr + 4) != 0x7EAD0000 || whole > 8 && (Mem.LoadI32(addr + 8) != unchecked((int)0xDDDDDDDD) || Mem.LoadI32(addr + whole - 4) != unchecked((int)0xDDDDDDDD)))
+                Mem.StoreI32(-4, 0);
             HeapLock();
             FreeCore(addr, size, kind);
             HeapUnlock();
