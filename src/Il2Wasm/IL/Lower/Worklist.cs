@@ -226,6 +226,7 @@ public sealed partial class IlCompiler
     /// lowering adds, and the module from one more whole round.</summary>
     byte[] CompileWorklist(MethodDesc? entry)
     {
+        ProgramFacts.ResetRises();
         bool trace = Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
         bool gate = Il2Wasm.IL.Memory.Pipeline.Planned;
         List<MethodDesc> seeds = [];

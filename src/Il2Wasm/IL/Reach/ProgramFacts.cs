@@ -48,6 +48,7 @@ public sealed class ProgramFacts : ISccpOracle
     public static readonly bool VerifyLog = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") == "log";
     static int s_rises;
     public static int Rises => s_rises;
+    public static void ResetRises() => s_rises = 0;
     /// <summary>A fact that did not descend: fails the compile, or in log mode is logged and counted.</summary>
     public static void Violation(string what)
     {
