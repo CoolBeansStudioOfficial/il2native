@@ -71,7 +71,7 @@ public sealed partial class PluginContext
         CheckHook(hook); CheckSite(m, write);
         if (write.Op is not (Opc.StFld or Opc.StSFld)) throw new ArgumentException($"{write.Op} is not a field's write");
         var sig = hook.Signature;
-        Func<Node, Body, Node?> recv = write.Op == Opc.StFld ? HookArgs.Path(n => n.A[0], Object) : HookArgs.Null(Object);
+        Func<Node, Body, Node?> recv = write.Op == Opc.StFld ? HookArgs.Path((n, _) => n.A[0], Object) : HookArgs.Null(Object);
         var args = sig.Length switch
         {
             0 => Array.Empty<Func<Node, Body, Node?>>(),
@@ -96,9 +96,8 @@ public sealed partial class PluginContext
         var m = access.Method; var op = access.Operation;
         CheckSite(m, op);
         var sig = hook.Signature;
-        var receiver = access.Receiver;
-        Func<Node, Node?> recvOf = _ => receiver;
-        var recv = HookArgs.Path(recvOf, Object);
+        // (the receiver is found again in the body being compiled: the nodes of the analysis copy are not its nodes)
+        var recv = HookArgs.Path((at, body) => ResolveCollection(HookArgs.DefUseOf(body), at.A[0]) is { } r ? r.Receiver : null, Object);
         var args = new List<Func<Node, Body, Node?>>();
         if (sig.Length == 4)
         {

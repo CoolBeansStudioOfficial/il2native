@@ -150,13 +150,18 @@ public sealed class PluginState
 /// by <see cref="Materialize"/>.</summary>
 static class HookArgs
 {
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Body, DefUse> s_defUse = new();
+    /// <summary>The def-use chains of a body being rewritten (kept while it is: the hooks added so far are not in them,
+    /// but none is a collection's load or a store).</summary>
+    public static DefUse DefUseOf(Body body) => s_defUse.GetValue(body, b => new DefUse(b));
+
     public static Func<Node, Body, Node?> Int(int v, TypeDesc int32) => (at, body) => Pending(body, at, new Node { Op = Opc.Const, Kind = VK.I32, SType = StackType.Int32, Type = int32, I = v });
     public static Func<Node, Body, Node?> Bool(bool v, TypeDesc boolean) => (at, body) => Pending(body, at, new Node { Op = Opc.Const, Kind = VK.I32, SType = StackType.Int32, Type = boolean, I = v ? 1 : 0 });
     public static Func<Node, Body, Node?> Null(TypeDesc obj) => (at, body) => Pending(body, at, new Node { Op = Opc.LdNull, Kind = VK.Ref, SType = StackType.ObjRef, Type = obj });
     public static Func<Node, Body, Node?> Self() => (at, _) => at;
     public static Func<Node, Body, Node?> Operand(int i) => (at, _) => at.A[i];
     /// <summary>The operand that names the object a receiver comes from (a field's object), resolved at the site.</summary>
-    public static Func<Node, Body, Node?> Path(Func<Node, Node?> find, TypeDesc obj) => (at, body) => find(at) is { Kind: VK.Ref } n ? n : Pending(body, at, new Node { Op = Opc.LdNull, Kind = VK.Ref, SType = StackType.ObjRef, Type = obj });
+    public static Func<Node, Body, Node?> Path(Func<Node, Body, Node?> find, TypeDesc obj) => (at, body) => find(at, body) is { Kind: VK.Ref } n ? n : Pending(body, at, new Node { Op = Opc.LdNull, Kind = VK.Ref, SType = StackType.ObjRef, Type = obj });
 
     /// <summary>A constant for a hook call at <paramref name="at"/>: inserted in its block right before the call goes
     /// in (the call is inserted at or after the operation, the constant right before the operation's place... so it
