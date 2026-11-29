@@ -814,8 +814,11 @@ public sealed partial class IlCompiler
 
     /// <summary>The release of what a slot holds (its type set, or its declared type's cone): rt.release_plain where no
     /// object of those types can be reached by another thread, else rt.release (always rt.release without threads).</summary>
-    internal WasmFunction ReleaseOfHeld(IEnumerable<TypeDesc>? holds, TypeDesc declared) =>
-        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShare(holds, declared) ? ReleasePlain : Rt.Release;
+    internal WasmFunction ReleaseOfHeldField(FieldDesc f) =>
+        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType) ? ReleasePlain : Rt.Release;
+
+    internal WasmFunction ReleaseOfHeldElements(TypeDesc elementType) =>
+        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareElements(elementType, false, elementType) ? ReleasePlain : Rt.Release;
 
     /// <summary>Objects of this declared type may be reached by another thread.</summary>
     internal bool SharesType(TypeDesc? t) => ThreadBuild && (Solution is not { } sol || sol.ThreadEscape.MayShare(null, t));
@@ -825,12 +828,11 @@ public sealed partial class IlCompiler
     {
         if (!ThreadBuild) return false;
         if (Solution is not { } sol) return true;
-        IEnumerable<TypeDesc>? holds = site.Op switch
+        return site.Op switch
         {
-            Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.FieldHolds(f),
-            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ElementsHoldExact(at.ElementType),
-            _ => null,
+            Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.ThreadEscape.MayShareField(f, t),
+            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ThreadEscape.MayShareElements(at.ElementType, true, t),
+            _ => sol.ThreadEscape.MayShare(null, t),
         };
-        return sol.ThreadEscape.MayShare(holds, t);
     }
 }

@@ -1508,7 +1508,7 @@ public sealed partial class IlCompiler
                         e.Get(0); e.Load(WOp.I32Load, 12); e.Set(n); e.I32(0); e.Set(i);
                         var brk = e.Block(); var loop = e.Loop();
                         e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(brk);
-                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeld(Solution?.ElementsHold(at.ElementType), at.ElementType));
+                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeldElements(at.ElementType));
                         e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
                         e.End(); e.End();
                     }

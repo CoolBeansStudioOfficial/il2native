@@ -180,6 +180,16 @@ static class EndToEnd
                         c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
                     }
                 }
+                // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
+                // by the site-token solve: the sites of a type are told apart, MEMORY-IR.md 6.3; IL2WASM_NO_SITE_TOKENS=1: all of them)
+                foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))
+                {
+                    var words = tl[11..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[0] && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    var (sh, tot) = t != null && info.Escape != null ? info.Escape.TokenReport(t) : (-1, -1);
+                    bool off = Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_TOKENS") == "1";
+                    c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
+                }
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
                 if (lt >= 0 && programTypes)
