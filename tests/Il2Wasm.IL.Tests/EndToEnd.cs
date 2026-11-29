@@ -44,7 +44,7 @@ static class EndToEnd
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
         var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true };
-        if (live) psi.Environment["IL2WASM_PRINT_LIVE"] = "1";
+        if (live) { psi.Environment["IL2WASM_PRINT_LIVE"] = "1"; psi.Environment["IL2WASM_PRINT_LIVE_TYPES"] = "1"; }
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
@@ -97,20 +97,26 @@ static class EndToEnd
     }
 
     /// <summary>A program against the framework (the real CoreLib): its module's bytes.</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false)
+    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false) => CompileOnFramework(dir, name, source, countObjects, out _);
+
+    /// <summary>The same, with the module's types by header id and the program's own module (for the leak check).</summary>
+    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program) info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
-        var entry = ctx.Load(name).EntryPoint!;
+        var module = ctx.Load(name);
+        var entry = module.EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = s_checked };
         if (countObjects) comp.CountObjects = true;
         // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
         foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
-        return Dump("fw." + name, comp.Compile(entry));
+        var bytes = Dump("fw." + name, comp.Compile(entry));
+        info = (comp.FinalTypes, module);
+        return bytes;
     }
 
     /// <summary>IL2WASM_IL_TESTS_DUMP=dir: every module the tests compile is also written there by name (to compare two
@@ -127,12 +133,14 @@ static class EndToEnd
         RunPrograms(c, "FrameworkPrograms", "end to end on the IL CoreLib: FrameworkPrograms against .NET", all: false);
 
     /// <summary>The old suite's cycle tests (CyclePrograms/*.cs, docs/MEMORY-IR.md S2), run like FrameworkPrograms. Only
-    /// with the filter "cycles", so the default run is unchanged. They are expected to fail until cycles are freed:
-    /// "// live: n" counts the objects left at exit, and the output must equal .NET's.</summary>
+    /// with the filter "cycles", so the default run is unchanged. "// live: n" counts the objects of the program's own
+    /// types left at exit (the owner's ruling of 2026-11-28, MEMORY-IR's S1 bar: types defined in the test program, not
+    /// the library's, whose statics differ from .NET's by design): 0, but for what the program's statics hold; and the
+    /// output must equal .NET's.</summary>
     public static void RunCycles(Checks c) =>
-        RunPrograms(c, "CyclePrograms", "cycle groups: CyclePrograms (the old suite's cycle tests) against .NET", all: true);
+        RunPrograms(c, "CyclePrograms", "cycle groups: CyclePrograms (the old suite's cycle tests) against .NET", all: true, programTypes: true);
 
-    static void RunPrograms(Checks c, string dirName, string section, bool all)
+    static void RunPrograms(Checks c, string dirName, string section, bool all, bool programTypes = false)
     {
         c.Section(section);
         var fw = FrameworkDir();
@@ -153,14 +161,32 @@ static class EndToEnd
             int live = -1;
             try
             {
-                var wasm = CompileOnFramework(fw, name, src, countObjects: expectLive >= 0);
+                var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
                 actual = Run(wasm, name);
+                int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
-                if (at >= 0) { if (expectLive >= 0) live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..at]; }
+                if (lt >= 0 && programTypes)
+                {
+                    // (the objects of the program's own types: a type whose definition is in the program's module)
+                    int end = actual.IndexOf('\n', lt);
+                    var list = actual[(lt + 12)..(end < 0 ? actual.Length : end)].Trim();
+                    live = 0;
+                    var left = new List<string>();
+                    foreach (var part in list.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var kv = part.Split(':');
+                        if (!info.Types.TryGetValue(int.Parse(kv[0]), out var t)) continue;
+                        if (t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program))
+                        { live += int.Parse(kv[1]); left.Add(t + " " + kv[1]); }
+                    }
+                    if (left.Count > 0) c.Info($"{name}: left at the end: {string.Join(", ", left)}");
+                    actual = actual[..lt];
+                }
+                else if (at >= 0) { if (expectLive >= 0) live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..(lt >= 0 ? lt : at)]; }
                 c.Info($"{name}: {wasm.Length} bytes" + (live >= 0 ? $", {live} objects live at the end" : ""));
             }
             catch (Exception e) { actual = "(compile failed) " + e.Message; }
-            if (expectLive >= 0) c.Eq($"{name}: objects live at the end (no leak)", live, expectLive);
+            if (expectLive >= 0) c.Eq(programTypes ? $"{name}: objects of the program's types live at the end (no leak)" : $"{name}: objects live at the end (no leak)", live, expectLive);
             if (actual != expected)
             {
                 c.True(name, false);
