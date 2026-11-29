@@ -1,4 +1,4 @@
-// idiom: any (on when the proof holds: docs/SIZE-HELLO.md section 8)
+// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default, docs/PREINIT.md)
 // expect: e|😀|\n�|\n�ab\n
 // Console.Out and Console.Error are two writers with an encoder of their own each (the oracle's would be one): a high
 // surrogate held by Out is not touched by what Error writes, and the pair is whole when Out's low one comes. The

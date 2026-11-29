@@ -1,4 +1,4 @@
-// idiom: any (on when the proof holds: docs/SIZE-HELLO.md section 8)
+// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default, docs/PREINIT.md)
 // oracle: utf8-stream
 // The console idiom (Lower/ConsoleIdiom.cs, docs/SIZE-HELLO.md section 8): Console.Out and Console.Error are the only
 // StreamWriters, over the stock UTF-8 encoding, so StreamWriter.Flush is lowered to the in-place transcoder. The output

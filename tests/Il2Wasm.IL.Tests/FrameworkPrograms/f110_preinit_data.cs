@@ -14,6 +14,9 @@ class Node
     public Node(int v, Node next, string label) { V = v; Next = next; Label = label; }
 }
 
+class Animal { public int Legs = 4; public string Name = "animal"; }
+class Dog : Animal { public string Sound = "woof"; public long Age = 7; public Dog() { Name = "dog"; Legs++; } }
+
 struct Pair { public int X; public string S; public long L; }
 
 static class Plain
@@ -34,6 +37,7 @@ static class Plain
     public static readonly short Small = -3;
     public static readonly bool Flag = true;
     public static readonly string Empty = string.Empty;
+    public static readonly Animal Pet = new Dog();
     public static readonly System.Collections.Generic.List<int> Grown = new System.Collections.Generic.List<int> { 1, 2, 3, 4, 5, 6, 7 };
     public static readonly string Joined = string.Empty + "x" + string.Empty;
 }
@@ -86,6 +90,7 @@ static class Program
         Console.WriteLine(Ordered.Value + " " + Reader.Sum);
         Plain.Grown.Add(8); Plain.Grown.RemoveAt(0);
         Console.WriteLine(string.Join(",", Plain.Grown) + " " + Plain.Grown.Count + " " + Plain.Grown.Capacity);
+        Console.WriteLine(Plain.Pet.Legs + Plain.Pet.Name + ((Dog)Plain.Pet).Sound + ((Dog)Plain.Pet).Age + Plain.Pet.GetType().Name);
         Console.WriteLine(Plain.Empty.Length + " " + ReferenceEquals(Plain.Empty, string.Empty) + " " + ReferenceEquals(Plain.Empty, "") + " " + Plain.Joined);
     }
 }
