@@ -1,0 +1,248 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Lower.Preinit;
+using Il2Wasm.IL.Reach;
+using Il2Wasm.IL.Types;
+using Il2Wasm.Wasm;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Lower;
+
+// What a preinitialized type becomes in the module (docs/PREINIT.md): its statics are initial data in place of a zeroed
+// block, the objects they hold (and those hold) are data too, immortal (a count of -1: no retain or release changes
+// it, nothing frees it, its finalizer, if it had one, would never run: such a class is not preinitialized), and the
+// type has no run-time constructor and no check at its accesses. MEMORY-IR 2.5's Persistent objects, owner ruling Q11.
+public sealed partial class IlCompiler
+{
+    PreinitManager PreMgr
+    {
+        get
+        {
+            if (_ctx.PreinitState is PreinitManager m) return m;
+            var ctx = _ctx;
+            var mgr = new PreinitManager(ctx, Facts.Substitutions, (x, s) => ImplementationOn(ctx, x, s));
+            ctx.PreinitState = mgr;
+            return mgr;
+        }
+    }
+
+    static readonly bool s_noPreinitFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_FACTS") == "1";
+    static readonly bool s_preinitStats = Environment.GetEnvironmentVariable("IL2WASM_PREINIT_STATS") == "1";
+
+    readonly Dictionary<TypeDesc, TypeResult?> _preInfo = new();
+    /// <summary>The types with a static constructor the module's code asked about (an access, a call).</summary>
+    readonly HashSet<TypeDesc> _cctorTypes = [];
+    readonly HashSet<PObj> _preSeen = new(ReferenceEqualityComparer.Instance);
+    readonly List<PObj> _preObjects = [];
+    readonly Dictionary<int, (TypeResult Result, int Kind)> _preBlocks = new();
+    readonly Dictionary<PObj, Blob> _preBlobs = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<int, Blob> _preBlockBlobs = new();
+
+    /// <summary>The type's static constructor, interpreted at compile time: its statics as it leaves them, which become
+    /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
+    internal TypeResult? Preinit(TypeDesc t)
+    {
+        if (PreinitManager.Off || t is not MetadataType { HasStaticConstructor: true } mt) return null;
+        if (_preInfo.TryGetValue(t, out var known)) return known;
+        var res = PreMgr.Scan(mt);
+        TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;
+        // (no solution yet: the answer may change, not kept)
+        if (res.Ok && r == null && Solution == null) return null;
+        _preInfo[t] = r;
+        return r;
+    }
+
+    /// <summary>The objects of the type's statics: each one registered once for the module, its type constructed, its
+    /// strings literals. Refused (the type stays lazy, for the rest of the compilation) when the module cannot hold
+    /// them as data.</summary>
+    TypeResult? RegisterPreinit(MetadataType t, TypeResult res)
+    {
+        var found = new List<PObj>();
+        var local = new HashSet<PObj>(ReferenceEqualityComparer.Instance);
+        string? why = null;
+        void Walk(object? v)
+        {
+            if (why != null) return;
+            switch (v)
+            {
+                case float fl when float.IsNaN(fl): why = "a NaN in the data"; return;
+                case double db when double.IsNaN(db): why = "a NaN in the data"; return;
+                case PStruct s: foreach (var x in s.F.Values) Walk(x); return;
+                case PObj o:
+                    if (_preSeen.Contains(o) || !local.Add(o)) return;
+                    found.Add(o);
+                    switch (o)
+                    {
+                        case PTypeObj: why = "a Type object in the data"; break;
+                        case PCls c: foreach (var x in c.F.Values) Walk(x); break;
+                        case PArr a: foreach (var x in a.E) Walk(x); break;
+                        case PBox b: Walk(b.V); break;
+                    }
+                    return;
+            }
+        }
+        foreach (var v in res.Statics!.Values) Walk(v);
+        if (why == null)
+        {
+            // (an object of a cycle-capable type has the arena's words before its header: not made in data yet)
+            if (Solution == null) return null;
+            var g = Groups;
+            if (g.Any)
+                foreach (var o in found)
+                {
+                    var ot = o switch { PCls c => (TypeDesc)c.Type, PArr a => a.Type, PBox b => b.Type, _ => null };
+                    if (ot != null && g.SccOf(ot) != 0) { why = "an object of the cycle-capable type " + ot; break; }
+                }
+        }
+        if (why != null) { PreMgr.Refuse(t, why); return null; }
+        foreach (var o in found)
+        {
+            _preSeen.Add(o);
+            // (a string literal is the module's own, one per text)
+            if (o is PStr { Literal: true } ls) { StringLiteral(ls.S); continue; }
+            _preObjects.Add(o);
+            switch (o)
+            {
+                case PCls c:
+                    Constructed(c.Type);
+                    if (!s_noPreinitFacts)
+                        foreach (var (f, v) in c.F)
+                            if (RoundFacts.FieldTracked(f) && PreMgr.ValOf(v, f.FieldType) is { } fv) Facts.NotePreinitStore(f, fv);
+                    break;
+                case PArr a: Constructed(a.Type); break;
+                case PBox b: Boxed(b.Type); break;
+            }
+        }
+        return res;
+    }
+
+    /// <summary>A type's static block is created: with the initial values of the preinitialized type's statics.</summary>
+    void NotePreinitBlock(int index, TypeDesc owner, int kind)
+    {
+        if (kind > 1 || Preinit(owner) is not { } r) return;
+        _preBlocks[index] = (r, kind);
+    }
+
+    // ------------------------------------------------------------------ layout
+
+    /// <summary>At the layout: the objects as data (header, fields) and the blocks of statics with their values.</summary>
+    void BuildPreinitData()
+    {
+        if (_preObjects.Count == 0 && _preBlocks.Count == 0) return;
+        foreach (var o in _preObjects) _preBlobs[o] = DataBlob(new byte[PreObjectSize(o)], 8);
+        foreach (var o in _preObjects)
+        {
+            var b = _preBlobs[o];
+            var d = b.Bytes;
+            Put(d, 0, -1);
+            switch (o)
+            {
+                case PCls c:
+                    Put(d, 4, _finalIds[_typeIds[c.Type]]);
+                    foreach (var (f, v) in c.F) WriteValue(b, IlContext.FieldOffset(f), f.FieldType, v);
+                    break;
+                case PArr a:
+                {
+                    Put(d, 4, _finalIds[_typeIds[a.Type]]);
+                    Put(d, 12, a.E.Length);
+                    var et = a.Type.ElementType;
+                    int es = SizeOfAny(et);
+                    for (int i = 0; i < a.E.Length; i++) WriteValue(b, ArrayDataOffset(a.Type) + i * es, et, a.E[i]);
+                    break;
+                }
+                case PBox bx:
+                    Put(d, 4, _finalIds[_typeIds[bx.Type]]);
+                    WriteValue(b, IlContext.ObjectHeader, bx.Type, bx.V);
+                    break;
+                case PStr s:
+                    Put(d, 4, 1);
+                    Put(d, 12, s.S.Length);
+                    for (int i = 0; i < s.S.Length; i++) { d[16 + 2 * i] = (byte)s.S[i]; d[17 + 2 * i] = (byte)(s.S[i] >> 8); }
+                    break;
+            }
+        }
+        // (a build that counts its objects, the tests' leak check: the objects in the data are live ones that were never freed,
+        // as the ones the constructor made were: they start the counts)
+        if (CountObjects && _preObjects.Count > 0)
+        {
+            if (_namedAt.TryGetValue("il2wasm.live", out int li))
+            {
+                var lb = DataBlob(new byte[4], 4);
+                Put(lb.Bytes, 0, _preObjects.Count);
+                _preBlockBlobs[li] = lb;
+            }
+            if (_namedAt.TryGetValue("il2wasm.live_types", out int ti))
+            {
+                var tb = DataBlob(new byte[4 * LiveTypeSlots], 4);
+                foreach (var o in _preObjects)
+                {
+                    int id = o switch { PCls c => _finalIds[_typeIds[c.Type]], PArr a => _finalIds[_typeIds[a.Type]], PBox b => _finalIds[_typeIds[b.Type]], _ => 1 };
+                    int slot = (uint)id < LiveTypeSlots ? id : LiveTypeSlots - 1;
+                    Put(tb.Bytes, 4 * slot, BitConverter.ToInt32(tb.Bytes, 4 * slot) + 1);
+                }
+                _preBlockBlobs[ti] = tb;
+            }
+        }
+        foreach (var (index, (res, kind)) in _preBlocks)
+        {
+            var (owner, _, size, align) = _staticBlocks[index];
+            var blob = DataBlob(new byte[Math.Max(size, 0)], Math.Max(align, 4));
+            _preBlockBlobs[index] = blob;
+            foreach (var (f, v) in res.Statics!)
+            {
+                if ((f.HasGCStaticBase ? 1 : 0) != kind) continue;
+                WriteValue(blob, f.Offset.AsInt, f.FieldType, v);
+            }
+        }
+    }
+
+    static void Put(byte[] d, int at, int v) { d[at] = (byte)v; d[at + 1] = (byte)(v >> 8); d[at + 2] = (byte)(v >> 16); d[at + 3] = (byte)(v >> 24); }
+
+    static int PreObjectSize(PObj o) => o switch
+    {
+        PCls c => Math.Max(IlContext.InstanceSize(c.Type), IlContext.ObjectHeader),
+        PArr a => ArrayDataOffset(a.Type) + a.E.Length * SizeOfAny(a.Type.ElementType),
+        PBox b => IlContext.ObjectHeader + Math.Max(4, SizeOfAny(b.Type)),
+        PStr s => 18 + 2 * s.S.Length,
+        _ => throw new InvalidOperationException(),
+    };
+
+    IAddress PreAddress(PObj o) => o is PStr { Literal: true } s ? StringLiteral(s.S) : _preBlobs[o];
+
+    /// <summary>A value of the type at an offset of a blob (a field, an element, a static): its bytes, and a relocation
+    /// for each reference.</summary>
+    void WriteValue(Blob b, int at, TypeDesc t, object? v)
+    {
+        var d = b.Bytes;
+        if (v is PStruct && t.Category is not (TypeFlags.ValueType or TypeFlags.Nullable)) throw new InvalidOperationException($"preinit: a struct value for the {t.Category} {t} at {at}");
+        switch (t.Category)
+        {
+            case TypeFlags.Boolean: case TypeFlags.Byte: case TypeFlags.SByte: d[at] = (byte)(int)v!; return;
+            case TypeFlags.Char: case TypeFlags.Int16: case TypeFlags.UInt16: { int x = (int)v!; d[at] = (byte)x; d[at + 1] = (byte)(x >> 8); return; }
+            case TypeFlags.Int32: case TypeFlags.UInt32: case TypeFlags.IntPtr: case TypeFlags.UIntPtr: case TypeFlags.Pointer: case TypeFlags.FunctionPointer:
+                Put(d, at, (int)v!); return;
+            case TypeFlags.Int64: case TypeFlags.UInt64: BitConverter.GetBytes((long)v!).CopyTo(d, at); return;
+            case TypeFlags.Single: BitConverter.GetBytes((float)v!).CopyTo(d, at); return;
+            case TypeFlags.Double: BitConverter.GetBytes((double)v!).CopyTo(d, at); return;
+            case TypeFlags.Enum: WriteValue(b, at, t.UnderlyingType, v); return;
+            case TypeFlags.ValueType: case TypeFlags.Nullable:
+                foreach (var (f, fv) in ((PStruct)v!).F) WriteValue(b, at + f.Offset.AsInt, f.FieldType, fv);
+                return;
+            default:
+                if (v == null) return;
+                b.Relocs.Add((at, PreAddress((PObj)v)));
+                return;
+        }
+    }
+
+    /// <summary>IL2WASM_PREINIT_STATS=1: how many static constructors the module needed, and how they went.</summary>
+    internal void ReportPreinit()
+    {
+        if (!s_preinitStats) return;
+        int pre = _cctorTypes.Count(t => _preInfo.GetValueOrDefault(t) != null), lazy = _cctorTypes.Count - pre;
+        Console.Error.WriteLine($"preinit: {pre} static constructors run at compile time, {lazy} left lazy; {_preObjects.Count} objects and {_preBlocks.Count} blocks of statics in the data");
+    }
+}

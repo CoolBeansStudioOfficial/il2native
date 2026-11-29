@@ -65,6 +65,7 @@ public sealed class RoundFacts
         'r' => ReturnCore((MethodDesc)key).ToString(),
         'f' => FieldCore((FieldDesc)key).ToString(),
         'w' => WrittenCore((FieldDesc)key) ? "1" : "0",
+        'p' => PreinitValue?.Invoke((FieldDesc)key)?.ToString() ?? "-",
         'i' => ImplsTextOf((MethodDesc)key),
         _ => throw new InvalidOperationException("read " + kind),
     };
@@ -161,6 +162,8 @@ public sealed class RoundFacts
 
     /// <summary>Each class instance field's stored values met (a field whose address was taken: Bottom).</summary>
     public Dictionary<FieldDesc, Val> Fields = new();
+    /// <summary>A static's value after its type's static constructor ran at compile time (Lower/Preinit), or null.</summary>
+    public Func<FieldDesc, Val?>? PreinitValue;
     /// <summary>The constructed types and all their bases.</summary>
     public HashSet<TypeDesc> ConstructedClasses = [];
     /// <summary>The types Unsafe.As reinterprets to or from.</summary>
