@@ -28,7 +28,7 @@ public sealed class PureCalls
 
     /// <summary>The bodies and answers of another round's evaluator are this one's too: an answer is a function of the
     /// call alone (nothing of a round's facts is read), so the rounds of one compilation keep one memo.</summary>
-    public void ShareWith(PureCalls other) { _bodies = other._bodies; _memo = other._memo; }
+    public void ShareWith(PureCalls other) { if (Environment.GetEnvironmentVariable("IL2WASM_NO_SHARED_PURE") == "1") return; _bodies = other._bodies; _memo = other._memo; }
     /// <summary>The evaluations in progress (a call back into one of them: not pure).</summary>
     readonly HashSet<(MethodDesc, string)> _active = [];
     public static int MemoHits, LocalHits, Runs, TaintedRuns;

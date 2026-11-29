@@ -495,7 +495,8 @@ public sealed partial class ProgramSolution
         var list = Reinterpretations();
         if (list.Count == 0) return false;
         var cr = ContainerOf(r); var cw = ContainerOf(w);
-        static bool Rel(TypeDesc? a, TypeDesc b) => a == null || a.CanCastTo(b) || b.CanCastTo(a);
+        var casts = _host.DispatchDefs;
+        bool Rel(TypeDesc? a, TypeDesc b) => a == null || casts.CanCast(a, b) || casts.CanCast(b, a);
         foreach (var (from, to) in list)
             if (Rel(cr, from) && Rel(cw, to) || Rel(cr, to) && Rel(cw, from)) return true;
         return false;

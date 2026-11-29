@@ -21,10 +21,12 @@ public sealed class DispatchIndex
     {
         readonly Dictionary<TypeDesc, TypeDesc[]?> _of = new();
         readonly Dictionary<(TypeDesc, TypeDesc), bool> _casts = new();
+        static readonly bool s_noCastMemo = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_MEMO") == "1";
 
         /// <summary>a.CanCastTo(b), kept for the rounds of the compilation (a function of the two types).</summary>
         public bool CanCast(TypeDesc a, TypeDesc b)
         {
+            if (s_noCastMemo) return a.CanCastTo(b);
             lock (_casts)
             {
                 if (_casts.TryGetValue((a, b), out var r)) return r;

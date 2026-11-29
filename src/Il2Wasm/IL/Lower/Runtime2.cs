@@ -527,6 +527,18 @@ public sealed partial class IlCompiler
 
     /// <summary>The tables' bodies: per kind, a table in the data read by the final type id (an id out of range reads
     /// type 0's entry; a by-ref type, Meta.ByRef, its element's).</summary>
+    /// <summary>The first single-dimension array type (in order of type ids) of each element type.</summary>
+    Dictionary<TypeDesc, TypeDesc> ArrayOfTable()
+    {
+        if (_arrayOf != null && _arrayOfCount == _typeIds.Count) return _arrayOf;
+        var r = new Dictionary<TypeDesc, TypeDesc>();
+        foreach (var k in _typeIds.Keys) if (k is ArrayType { IsSzArray: true } a) r.TryAdd(a.ElementType, k);
+        _arrayOfCount = _typeIds.Count;
+        return _arrayOf = r;
+    }
+    Dictionary<TypeDesc, TypeDesc>? _arrayOf;
+    int _arrayOfCount;
+
     void EmitTypeTables(Func<TypeDesc, int> final, int count, TypeDesc?[] byFinal)
     {
         var lists = new Dictionary<string, Blob>();
@@ -561,7 +573,7 @@ public sealed partial class IlCompiler
                 "generic_args" => t => (Ids(Enumerable.Range(0, t.Instantiation.Length).Select(i => t.Instantiation[i])), 0),
                 "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType)),
                 "attrs" => t => (null, Attributes(t)),
-                "array_of" => t => (null, IdOr(_typeIds.Keys.FirstOrDefault(x => x is ArrayType { IsSzArray: true } a && a.ElementType == t))),
+                "array_of" => t => (null, IdOr(ArrayOfTable().GetValueOrDefault(t))),
                 "assembly" => t => (null, AssemblyIndexOf(t)),
                 "enum_info" => t => (t.IsEnum ? EnumInfo(t) : null, 0),
                 "meta" => t => (TypeRecord(t, final), 0),
