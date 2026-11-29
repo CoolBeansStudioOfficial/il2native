@@ -505,9 +505,8 @@ public sealed class ThreadEscape
             if (f.IsStatic && f.IsInitOnly && !f.IsThreadStatic && f.FieldType is ArrayType { Rank: 1 })
             {
                 bool any = true;
-                foreach (var m in _sol.Methods.Items)
+                foreach (var m in _sol.StaticsWrittenByOf(f))
                 {
-                    if (_sol.Summary(m) is not { } su || !su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f)) continue;
                     if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { any = false; break; }
                     var body = _sol.HeldBody(m) ?? _sol.BodyOf(m);
                     int stores = 0;

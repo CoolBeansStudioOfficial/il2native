@@ -92,6 +92,8 @@ public sealed partial class IlCompiler : IReachHost
 
     MethodDesc? IReachHost.Resolve(TypeDesc exact, MethodDesc slot) => Implementation(exact, slot);
 
+    DispatchIndex.Defs IReachHost.DispatchDefs => _dispatchDefs;
+
     /// <summary>A method's plan, between the solve and lowering (section 1.2's per-method phase). The naive plan
     /// (Ir/Ownership.cs) only with IL2WASM_MEM_NAIVE=1; the planner is the default; IL2WASM_MEM_NAIVE=1 always means the naive
     /// plan (the baseline the removal share is measured against).</summary>
