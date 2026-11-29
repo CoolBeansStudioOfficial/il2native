@@ -49,9 +49,13 @@ public sealed partial class IlCompiler
 
     /// <summary>The type's static constructor, interpreted at compile time: its statics as it leaves them, which become
     /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
+    /// <summary>No preinitialization: switched off, or a build with plugins (a plugin reads and instruments the program as
+    /// written, its static constructors' writes included, SPEC 11.1: preinitialization is an optimization after it).</summary>
+    internal bool PreinitOff => PreinitManager.Off || Plugins.Count > 0 || _pluginAnalysis;
+
     internal TypeResult? Preinit(TypeDesc t)
     {
-        if (PreinitManager.Off || t is not MetadataType { HasStaticConstructor: true } mt) return null;
+        if (PreinitOff || t is not MetadataType { HasStaticConstructor: true } mt) return null;
         if (_preInfo.TryGetValue(t, out var known)) return known;
         var res = PreMgr.Scan(mt);
         TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;
