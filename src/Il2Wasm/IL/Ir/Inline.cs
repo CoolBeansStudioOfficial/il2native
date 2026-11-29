@@ -90,6 +90,7 @@ public static class Inline
     internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
+    static readonly bool s_inCctor = Environment.GetEnvironmentVariable("IL2WASM_INLINE_CCTOR") == "1";
     static readonly bool s_noStructs = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_STRUCTS") == "1";
     /// <summary>Break twin (tests): a callee that writes its struct parameter through its address (stfld) is inlined
     /// too, writing the caller's value.</summary>
@@ -177,6 +178,9 @@ public static class Inline
 
     static InlineSite? StepCore(PlanContext ctx, MethodPlan plan, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee, MethodSummary own)
     {
+        // (a type initializer runs once: nothing to gain, and TimerQueue..cctor with CreateTimerQueues inlined leaves the timer
+        // queues' objects live at the end of c127_everything_is_freed (a group-runtime path the call does not take): IL2WASM_INLINE_CCTOR=1 inlines in them)
+        if (!s_inCctor && ctx.Method.Name.ToString() == ".cctor") return null;
         var body = ctx.Body;
         var st = s_state.GetValue(plan, _ => new State());
         if (st.Done) return null;
