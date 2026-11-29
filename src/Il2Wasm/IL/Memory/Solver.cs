@@ -52,6 +52,7 @@ public sealed class Solver
     /// code outside the IR calls), for the type sets' unknown parameters.</summary>
     readonly List<MethodDesc> _externalRoots = [];
     bool _reaching;
+    int _imported;
 
     public void Root(MethodDesc m)
     {
@@ -73,6 +74,7 @@ public sealed class Solver
                 var m = _work.Dequeue();
                 var u = _host.Import(m);
                 _units[m] = u;
+                if (s_trace && ++_imported % 5000 == 0) Console.Error.WriteLine($"mem: reach {_imported} imported, {_work.Count} queued, {_constructed.Count} constructed, {_slots.Count} slots; {_clock.ElapsedMilliseconds} ms, heap {GC.GetTotalMemory(false) >> 20} MB");
                 if (u?.Summary is not { } s) continue;
                 foreach (var c in s.Calls) Root(c);
                 foreach (var t in s.Initializes) if (_initialized.Add(t) && t.GetStaticConstructor() is { } cctor) Root(cctor);
