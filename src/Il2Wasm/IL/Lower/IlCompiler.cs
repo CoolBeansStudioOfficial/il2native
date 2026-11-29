@@ -38,7 +38,8 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _constructed = [];
     readonly List<TypeDesc> _constructedOrder = [];
     readonly Dictionary<MethodDesc, WasmFunction> _stubs = new();
-    readonly HashSet<(TypeDesc, MethodDesc)> _resolved = [];
+    Il2Wasm.IL.Memory.DispatchIndex? _dispatchIndex;
+    Il2Wasm.IL.Memory.DispatchIndex DispatchIndex => _dispatchIndex ??= new Il2Wasm.IL.Memory.DispatchIndex(_constructedOrder);
     readonly Dictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
     readonly Dictionary<TypeDesc, WasmFunction> _isinst = new(), _cast = new(), _unbox = new(), _init = new();
     readonly Dictionary<string, (IAddress addr, int index)> _literals = new();
@@ -281,7 +282,7 @@ public sealed partial class IlCompiler
     {
         var r = new Dictionary<MethodDesc, MethodDesc[]>();
         foreach (var slot in _stubs.Keys)
-            r[slot] = _constructedOrder.Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
+            r[slot] = DispatchIndex.All(slot, _constructedOrder.Count).Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
         return r;
     }
 
@@ -743,11 +744,8 @@ public sealed partial class IlCompiler
     {
         bool any = false;
         foreach (var slot in _stubs.Keys.ToList())
-            foreach (var x in _constructedOrder.ToList())
-            {
-                if (!_resolved.Add((x, slot))) continue;
+            foreach (var x in DispatchIndex.Unvisited(slot, _constructedOrder.Count))
                 if (Implementation(x, slot) is { } impl && !_functions.ContainsKey(impl)) { _compiling = null; _dispatchWhy = (slot, x); FunctionFor(impl); _dispatchWhy = default; any = true; }
-            }
         if (RequestFinalizers()) any = true;
         if (RequestGroupRuntime()) any = true;
         if (RequestActivation()) any = true;

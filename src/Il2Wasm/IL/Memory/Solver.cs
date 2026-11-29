@@ -31,13 +31,13 @@ public sealed class Solver
     readonly HashSet<MethodDesc> _slotSet = [];
     readonly List<TypeDesc> _constructed = [];
     readonly HashSet<TypeDesc> _constructedSet = [];
-    readonly HashSet<(TypeDesc, MethodDesc)> _resolved = [];
+    readonly DispatchIndex _dispatch;
     readonly HashSet<MethodDesc> _taken = [];
     readonly HashSet<TypeDesc> _initialized = [];
     /// <summary>IL2WASM_MEM_TRACE=1: the reach phase's counts on stderr.</summary>
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "1";
 
-    public Solver(IReachHost host) { _host = host; }
+    public Solver(IReachHost host) { _host = host; _dispatch = new DispatchIndex(_constructed); }
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     static readonly bool s_heap = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE_HEAP") == "1";
 
@@ -117,11 +117,8 @@ public sealed class Solver
     {
         bool any = false;
         foreach (var slot in _slots.ToList())
-            foreach (var x in _constructed.ToList())
-            {
-                if (!_resolved.Add((x, slot))) continue;
+            foreach (var x in _dispatch.Unvisited(slot, _constructed.Count))
                 if (_host.Resolve(x, slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
-            }
         return any || _work.Count > 0;
     }
 
