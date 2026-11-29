@@ -29,7 +29,7 @@ namespace Il2Wasm.IL.Lower;
 // Rt.NoThreads), compiled once.
 public sealed partial class IlCompiler
 {
-    internal static readonly bool NoThreads = Environment.GetEnvironmentVariable("IL2WASM_NO_THREADS") == "1";
+    public static bool NoThreads = Environment.GetEnvironmentVariable("IL2WASM_NO_THREADS") == "1";
     static readonly bool s_traceThreads = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_TRACE") == "1";
     /// <summary>This compile is the threaded build.</summary>
     internal static bool ThreadBuild => Ir.Constants.Threads;

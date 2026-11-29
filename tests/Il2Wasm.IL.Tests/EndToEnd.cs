@@ -120,8 +120,12 @@ static class EndToEnd
         var oldStress = Environment.GetEnvironmentVariable("IL2WASM_GC_STRESS");
         if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1");
         byte[] bytes;
+        // ("// no-threads": the build has one thread, as IL2WASM_NO_THREADS=1: timers and the pool's work run when it waits)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal);
+        bool oldNoThreads = IlCompiler.NoThreads;
+        if (noThreads) IlCompiler.NoThreads = true;
         try { bytes = Dump("fw." + name, comp.Compile(entry)); }
-        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); }
+        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; }
         info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
