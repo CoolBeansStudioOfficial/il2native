@@ -588,12 +588,15 @@ public sealed partial class IlCompiler
                 e.Set(tid);
                 e.Get(tid); e.I32(LiveTypeSlots - 1); e.Get(tid); e.I32(LiveTypeSlots); e.Op(WOp.I32LtU); e.Op(WOp.Select);
                 e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(_liveTypes); e.Op(WOp.I32Add); e.Set(tid);
-                e.Get(tid); e.Get(tid); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+                // (threads: the counts are atomic, or the leak check reads what two threads' updates lost)
+                if (ThreadBuild) { e.Get(tid); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop); }
+                else { e.Get(tid); e.Get(tid); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); }
             }
             for (int i = 0; i < inner.Type.Params.Length; i++) e.Get(i);
             e.Call(inner);
             if (m.GetName() == "AllocObject") { int res = e.AddLocal(ValType.I32); e.Tee(res); e.Set(res); WatchEvent(e, 3, res); e.Get(res); }
-            e.I32Addr(_counted); e.I32Addr(_counted); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+            if (ThreadBuild) { e.I32Addr(_counted); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop); }
+            else { e.I32Addr(_counted); e.I32Addr(_counted); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); }
             return w;
         }
         // a P/Invoke or an internal call: the runtime's method that serves it (or what .NET throws)

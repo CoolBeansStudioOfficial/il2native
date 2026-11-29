@@ -5278,10 +5278,11 @@ namespace Il2Wasm.Runtime
         /// below 256); 0 for a type that is no part list.</summary>
         [Intrinsic] static extern int PartListInfo(int typeId);
 
-        static int s_phTab, s_phCap, s_phLive, s_phUsed, s_phLock;
+        static int s_phTab, s_phCap, s_phLive, s_phUsed;
 
-        static void PhLock() { while (Atomic.CompareExchange32(ref s_phLock, 0, 1) != 0) { } }
-        static void PhUnlock() { Atomic.Store32(ref s_phLock, 0); }
+        /// <summary>(the heap lock, reentrant, taken last of all: nothing is counted or destroyed under it; a lock of the table's own, a spin on a word, let two threads in)</summary>
+        static void PhLock() { HeapLock(); }
+        static void PhUnlock() { HeapUnlock(); }
 
         /// <summary>The table's slot of the key (its index), or the complement of where it goes.</summary>
         static int PhSlot(int key)

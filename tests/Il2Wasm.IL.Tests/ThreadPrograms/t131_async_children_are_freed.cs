@@ -1,3 +1,4 @@
+// live: 0
 // Ported from tests/Conformance/131_async_children_are_freed.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
 // Objects an async method makes and attaches to a parent it was given, in a program where a task can be on a cycle
 // (a continuation that captures what holds its task): they refer to the parent before they are in its list, held

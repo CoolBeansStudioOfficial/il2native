@@ -1,3 +1,4 @@
+// live: 0
 // The hold of a list of parts on its owner (MEMORY-IR 5.2) in a threaded build: each thread builds trees whose nodes keep
 // their children in a List and their parent in a field (a part pair of the thread's own, taken in a threaded build only
 // because no other thread reaches it), lets the root go while it holds a list, an enumerator, an element and an element's

@@ -1,3 +1,4 @@
+// live: 0
 // Ported from tests/Conformance/135_finalizer_lock_order.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
 // An object a group of objects that refer to each other frees has a finalizer that takes a lock of the runtime's
 // wait subsystem (a SafeHandle's, through the task machinery), while the timer thread holds that lock and waits for

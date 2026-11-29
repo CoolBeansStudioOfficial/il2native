@@ -1,3 +1,5 @@
+// live: 37
+// (what its statics and its lambdas' cache keep: the rest is freed)
 // S3 round 2 (Borrows PathMayBeShared): a path read through memory another thread can write must stay counted. A worker
 // overwrites (1) a field of an object the main thread made and handed over in a closure, (2) the elements of a static array,
 // (3) a field two steps down a static, while the main thread reads through each path. Each inner object's V is its outer's
