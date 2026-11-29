@@ -109,7 +109,7 @@ static class EndToEnd
         ctx.SetCoreLib();
         var module = ctx.Load(name);
         var entry = module.EntryPoint!;
-        var comp = new IlCompiler(ctx) { Checked = s_checked };
+        var comp = new IlCompiler(ctx) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
         var bytes = Dump("fw." + name, comp.Compile(entry));
