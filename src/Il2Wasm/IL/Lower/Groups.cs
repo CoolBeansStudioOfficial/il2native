@@ -274,11 +274,17 @@ public sealed partial class IlCompiler
         var r = new List<(int, TypeDesc)>();
         void Walk(TypeDesc t, int at)
         {
+            // (an [InlineArray(N)] struct has one declared field and N elements of it at its size's stride)
+            int repeat = t is MetadataType { IsInlineArray: true } ia ? ia.GetClassLayout().InlineArrayLength : 1;
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic) continue;
-                if (Kinds.Of(f.FieldType) == VK.Ref) r.Add((at + IlContext.FieldOffset(f), f.FieldType));
-                else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) Walk(f.FieldType, at + IlContext.FieldOffset(f));
+                int stride = Kinds.SizeOf(f.FieldType);
+                for (int i = 0; i < repeat; i++)
+                {
+                    if (Kinds.Of(f.FieldType) == VK.Ref) r.Add((at + IlContext.FieldOffset(f) + i * stride, f.FieldType));
+                    else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) Walk(f.FieldType, at + IlContext.FieldOffset(f) + i * stride);
+                }
             }
         }
         Walk(st, 0);
