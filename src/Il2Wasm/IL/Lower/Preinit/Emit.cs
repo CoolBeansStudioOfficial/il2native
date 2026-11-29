@@ -47,7 +47,9 @@ public sealed partial class IlCompiler
     /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
     internal TypeResult? Preinit(TypeDesc t)
     {
-        if (PreinitManager.Off || t is not MetadataType { HasStaticConstructor: true } mt) return null;
+        // (a build that counts its objects, the tests' leak check: the objects a constructor makes are counted as it makes them, and the
+        // ones a program never reaches are not made; objects in the data would count either way wrongly: not preinitialized)
+        if (PreinitManager.Off || CountObjects || t is not MetadataType { HasStaticConstructor: true } mt) return null;
         if (_preInfo.TryGetValue(t, out var known)) return known;
         var res = PreMgr.Scan(mt);
         TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;

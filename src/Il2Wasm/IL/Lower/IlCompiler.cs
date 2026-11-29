@@ -106,7 +106,7 @@ public sealed partial class IlCompiler
         Rt = new RtFns(this);
         Facts.Resolve = Implementation;
         // (the manager is the compilation's, not the round's: the facts it answers go into RoundFacts, which outlive the round)
-        if (!PreinitManager.Off) Facts.PreinitStatic = PreMgr.StaticValue;
+        if (!PreinitManager.Off) { var pm = PreMgr; Facts.PreinitStatic = f => Ir.Constants.ObjectsCounted ? null : pm.StaticValue(f); }
         Facts.Native = NativeMethod;
         if (RcStats.On) RcStats = new RcStats(this);
         _literalAt = [];
