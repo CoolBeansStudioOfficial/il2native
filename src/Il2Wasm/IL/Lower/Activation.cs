@@ -84,7 +84,7 @@ public sealed partial class IlCompiler
         return (!IsPublic(ctor) ? 3 : 0, ctor);
     }
 
-    IEnumerable<TypeDesc> ActivationCandidates() => _typeOfOrder.Concat(_constructedOrder).Where(t => !t.IsCanonicalSubtype(CanonicalFormKind.Any)).Distinct();
+    IEnumerable<TypeDesc> ActivationCandidates() => _typeOfOrder.Concat(_constructedOrder).Where(t => !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)).Distinct();
 
     /// <summary>Once Activator is reached: each candidate's constructor compiled (ResolveDispatch's fixed point).</summary>
     bool RequestActivation()

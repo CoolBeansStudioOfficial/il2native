@@ -169,7 +169,7 @@ public sealed partial class IlCompiler
     IEnumerable<TypeDesc> Derived(TypeDesc st)
     {
         foreach (var t in _constructedOrder.ToList())
-            if (t == st || t is not ParameterizedType && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
+            if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
     }
 
     /// <summary>The member records the program's reflection can reach, for each type; true when anything new was made. A
@@ -224,7 +224,7 @@ public sealed partial class IlCompiler
         any = made;
         foreach (var t in candidates)
         {
-            if (t is not MetadataType mt || t.IsGenericDefinition || t.IsCanonicalSubtype(CanonicalFormKind.Any)
+            if (t is not MetadataType mt || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any)
                 || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();

@@ -419,6 +419,8 @@ public static class Signatures
     /// <summary>The borrowed return of 4.4 (getters, <c>return this</c>, an element of a field's array): every return
     /// gives the same path from one reference parameter, at most three field or element steps, and nothing in the
     /// method writes or calls (so the path holds from the load to the return; the caller's proofs take it from there).</summary>
+    static readonly bool s_noCastBlocksBorrow = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_BLOCKS_BORROW") == "1";
+
     static BorrowPath? ReturnPath(ProgramSolution sol, MethodDesc m, Body body)
     {
         if (m.Signature.ReturnType is var rt && (rt.IsVoid || Kinds.Of(rt) != VK.Ref)) return null;
@@ -456,6 +458,9 @@ public static class Signatures
         // IL2WASM_NO_RETURN_THIS_THROUGH_CALLS=1: any call or store keeps the Entry only)
         // (only the parameter or the static itself: a cast of it, as Enum.ValidateRuntimeType returns, is a value of its own
         // that the plan counts, so its entry cannot return it as a borrow)
+        // (a cast of the parameter is a value of its own that the plan counts, with or without a call in the way, so the entry cannot
+        // return it as a borrow: the verifier's check of a borrowed-return entry, RuntimeModuleBuilder.GetRuntimeModuleFromModule's `m as RuntimeModule`)
+        if (viaCast && !s_noCastBlocksBorrow) return null;
         if (blocked && !(path is { Steps.Length: 0, Root: RootKind.Arg or RootKind.Static } && !viaCast && !s_noReturnThisThroughCalls)) return null;
         return path;
     }
