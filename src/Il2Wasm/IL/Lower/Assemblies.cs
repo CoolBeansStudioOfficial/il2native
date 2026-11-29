@@ -144,14 +144,14 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noTypeAttributes = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_ATTRIBUTES") == "1";
 
-    /// <summary>A type's reflection record for Meta: ten words, all zero but the method count and table (words 4 and 5,
-    /// the methods' records: MethodRecords.cs), nattrs (word 8) and attrs (word 9, a list of (type id, factory + 1)
-    /// pairs). Null when the type has neither an attribute nor a method the program can ask for.</summary>
+    /// <summary>A type's reflection record for Meta: ten words (Boundary/Meta.cs): the fields, properties, methods and
+    /// constructors the program can ask for (words 0 to 7: MemberRecords.cs), nattrs (word 8) and attrs (word 9, a list of
+    /// (type id, factory + 1) pairs). Null when the type has neither an attribute nor a member the program can ask for.</summary>
     Blob? TypeRecord(TypeDesc t, Func<TypeDesc, int> final)
     {
         _typeAttributes.TryGetValue(t, out var list);
-        _typeMethods.TryGetValue(t, out var methods);
-        if ((list == null || list.Count == 0) && (methods == null || methods.Count == 0)) return null;
+        _typeMembers.TryGetValue(t, out var members);
+        if ((list == null || list.Count == 0) && (members == null || !members.Any)) return null;
         var words = new int[10];
         var relocs = new List<(int, IAddress)>();
         if (list is { Count: > 0 })
@@ -161,11 +161,7 @@ public sealed partial class IlCompiler
             words[8] = list.Count;
             relocs.Add((9 * 4, lb));
         }
-        if (methods is { Count: > 0 })
-        {
-            words[4] = methods.Count;
-            relocs.Add((5 * 4, MethodTable(methods, final)));
-        }
+        if (members != null) MemberTables(members, final, words, relocs);
         return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }
 

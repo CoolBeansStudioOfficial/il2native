@@ -542,7 +542,7 @@ public sealed partial class IlCompiler
         foreach (var (kind, fn) in _typeTables)
         {
             // (no type has a record: the table is not made, and Meta reads 0)
-            if (kind == "meta" && _typeAttributes.Count == 0 && _typeMethods.Count == 0) { new Emitter(fn).I32(0); continue; }
+            if (kind == "meta" && _typeAttributes.Count == 0 && _typeMembers.Count == 0) { new Emitter(fn).I32(0); continue; }
             if (kind == "marshal" && _marshalWanted.Count == 0) { new Emitter(fn).I32(0); continue; }
             Func<TypeDesc, (IAddress?, int)> entry = kind switch
             {

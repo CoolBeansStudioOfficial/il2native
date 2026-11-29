@@ -31,6 +31,8 @@ public sealed partial class IlCompiler : IReachHost
             if (il != null && m != typical) il = new InstantiatedMethodIL(m, il);
             // ([UnsafeAccessor]: a body made for the instantiation)
             il ??= UnsafeAccessors.Body(m);
+            // (a reflection record's thunk: ReflectionThunk.cs)
+            il ??= (m as Internal.IL.Stubs.ILStubMethod)?.EmitIL();
             u.Il = il;
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); u.ErrorBeforeImport = true; return u; }

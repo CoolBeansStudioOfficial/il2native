@@ -168,5 +168,5 @@ static class EndToEnd
         }
     }
 
-    internal static string Indent(string s) => string.Join("", s.Split('\n').Take(40).Select(l => "       | " + l + "\n"));
+    internal static string Indent(string s) => string.Join("", s.Split('\n').Take(int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_TEST_LINES"), out int tl) ? tl : 40).Select(l => "       | " + l + "\n"));
 }

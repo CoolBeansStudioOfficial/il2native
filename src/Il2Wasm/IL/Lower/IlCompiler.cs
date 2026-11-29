@@ -366,7 +366,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMethodRecords())
+        while (RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -618,8 +618,8 @@ public sealed partial class IlCompiler
             new Emitter(f).Op(WOp.Unreachable);
             return;
         }
-        if (typical!.IsAggressiveInlining) f.InlineHint = true;
-        if (typical.IsNoInlining) f.NoInline = true;
+        if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
+        if (typical?.IsNoInlining == true) f.NoInline = true;
         // (an ILLink substitution: the stub is the body)
         if (Facts.Substitutions.Method(m) is { } stub)
         {
