@@ -941,14 +941,14 @@ sealed class ProgramBorrows
         var key = MemKey.Field(f);
         var writers = new List<MethodDesc>();
         // (the stores of every key indexed once: ProgramSolution.StoreIdx)
-        var idx = _s.StoreIdx;
-        if (idx.AddrFields.Contains(key)) return false;
-        if (idx.Stores.TryGetValue(key, out var storing))
-            foreach (var (m, n) in storing)
+        if (_s.AddressTaken(key)) return false;
+        {
+            foreach (var (m, n) in _s.StoresOfKey(key))
             {
                 if (n > 1 || !m.IsConstructor || m.OwningType.GetTypeDefinition() != own) return false;
                 writers.Add(m);
             }
+        }
         foreach (var w in writers) if (!OnceOnThis(w, key, writers)) return false;
         return true;
     }

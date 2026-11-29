@@ -519,7 +519,8 @@ public sealed partial class ProgramSolution
         // sets' flow through Unsafe.As does. IL2WASM_NO_ALIAS_PAIRS=1: the old rule)
         if (_anyUnsafeAs == true && (s_noAliasPairs || ReinterpretAliases(r, w))) return true;
         if (rt.IsInterface || wt.IsInterface || rt.IsObject || wt.IsObject || rt.IsGenericParameter || wt.IsGenericParameter) return true;
-        return rt.CanCastTo(wt) || wt.CanCastTo(rt);
+        var casts = _host.DispatchDefs;
+        return casts.CanCast(rt, wt) || casts.CanCast(wt, rt);
     }
 
     /// <summary>A read of a key: the key's set and those of the slot-like keys that may alias it, kept to the types the

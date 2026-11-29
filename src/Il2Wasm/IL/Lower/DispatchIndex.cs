@@ -20,6 +20,19 @@ public sealed class DispatchIndex
     public sealed class Defs
     {
         readonly Dictionary<TypeDesc, TypeDesc[]?> _of = new();
+        readonly Dictionary<(TypeDesc, TypeDesc), bool> _casts = new();
+
+        /// <summary>a.CanCastTo(b), kept for the rounds of the compilation (a function of the two types).</summary>
+        public bool CanCast(TypeDesc a, TypeDesc b)
+        {
+            lock (_casts)
+            {
+                if (_casts.TryGetValue((a, b), out var r)) return r;
+            }
+            bool v = a.CanCastTo(b);
+            lock (_casts) _casts[(a, b)] = v;
+            return v;
+        }
 
         /// <summary>The definitions the type can be cast to, or null when the type is a candidate of every slot.</summary>
         public TypeDesc[]? Of(TypeDesc x)
@@ -38,8 +51,10 @@ public sealed class DispatchIndex
         {
             if (!x.IsDefType || x.IsArray || x.IsInterface) return null;
             var set = new HashSet<TypeDesc>();
-            for (var c = x; c != null; c = c.BaseType) set.Add(c.GetTypeDefinition());
-            foreach (var i in x.RuntimeInterfaces) set.Add(i.GetTypeDefinition());
+            // (an owner without variance is matched by the very type, so that the instantiations of a generic interface are
+            // not each other's candidates; one with variance by its definition)
+            for (var c = x; c != null; c = c.BaseType) { set.Add(c); set.Add(c.GetTypeDefinition()); }
+            foreach (var i in x.RuntimeInterfaces) { set.Add(i); set.Add(i.GetTypeDefinition()); }
             var r = new TypeDesc[set.Count];
             set.CopyTo(r);
             return r;
@@ -89,7 +104,7 @@ public sealed class DispatchIndex
     {
         if (Off || EverythingCasts(owner)) { for (int i = from; i < to; i++) yield return i; yield break; }
         Sync(constructed);
-        var a = _byDef.GetValueOrDefault(owner.GetTypeDefinition()) ?? s_none;
+        var a = _byDef.GetValueOrDefault(owner.HasVariance ? owner.GetTypeDefinition() : owner) ?? s_none;
         var b = _always;
         int ia = Lower(a, from), ib = Lower(b, from);
         for (; ; )
