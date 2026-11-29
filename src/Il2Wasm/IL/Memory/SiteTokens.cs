@@ -134,6 +134,10 @@ public sealed partial class ProgramSolution
                         case Opc.NewArr: ti = IndexOf(n.Type); break;
                         case Opc.Box: ti = IndexOf(n.X as TypeDesc ?? n.Type); break;
                         case Opc.NewObj when n.X is MethodDesc ctor && _host.ConstructorTarget(ctor) == ctor: ti = IndexOf(ctor.OwningType); break;
+                        // (a string the runtime allocates: each call of string.FastAllocateString is a site of its own, its result a fresh string)
+                        case Opc.Call when !s_noStringSites && stringIndex >= 0 && IsFastAllocateString(n.X as MethodDesc): ti = stringIndex; break;
+                        // (and where the runtime wraps its own fresh string: Take<string>(AllocString(n)), inlined or not)
+                        case Opc.Call when !s_noStringSites && stringIndex >= 0 && IsTakeOfNewString(n): ti = stringIndex; break;
                         case Opc.LdStr when n.X is string lit && stringIndex >= 0:
                             if (!_literalTokens.ContainsKey(lit)) _literalTokens[lit] = NewToken(stringIndex);
                             continue;
@@ -145,6 +149,18 @@ public sealed partial class ProgramSolution
         }
         return _tokType.Count <= s_tokenMax;
     }
+
+    /// <summary>Rt.Take&lt;string&gt;(Rt.AllocString(n)): the runtime's fresh string (the only way a string is made from memory).</summary>
+    internal static bool IsTakeOfNewString(Node n) =>
+        n.Op == Opc.Call && n.X is MethodDesc { HasInstantiation: true } t && t.GetName() == "Take" && t.OwningType is MetadataType { } o && o.GetName() == "Rt" && o.GetNamespace() == "Il2Wasm.Runtime"
+        && t.Instantiation[0].IsString && n.A.Length == 1;
+
+    static readonly bool s_noStringSites = Environment.GetEnvironmentVariable("IL2WASM_NO_STRING_SITES") == "1";
+
+    /// <summary>string.FastAllocateString(int): the one function the library's strings come from (Rt.AllocString, then Take): its
+    /// result is a new string at each call. IL2WASM_NO_STRING_SITES=1: the result is Top, as before (every string token).</summary>
+    internal static bool IsFastAllocateString(MethodDesc? m) =>
+        m != null && m.GetName() == "FastAllocateString" && m.OwningType.IsString && m.Signature.IsStatic;
 
     Dictionary<TypeDesc, int> BuildAllIndex()
     {
