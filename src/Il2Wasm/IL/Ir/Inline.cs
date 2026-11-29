@@ -85,9 +85,9 @@ public static class Inline
     static readonly bool s_noDevirt = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_DEVIRT") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_INLINE_TRACE") == "1";
     static readonly bool s_traceBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_TRACE_BREAK") == "1";
-    /// <summary>IL2WASM_NO_INLINE_SCOPES=1: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
+    /// <summary>IL2WASM_INLINE_SCOPES=1 turns inline frames on (off by default since f34_null_location_access, r05_traces and r60_ir_inline differ with them: a null location through an inlined intrinsic, trace lines). Off: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
     /// so a callee a trace could show (one that may throw) is not inlined, as before.</summary>
-    internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
+    internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_INLINE_SCOPES") != "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
     static readonly bool s_noStructs = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_STRUCTS") == "1";
