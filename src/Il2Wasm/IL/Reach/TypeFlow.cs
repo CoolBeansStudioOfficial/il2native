@@ -239,10 +239,14 @@ sealed class FlowBuilder
         var sig = c.Signature;
         int off = sig.IsStatic ? 0 : 1;
         // (every Type argument goes to its parameter, a Type receiver to the callee's `this`)
+        // (Activator.CreateInstance(Type) and (Type, bool) are served by the activation switch, not by records)
+        bool activation = c.Signature.IsStatic && c.OwningType is MetadataType { Name: var _ } ao && ao.GetName() == "Activator" && ao.GetNamespace() == "System" && c.GetName() == "CreateInstance"
+            && sig.Length >= 1 && IsTypeType(sig[0]) && (sig.Length == 1 || sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean));
         for (int j = 0; j < sig.Length && j + off < n.A.Length; j++)
         {
             var pt = sig[j];
             var a = n.A[j + off];
+            if (activation) break;
             if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, j + off), Eval(a), _m));
             else if (pt.IsObject && (a.Op == Opc.TypeOf || a.Op == Opc.Call && a.X is MethodDesc gm && gm.GetName() == "GetType" && !gm.Signature.IsStatic))
             {
@@ -250,8 +254,8 @@ sealed class FlowBuilder
                 if (!ev.Unknown) Facts.Edges.Add((new FlowLoc(c, j + off), ev, _m));
             }
         }
-        if (!sig.IsStatic && n.A.Length > 0 && IsTypeType(c.OwningType)) Facts.Edges.Add((new FlowLoc(c, 0), Eval(n.A[0]), _m));
-        Sink(n, c);
+        // (a reflection call of a known shape is a sink; the receiver of another call on a Type goes to the callee's own annotation)
+        if (!Sink(n, c) && !sig.IsStatic && n.A.Length > 0 && IsTypeType(c.OwningType)) Facts.Edges.Add((new FlowLoc(c, 0), Eval(n.A[0]), _m));
     }
 
     static int ScopeOf(long bf) => (int)(bf & (IgnoreCase | Instance | Static | Public | NonPublic));
@@ -309,9 +313,9 @@ sealed class FlowBuilder
     bool Lib => _m.OwningType is MetadataType lm && lm.Module == lm.Context.SystemModule;
     string Site(Node n, MethodDesc c) => $"{_m} calls {c.OwningType}.{c.GetName()}";
 
-    void Sink(Node n, MethodDesc c)
+    bool Sink(Node n, MethodDesc c)
     {
-        if (c.OwningType is not MetadataType owner) return;
+        if (c.OwningType is not MetadataType owner) return false;
         string ons = owner.GetNamespace(), on = owner.GetName(), name = c.GetName();
         int off = c.Signature.IsStatic ? 0 : 1;
         if (ons == "System" && on == "Type" && !c.Signature.IsStatic && s_typeQueries.TryGetValue(name, out var q) && n.A.Length > 0)
@@ -321,20 +325,21 @@ sealed class FlowBuilder
             int dflt = q.Kind == QKind.Ctor ? Instance | Public : q.Kind == QKind.Nested ? Public : DefaultScope;
             int scope = name == "InvokeMember" ? ScopeOf(ConstArg(n, 2) ?? (Instance | Static | Public | NonPublic)) : ScopeOfCall(n, c, off, dflt);
             Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib));
-            return;
+            return true;
         }
         if (ons == "System.Reflection" && on == "TypeInfo" && s_infoQueries.TryGetValue(name, out var iq) && n.A.Length > 0)
         {
             string? nm = iq.Named && n.A.Length > 1 ? StringArg(n, 1) : null;
             Facts.Sinks.Add(new FlowSink(iq.Kind, nm, iq.Kind == QKind.Ctor ? Instance | Static | Public | NonPublic : Instance | Static | Public | NonPublic, Eval(n.A[0]), Site(n, c), Lib));
-            return;
+            return true;
         }
         if (ons == "System.Reflection" && on == "RuntimeReflectionExtensions" && s_infoQueries.TryGetValue(name, out var rq) && n.A.Length > 0)
         {
             string? nm = rq.Named && n.A.Length > 1 ? StringArg(n, 1) : null;
             Facts.Sinks.Add(new FlowSink(rq.Kind, nm, Instance | Static | Public, Eval(n.A[0]), Site(n, c), Lib));
-            return;
+            return true;
         }
+        return false;
     }
 }
 
