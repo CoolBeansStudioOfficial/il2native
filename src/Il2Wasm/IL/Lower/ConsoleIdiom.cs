@@ -89,7 +89,8 @@ public static class ConsoleIdiom
         // (every encoding the program constructs is of the UTF-8 family: UTF8Encoding, its sealed subclass (Encoding.UTF8 and the
         // no-BOM one), and the console's wrapper, which hands out its inner encoding's encoder; so every encoder is UTF-8's)
         foreach (var t in facts.ConstructedOf(encoding))
-            if (!(t is MetadataType { } ct && ct.GetNamespace() == "System.Text" && (ct.GetName() is "UTF8Encoding" or "ConsoleEncoding" || ct.GetName() == "UTF8EncodingSealed" && ct.ContainingType is { })))
+            if (!(t is MetadataType { } ct && (ct.GetNamespace() == "System.Text" && ct.GetName() is "UTF8Encoding" or "ConsoleEncoding"
+                || ct.GetName() == "UTF8EncodingSealed" && ct.ContainingType is MetadataType { } oc && oc.GetNamespace() == "System.Text" && oc.GetName() == "UTF8Encoding")))
                 return Skip("an encoding other than UTF-8's is constructed: " + t);
         // (and none of them throws on invalid input: UTF8Encoding's _isThrowException is 0 in every object, so its encoder
         // fallback is the replacement "�" its constructor makes)
