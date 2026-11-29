@@ -865,8 +865,10 @@ sealed partial class FunctionLowering
             {
                 var f = (FieldDesc)n.X!;
                 C.CctorCheck(E, f.OwningType);
-                E.I32Addr(C.StaticAddress(f));
+                var sa = C.StaticAddress(f);
+                E.I32Addr(sa);
                 if (n.Kind == VK.Struct) { LoadStruct(n); return; }
+                if (n.Kind == VK.Ref) C.NoteStableStatic(_fn, _body.Method, f, sa);
                 Load(f.FieldType, 0);
                 if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(C.Rt.Retain); }
                 Set(n);
