@@ -53,6 +53,10 @@ public static class Groups
     public static readonly bool NoOwnedArrays = Flag("IL2WASM_NO_OWNED_ARRAYS");
     public static readonly bool NoTypeSetHubs = Flag("IL2WASM_NO_TYPESET_HUBS");
     public static readonly bool NoPersistent = Flag("IL2WASM_NO_PERSISTENT");
+    /// <summary>IL2WASM_NO_PARTS=1: no part pair (parent pointers are counted and close their cycles as any store).</summary>
+    public static readonly bool NoParts = NoChainProofs || Flag("IL2WASM_NO_PARTS");
+    /// <summary>IL2WASM_PARTS_BREAK=1 takes a pair whose parts stay on a cycle too (the part encoding of counts on an arena member).</summary>
+    public static readonly bool PartsBreak = Flag("IL2WASM_PARTS_BREAK");
     public static readonly bool NoReversal = NoChainProofs || Flag("IL2WASM_NO_REVERSAL");
     /// <summary>IL2WASM_REVERSAL_BREAK=1 takes every store of a loop-carried value into a loop-carried container as a reversal.</summary>
     public static readonly bool ReversalBreak = Flag("IL2WASM_REVERSAL_BREAK");
@@ -114,12 +118,18 @@ public sealed class GroupFacts
     internal readonly HashSet<TypeDesc> CyclicBoxSet = new();
     internal bool AnyAddressCyclic;
     internal readonly HashSet<TypeDesc> CapableTypes = new();
+    /// <summary>The part pairs (DetectParts): slot field to its Up field, and the part types with their Up fields.</summary>
+    internal readonly Dictionary<FieldDesc, FieldDesc> PartUp = new();
+    internal readonly Dictionary<FieldDesc, FieldDesc> UpPart = new();
+    internal readonly List<(TypeDesc Type, FieldDesc Up)> PartTypes = [];
     /// <summary>Kind queries for a method the analysis did not see (a late import): answered conservatively.</summary>
     public int Late;
     public long Ms;
     public string Report = "";
 
     internal GroupFacts(ProgramSolution sol) { _sol = sol; }
+    /// <summary>The part pairs found (DetectParts).</summary>
+    public int PartPairs => PartUp.Count;
 
     /// <summary>Some type is cycle-capable (lowering emits the group support only then: A2.6).</summary>
     public bool AnyCycles => CapableTypes.Count > 0;
@@ -342,6 +352,16 @@ public sealed partial class ProgramSolution
                 Edge(n, Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? StructNode(f.FieldType) : TargetsNode(MemKey.Field(f) with { Target = f }, f.FieldType));
             }
             return n;
+        }
+
+        /// <summary>Objects of the type hold no reference of their own (a string, an array of values, a class with none).</summary>
+        internal bool RefersToNothing(TypeDesc t)
+        {
+            if (t.IsString) return true;
+            if (t is ArrayType at) return !Counted(at.ElementType);
+            if (t is not DefType { IsValueType: false }) return false;
+            for (var b = t; b != null; b = b.BaseType) foreach (var f in InstanceFields(b)) if (Counted(f.FieldType)) return false;
+            return true;
         }
 
         static IEnumerable<FieldDesc> InstanceFields(TypeDesc t)
@@ -1083,26 +1103,34 @@ public sealed partial class ProgramSolution
             /// chain the loop follows, a cycle already). So the loop is exactly this shape: header phis for n and prev, one body
             /// block that is the header's only successor besides the exit and goes back to it, with nothing else in the loop that
             /// writes the heap or calls, and no other slot of the program holds objects of the field's type.</summary>
+            bool Why(int i) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: reversal check of a store in {StableKey.Of(M)} fails at {i}"); return false; }
             bool IsReversal(Site s, Node n, Node prev)
             {
                 var st = s.N;
                 if (Groups.ReversalBreak && n.Op == Opc.Phi && prev.Op == Opc.Phi) return true;
-                if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return false;
+                if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return Why(1);
                 var h = n.Block; var blk = st.Block;
-                if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return false;
-                if (blk == h || blk.Preds.Count != 1 || blk.Preds[0] != h || blk.Succs.Count != 1 || blk.Succs[0] != h) return false;
+                if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return Why(2);
+                if (blk == h || blk.Preds.Count != 1 || blk.Preds[0] != h || blk.Succs.Count != 1 || blk.Succs[0] != h) return Why(3);
                 int kb = h.Preds.IndexOf(blk), ke = 1 - kb;
-                if (kb < 0) return false;
+                if (kb < 0) return Why(4);
                 var nx = n.A[kb];
-                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.A.Length == 0 || nx.A[0] != n || nx.Block != blk) return false;
-                if (blk.Code.IndexOf(nx) > blk.Code.IndexOf(st)) return false;
-                if (prev.A[kb] != n || prev.A[ke].Op != Opc.LdNull) return false;
+                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.A.Length == 0 || nx.A[0] != n || nx.Block != blk) return Why(5);
+                if (blk.Code.IndexOf(nx) > blk.Code.IndexOf(st)) return Why(6);
+                if (prev.A[kb] != n || prev.A[ke].Op != Opc.LdNull) return Why(7);
                 foreach (var b in new[] { h, blk })
                     foreach (var x in b.Code)
-                        if (x != st && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Intrinsic or Opc.StSFld) return false;
-                // (no other slot holds the field's objects: a path from prev to n goes through this field only)
-                int t = Array.IndexOf(G._all, f.OwningType);
-                return t >= 0 && G.HoldersOf(t).All(o => o == s.Hubs[0]);
+                        if (x != st && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Intrinsic or Opc.StSFld) return Why(8);
+                // (a path from prev to n goes along the out-edges of the objects of the class: through this field only, when every
+                // other reference field of the class holds objects that refer to nothing, strings and the like)
+                for (var b = f.OwningType; b != null; b = b.BaseType)
+                    foreach (var g in GroupBuilder.InstanceFields(b))
+                    {
+                        if (g == f || !Counted(g.FieldType)) continue;
+                        if (Il2Wasm.IL.Ir.Kinds.IsStruct(g.FieldType) || !G._fieldHubs.TryGetValue(g, out var hg) || hg.AddressEscaped) return Why(9);
+                        if (G.TargetTypes(hg, 64) is not { } ts || ts.Any(t => !G.RefersToNothing(G._all[t]))) return Why(10);
+                    }
+                return true;
             }
 
             /// <summary>The values fresh at the body's entry: <c>this</c> of a constructor entered fresh, and the parameters
@@ -1673,6 +1701,75 @@ public sealed partial class ProgramSolution
             }
         }
 
+        // ---- part pairs (5.2 a, b), applied: a field that holds a part (the slot, D) and the part's back reference to its
+        // owner (U). The run-time protocol (Runtime.cs Rt.PartAttach and its kin, Lower/Parts.cs) keeps U uncounted while
+        // the part is in its owner's slot and nothing else holds it; it checks at each attach that U is the owner (so no
+        // static pairing of the stores is needed) and falls back to a counted U where it is not. What this proves is only
+        // that the pair is well formed (the slot's types all have U, U's all have the slot) and that, with U's edge out,
+        // no part type is on a cycle-capable component: the object then has the part encoding of counts, not an arena's.
+
+        /// <summary>The slot fields of the pairs, and their Up fields.</summary>
+        internal readonly Dictionary<FieldDesc, FieldDesc> PartUp = new();
+        internal readonly List<(TypeDesc Type, FieldDesc Up)> PartTypes = [];
+
+        static bool IsClassField(FieldDesc f) => f.FieldType is DefType { IsValueType: false, IsInterface: false } && !f.FieldType.IsString && !f.IsStatic;
+
+        void DetectParts()
+        {
+            if (Groups.NoParts || _reflectionSets || S.Threaded) return;
+            var tried = new HashSet<Hub>();
+            for (bool again = true; again;)
+            {
+                again = false;
+                foreach (var u in _hubs.ToList())
+                {
+                    if (u.Kind != HubKind.Field || u.Field == null || u.Struct || u.AddressEscaped || !IsClassField(u.Field) || !HubCapable(u) || !tried.Add(u)) continue;
+                    if (u.Field.OwningType is not DefType { IsValueType: false, IsInterface: false } pt) continue;
+                    var tu = TargetTypes(u, 64);
+                    if (tu is not { Count: > 0 }) continue;
+                    // the slot: the one field over the Up field's targets (and their bases) that can hold the part
+                    FieldDesc? slot = null; bool ok = true;
+                    foreach (int ti in tu)
+                    {
+                        if (_all[ti] is not DefType { IsValueType: false } ct) { ok = false; break; }
+                        for (var b = ct; b != null && ok; b = b.BaseType)
+                            foreach (var f in InstanceFields(b))
+                                if (IsClassField(f) && !f.FieldType.IsObject && pt.CanCastTo(f.FieldType))
+                                { if (slot == null) slot = f; else if (slot != f) { ok = false; break; } }
+                    }
+                    if (!ok || slot == null || slot == u.Field || PartUp.ContainsKey(slot) || PartUp.ContainsValue(u.Field)) continue;
+                    if (!_fieldHubs.TryGetValue(slot, out var d) || d.AddressEscaped || d.Struct) continue;
+                    // every object the slot can hold is a part (has the Up field)
+                    var td = TargetTypes(d, 64);
+                    if (td is not { Count: > 0 } || td.Any(t => _all[t] is not DefType dt || !dt.CanCastTo(pt))) continue;
+                    // the owner makes its parts: every store of the slot is of null or of a fresh object (the part is held by one
+                    // owner, as an exclusive part is; a slot many owners store the same object into, a list's head the nodes'
+                    // `list`, is the other direction of a pair that is none: LinkedList's, whose nodes all refer to the list)
+                    if (!Groups.PartsBreak && _sites.Any(s => s.Hubs.Contains(d) && s.Reason != StoreReason.Null && !s.ValueFresh)) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part rejected: {StableKey.Of(slot)} is stored a value that is not fresh"); continue; }
+                    // the parts have no finalizer (a finalizer would read the Up field while its owner is being freed)
+                    var parts = Enumerable.Range(0, N).Where(i => _all[i] is DefType { IsValueType: false } x && x.CanCastTo(pt)).ToList();
+                    if (parts.Any(i => Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(_all[i]) != null)) continue;
+                    // (what if: the Up edge out; the parts must be on no cycle-capable component after it)
+                    var savedAdj = _adj[u.Node].ToList();
+                    var comp0 = _comp; var members0 = _members.ToList(); var capable0 = _capable.ToList();
+                    _adj[u.Node].Clear();
+                    _members.Clear(); _capable.Clear();
+                    Components();
+                    bool free = Groups.PartsBreak || parts.All(i => _comp[i] < 0);
+                    if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part trial {StableKey.Of(slot)} <- {StableKey.Of(u.Field)}: parts {string.Join(",", parts.Select(i => StableKey.Of(_all[i]) + (_comp[i] < 0 ? "(no comp)" : _capable[_comp[i]] ? "(capable)" : "(not capable)")))}: {(free ? "taken" : "no")}");
+                    if (!free)
+                    {
+                        _adj[u.Node].AddRange(savedAdj);
+                        _comp = comp0; _members.Clear(); _members.AddRange(members0); _capable.Clear(); _capable.AddRange(capable0);
+                        continue;
+                    }
+                    PartUp[slot] = u.Field;
+                    foreach (int i in parts) PartTypes.Add((_all[i], u.Field));
+                    again = true;
+                }
+            }
+        }
+
         /// <summary>The proofs, and what removing the up edges they prove would do to the components and the sites.</summary>
         void MeasureUp()
         {
@@ -1759,6 +1856,7 @@ public sealed partial class ProgramSolution
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
             UnsealCapable();
+            DetectParts();
             if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
@@ -1796,9 +1894,11 @@ public sealed partial class ProgramSolution
                 if (!facts.Kinds.TryGetValue(s.M, out var ks)) facts.Kinds[s.M] = ks = new();
                 ks[s.N.Id] = (s.Kind, s.N.Op);
             }
+            foreach (var (sl, up) in PartUp) { facts.PartUp[sl] = up; facts.UpPart[up] = sl; }
+            facts.PartTypes.AddRange(PartTypes);
             foreach (var m in S_Analyzed) facts.Analyzed.Add(m);
             foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
-            if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs);
+            if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs) + $"groups: {PartUp.Count} part pairs ({string.Join(", ", PartUp.Select(kv => StableKey.Of(kv.Key) + " <- " + StableKey.Of(kv.Value)))})\n";
             return facts;
         }
 
@@ -1913,6 +2013,10 @@ public sealed class GroupFactsAdapter : IGroupFacts
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
 
     public bool Any => _cycleTypes.Count > 0;
+    public bool AnyParts => _g.PartUp.Count > 0;
+    public FieldDesc? UpOfSlot(FieldDesc slot) => _g.PartUp.GetValueOrDefault(slot);
+    public FieldDesc? SlotOfUp(FieldDesc up) => _g.UpPart.GetValueOrDefault(up);
+    public IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes => _g.PartTypes;
     public bool AnyArray { get; }
     public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
     public int SccOf(TypeDesc t) => IsMemberType(t) ? _g.SccOf(t) : 0;
