@@ -10,7 +10,7 @@ using System.Reflection.Metadata;
 namespace Il2Wasm.IL.Reach;
 
 /// <summary>What a reflection query asks for (SPEC 6.6): a kind of member.</summary>
-public enum QKind : byte { Field, Property, Method, Ctor, Event, Member }
+public enum QKind : byte { Field, Property, Method, Ctor, Event, Member, Nested }
 
 /// <summary>A reflection query resolved to a type: the members of Target (null: not known, any type the program
 /// constructs) of this kind, the name asked for (null: any name) and the binding scope (Scope: bits 4 instance, 8
@@ -290,6 +290,7 @@ sealed class FlowBuilder
         ["GetConstructor"] = (QKind.Ctor, false), ["GetConstructors"] = (QKind.Ctor, false),
         ["GetEvent"] = (QKind.Event, true), ["GetEvents"] = (QKind.Event, false),
         ["GetMember"] = (QKind.Member, true), ["GetMembers"] = (QKind.Member, false),
+        ["GetNestedType"] = (QKind.Nested, true), ["GetNestedTypes"] = (QKind.Nested, false),
         ["InvokeMember"] = (QKind.Member, true),
         ["GetDefaultMembers"] = (QKind.Member, false),
     };
@@ -317,7 +318,7 @@ sealed class FlowBuilder
         {
             string? nm = q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && n.A.Length > 1 ? StringArg(n, 1) : null;
             if (nm != null && q.Kind == QKind.Member && nm.Contains('*')) nm = null;
-            int dflt = q.Kind == QKind.Ctor ? Instance | Public : DefaultScope;
+            int dflt = q.Kind == QKind.Ctor ? Instance | Public : q.Kind == QKind.Nested ? Public : DefaultScope;
             int scope = name == "InvokeMember" ? ScopeOf(ConstArg(n, 2) ?? (Instance | Static | Public | NonPublic)) : ScopeOfCall(n, c, off, dflt);
             Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib));
             return;

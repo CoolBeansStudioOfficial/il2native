@@ -105,7 +105,9 @@ sealed class ReflectionThunk : ILStubMethod
     static void Target(ILEmitter e, ILCodeStream c, TypeDesc owner)
     {
         c.EmitLdArg(0);
-        if (owner.IsValueType) c.Emit(ILOpcode.unbox, e.NewToken(owner));
+        // (a Nullable<T>'s box is a T's, or null: the value is unboxed into a copy and its address is the target)
+        if (owner.IsNullable) { var tmp = e.NewLocal(owner); c.Emit(ILOpcode.unbox_any, e.NewToken(owner)); c.EmitStLoc(tmp); c.EmitLdLoca(tmp); }
+        else if (owner.IsValueType) c.Emit(ILOpcode.unbox, e.NewToken(owner));
         else if (!owner.IsObject) c.Emit(ILOpcode.castclass, e.NewToken(owner));
     }
 

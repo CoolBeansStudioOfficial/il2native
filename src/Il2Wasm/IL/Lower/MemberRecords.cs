@@ -127,6 +127,8 @@ public sealed partial class IlCompiler
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (queries.Count == 0) return made;
+        if (s_traceMembers && (_memberQueries == null || _memberQueries.Count != queries.Count))
+            foreach (var q in queries.Skip(_memberQueries?.Count ?? 0)) Console.Error.WriteLine($"query: {(q.Target?.ToString() ?? "(any)")} {q.Kind} {q.Name ?? "*"} scope {q.Scope}");
         _memberQueries = queries;
         bool any = made;
         // (the types a query that names none can reach: those the program constructs or names)
@@ -148,6 +150,8 @@ public sealed partial class IlCompiler
             if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
             _typeMembersKey[t] = key;
             var members = MembersOf(t, list);
+            // (nested types: the table of a type lists those a query can find; they get names and Type objects)
+            if (NestedOf(t, list) is { Count: > 0 } nested) { _nested[t] = nested; any = true; } else _nested.Remove(t);
             if (!members.Any) { _typeMembers.Remove(t); continue; }
             _typeMembers[t] = members;
             Reflectable(t);
@@ -155,6 +159,29 @@ public sealed partial class IlCompiler
             if (s_traceMembers) Console.Error.WriteLine($"members of {t}: {members.Fields.Count} fields, {members.Props.Count} properties, {members.Methods.Count} methods, {members.Ctors.Count} constructors");
         }
         return any;
+    }
+
+    readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
+
+    /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>
+    List<TypeDesc> NestedOf(TypeDesc t, List<MemberQuery> qs)
+    {
+        var r = new List<TypeDesc>();
+        if (t is not MetadataType mt || t.IsGenericDefinition) return r;
+        foreach (var nt in mt.GetNestedTypes())
+        {
+            if (nt.IsGenericDefinition || nt.HasInstantiation || nt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            bool isPublic = nt.GetTypeDefinition() is EcmaType et && (et.Attributes & System.Reflection.TypeAttributes.VisibilityMask) == System.Reflection.TypeAttributes.NestedPublic;
+            foreach (var q in qs)
+            {
+                if (q.Kind is not (QKind.Nested or QKind.Member)) continue;
+                if (((isPublic ? QPublic : QNonPublic) & q.Scope) == 0) continue;
+                if (q.Name != null && !string.Equals(q.Name, nt.GetName(), (q.Scope & QIgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
+                r.Add(nt); Reflectable(nt); NoteTypeOf(nt);
+                break;
+            }
+        }
+        return r;
     }
 
     static bool IsFrameworkModule(MetadataType t)
