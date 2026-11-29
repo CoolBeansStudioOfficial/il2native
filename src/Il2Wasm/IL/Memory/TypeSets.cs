@@ -1291,6 +1291,17 @@ public sealed partial class ProgramSolution
     /// parameters it passes through, where it has a pass-through summary; else its return set.</summary>
     IdSet? CallResult(State st, MethodDesc caller, MethodDesc target, Node call, Func<Node, IdSet?> of)
     {
+        // (a direct call of a method with fresh results, in the token solve: this call's own tokens, not the method's)
+        if (CallTokens(caller, call) is { } toks && (call.X == target || call.Op == Opc.NewObj))
+        {
+            var ps0 = PassThrough(target);
+            if (ps0 == null || ps0.All(p => p < call.A.Length && call.A[p].Kind == VK.Ref))
+            {
+                var acc0 = Join(ReadVar(st, new Var(VarKind.Ret, target, 2, default), caller), Pool.Of(toks));
+                if (ps0 != null) foreach (int p in ps0) { acc0 = Join(acc0, of(call.A[p])); if (acc0 == null) break; }
+                return acc0;
+            }
+        }
         if (PassThrough(target) is { } ps && ps.All(p => p < call.A.Length && call.A[p].Kind == VK.Ref))
         {
             var acc = ReadVar(st, new Var(VarKind.Ret, target, 1, default), caller);
@@ -1342,7 +1353,7 @@ public sealed partial class ProgramSolution
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
             // (a string.FastAllocateString call in the token solve: its site's token)
-            case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && (IsFastAllocateString(sfa) || IsTakeOfNewString(n)): return Pool.Of(st0);
+            case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && IsTakeOfNewString(n): return Pool.Of(st0);
             case Opc.Call when n.X is MethodDesc cm:
             {
                 // (Interlocked.Exchange/CompareExchange and Volatile.Read of a reference, whatever their IL does with
@@ -1622,6 +1633,8 @@ public sealed partial class ProgramSolution
                 Write(st, new Var(VarKind.Ret, m, 0, default), of(n.A[0]), enqueue);
                 // (a method that returns some of its parameters: what else it returns, apart from them: PassThrough)
                 if (PassThrough(m) is { } pt) foreach (var leaf in OtherLeaves(n.A[0])) Write(st, new Var(VarKind.Ret, m, 1, default), of(leaf), enqueue);
+                // (in the token solve, apart from the fresh allocations, whose tokens are each call's own: FreshInfo)
+                if (_tokMode && FreshInfo(m) is { } fi) foreach (var leaf in OtherLeaves(n.A[0])) if (!fi.Leaves.Contains(leaf)) Write(st, new Var(VarKind.Ret, m, 2, default), of(leaf), enqueue);
                 break;
             case Opc.Ret when n.A.Length > 0 && IsRef(n.A[0]): WriteAddr(st, new Var(VarKind.AddrRet, m, 0, default), AddrOf(m, n.A[0], st, addrs), enqueue); break;
             case Opc.NewObj when n.X is MethodDesc ctor:

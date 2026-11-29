@@ -111,7 +111,7 @@ public sealed partial class ProgramSolution
     bool RegisterTokens()
     {
         _tokN = _all!.Length;
-        _tokType.Clear(); _tokSite.Clear(); _literalTokens.Clear(); _tokCones.Clear();
+        _tokType.Clear(); _tokSite.Clear(); _literalTokens.Clear(); _tokCones.Clear(); _callTok.Clear();
         _tokByType = new List<int>?[_tokN];
         _allIndex ??= BuildAllIndex();
         int IndexOf(TypeDesc? t)
@@ -134,13 +134,20 @@ public sealed partial class ProgramSolution
                         case Opc.NewArr: ti = IndexOf(n.Type); break;
                         case Opc.Box: ti = IndexOf(n.X as TypeDesc ?? n.Type); break;
                         case Opc.NewObj when n.X is MethodDesc ctor && _host.ConstructorTarget(ctor) == ctor: ti = IndexOf(ctor.OwningType); break;
-                        // (a string the runtime allocates: each call of string.FastAllocateString is a site of its own, its result a fresh string)
-                        case Opc.Call when !s_noStringSites && stringIndex >= 0 && IsFastAllocateString(n.X as MethodDesc): ti = stringIndex; break;
                         // (and where the runtime wraps its own fresh string: Take<string>(AllocString(n)), inlined or not)
                         case Opc.Call when !s_noStringSites && stringIndex >= 0 && IsTakeOfNewString(n): ti = stringIndex; break;
                         case Opc.LdStr when n.X is string lit && stringIndex >= 0:
                             if (!_literalTokens.ContainsKey(lit)) _literalTokens[lit] = NewToken(stringIndex);
                             continue;
+                    }
+                    // (a call of a method whose result is a fresh allocation: a token of its own for each call, FreshInfo)
+                    if (ti < 0 && !s_noFreshTokens && n.Kind == VK.Ref && (n.Op == Opc.Call && n.X is MethodDesc fcm0 && (CallKind)n.Sub == CallKind.Direct ? fcm0 : n.Op == Opc.NewObj && n.X is MethodDesc fctor && _host.ConstructorTarget(fctor) is { } ftgt && ftgt != fctor ? ftgt : null) is { } fcm && FreshInfo(fcm) is { } fr)
+                    {
+                        var ids = new List<int>();
+                        foreach (var ft in fr.Types) if (IndexOf(ft) is var fi and >= 0) ids.Add(NewToken(fi));
+                        if (ids.Count == fr.Types.Length && ids.Count > 0) _callTok[(m, n.Id)] = [.. ids];
+                        if (_tokType.Count > s_tokenMax) return false;
+                        continue;
                     }
                     if (ti < 0) continue;
                     _tokSite[(m, n.Id)] = NewToken(ti);
@@ -154,6 +161,131 @@ public sealed partial class ProgramSolution
     internal static bool IsTakeOfNewString(Node n) =>
         n.Op == Opc.Call && n.X is MethodDesc { HasInstantiation: true } t && t.GetName() == "Take" && t.OwningType is MetadataType { } o && o.GetName() == "Rt" && o.GetNamespace() == "Il2Wasm.Runtime"
         && t.Instantiation[0].IsString && n.A.Length == 1;
+
+    static readonly bool s_noFreshTokens = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_TOKENS") == "1";
+    static readonly bool s_freshTrace = Environment.GetEnvironmentVariable("IL2WASM_FRESH_TRACE") == "1";
+
+    /// <summary>The tokens of a call node of a method that returns fresh allocations: one for each type it allocates.</summary>
+    readonly Dictionary<(MethodDesc, int), int[]> _callTok = new();
+
+    /// <summary>A method whose results include fresh allocations: the leaves of its Ret operands that are allocations (or calls of
+    /// methods that are) nothing else can reach, and the types they allocate.</summary>
+    sealed record FreshRet(HashSet<Node> Leaves, TypeDesc[] Types);
+
+    readonly Dictionary<MethodDesc, FreshRet?> _fresh = new();
+    readonly HashSet<MethodDesc> _freshBusy = new();
+    readonly Dictionary<MethodDesc, Dictionary<Node, List<Node>>> _usersOf = new();
+    readonly Dictionary<(MethodDesc, int), bool> _paramNoEscape = new();
+
+    Dictionary<Node, List<Node>> UsersOf(MethodDesc m, Body body)
+    {
+        if (_usersOf.TryGetValue(m, out var u)) return u;
+        u = new Dictionary<Node, List<Node>>();
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Phis.Concat(b.Code))
+                foreach (var a in n.A)
+                {
+                    if (!u.TryGetValue(a, out var l)) u[a] = l = [];
+                    l.Add(n);
+                }
+        return _usersOf[m] = u;
+    }
+
+    /// <summary>The value (an allocation, or a parameter) is used only as a container (fields and elements read and written, its
+    /// length, addresses into it), compared, passed to calls that do the same with it (to a depth of three), and, when allowRet,
+    /// returned (through phis): no reference to it is stored anywhere, so what the method returns of it is reachable by nothing else.</summary>
+    bool OnlyBenign(MethodDesc m, Dictionary<Node, List<Node>> users, Node start, bool allowRet, int depth)
+    {
+        var seen = new HashSet<Node> { start };
+        var stack = new Stack<Node>();
+        stack.Push(start);
+        while (stack.Count > 0)
+        {
+            var x = stack.Pop();
+            if (!users.TryGetValue(x, out var us)) continue;
+            foreach (var u in us)
+            {
+                switch (u.Op)
+                {
+                    case Opc.Ret: if (!allowRet) return false; break;
+                    case Opc.Phi: if (seen.Add(u)) stack.Push(u); break;
+                    case Opc.StFld: if (u.A[0] != x || u.A.Length > 1 && u.A[1] == x) return false; break;
+                    case Opc.StElem: if (u.A[0] != x || u.A.Skip(1).Contains(x)) return false; break;
+                    case Opc.LdFld or Opc.LdElem or Opc.LdFldA or Opc.LdElemA or Opc.LdLen: if (u.A[0] != x || u.A.Skip(1).Contains(x)) return false; break;
+                    case Opc.Cmp: break;
+                    case Opc.Call when u.X is MethodDesc c && (CallKind)u.Sub == CallKind.Direct && depth > 0 && c != m:
+                        for (int k = 0; k < u.A.Length; k++)
+                            if (u.A[k] == x && !ParamNoEscape(c, k, depth - 1)) return false;
+                        break;
+                    default: return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /// <summary>The callee does not let the parameter's reference out (OnlyBenign, not returned).</summary>
+    bool ParamNoEscape(MethodDesc c, int k, int depth)
+    {
+        if (_paramNoEscape.TryGetValue((c, k), out bool r)) return r;
+        r = false;
+        if (Covers(c) && HeldBody(c) is { } body && _freshBusy.Add(c))
+        {
+            try
+            {
+                var users = UsersOf(c, body);
+                r = true;
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                        if (n.Op == Opc.Arg && (int)n.I == k && !OnlyBenign(c, users, n, false, depth)) { r = false; break; }
+            }
+            finally { _freshBusy.Remove(c); }
+        }
+        return _paramNoEscape[(c, k)] = r;
+    }
+
+    /// <summary>The allocations a method returns that nothing else can reach, or null: none (or not analyzed). Syntactic, from the
+    /// held body, so it is made before the token solve: an allocation (new, newarr, box, the runtime's new string) or a call of such a
+    /// method (one level: the outer call's token stands for it) that is a leaf of a Ret operand and passes OnlyBenign. IL2WASM_NO_FRESH_TOKENS=1: none.</summary>
+    FreshRet? FreshInfo(MethodDesc m)
+    {
+        if (s_noFreshTokens) return null;
+        if (_fresh.TryGetValue(m, out var known)) return known;
+        if (!Covers(m) || HeldBody(m) is not { } body || !_freshBusy.Add(m)) return null;
+        FreshRet? res = null;
+        try
+        {
+            var users = UsersOf(m, body);
+            var leaves = new HashSet<Node>();
+            var types = new List<TypeDesc>();
+            foreach (var b in body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.Ret && n.A.Length > 0 && n.A[0].Kind == VK.Ref)
+                        foreach (var leaf in OtherLeaves(n.A[0]))
+                        {
+                            TypeDesc[]? lt = null;
+                            switch (leaf.Op)
+                            {
+                                case Opc.NewObj when leaf.X is MethodDesc ctor && _host.ConstructorTarget(ctor) == ctor: lt = [ctor.OwningType]; break;
+                                case Opc.NewObj when leaf.X is MethodDesc c2 && _host.ConstructorTarget(c2) is { } t2 && t2 != c2 && FreshInfo(t2) is { } inner2: lt = inner2.Types; break;
+                                case Opc.NewArr when leaf.Type != null: lt = [leaf.Type]; break;
+                                case Opc.Box when (leaf.X as TypeDesc ?? leaf.Type) is { } bt: lt = [bt]; break;
+                                case Opc.Call when IsTakeOfNewString(leaf): lt = [leaf.Type ?? ((MethodDesc)leaf.X!).Instantiation[0]]; break;
+                                case Opc.Call when leaf.X is MethodDesc fc && (CallKind)leaf.Sub == CallKind.Direct && leaf.Kind == VK.Ref && FreshInfo(fc) is { } inner: lt = inner.Types; break;
+                            }
+                            if (lt == null || !OnlyBenign(m, users, leaf, true, 3)) continue;
+                            leaves.Add(leaf);
+                            foreach (var t in lt) if (!types.Contains(t)) types.Add(t);
+                        }
+            if (leaves.Count > 0) res = new FreshRet(leaves, [.. types]);
+        }
+        finally { _freshBusy.Remove(m); }
+        if (s_freshTrace && res != null) Console.Error.WriteLine("fresh: " + m + " returns " + res.Leaves.Count + " fresh (" + string.Join(",", res.Types.Select(t => t.ToString())) + ")");
+        return _fresh[m] = res;
+    }
+
+    /// <summary>The tokens of this call node (a direct call of a method with fresh results), or null.</summary>
+    int[]? CallTokens(MethodDesc caller, Node call) => _tokMode && _callTok.TryGetValue((caller, call.Id), out var t) ? t : null;
 
     static readonly bool s_noStringSites = Environment.GetEnvironmentVariable("IL2WASM_NO_STRING_SITES") == "1";
 
