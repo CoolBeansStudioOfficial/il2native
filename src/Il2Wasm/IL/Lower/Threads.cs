@@ -52,6 +52,8 @@ public sealed partial class IlCompiler
             try
             {
                 var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = true };
+                // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
+                again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
                 again.Plugins.AddRange(Plugins);
                 foreach (var p in _nativePaths) again.LoadNatives(p);
                 var bytes = again.Compile(entry);

@@ -83,6 +83,7 @@ public sealed partial class IlCompiler
         if (_keptList != null) return _keptList;
         _keptList = [];
         _keptSet = [];
+        if (s_traceMembers) Console.Error.WriteLine($"kept: {KeepMetadata.Count} settings, round {_round}");
         if (KeepMetadata.Count == 0) return _keptList;
         var wanted = new HashSet<string>(KeepMetadata, StringComparer.Ordinal);
         foreach (var m in _ctx.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
