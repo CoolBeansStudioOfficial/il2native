@@ -89,14 +89,14 @@ public sealed partial class IlCompiler
             var value = vt.GetFields().First(f => !f.IsStatic && f.GetName() == "value");
             TypeDesc arg = vt.Instantiation[0];
             TypeId(arg);
-            Constructed(arg);
+            Boxed(arg); // (the runtime boxes it to compare and hash it: its own plan is needed too)
             segs.Add(new(PlanKind.Nullable, off, size, arg, value.Offset.AsInt));
             return;
         }
         if (ft is MetadataType mt && Overrides(mt))
         {
             TypeId(ft);
-            Constructed(ft);
+            Boxed(ft); // (it may override one of Equals and GetHashCode only: the other is ValueType's, by its plan)
             segs.Add(new(PlanKind.Override, off, size, ft, 0));
             return;
         }
