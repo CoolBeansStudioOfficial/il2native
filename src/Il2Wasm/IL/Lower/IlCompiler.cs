@@ -1212,7 +1212,7 @@ public sealed partial class IlCompiler
             case "Rt.ReleaseThreadStatics": case "Rt.RefLock": case "Rt.RefUnlock": break;
             case "Rt.WeakDying": case "Rt.FirstChance": case "Rt.MemStatsRecord": e.Op(WOp.Drop); if (n.HasValue) e.I32(0); break;
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
-            case "Rt.SccOf": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
+            case "Rt.SccOf": case "Rt.GroupLocalType": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
             case "Rt.ArrayMoveMode": e.I32(0); break;
@@ -1302,11 +1302,11 @@ public sealed partial class IlCompiler
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
             case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
-            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
+            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": case "Rt.StateWanted": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
             case "Rt.ThreadId": e.I32(1); break;
-            case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
+            case "Rt.StateSafePoint": case "Rt.StateWorkerEnter": case "Rt.StateWorkerExit": case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
             case "Rt.PartWeak": e.Op(WOp.Drop); break;
             // (no groups: a dependent is a plain counted reference, Runtime.cs's dependents)
             case "Rt.LinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); break;
@@ -1522,7 +1522,7 @@ public sealed partial class IlCompiler
                         e.Get(0); e.Load(WOp.I32Load, 12); e.Set(n); e.I32(0); e.Set(i);
                         var brk = e.Block(); var loop = e.Loop();
                         e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(brk);
-                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeld(Solution?.ElementsHold(at.ElementType), at.ElementType));
+                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeldElements(at.ElementType));
                         e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
                         e.End(); e.End();
                     }
@@ -1949,7 +1949,7 @@ public sealed partial class IlCompiler
             var brk = e.Block(); var loop = e.Loop();
             e.Get(i); e.Get(1); e.Op(WOp.I32GeU); e.BrIf(brk);
             e.Get(0); e.Get(i); e.I32(size); e.Op(WOp.I32Mul); e.Op(WOp.I32Add);
-            if (Kinds.Of(t) == VK.Ref) { e.Load(WOp.I32Load); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+            if (Kinds.Of(t) == VK.Ref) { bool plain = PlainElements(t); e.Load(WOp.I32Load); if (retain) { e.Call(plain ? c.RetainPlain : Retain); e.Op(WOp.Drop); } else e.Call(plain ? c.ReleasePlain : Release); }
             else e.Call(StructCounts(t, retain));
             e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
             e.End(); e.End();
@@ -1987,6 +1987,13 @@ public sealed partial class IlCompiler
         public WasmFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
         static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_ARRAY_COUNTS") == "1";
+        static readonly bool s_noPlainStructCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_STRUCT_COUNTS") == "1";
+
+        /// <summary>What a struct's reference field holds, or the elements of a reference array, can be reached by no other thread
+        /// (thread escape, by the field's or the elements' key): the count of such a reference is the plain one in the threaded build.
+        /// IL2WASM_NO_PLAIN_STRUCT_COUNTS=1: always the atomic one.</summary>
+        bool PlainField(FieldDesc f) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType);
+        bool PlainElements(TypeDesc e) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareElements(e, false, e);
         WasmFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
             // (an inline array: its one field is the element, repeated InlineArrayLength times at the element's size)
@@ -2000,7 +2007,7 @@ public sealed partial class IlCompiler
                 for (int i = 0; i < repeat; i++)
                 {
                     int off = IlContext.FieldOffset(f) + i * stride;
-                    if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+                    if (k == VK.Ref) { bool plain = PlainField(f); e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(plain ? c.RetainPlain : Retain); e.Op(WOp.Drop); } else e.Call(plain ? c.ReleasePlain : Release); }
                     else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
                 }
             }

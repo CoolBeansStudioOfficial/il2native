@@ -251,7 +251,7 @@ public sealed class Solver
         Il2Wasm.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); sol.SolveSiteTokens(_externalRoots); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
         sol.SolveGroups();
         Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
         _typeSets = sol.TypeSetsSolved;

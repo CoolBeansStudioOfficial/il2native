@@ -48,9 +48,27 @@ in a loop that reaches none of them is not parked; `park` then returns false aft
 (try again, or release and give up the snapshot). A safe point on every loop back edge would make every loop pay for a
 rare event and is not made.
 
-This is built and tested for the single-threaded case: a module with no worker has every (zero) worker parked at once.
-The thread runtime's calls to `il2wasm.worker_enter`, `worker_exit` and `il2wasm.safepoint` (`IlCompiler.WorkerEnter`,
-`WorkerExit`, `SafePointFn`) are for the work on threads to place.
+The thread runtime places them (`Rt.StateWanted()` is a compile-time constant, 1 only in a build with state exports, so
+a build without them has none of this code):
+
+| where | call |
+|---|---|
+| `Threads.SpawnCore`, before the engine is asked for the thread | `il2wasm.worker_enter` (a worker is counted from its start, so a host that parks waits for one still starting); `worker_exit` again if the start fails |
+| `__thread_entry`, after the thread's block is marked finished | `il2wasm.worker_exit` |
+| `Threads.Run`, at its start and at the start of its `finally` | `Rt.ParkHere()`: a thread that starts while a park is requested waits for the release; one that ends parks before its blocks go |
+| `Threads.SafePoint` and `ParkPoint` (every blocking wait of the thread runtime: `Monitor`, `Join`, `Sleep`, the waits of the queues, a lock's wait) | `Rt.ParkHere()` |
+| `Rt.Refill`, the allocator's slow path (a thread's list is empty: a new page or the shared lists), before the heap's lock is taken | `Rt.ParkHere()` |
+
+`Rt.ParkHere()` parks only a worker (never the main thread, which the host stops itself) that does not hold the runtime
+lock (a parked holder would stall every other thread's wait for it). A worker parked inside a `lock` still holds it: a state
+captured then has that lock held, and after a restore into an instance with no worker nobody releases it, so a host that
+restores should capture with the program's own locks free (the program's idle points), as with any state a thread was in the
+middle of.
+
+`tests/Il2Wasm.IL.Tests/StateCheck/state-check-threads.mjs` (built from `ThreadGame.cs` with state exports, run by
+`PluginChecks`; `IL2WASM_NO_THREAD_STATE=1` skips it): a worker counts turns and fills a ring of arrays; the host parks it
+(one worker counted, one parked, no turn while parked), captures, lets it go, parks again, and puts the first state into an
+instance that never ran: no worker there, the first state's count and ring, a new worker goes on from the count.
 
 ## Test
 
