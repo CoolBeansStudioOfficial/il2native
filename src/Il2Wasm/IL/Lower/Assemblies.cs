@@ -75,7 +75,7 @@ public sealed partial class IlCompiler
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
         foreach (var t in Facts.ArrayElementTypes.Concat(attributeArrays).ToList())
         {
-            if (t.IsByRef || t.IsPointer || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables()
+            if (t.IsByRef || t.IsPointer || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;

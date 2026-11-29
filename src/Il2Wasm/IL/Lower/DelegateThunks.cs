@@ -119,7 +119,7 @@ public sealed partial class IlCompiler
     static bool ThunkableDelegate(TypeDesc t)
     {
         // (an open generic delegate, Getter<,>, has no code and no Invoke to call: its signature has variables)
-        if (!t.IsDelegate || t.IsGenericDefinition || t.IsCanonicalSubtype(CanonicalFormKind.Any) || t.ContainsSignatureVariables()) return false;
+        if (!t.IsDelegate || t.IsGenericDefinition || t.IsCanonicalSubtype(CanonicalFormKind.Any) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         var sig = DelegateInvokeOf(t).Signature;
         foreach (var p in sig) if (!Plain(p)) return false;
         return Plain(sig.ReturnType) || sig.ReturnType.IsVoid;

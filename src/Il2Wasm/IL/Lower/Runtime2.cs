@@ -638,7 +638,7 @@ public sealed partial class IlCompiler
                 "meta" => t => (TypeRecord(t, final), 0),
                 "marshal" => t => (MarshalRecord(t, final), 0),
                 "nested" => t => (Ids(_nested.TryGetValue(t, out var nl) ? nl : []), 0),
-                "delegate_arity" => t => (null, t.IsDelegate && !t.IsGenericDefinition && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !t.ContainsSignatureVariables() ? DelegateInvokeOf(t).Signature.Length : -1),
+                "delegate_arity" => t => (null, t.IsDelegate && !t.IsGenericDefinition && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? DelegateInvokeOf(t).Signature.Length : -1),
                 _ => throw new NotSupportedException("type table " + kind),
             };
             var vals = new (IAddress? a, int v)[count];
