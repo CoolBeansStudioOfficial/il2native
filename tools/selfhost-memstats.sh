@@ -7,8 +7,8 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 export DOTNET_GCHeapHardLimit=0x300000000 IL2WASM_FRAMEWORK="$PWD/artifacts/framework"
 OUT=tests/out/ms
 mkdir -p $OUT
-dotnet build -c Release src/Il2Wasm.IL.Cli tools/selfhost-il/Csc -v q -nologo 2>&1 | grep -E " error |Elapsed"
-[ -f artifacts/framework/System.Private.CoreLib.dll ] || node tools/build-corelib.mjs 2>&1 | tail -2
+for p in src/Il2Wasm.IL.Cli tools/selfhost-il/Csc; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
+node tools/build-corelib.mjs 2>&1 | tail -2
 DN=${DOTNET_ROOT:-/c/Program Files/dotnet}
 REF=$(cygpath -m "$(ls -d "$DN/packs/Microsoft.NETCore.App.Ref/"*/ref/net11.0 | tail -1)")
 IL=src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll

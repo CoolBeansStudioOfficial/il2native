@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/.."
 export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$PWD/artifacts/framework"
 dotnet build -c Release tests/Il2Wasm.IL.Tests -v q -nologo 2>&1 | grep -E " error |Warn.*0|Elapsed"
-[ -f artifacts/framework/System.Private.CoreLib.dll ] || node tools/build-corelib.mjs 2>&1 | tail -3
+node tools/build-corelib.mjs 2>&1 | tail -3
 F=$1
 run() { # name, env...
   local n=$1; shift
