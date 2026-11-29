@@ -59,6 +59,9 @@ public static class Borrows
     internal static readonly bool NoElem = Env("IL2WASM_NO_ELEM_BORROWS");
     internal static readonly bool NoStatic = Env("IL2WASM_NO_STATIC_BORROWS");
     internal static readonly bool NoVar = Env("IL2WASM_NO_VAR_BORROWS");
+    /// <summary>IL2WASM_NO_STRUCT_FIELD_BORROWS=1: a reference read out of a field of a struct variable whose address is
+    /// taken (a List's enumerator's _current) is counted, as before.</summary>
+    internal static readonly bool NoStructField = Env("IL2WASM_NO_STRUCT_FIELD_BORROWS");
     internal static readonly bool NoLocal = Env("IL2WASM_NO_LOCAL_BORROWS");
     internal static readonly bool NoInitOnly = Env("IL2WASM_NO_INIT_ONLY");
     internal static readonly bool NoCctorStatics = Env("IL2WASM_NO_CCTOR_STATICS");
@@ -186,6 +189,9 @@ sealed class Group
     /// <summary>Val root: the node; Arg root: the Arg node.</summary>
     public Node? RootNode;
     public bool Loop;
+    /// <summary>A field of a struct variable in the frame (the group's keys are the variable's): a call that is given the
+    /// variable's address, or a store through it, breaks the group; nothing else can write the field.</summary>
+    public int FieldVar = -1;
     // decision
     public bool Decided, Holds;
     public Borrows.Stat Reason;
@@ -353,6 +359,19 @@ sealed class Analyzer
                 if (Borrows.NoVar || _addressTakenVars.Contains(slot) || _filterWrittenVars.Contains(slot)) return RootOf(n);
                 return Member(NewGroup(n, new BorrowPath(RootKind.Var, slot), [MemKey.Var(slot)], null));
             }
+            case Opc.LdFld when n.X is FieldDesc sf2 && !sf2.IsStatic && n.A.Length > 0 && n.A[0].Op == Opc.LocA && !Borrows.NoStructField && !Borrows.NoField && !Borrows.NoVar:
+            {
+                // (a field of a struct variable in the frame: the variable holds the count, and the borrow lasts until the
+                // variable or the field is written; a call that takes the variable's address writes the field's key)
+                int slot = (int)n.A[0].I;
+                if (_filterWrittenVars.Contains(slot) || slot >= _body.Vars.Count || _body.Vars[slot].ArgIndex >= 0) return RootOf(n);
+                if (!IsolatedVar(slot)) return RootOf(n);
+                var key = MemKey.Field(sf2);
+                var path = new BorrowPath(RootKind.Var, slot, [new PathStep(_pb.Id(key), false)]);
+                var fg = NewGroup(n, path, [MemKey.Var(slot)], null);
+                fg.FieldVar = slot;
+                return Member(fg);
+            }
             case Opc.LdFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref:
                 if (Borrows.NoField) return RootOf(n);
                 return Step(n, n.A[0], MemKey.Field(f), false);
@@ -373,6 +392,29 @@ sealed class Analyzer
             }
         }
         return RootOf(n);
+    }
+
+    readonly Dictionary<int, bool> _isolated = new();
+
+    /// <summary>A struct variable whose address reaches code only as the base of a field access or as the this of a call of
+    /// an instance method of its own type that returns no reference into it: no other code can write its fields.</summary>
+    bool IsolatedVar(int slot)
+    {
+        if (_isolated.TryGetValue(slot, out var known)) return known;
+        bool ok = _body.Vars[slot].Type is { IsValueType: true } vt && !vt.IsByRefLike;
+        foreach (var node in AllNodes())
+        {
+            if (!ok) break;
+            for (int i = 0; i < node.A.Length && ok; i++)
+            {
+                var a = node.A[i];
+                if (a.Op != Opc.LocA || (int)a.I != slot) continue;
+                ok = i == 0 && (node.Op is Opc.LdFld or Opc.StFld
+                    || node.Op is Opc.Call && node.X is MethodDesc m && !m.Signature.IsStatic && m.OwningType == _body.Vars[slot].Type
+                       && node.Kind is not (VK.Ptr or VK.Struct) && !(node.Type?.IsByRef ?? false));
+            }
+        }
+        return _isolated[slot] = ok;
     }
 
     PInfo Step(Node n, Node baseNode, MemKey key, bool elem)
@@ -617,6 +659,11 @@ sealed class Analyzer
     bool Effect(Group g, Node n, HashSet<Node> members, AliasSet alias, int varSlot)
     {
         MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null;
+        if (g.FieldVar >= 0 && (n.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld) && n.A.Any(a => a.Op == Opc.LocA && (int)a.I == g.FieldVar))
+        {
+            Fail(g, Borrows.Stat.FlipVarWrite, new BorrowEvidence(KeySet.Empty, false, false));
+            return true;
+        }
         switch (n.Op)
         {
             case Opc.StFld when n.X is FieldDesc f: stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType; break;

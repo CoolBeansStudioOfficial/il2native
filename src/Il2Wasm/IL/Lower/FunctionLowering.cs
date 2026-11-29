@@ -1131,6 +1131,8 @@ sealed partial class FunctionLowering
         else { Slot(); E.Call(C.UnlinkAtFn); }
     }
 
+    static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2WASM_NO_CONST_DIV") == "1";
+
     void Binary(Node n)
     {
         var op = (BinOp)n.Sub;
@@ -1146,6 +1148,18 @@ sealed partial class FunctionLowering
                 BinOp.Add => d ? WOp.F64Add : WOp.F32Add, BinOp.Sub => d ? WOp.F64Sub : WOp.F32Sub,
                 BinOp.Mul => d ? WOp.F64Mul : WOp.F32Mul, BinOp.Div => d ? WOp.F64Div : WOp.F32Div,
                 _ => throw new NotSupportedException("float " + op),
+            });
+            return;
+        }
+        if (!n.Ovf && op is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && !s_noConstDiv && b.Op == Opc.Const && (i64 ? b.I : (int)b.I) != 0
+            && (op is BinOp.DivUn or BinOp.RemUn || (i64 ? b.I : (int)b.I) != -1))
+        {
+            // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
+            Get(a); Get(b);
+            E.Op(op switch
+            {
+                BinOp.Div => i64 ? WOp.I64DivS : WOp.I32DivS, BinOp.DivUn => i64 ? WOp.I64DivU : WOp.I32DivU,
+                BinOp.Rem => i64 ? WOp.I64RemS : WOp.I32RemS, _ => i64 ? WOp.I64RemU : WOp.I32RemU,
             });
             return;
         }
