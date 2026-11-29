@@ -131,6 +131,9 @@ static class PluginFeatureChecks
             return (comp, ctx.Load("plugfeat").EntryPoint!);
         }
 
+        // a library's plugins are found by the loader (the test assembly has the sample's)
+        c.True("the loader finds the plugins of a library", Il2Wasm.IL.Plugins.PluginLoader.Load(typeof(InvisibleApi.InvisiblePlugin).Assembly.Location).Any(p => p is InvisibleApi.InvisiblePlugin));
+
         // a plugin of another interface version is refused
         {
             var (comp, entry) = Make(new OldPlugin());

@@ -1,4 +1,4 @@
-// il2wasm-il <main assembly> -o <module.wasm> [--checked] [--framework <dir>]
+// il2wasm-il <main assembly> -o <module.wasm> [--checked] [--framework <dir>] [--plugin <library.dll>]... [--state-exports]
 //
 // Compiles a `dotnet build` output with the IL front end: the main assembly, the assemblies next to it (project and
 // package references), and the framework: the IL CoreLib and the stock libraries above it, with the runtime's binding
@@ -11,7 +11,8 @@ using Il2Wasm.IL.Types;
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
 string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK");
-bool isChecked = false;
+bool isChecked = false, stateExports = false;
+var plugins = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -19,6 +20,8 @@ for (int i = 0; i < args.Length; i++)
         case "-o": output = args[++i]; break;
         case "--checked": isChecked = true; break;
         case "--framework": framework = args[++i]; break;
+        case "--plugin": plugins.Add(args[++i]); break;   // (docs/PLUGINS.md: a .NET library, loaded in-process)
+        case "--state-exports": stateExports = true; break;   // (docs/SNAPSHOT.md)
         default:
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-il: unknown option {args[i]}"); return 2; }
             input = args[i];
@@ -27,7 +30,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-il <main assembly> -o <module.wasm> [--checked] [--framework <dir>]");
+    Console.Error.WriteLine("usage: il2wasm-il <main assembly> -o <module.wasm> [--checked] [--framework <dir>] [--plugin <library.dll>]... [--state-exports]");
     return 2;
 }
 framework ??= FindFramework();
@@ -50,6 +53,8 @@ try
     // (the project's feature switches: its runtimeconfig.json's configProperties)
     Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(Path.GetFullPath(input), ".runtimeconfig.json"));
     var c = new IlCompiler(ctx) { Checked = isChecked };
+    if (stateExports) c.StateExports = true;
+    foreach (var p in plugins) c.Plugins.AddRange(Il2Wasm.IL.Plugins.PluginLoader.Load(p));
     var natives = Path.Combine(framework, "il2wasm.natives.txt");
     if (File.Exists(natives)) c.LoadNatives(natives);
     var bytes = c.Compile(entry);
