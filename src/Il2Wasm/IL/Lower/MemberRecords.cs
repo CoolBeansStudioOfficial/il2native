@@ -52,6 +52,14 @@ public sealed partial class IlCompiler
     readonly Dictionary<MethodDesc, WasmFunction?> _ctorThunks = new();
     readonly HashSet<string> _flowWarned = [];
     List<MemberQuery>? _memberQueries;
+    List<MemberQuery>? _carriedQueries;
+    List<TypeDesc>? _carriedNamed;
+    /// <summary>The next round's start: this round's queries and named types (SeedNext).</summary>
+    void CarryQueries(IlCompiler next)
+    {
+        next._carriedQueries = _memberQueries;
+        next._carriedNamed = [.. Facts.NamedTypes, .. _carriedNamed ?? []];
+    }
     static readonly bool s_noMemberRecords = Environment.GetEnvironmentVariable("IL2WASM_NO_MEMBER_RECORDS") == "1";
     static readonly bool s_traceMembers = Environment.GetEnvironmentVariable("IL2WASM_MEMBERS_TRACE") == "1";
 
@@ -109,6 +117,9 @@ public sealed partial class IlCompiler
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
         var seen = new HashSet<MemberQuery>(qs);
         void Add(MemberQuery q) { if (seen.Add(q)) qs.Add(q); }
+        // (what the round before asked for: a round never asks for less, so the thunks the last round makes are the ones the
+        // rounds before seeded, and none is imported late)
+        if (_carriedQueries != null) foreach (var q in _carriedQueries) Add(q);
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gt && !gt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && gt.GetTypeDefinition() is EcmaType et)
                 Annotated(et.Module, et.MetadataReader.GetTypeDefinition(et.Handle).GetGenericParameters(), gt.Instantiation, Add);
@@ -143,7 +154,7 @@ public sealed partial class IlCompiler
     {
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
-        foreach (var nt in Facts.NamedTypes) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
         if (!_typeTables.ContainsKey("meta") || s_noMemberRecords || ProgramFacts.Off) return made;
         var queries = ResolveMemberQueries();
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
@@ -424,7 +435,7 @@ public sealed partial class IlCompiler
         foreach (var p in pi.Types) Reflectable(p);
         WasmFunction? thunk = null;
         if (!c.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
-            && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate && !c.OwningType.IsString)
+            && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
         {
             if (!_ctorThunks.TryGetValue(c, out thunk))
             {

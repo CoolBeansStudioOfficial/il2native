@@ -331,6 +331,7 @@ public sealed partial class IlCompiler
     void SeedNext(IlCompiler next)
     {
         next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
+        CarryQueries(next);
         next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
         // (this round's solve is done with: its summaries go)
         _solver = null;
