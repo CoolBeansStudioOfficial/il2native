@@ -51,6 +51,7 @@ public sealed class DispatchIndex
     readonly List<int> _always = [];
     int _synced;
     static readonly List<int> s_none = [];
+    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_DISPATCH_INDEX") == "1";
     public static readonly bool Verify = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_DISPATCH") == "1";
 
     public DispatchIndex(Defs defs) { _defs = defs; }
@@ -86,7 +87,7 @@ public sealed class DispatchIndex
 
     IEnumerable<int> Find(List<TypeDesc> constructed, TypeDesc owner, int from, int to)
     {
-        if (EverythingCasts(owner)) { for (int i = from; i < to; i++) yield return i; yield break; }
+        if (Off || EverythingCasts(owner)) { for (int i = from; i < to; i++) yield return i; yield break; }
         Sync(constructed);
         var a = _byDef.GetValueOrDefault(owner.GetTypeDefinition()) ?? s_none;
         var b = _always;

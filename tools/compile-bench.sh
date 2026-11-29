@@ -11,7 +11,7 @@ NAME=${1:?name}; GB=${2:-12}; TO=${3:-3600}
 export DOTNET_GCHeapHardLimit=$(printf '0x%X' $((GB * 1024 * 1024 * 1024)))
 export IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
 export IL2WASM_IL_PHASES=${IL2WASM_IL_PHASES:-1} IL2WASM_IL_ROUNDS_TRACE=${IL2WASM_IL_ROUNDS_TRACE:-1}
-dotnet build -c Release src/Il2Wasm.IL.Cli tests/Il2Wasm.IL.Tests -v q -nologo 2>&1 | grep -E " error |Elapsed"
+for p in src/Il2Wasm.IL.Cli tests/Il2Wasm.IL.Tests; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
 [ -f artifacts/framework/System.Private.CoreLib.dll ] || node tools/build-corelib.mjs 2>&1 | tail -1
 mkdir -p tests/out/cb
 SRC=; DLL=
