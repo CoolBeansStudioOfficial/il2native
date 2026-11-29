@@ -314,6 +314,7 @@ public sealed partial class ProgramSolution
     }
 
     static readonly bool s_noFieldEscapes = Environment.GetEnvironmentVariable("IL2WASM_NO_FIELD_ESCAPES") == "1";
+    static readonly bool s_noParamFilter = Environment.GetEnvironmentVariable("IL2WASM_NO_PARAM_FILTER") == "1";
 
     /// <summary>A field's or a static's address reached what the solve cannot follow (an intrinsic's arithmetic, a span
     /// made over it, a pointer, a method whose address parameter is unknown): its memory may be read and written
@@ -896,7 +897,9 @@ public sealed partial class ProgramSolution
             case Opc.NewArr: return Exact(n.Type);
             case Opc.Box: return Exact(n.X as TypeDesc ?? n.Type);
             case Opc.NewObj when n.X is MethodDesc ctor: return Exact(ctor.OwningType);
-            case Opc.Arg: return ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m);
+            // (as its static type admits, as a key's read is: a parameter of type char[] holds no Array[] whatever the
+            // callers' sets say, Unsafe.As's results among them; IL2WASM_NO_PARAM_FILTER=1: unfiltered)
+            case Opc.Arg: return s_noParamFilter ? ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m) : Filter(ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m), n.Type);
             case Opc.Phi:
             {
                 IdSet? acc = IdSet.Empty;
@@ -932,7 +935,7 @@ public sealed partial class ProgramSolution
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 0) return ReadThrough(m, n.A[0], n.Type, st, addrs);
                     return null;
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) return ReadVar(st, new Var(VarKind.Ret, cm, 0, default), m);
+                if ((CallKind)n.Sub == CallKind.Direct) return s_noParamFilter ? ReadVar(st, new Var(VarKind.Ret, cm, 0, default), m) : Filter(ReadVar(st, new Var(VarKind.Ret, cm, 0, default), m), n.Type);
                 // (a virtual call: the results of the targets over the receiver's types)
                 IdSet? acc = IdSet.Empty;
                 foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { acc = Join(acc, ReadVar(st, new Var(VarKind.Ret, t, 0, default), m)); if (acc == null) break; }

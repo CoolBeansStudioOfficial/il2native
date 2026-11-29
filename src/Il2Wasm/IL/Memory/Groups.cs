@@ -179,6 +179,17 @@ public sealed partial class ProgramSolution
         return acc;
     }
 
+    /// <summary>(IL2WASM_GROUPS_TRACE=3) a key's set and each alias that adds to it.</summary>
+    internal string DebugHolds(MemKey k)
+    {
+        if (_ts is not { } st) return "no sets";
+        int id = VarId(st, new Var(VarKind.Key, null, 0, k));
+        string Set(IdSet? x) => x is { } y ? "{" + string.Join(",", y.Items.ToArray().Select(t => StableKey.Of(_all![t]))) + "}" : "?";
+        var sb = new StringBuilder(Set(st.Sets[id]));
+        foreach (int a in AliasesOf(st, id)) sb.Append(" | " + st.Vars[a].Key + " " + Set(st.Sets[a]));
+        return sb.ToString();
+    }
+
     List<int>? _writtenThroughSlots;
 
     /// <summary>A store of a reference through an address may have written the key (TypeSets' WrittenThrough: the key
@@ -297,9 +308,18 @@ public sealed partial class ProgramSolution
         }
 
         /// <summary>What a reference slot of key k and declared type holds: its solved set, else (Top) the cone.</summary>
+        static readonly bool s_noDeclaredFilter = Environment.GetEnvironmentVariable("IL2WASM_NO_DECLARED_FILTER") == "1";
         int TargetsNode(MemKey k, TypeDesc declared)
         {
-            if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids) return SetNode(ids);
+            // (the set as the declared type admits it: a field's key is its typical definition's, shared by every
+            // instantiation, so Entry<string, string>'s key held what every dictionary's keys hold. A slot holds only what
+            // its type admits, as the reads' filter has it; IL2WASM_NO_DECLARED_FILTER=1: the set as it is)
+            if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids)
+            {
+                if (s_noDeclaredFilter) return SetNode(ids);
+                var cone = new HashSet<int>(ConeIds(declared));
+                return SetNode(S.Pool.Of(ids.Items.ToArray().Where(cone.Contains)));
+            }
             return ConeNode(declared);
         }
 
@@ -1793,12 +1813,23 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
-            if (Groups.Trace == "2")
+            if (Groups.Trace is "2" or "3")
                 foreach (var (c, types) in capable)
                 {
                     sb.Append($"group {types.Count} types: {string.Join(", ", types.Take(30).Select(t => StableKey.Of(_all[t])))}{(types.Count > 30 ? ", ..." : "")}\n");
                     foreach (var h in _members[c].Select(m => _hubOfNode[m]).Where(h => h is { Closing: true }).Take(40))
                         sb.Append($"  closing {h!.Name}: {h.Why} ({h.Proven}/{h.Stores} stores proven)\n");
+                    // (IL2WASM_GROUPS_TRACE=3: each hub of the component and the types of it that it reaches through
+                    // pass-through nodes: the edges that make the cycle)
+                    if (Groups.Trace == "3")
+                        foreach (var h in _members[c].Select(m => _hubOfNode[m]).Where(h => h != null))
+                        {
+                            var seen = new HashSet<int>(); var st = new Stack<int>(); var hit = new List<int>();
+                            foreach (int x in _adj[h!.Node]) st.Push(x);
+                            while (st.Count > 0) { int x = st.Pop(); if (!seen.Add(x)) continue; if (x < N) { if (_members[c].Contains(x)) hit.Add(x); continue; } foreach (int y in _adj[x]) st.Push(y); }
+                            if (h.Kind == HubKind.Elem && h.Type is ArrayType hat) sb.Append($"  holds {h.Name}: {S.DebugHolds(MemKey.Elem(hat.ElementType))}\n");
+                            sb.Append($"  hub {h.Name} -> {string.Join(", ", hit.OrderBy(i => i).Take(12).Select(i => StableKey.Of(_all[i])))}{(hit.Count > 12 ? $", ... ({hit.Count})" : "")}\n");
+                        }
                 }
             return sb.ToString();
         }
