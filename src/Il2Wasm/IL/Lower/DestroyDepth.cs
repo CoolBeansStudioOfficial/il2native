@@ -137,6 +137,8 @@ public sealed partial class IlCompiler
     {
         // (IL2WASM_IL_WATCH: every release of the watched object goes through rt.release)
         if (s_noSealedTail || s_watch != null) return null;
+        // (threads: the next object's count is taken plainly here, so only where no other thread can reach it)
+        if (ThreadBuild && SharesType(x)) return null;
         if (x is not MetadataType { IsValueType: false, IsSealed: true, IsInterface: false } || x.IsArray || x.IsString || FinalizerOf(x) != null) return null;
         FieldDesc? tail = null;
         for (TypeDesc? c = x; c != null; c = c.BaseType)

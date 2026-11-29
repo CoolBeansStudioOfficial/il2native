@@ -60,6 +60,9 @@ public sealed class Node
     public bool Ovf, Unsigned;
     /// <summary>A conversion's or an element's small type (1, 2 bytes; signedness in Unsigned), 0 when none.</summary>
     public byte Small;
+    /// <summary>A field, static or indirect load or store with the volatile. prefix (the threaded build orders it:
+    /// Lower/FunctionLowering.Threads.cs).</summary>
+    public bool Volatile;
     public Block Block = null!;
     public int Id;
     public int ILOffset = -1;
