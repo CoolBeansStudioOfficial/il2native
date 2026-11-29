@@ -23,7 +23,7 @@ namespace Il2Wasm.IL.Reach;
 public static class ResourceStrings
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SR_FOLD") == "1";
-    static readonly Substitutions s_subs = new();
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, Substitutions> s_subs = new();
     static readonly Dictionary<EcmaModule, Dictionary<string, string>?> s_tables = new();
     static readonly object s_lock = new();
 
@@ -54,12 +54,13 @@ public static class ResourceStrings
     {
         lock (s_lock)
         {
-            if (s_keysOff.TryGetValue(sr, out bool v)) return v;
+            if (s_keysOff.TryGetValue(sr.Module, out bool v)) return v;
             var urk = sr.GetMethods().FirstOrDefault(x => x.GetName() == "UsingResourceKeys" && x.Signature.IsStatic && x.Signature.Length == 0);
-            return s_keysOff[sr] = urk != null && s_subs.Method(urk) is { HasValue: true, Value: 0 };
+            return s_keysOff[sr.Module] = urk != null && s_subs.GetValue(sr.Context, _ => new Substitutions()).Method(urk) is { HasValue: true, Value: 0 };
         }
     }
-    static readonly Dictionary<EcmaType, bool> s_keysOff = new();
+    // (keyed by the module, which is one object per context: a type key would compare types of different contexts, which the Debug build asserts against)
+    static readonly Dictionary<EcmaModule, bool> s_keysOff = new();
 
     static Dictionary<string, string>? Load(EcmaModule module, EcmaType sr)
     {
