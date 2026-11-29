@@ -511,6 +511,14 @@ public sealed partial class IlCompiler
 
     byte[] Emit(WasmFunction? main)
     {
+        // (IL2WASM_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
+        // analysis does not cover: the lowered functions outside the solution's call graph, and the late seeds the analysis took in)
+        if (ThreadBuild && Environment.GetEnvironmentVariable("IL2WASM_THREADS_COMPARE") == "1" && Solution is { } cs)
+        {
+            var outside = _functions.Keys.Where(m => !cs.Covers(m)).Select(m => m.ToString()!).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            Console.Error.WriteLine($"threads-compare: round {_round}: {outside.Count} lowered functions outside the analysis (the interim rule's), {_seedNeeds?.Count ?? 0} late seeds with requesters");
+            foreach (var o in outside) Console.Error.WriteLine("threads-compare:   outside: " + o);
+        }
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));
         GenerateLate();
         AddPluginSections();
