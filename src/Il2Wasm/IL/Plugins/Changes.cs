@@ -220,6 +220,10 @@ public sealed partial class PluginContext
         return ms[0];
     }
 
+    /// <summary>Asks for the exports a host saves and restores an instance with (SPEC 11.2, docs/SNAPSHOT.md): the end of
+    /// the memory in use, and parking workers at safe points. A module that no plugin asks it of is the same without them.</summary>
+    public void ExportState() => _state.StateExports = true;
+
     /// <summary>Exports an existing static method under a name (its parameters and result WASM numbers, as an
     /// [UnmanagedCallersOnly] export's).</summary>
     public void Export(MethodDesc method, string exportName)

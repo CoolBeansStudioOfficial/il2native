@@ -56,6 +56,8 @@ public sealed class PluginState
     internal readonly List<(string Name, MethodDesc Method)> Exports = [];
     /// <summary>Each import a clone suppresses, with the clones' bit (one per clone).</summary>
     internal readonly Dictionary<MethodDesc, int> SuppressBits = new();
+    /// <summary>The plugin asked for the exports a host keeps and restores an instance with (SPEC 11.2).</summary>
+    public bool StateExports { get; internal set; }
     public int HookCount => _hooks.Values.Sum(l => l.Count);
     public IReadOnlyList<PluginDiagnostic> Reported => Diagnostics;
 

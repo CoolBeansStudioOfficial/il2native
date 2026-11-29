@@ -131,7 +131,7 @@ public sealed partial class IlCompiler
             var facts = c.Facts.Close(c.SlotImplementations(), c._constructedOrder);
             IlCompiler Next(int r, bool final)
             {
-                var next = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final, PluginResult = PluginResult };
+                var next = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, StateExports = StateExports, _round = r, FinalRound = final, PluginResult = PluginResult };
                 foreach (var p in _nativePaths) next.LoadNatives(p);
                 next.Facts.Previous = facts;
                 next.Facts.Cache = Facts.Cache;
@@ -201,7 +201,7 @@ public sealed partial class IlCompiler
         _solver = null; Solution = null;
         IlCompiler Fresh(int r, bool final)
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final, PluginResult = PluginResult };
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, StateExports = StateExports, _round = r, FinalRound = final, PluginResult = PluginResult };
             foreach (var p in _nativePaths) x.LoadNatives(p);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
@@ -310,6 +310,7 @@ public sealed partial class IlCompiler
         if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
         RootPluginExports();
+        RootStateExports();
         _solver.Reach();
     }
 
@@ -353,6 +354,7 @@ public sealed partial class IlCompiler
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         if (entry.OwningType is MetadataType { Module: EcmaModule em }) RootExports(em);
         ExportPluginParts();
+        ExportStateParts();
         for (; ; )
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
