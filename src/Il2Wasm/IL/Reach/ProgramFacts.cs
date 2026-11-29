@@ -43,11 +43,19 @@ public sealed class ProgramFacts : ISccpOracle
         if (!Off && Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
-            return facts == null ? Importer.Import(m, il) : Importer.Import(m, il, facts);
+            // (the same answers as when it was kept: the same idiom decisions)
+            var kept = facts == null ? Importer.Import(m, il) : Importer.Import(m, il, facts);
+            Il2Wasm.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
+            return kept;
         }
+        var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         var body = Importer.Import(m, il);
+        // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
+        // facts are recorded with the constant propagation's)
+        if (log != null) Previous!.Log = log;
+        try { if (!Off) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
+        finally { if (log != null) Previous!.Log = null; }
         if (Off) { summary = Il2Wasm.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
-        var log = Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         if (log != null) Previous!.Log = log;
         Sccp s;
         try { s = Sccp.Solve(body, this); }
@@ -55,7 +63,14 @@ public sealed class ProgramFacts : ISccpOracle
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
-        var final = facts == null ? body : Importer.Import(m, il, facts);
+        var final = body;
+        if (facts != null)
+        {
+            final = Importer.Import(m, il, facts);
+            if (log != null) Previous!.Log = log;
+            try { Il2Wasm.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
+            finally { if (log != null) Previous!.Log = null; }
+        }
         summary.AddEdges(final, host);
         if (log != null) Cache!.Put(m, log, facts, summary);
         return final;
@@ -172,7 +187,7 @@ public sealed class ProgramFacts : ISccpOracle
                 _indirect.Add(m);
         var classes = new HashSet<TypeDesc>();
         foreach (var t in constructed) for (TypeDesc? b = t; b != null; b = b.BaseType) classes.Add(b);
-        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, PreinitValue = PreinitStatic, ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
+        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, PreinitValue = PreinitStatic, ReachedMethods = [.. _directCallees.Keys], ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
     }
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;

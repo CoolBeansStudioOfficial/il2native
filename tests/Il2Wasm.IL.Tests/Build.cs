@@ -57,8 +57,15 @@ static class Build
         var alc = new System.Runtime.Loader.AssemblyLoadContext(name, isCollectible: true);
         var asm = alc.LoadFromAssemblyPath(dll);
         var old = Console.Out;
-        var sw = new StringWriter();
+        var oldErr = Console.Error;
+        // ("// oracle: utf8-stream": Console.Out and Console.Error as .NET makes them over a byte stream, a StreamWriter that
+        // flushes after each write, so a lone surrogate, or one held across writes, is encoded as the console's stream
+        // gets it; the text is the bytes decoded. Otherwise a StringWriter, where chars stay as they were written)
+        bool bytes = sources.Any(x => x.Contains("// oracle: utf8-stream"));
+        var ms = new MemoryStream();
+        TextWriter sw = bytes ? TextWriter.Synchronized(new StreamWriter(ms, new System.Text.UTF8Encoding(false), 256, leaveOpen: true) { AutoFlush = true }) : new StringWriter();
         Console.SetOut(sw);
+        if (bytes) Console.SetError(sw);
         try
         {
             var main = asm.EntryPoint!;
@@ -69,7 +76,7 @@ static class Build
                 sw.Write($"Unhandled exception. {e.InnerException.GetType().FullName}: {e.InnerException.Message}\n");
             }
         }
-        finally { Console.SetOut(old); alc.Unload(); }
-        return sw.ToString().Replace("\r\n", "\n");
+        finally { Console.SetOut(old); if (bytes) Console.SetError(oldErr); alc.Unload(); }
+        return (bytes ? System.Text.Encoding.UTF8.GetString(ms.ToArray()) : sw.ToString()).Replace("\r\n", "\n");
     }
 }

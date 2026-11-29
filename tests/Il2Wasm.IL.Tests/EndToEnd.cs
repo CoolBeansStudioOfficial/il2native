@@ -43,7 +43,8 @@ static class EndToEnd
     {
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
-        var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        // (UTF-8 both ways: the host writes UTF-8, and a program's text beyond ASCII is compared as the oracle has it)
+        var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         if (live) { psi.Environment["IL2WASM_PRINT_LIVE"] = "1"; psi.Environment["IL2WASM_PRINT_LIVE_TYPES"] = "1"; }
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
@@ -154,12 +155,18 @@ static class EndToEnd
             if (lines.Contains("// plan: only") && !Il2Wasm.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2WASM_MEM_NAIVE=1): skipped"); continue; }
             int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
             string expected, actual;
-            try { expected = Build.Oracle(name, src); }
+            // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
+            // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
+            try { expected = lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex ? string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..]))) : Build.Oracle(name, src); }
             catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
             int live = -1;
             try
             {
+                Il2Wasm.IL.Lower.ConsoleIdiom.Reset();
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
+                // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
+                if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
+                    c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
                 actual = Run(wasm, name);
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
