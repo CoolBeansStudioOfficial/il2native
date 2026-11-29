@@ -32,11 +32,14 @@ public sealed partial class IlCompiler
     /// <summary>The plugin pass: the program reached and solved once (as the compile's first round does, with nothing
     /// lowered), each plugin run on that solution, and what they registered kept for the compile. The program-wide
     /// solve state (ProgramState) is put back afterwards, so the compile's own rounds start as they would have.</summary>
+    /// <summary>A compiler of the plugin pass's analysis (no preinitialization: Emit.PreinitOff).</summary>
+    bool _pluginAnalysis;
+
     void RunPlugins(MethodDesc entry)
     {
         IlCompiler Analysis()
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked };
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
             foreach (var p in _nativePaths) x.LoadNatives(p);
             return x;
         }

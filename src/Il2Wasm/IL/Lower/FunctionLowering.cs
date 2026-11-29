@@ -854,6 +854,8 @@ sealed partial class FunctionLowering
                 var f = (FieldDesc)n.X!;
                 Get(n.A[0]);
                 if (n.A[0].Kind == VK.Ref) E.Call(C.Rt.NonNull);
+                // (the owner of a part list, kept for the wrapper of the call that uses the list: its variable may be let go by then)
+                if (C.Parts && n.Kind == VK.Ref && C.Groups.PartListOfSlot(f) != null) { int ot = E.AddLocal(ValType.I32); E.Tee(ot); _partOwner[n] = ot; }
                 if (n.Kind == VK.Struct) { E.I32(IlContext.FieldOffset(f)); E.Op(WOp.I32Add); LoadStruct(n); return; }
                 LoadCounted(f.FieldType, IlContext.FieldOffset(f), n);
                 Set(n);
@@ -1102,6 +1104,7 @@ sealed partial class FunctionLowering
             {
                 if (C.Groups.UpOfSlot(pf) is { } up) { StorePartSlot(addr, offset, v, moved, site, IlContext.FieldOffset(up)); return; }
                 if (C.Groups.SlotOfUp(pf) is { } slot) { StoreUpField(addr, offset, v, moved, site, IlContext.FieldOffset(slot)); return; }
+                if (C.Groups.IsListUp(pf)) { StoreUpField(addr, offset, v, moved, site, -1); return; }
             }
             // (a store into a slot a cycle can close through: the group fallback, Lower/Groups.cs)
             var gk = C.Groups.Any ? C.Groups.KindOf(_body.Method, site) : StoreKind.Plain;
@@ -1347,11 +1350,61 @@ sealed partial class FunctionLowering
         if (kind == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Op(WOp.Drop); }
         if (kind == CallKind.Direct) C.CctorCheckForCall(E, m);
         if (kind != CallKind.Direct) EntryOnly(n);
+        // (a call that adds an element to a part list or removes one: Lower/Parts.cs)
+        Action? afterWrapped = C.Parts && C.Groups.IsPartListMethod(m) && _body.Method.OwningType != m.OwningType ? PartListWrap(n, m) : null;
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
         E.Call(kind == CallKind.Direct ? Direct(n, m) : C.DispatchFor(m));
+        afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);
+    }
+
+    /// <summary>The wrapper of a call of a part list's method (the owner is the base of the load of the field that is the
+    /// receiver): the elements about to be removed go detached before the call, the element added is attached after it.
+    /// A call the analysis did not wrap is a compiler error here, never a silent miss.</summary>
+    readonly Dictionary<Node, int> _partOwner = new();
+
+    Action? PartListWrap(Node n, MethodDesc m)
+    {
+        var recv = n.A.Length > 0 ? n.A[0] : null;
+        if (recv is not { Op: Opc.LdFld, X: FieldDesc f } || recv.A.Length == 0 || C.Groups.PartListOfSlot(f) is not { } info || (CallKind)n.Sub != CallKind.Direct)
+            throw new NotSupportedException("a call of " + m + " on a part list that is not the load of its owner's field (the part list analysis should have refused it)");
+        var (up, lt) = (info.Up, (MetadataType)info.ListType);
+        var name = m.GetName();
+        int itemsOff = IlContext.FieldOffset(lt.GetFields().Single(x => !x.IsStatic && x.GetName() == "_items"));
+        int sizeOff = IlContext.FieldOffset(lt.GetFields().Single(x => !x.IsStatic && x.GetName() == "_size"));
+        int dataOff = IlCompiler.ArrayDataOffset((ArrayType)lt.Instantiation[0].MakeArrayType());
+        int uOff = IlContext.FieldOffset(up);
+        int c = E.AddLocal(ValType.I32), list = E.AddLocal(ValType.I32), idx = E.AddLocal(ValType.I32);
+        if (_partOwner.TryGetValue(recv, out int ownerTemp)) E.Get(ownerTemp); else Get(recv.A[0]);
+        E.Set(c);
+        Get(recv); E.Set(list);
+        void Args() { E.Get(c); E.Get(list); }
+        void Tail() { E.I32(uOff); E.I32(itemsOff); E.I32(sizeOff); E.I32(dataOff); }
+        switch (name)
+        {
+            case "Add":
+                return () => { Args(); E.I32(-1); Tail(); E.Call(C.PartRt("PartListAttach")); };
+            case "Insert":
+                Get(n.A[1]); E.Set(idx);
+                return () => { Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListAttach")); };
+            case "set_Item":
+                Get(n.A[1]); E.Set(idx);
+                Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListDetachAt"));
+                return () => { Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListAttach")); };
+            case "RemoveAt":
+                Get(n.A[1]); E.Set(idx);
+                Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListDetachAt"));
+                return null;
+            case "Clear":
+                Args(); E.I32(uOff); E.I32(itemsOff); E.I32(sizeOff); E.I32(dataOff); E.Call(C.PartRt("PartListDetachAll"));
+                return null;
+            case "Remove":
+                E.Get(c); Get(n.A[1]); E.I32(uOff); E.Call(C.PartRt("PartListDetachItem"));
+                return null;
+        }
+        throw new NotSupportedException("part list method " + name);
     }
 
     /// <summary>A static System.Threading.Interlocked or Volatile method whose first parameter is a location (a reference).</summary>
