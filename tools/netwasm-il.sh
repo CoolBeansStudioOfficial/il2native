@@ -24,7 +24,7 @@ WD=$!
 trap 'kill $WD 2>/dev/null' EXIT
 dotnet build src/Il2Wasm.IL.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
 node tools/build-corelib.mjs > /dev/null 2>&1
-export IL2WASM_COMPILE="{root}/src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.exe {dll} -o {out} --framework {root}/artifacts/framework {checked} {stress}"
+export IL2WASM_COMPILE="{root}/src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.exe {dll} -o {out} --framework {root}/artifacts/framework {checked} {stress} {keep}"
 rm -f "$NWCACHE/$W/results.json"
 node tools/netwasm-suite.mjs run --cache "$NWCACHE" --checkout "$NWCACHE/checkout-d0cecda45cc8" --modes "${MODES:-shipped}" --par 4 --timeout 600 --force "$@"
 node tools/netwasm-suite.mjs report --cache "$NWCACHE" --checkout "$NWCACHE/checkout-d0cecda45cc8" --modes "${MODES:-shipped}" 2>&1 | tail -25
