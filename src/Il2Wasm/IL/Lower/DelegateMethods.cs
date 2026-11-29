@@ -29,6 +29,52 @@ public sealed partial class IlCompiler
 
     readonly HashSet<WasmFunction> _delegateVirtual = new();
 
+    readonly Dictionary<FieldDesc, Func<int>> _fieldEntryOf = new();
+    readonly Dictionary<MethodDesc, Func<int>> _ctorEntryOf = new();
+    readonly List<object> _tokenMembers = new();
+    readonly HashSet<object> _tokenSeen = new();
+
+    /// <summary>A method, constructor or field the code takes the handle of (ldtoken: MethodBase.GetMethodFromHandle,
+    /// FieldInfo.GetFieldFromHandle, what the C# compiler emits for expression trees over members): its record entry is the handle.</summary>
+    internal void NoteToken(object member) { if (_tokenSeen.Add(member)) _tokenMembers.Add(member); }
+
+    /// <summary>The handle of a member: the address of its record entry (a constructor's with 1 added, as RuntimeConstructorInfo's
+    /// handle is); 0 when the member has no entry.</summary>
+    internal int TokenAddress(object member) => member switch
+    {
+        FieldDesc f => _fieldEntryOf.TryGetValue(f, out var a) ? a() : 0,
+        MethodDesc { IsConstructor: true } c => _ctorEntryOf.TryGetValue(c, out var ca) ? ca() + 1 : 0,
+        MethodDesc m => _entryOf.TryGetValue(m, out var ma) ? ma() : 0,
+        _ => 0,
+    };
+
+    void TokenQueries(List<MemberQuery> queries)
+    {
+        foreach (var o in _tokenMembers)
+        {
+            var owner = o is FieldDesc fd ? fd.OwningType : ((MethodDesc)o).OwningType;
+            if (owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+            Reflectable(owner);
+            switch (o)
+            {
+                case FieldDesc f:
+                {
+                    bool st = f.IsStatic;
+                    bool pub = f.GetTypicalFieldDefinition() is Internal.TypeSystem.Ecma.EcmaField ef && (ef.Attributes & System.Reflection.FieldAttributes.FieldAccessMask) == System.Reflection.FieldAttributes.Public;
+                    queries.Add(new MemberQuery(owner, QKind.Field, f.GetName(), (st ? QStatic : QInstance) | (pub ? QPublic : QNonPublic)));
+                    break;
+                }
+                case MethodDesc { IsConstructor: true } c:
+                    queries.Add(new MemberQuery(owner, QKind.Ctor, ".ctor", QInstance | (IsPublic(c) ? QPublic : QNonPublic), c.Signature.Length));
+                    break;
+                case MethodDesc m:
+                    queries.Add(new MemberQuery(owner, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+                    if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
+                    break;
+            }
+        }
+    }
+
     internal WasmFunction DelegateMethodFn => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new FuncType([ValType.I32], [ValType.I32]));
 
     /// <summary>The queries the delegates' methods make: the method by name in its own type, with its own scope.</summary>
