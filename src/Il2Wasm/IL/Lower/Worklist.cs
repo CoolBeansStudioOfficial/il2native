@@ -178,6 +178,8 @@ public sealed partial class IlCompiler
             ImportedMethod u;
             try { u = _w.ImportMethod(m); }
             finally { V.Log = null; }
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_KEY") is { Length: > 0 } wk && m.ToString()!.Contains(wk))
+                Console.Error.WriteLine("reads of " + m + ": " + string.Join(" | ", log.Select(r => r.Item1 + " " + r.Item2 + (r.Item3 != 0 ? "#" + r.Item3 : "") + "=" + r.Item4)));
             if (_readsOf.TryGetValue(m, out var old)) foreach (var k in old) if (_readers.TryGetValue(k, out var rs)) rs.Remove(m);
             var keys = new List<(char, object)>();
             var seen = new HashSet<(char, object)>();
@@ -209,7 +211,7 @@ public sealed partial class IlCompiler
         bool gate = Il2Wasm.IL.Memory.Pipeline.Planned;
         List<MethodDesc> seeds = [];
         List<TypeDesc> seedTypes = [];
-        Il2Wasm.IL.Reach.RoundFacts facts = null!;
+        Il2Wasm.IL.Reach.RoundFacts facts = null!, finalFacts = null!;
         HashSet<MethodDesc>? taken = null, reachedBefore = null;
         int round = 0;
         for (int iter = 0; ; iter++)
@@ -234,8 +236,20 @@ public sealed partial class IlCompiler
             w.Reach(entry);
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
             var s2 = Capture(w, wf);
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_WF") == "1") finalFacts = wf;
             bool newSeeds = s2.Seeds.Any(m => !seeds.Contains(m)) || s2.SeedTypes.Any(t => !seedTypes.Contains(t));
             var lowered = w._solver!.LoweredSet();
+            lowered.UnionWith(w._functions.Keys);
+            foreach (var (vk, _) in w._variantFns) lowered.Add(vk.Item1);
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DIFF") == "1" && iter == 0)
+            {
+                var rc = wl.Sv.ReachedSet();
+                foreach (var m in rc.Where(x => !lowered.Contains(x)).OrderBy(x => x.ToString(), StringComparer.Ordinal))
+                {
+                    wl.Why.TryGetValue(m, out var wy);
+                    Console.Error.WriteLine("reached, not lowered: " + m + "   <- " + (wy == null ? "root/dispatch" : wy + (lowered.Contains(wy) ? " [LOWERED CALLER]" : "") + (w._solver!.SummaryOf(wy) is { } ws ? (ws.Calls.Contains(m) ? " [whole summary has the call]" : " [whole summary LACKS the call]") : " [not in whole round]")));
+                }
+            }
             bool sameLowered = taken != null && lowered.SetEquals(taken);
             bool settled = SameFacts(wf, facts);
             if (trace) Console.Error.WriteLine($"worklist {iter}: whole round: {w._functions.Count} methods, {wf}{(settled ? " (same facts)" : "")}{(newSeeds ? " (new seeds)" : "")}{(sameLowered ? " (same lowered set)" : "")} at {PhaseLog.Stamp} s");
@@ -243,7 +257,7 @@ public sealed partial class IlCompiler
             if (sameLowered && !newSeeds) { facts = wf; break; }
             foreach (var m in s2.Seeds) if (!seeds.Contains(m)) seeds.Add(m);
             foreach (var t in s2.SeedTypes) if (!seedTypes.Contains(t)) seedTypes.Add(t);
-            taken = lowered; reachedBefore = wl.Sv.ReachedSet();
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_NOMASK") != "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
             w = null;
         }
         // (the idioms, applied once from the settled facts, are in the final round's imports: ProgramFacts.NoIdioms is the live one's alone)
@@ -253,7 +267,7 @@ public sealed partial class IlCompiler
         for (int extra = 0; ; extra++)
         {
             last = FreshRound(round, true);
-            last.Facts.Previous = facts; last._seedMethods = seeds; last._seedTypes = seedTypes;
+            last.Facts.Previous = finalFacts ?? facts; last._seedMethods = seeds; last._seedTypes = seedTypes;
             main = last.Reach(entry);
             if (trace) Console.Error.WriteLine($"worklist: final round {round}: {last._functions.Count} methods{CacheText()} at {PhaseLog.Stamp} s");
             if (last._solver?.NeedsAnotherRound != true || extra >= ExtraRounds) break;

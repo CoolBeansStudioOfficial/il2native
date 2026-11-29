@@ -198,6 +198,7 @@ public sealed class Solver
     /// <summary>A method that only throws (no return in its body: a throw helper).</summary>
     bool NeverReturns(MethodDesc m) => _units.TryGetValue(m, out var u) && u?.Summary is { MayReturn: false };
 
+    public MethodSummary? SummaryOf(MethodDesc m) => _units.TryGetValue(m, out var u) ? u?.Summary : null;
     public List<TypeDesc> ConstructedList => _constructed;
     public List<MethodDesc> SlotList => _slots;
     public HashSet<MethodDesc> LoweredSet() { var r = new HashSet<MethodDesc>(_taken); r.UnionWith(_late); return r; }
