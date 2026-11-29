@@ -24,8 +24,19 @@ public interface IPlugin { int InterfaceVersion { get; } string Name { get; } vo
 ```
 
 `InterfaceVersion` returns `PluginContext.InterfaceVersion` (8). The embedder adds plugins to `IlCompiler.Plugins`
-(in process; the CLI's `--plugin` loads a library by path); they run in the order added. `IlCompiler.ProgramModules`
+(in process); they run in the order added. `il2wasm-il --plugin library.dll` (repeatable) loads a library into the compiler's
+own load context through `PluginLoader.Load` (one instance of each public class that implements `IPlugin` and has a
+parameterless constructor), so the plugin binds to the compiler's own `Il2Wasm.IL`. When the compiler is self-hosted,
+plugins are compiled into the toolchain module instead. `IlCompiler.ProgramModules`
 names modules besides the entry's that are the program's own (see below).
+
+### What a plugin sees: the program as lowering would make it
+
+The IR gives the methods a program calls and the objects it makes, but lowering adds some: the static constructors that
+run when a type is first used, and the objects they make. A build with plugins therefore lowers the program once before
+the plugins run, and the analysis they read is a second reach and solve started from what that found (the way each
+compile round starts from the one before's). Only a build with plugins pays for the first pass. Without it a type made
+only in a static constructor would not be constructed, and a virtual call's targets would miss it.
 
 Errors a plugin reports (`Report(PluginSeverity.Error, ...)`) fail the build after every plugin has run; warnings join
 the compile's warnings.
@@ -75,6 +86,7 @@ All of it is applied to the compile that follows the plugins.
   imports do nothing and return the default, wherever they are made while it runs (callees, delegates, the library).
   The export sets its bit in a word of the module's memory (so a snapshot carries it), calls the method, and puts the
   word back, also when it throws. At most 31 clones.
+- `ExportState()`: the exports a host saves and restores an instance with (docs/SNAPSHOT.md).
 - `AddCustomSection(name, bytes)`, `Report(severity, id, message, method, node)` (a diagnostic with the node's
   position).
 

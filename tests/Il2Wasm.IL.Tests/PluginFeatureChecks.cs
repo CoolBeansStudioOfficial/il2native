@@ -45,7 +45,11 @@ static class PluginFeatureChecks
             [UnmanagedCallersOnly(EntryPoint = "work")]
             static void WorkExport() { Work(3); Console.WriteLine("sum " + s_sum + " area " + s_shape.Area()); }
 
-            static void Main() { Work(2); Console.WriteLine("main " + s_sum); }
+            static int s_k = 4;
+            static int Pow(int n) { int x = 1; for (int i = 0; i < n; i++) x *= 2; return x; }
+            static int Aff(int n) { int y = 5; for (int i = 0; i < n; i++) y = 3 * y + 7; return y; }
+
+            static void Main() { Work(2); Console.WriteLine("main " + s_sum + " pow " + Pow(s_k + 1) + " aff " + Aff(s_k - 2)); }
         }
         """;
 
@@ -92,6 +96,8 @@ static class PluginFeatureChecks
             Findings.Add("loops " + loops.Count);
             var rules = c.LoopRules(work);
             Findings.Add("loop rules " + string.Join("; ", rules.Select(r => $"{r.Kind} step {(r.Step != null ? c.ExpressionText(work, r.Step) : "-")}")));
+            foreach (var n in new[] { "Pow", "Aff" })
+                Findings.Add($"{n} rules " + string.Join("; ", c.LoopRules(M(n)).Select(r => $"{r.Kind} factor {(r.Factor != null ? c.ExpressionText(M(n), r.Factor) : "-")} step {(r.Step != null ? c.ExpressionText(M(n), r.Step) : "-")} [{r.Formula}]")));
             var shapeCall = c.BodyOf(workExport)!.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call && n.X is MethodDesc md && md.GetName() == "Area");
             Findings.Add("targets " + string.Join(",", c.CallTargets(shapeCall).Select(PluginContext.MethodName)));
             Findings.Add("callees of Work " + string.Join(",", c.Callees(work).Select(PluginContext.MethodName)));
@@ -162,7 +168,7 @@ static class PluginFeatureChecks
             return (o.Result + er.Result).Replace("\r\n", "\n");
         }
         c.Eq("main: hooks before the import call and after the write, the import called",
-            RunExport("main"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nmain 3\n");
+            RunExport("main"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nmain 3 pow 32 aff 73\n");
         c.Eq("an export of the program: the import is called",
             RunExport("work"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nwrote 9 static\nbefore 7\n[engine] host.notify(2)\nsum 9 area 4\n");
         c.Eq("the clone with the import suppressed: the same work, the import not called, the hooks still run",
@@ -176,6 +182,8 @@ static class PluginFeatureChecks
         c.True($"the warning carries the source position (got: {string.Join(" | ", pc.Warnings.Where(w => w.Contains("T001")))})", pc.Warnings.Any(w => w.Contains("T001") && w.Contains($"plugfeat0.cs({line},")));
         c.True("the position of the call: " + plugin.Findings[0], plugin.Findings[0] == $"position plugfeat0.cs:{line}");
         c.True("one loop in Work, one rule: i += 1", plugin.Findings.Contains("loops 1") && plugin.Findings.Any(f => f.StartsWith("loop rules Add step 1")));
+        c.True("Pow's loop: x *= 2 is a multiplication by 2", plugin.Findings.Any(f => f.StartsWith("Pow rules") && f.Contains("Multiply factor 2")));
+        c.True("Aff's loop: y = 3*y + 7 is affine, factor 3 step 7", plugin.Findings.Any(f => f.StartsWith("Aff rules") && f.Contains("Affine factor 3 step 7")));
         c.True("an interface call has only the constructed type's target", plugin.Findings.Contains("targets Square.Area"));
         c.True("Round.Area is not reachable (Round is never made)", plugin.Findings.Contains("reachable Round.Area False"));
         c.True("no thread: not threaded", plugin.Findings.Contains("threaded False"));
