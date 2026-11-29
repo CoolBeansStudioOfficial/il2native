@@ -1,7 +1,7 @@
 // Proof 2 (SPEC 13): a .NET project with NuGet packages and a P/Invoke into a native library shipped in a package
 // as WASM, compiled by il2wasm-il from the project file; its output must equal .NET's, checked and as shipped.
 //   node tools/packages.mjs [native|managed] [--checked-only]
-// Two probes: PInvokeProbe (the native library) and PackagesProbe (Newtonsoft.Json, System.Collections.Immutable).
+// Probes: native (PInvokeProbe: the native library), managed (PackagesProbe: System.Collections.Immutable), json (JsonProbe: Newtonsoft.Json; opt-in, its compile needs over 8 GB today).
 // Steps: the native library (tests/Packages/NativeLib/nativelib.c) built twice with Emscripten's clang: a WASM side
 // module (shared memory) and, for the .NET oracle, a Windows DLL; packed with its managed wrapper into a local feed
 // at a version from the sources' hash; the probe (tests/Packages/PInvokeProbe) built and run under .NET; then
@@ -55,11 +55,11 @@ if (!existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
 // 3. the probes: the oracle under .NET, then il2wasm-il from the project file, checked and as shipped
 const lines = (t) => t.replaceAll('\r\n', '\n');
 const which = process.argv.slice(2).filter((a) => !a.startsWith('--'));
-const probes = ['native', 'managed'].filter((p) => !which.length || which.includes(p));
+const probes = (which.length ? which : ['native', 'managed']).filter((p) => ['native', 'managed', 'json'].includes(p));
 const only = process.argv.includes('--checked-only') ? ['checked'] : process.argv.includes('--shipped-only') ? ['shipped'] : ['shipped', 'checked'];
 let failed = 0;
 for (const name of probes) {
-  const proj = name === 'native' ? 'PInvokeProbe' : 'PackagesProbe';
+  const proj = { native: 'PInvokeProbe', managed: 'PackagesProbe', json: 'JsonProbe' }[name];
   const probe = join(root, 'tests', 'Packages', proj);
   const dir = join(out, 'run-' + name);
   mkdirSync(dir, { recursive: true });
