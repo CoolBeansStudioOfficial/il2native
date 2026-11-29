@@ -79,7 +79,8 @@ public sealed class PluginState
         // their offset is -1, but values intercepted are replaced in the operands)
         var at = hooks.Select(h => (h, n: h.Site.Find(body))).ToList();
         var latest = new Dictionary<Node, Node>();
-        var lastArgHook = new Dictionary<Block, Node>();   // (hooks on arguments run in the order added, after the arguments)
+        var lastArgHook = new Dictionary<Block, Node>();
+        var lastAfter = new Dictionary<Node, Node>();   // (hooks after one operation run in the order added)   // (hooks on arguments run in the order added, after the arguments)
         foreach (var (h, n) in at)
         {
             if (n == null) continue;
@@ -97,9 +98,9 @@ public sealed class PluginState
                     var call = Call(body, n.Block, h, n);
                     var code = n.Block.Code;
                     // (after the hooks already after it)
-                    int i = n.IsPhi ? 0 : code.IndexOf(n) + 1;
-                    while (i < code.Count && code[i].ILOffset == -1 && code[i].Op == Opc.Call && hooks.Any(x => x.Hook == code[i].X) && !code[i].IsTerminator) i++;
+                    int i = lastAfter.TryGetValue(n, out var prevAfter) ? code.IndexOf(prevAfter) + 1 : n.IsPhi ? 0 : code.IndexOf(n) + 1;
                     Place(code, i, call);
+                    lastAfter[n] = call;
                     break;
                 }
                 case HookKind.Value:

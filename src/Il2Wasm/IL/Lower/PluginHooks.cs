@@ -34,11 +34,27 @@ public sealed partial class IlCompiler
     /// solve state (ProgramState) is put back afterwards, so the compile's own rounds start as they would have.</summary>
     void RunPlugins(MethodDesc entry)
     {
-        var a = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked };
-        foreach (var p in _nativePaths) a.LoadNatives(p);
+        IlCompiler Analysis()
+        {
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked };
+            foreach (var p in _nativePaths) x.LoadNatives(p);
+            return x;
+        }
         var ps = Il2Wasm.IL.Memory.ProgramState.Of(_ctx);
         int solves = ps.Solves; bool dependents = ps.DependentsSeen;
-        try { a.ReachPhase(entry); a.SolvePhase(); }
+        IlCompiler a;
+        try
+        {
+            // (what the IR does not show, lowering adds: the static constructors that run when a type is first used, and
+            // the objects they make. A first pass lowers the program to learn them, and the analysis the plugins read is
+            // the second pass's reach and solve, started from what the first found: the same way each compile round
+            // starts from the one before's. Only a build with plugins pays for the first pass.)
+            var first = Analysis();
+            first.Reach(entry);
+            a = Analysis();
+            first.SeedNext(a);
+            a.ReachPhase(entry); a.SolvePhase();
+        }
         finally { ps.Solves = solves; ps.DependentsSeen = dependents; }
         var state = new PluginState();
         var program = new List<EcmaModule>();

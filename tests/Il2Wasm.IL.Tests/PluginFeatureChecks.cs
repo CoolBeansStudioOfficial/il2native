@@ -1,0 +1,181 @@
+using System.Diagnostics;
+using System.Text;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Lower;
+using Il2Wasm.IL.Plugins;
+using Il2Wasm.IL.Types;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Tests;
+
+using PluginContext = Il2Wasm.IL.Plugins.PluginContext;
+using IPlugin = Il2Wasm.IL.Plugins.IPlugin;
+using AccessKind = Il2Wasm.IL.Plugins.AccessKind;
+
+/// <summary>The plugin interface's other parts (docs/PLUGINS.md), each against a small program: instrumenting before an
+/// operation and after a write, a clone with an import suppressed, an export of an existing method, a custom section, a
+/// diagnostic at a source position, the call graph (a virtual call's targets), loop rules, def-use, the CFG, and a
+/// plugin of another interface version refused.</summary>
+static class PluginFeatureChecks
+{
+    const string Program = """
+        using System;
+        using System.Runtime.InteropServices;
+        using Il2Wasm.Runtime;
+
+        public interface IShape { int Area(); }
+        public sealed class Square : IShape { public int Side = 2; public int Area() => Side * Side; }
+        public sealed class Round : IShape { public int Area() => 3; }
+
+        public static class App
+        {
+            [Import("host", "notify")] static extern void Notify(int v);
+            static int s_sum;
+            static IShape s_shape = new Square();
+
+            static void Work(int n)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    s_sum += i * 3;
+                    Notify(i);
+                }
+            }
+
+            [UnmanagedCallersOnly(EntryPoint = "work")]
+            static void WorkExport() { Work(3); Console.WriteLine("sum " + s_sum + " area " + s_shape.Area()); }
+
+            static void Main() { Work(2); Console.WriteLine("main " + s_sum); }
+        }
+        """;
+
+    const string Hooks = """
+        using System;
+        public static class Hooks
+        {
+            public static void Before(int tag) => Console.WriteLine("before " + tag);
+            public static void Wrote(object o, int tag) => Console.WriteLine("wrote " + tag + (o == null ? " static" : " instance"));
+        }
+        """;
+
+    sealed class FeaturesPlugin : IPlugin
+    {
+        public int InterfaceVersion => 8;
+        public string Name => "features";
+        public readonly List<string> Findings = [];
+        public Exception? Problem;
+        public void Run(PluginContext c)
+        {
+            try { Body(c); } catch (Exception e) { Problem = e; }
+        }
+        void Body(PluginContext c)
+        {
+            var app = c.FindType("App") ?? throw new Exception("no App");
+            MethodDesc M(string n) => app.GetMethods().Single(m => m.GetName() == n);
+            var work = M("Work"); var notify = M("Notify"); var workExport = M("WorkExport");
+            var gen = c.AddSource(Hooks, "hooks.g.cs") ?? throw new Exception("hooks do not compile");
+            var body = c.BodyOf(work)!;
+            var notifyCall = body.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call && n.X == notify);
+            c.InstrumentBefore(work, notifyCall, PluginContext.Method(gen, "Hooks", "Before"), 7);
+            var sum = app.GetFields().Single(f => f.GetName() == "s_sum");
+            foreach (var a in c.AccessesOf(sum).Where(a => a.Kind == AccessKind.Write)) c.InstrumentWrite(a, PluginContext.Method(gen, "Hooks", "Wrote"), 9);
+            c.CloneWithSuppressedImports(workExport, [notify], "work_quiet");
+            c.Export(work, "work_raw");
+            c.AddCustomSection("il2wasm.test", [1, 2, 3, 4]);
+            c.Report(PluginSeverity.Warning, "T001", "a call to the host", work, notifyCall);
+
+            // what the analyses say
+            var pos = c.PositionOf(work, notifyCall);
+            Findings.Add($"position {Path.GetFileName(pos?.File)}:{pos?.Line}");
+            Findings.Add("exports " + string.Join(",", c.Exports.Keys.Order()));
+            var loops = c.ControlFlowOf(work)!.Loops;
+            Findings.Add("loops " + loops.Count);
+            var rules = c.LoopRules(work);
+            Findings.Add("loop rules " + string.Join("; ", rules.Select(r => $"{r.Kind} step {(r.Step != null ? c.ExpressionText(work, r.Step) : "-")}")));
+            var shapeCall = c.BodyOf(workExport)!.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call && n.X is MethodDesc md && md.GetName() == "Area");
+            Findings.Add("targets " + string.Join(",", c.CallTargets(shapeCall).Select(PluginContext.MethodName)));
+            Findings.Add("callees of Work " + string.Join(",", c.Callees(work).Select(PluginContext.MethodName)));
+            Findings.Add("callers of Work " + string.Join(",", c.CallersOf(work).Select(s => PluginContext.MethodName(s.Caller)).Order()));
+            Findings.Add("threaded " + c.Threads.Threaded);
+            Findings.Add("constructed " + string.Join(",", c.ConstructedTypes.Where(t => t.ToString()!.Contains("Square") || t.ToString()!.Contains("Round")).Select(t => t.ToString())) + " reach Square.Area " + c.ReachableMethods.Any(m => m.GetName() == "Area" && m.OwningType.ToString()!.Contains("Square")));
+            var du = c.DefUseOf(work)!;
+            Findings.Add("uses of the call's operand " + du.UsesOf(notifyCall.A[0]).Count);
+            var paths = c.PathConditions(work, notifyCall);
+            Findings.Add("paths " + string.Join("|", paths.Select(p => PluginContext.MethodName(p.Root) + ":" + p.Start + ":" + p.Conditions.Count)));
+            Findings.Add("reachable Round.Area " + c.ReachableMethods.Any(m => m.GetName() == "Area" && m.OwningType.ToString()!.Contains("Round")));
+        }
+    }
+
+    sealed class OldPlugin : IPlugin
+    {
+        public int InterfaceVersion => 7;
+        public string Name => "old";
+        public void Run(PluginContext c) { }
+    }
+
+    public static void Run(Checks c)
+    {
+        c.Section("plugins: the interface's parts against a small program");
+        var fw = RuntimePrograms.Dir();
+        if (fw == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
+        var refs = Directory.GetFiles(fw, "*.dll");
+        var dll = Build.Compile("plugfeat", [Program], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        (IlCompiler, MethodDesc) Make(IPlugin? plugin)
+        {
+            var ctx = new IlContext();
+            ctx.AddAssemblies(refs.Append(dll));
+            ctx.SetCoreLib();
+            var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
+            if (plugin != null) comp.Plugins.Add(plugin);
+            if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+            return (comp, ctx.Load("plugfeat").EntryPoint!);
+        }
+
+        // a plugin of another interface version is refused
+        {
+            var (comp, entry) = Make(new OldPlugin());
+            string? refused = null;
+            try { comp.Compile(entry); } catch (InvalidOperationException e) { refused = e.Message; }
+            c.True("a plugin written against interface version 7 is refused" + (refused == null ? "" : ""), refused != null && refused.Contains("interface version 7"));
+        }
+
+        var plugin = new FeaturesPlugin();
+        var (pc, pentry) = Make(plugin);
+        byte[] wasm;
+        try { wasm = pc.Compile(pentry); }
+        catch (Exception e) { c.True("the program compiles with the plugin: " + e.Message, false); return; }
+        if (plugin.Problem != null) { c.True("the plugin ran: " + plugin.Problem, false); return; }
+        foreach (var f in plugin.Findings) c.Info(f);
+        var file = Path.Combine(Build.Dir, "plugfeat.wasm");
+        Directory.CreateDirectory(Build.Dir);
+        File.WriteAllBytes(file, wasm);
+
+        string RunExport(string export)
+        {
+            var psi = new ProcessStartInfo("node", [Path.Combine(EndToEnd.RepoRoot, "host", "run.mjs"), file, export]) { RedirectStandardOutput = true, RedirectStandardError = true };
+            using var p = Process.Start(psi)!;
+            var o = p.StandardOutput.ReadToEndAsync(); var er = p.StandardError.ReadToEndAsync();
+            p.WaitForExit(60_000);
+            return (o.Result + er.Result).Replace("\r\n", "\n");
+        }
+        c.Eq("main: hooks before the import call and after the write, the import called",
+            RunExport("main"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nmain 3\n");
+        c.Eq("an export of the program: the import is called",
+            RunExport("work"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nwrote 9 static\nbefore 7\n[engine] host.notify(2)\nsum 9 area 4\n");
+        c.Eq("the clone with the import suppressed: the same work, the import not called, the hooks still run",
+            RunExport("work_quiet"), "wrote 9 static\nbefore 7\nwrote 9 static\nbefore 7\nwrote 9 static\nbefore 7\nsum 9 area 4\n");
+        c.Eq("an export again after the clone: the suppression is let go",
+            RunExport("work"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nwrote 9 static\nbefore 7\n[engine] host.notify(2)\nsum 9 area 4\n");
+        var text = Encoding.Latin1.GetString(wasm);
+        c.True("the custom section is in the module", text.Contains("il2wasm.test"));
+        c.True("an existing method exported under a name", text.Contains("work_raw"));
+        int line = Program.Split('\n').ToList().FindIndex(l => l.Contains("Notify(i);")) + 1;
+        c.True($"the warning carries the source position (got: {string.Join(" | ", pc.Warnings.Where(w => w.Contains("T001")))})", pc.Warnings.Any(w => w.Contains("T001") && w.Contains($"plugfeat0.cs({line},")));
+        c.True("the position of the call: " + plugin.Findings[0], plugin.Findings[0] == $"position plugfeat0.cs:{line}");
+        c.True("one loop in Work, one rule: i += 1", plugin.Findings.Contains("loops 1") && plugin.Findings.Any(f => f.StartsWith("loop rules Add step 1")));
+        c.True("an interface call has only the constructed type's target", plugin.Findings.Contains("targets Square.Area"));
+        c.True("Round.Area is not reachable (Round is never made)", plugin.Findings.Contains("reachable Round.Area False"));
+        c.True("no thread: not threaded", plugin.Findings.Contains("threaded False"));
+        c.True("the exports are found", plugin.Findings.Contains("exports work"));
+    }
+}
