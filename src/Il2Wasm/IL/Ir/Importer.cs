@@ -1047,6 +1047,13 @@ public sealed partial class Importer
                     var o = Pop();
                     if (o.Kind != VK.Ref) throw Invalid($"{op} of a {o.Kind}");
                     if (CastOfBox(o, t)) { Push(o); return true; } // (BoxFolds.cs)
+                    // (`value is IFormattable` of a generic T that is int: a box of a value type is a T and what T converts to
+                    // to the type system, so the test is known: the box itself, or for isinst, null)
+                    if (BoxCastKnown(o, t) is { } known)
+                    {
+                        if (known) { Push(o); return true; }
+                        if (op == ILOpcode.isinst) { DropFolded(o); Push(Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object))); return true; }
+                    }
                     Push(Add(op == ILOpcode.castclass ? Opc.CastClass : Opc.IsInst, VK.Ref, StackType.ObjRef, t, o).WithX(t));
                     return true;
                 }
@@ -1423,6 +1430,23 @@ public sealed partial class Importer
             var args = new Node[n];
             for (int i = n - 1; i >= 0; i--) args[i] = Pop();
             for (int i = 0; i < sig.Length; i++) args[i + (sig.IsStatic ? 0 : 1)] = Coerce(args[i + (sig.IsStatic ? 0 : 1)], sig[i]);
+            // (`((ISpanFormattable)value).TryFormat(...)` of a generic T that is a value type: a box made for one call, the
+            // JIT's and NativeAOT's box-then-interface-call: the value's own method, on a copy of the value in the frame)
+            if (_constrained == null && virt && !NoBoxFold && !s_noBoxCall && !sig.IsStatic && args[0].Op == Opc.Box && args[0].X is TypeDesc cbt
+                && cbt.IsValueType && !cbt.IsNullable && m.IsVirtual && !cbt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !cbt.IsCanonicalSubtype(CanonicalFormKind.Any) && Unused(args[0]))
+            {
+                var impl = ResolveOn(cbt, m, false);
+                if (impl != null && impl.OwningType == cbt && !impl.Signature.IsStatic && impl.Signature.Length == sig.Length)
+                {
+                    var box = args[0];
+                    int slot = I._body.Vars.Count;
+                    I._body.Vars.Add(new Var { Kind = Kinds.Of(cbt), Type = cbt, InFrame = true });
+                    var st = Add(Opc.VarSt, VK.Void, StackType.None, null, box.A[0]); st.I = slot;
+                    var la = Add(Opc.LocA, VK.Ptr, StackType.ByRef, cbt.MakeByRefType()); la.I = slot;
+                    DropFolded(box);
+                    args[0] = la; m = impl; virt = false; sig = m.Signature;
+                }
+            }
             if (_constrained != null)
             {
                 var ct = _constrained;

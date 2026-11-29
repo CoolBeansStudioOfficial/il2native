@@ -62,6 +62,8 @@ public static class Borrows
     /// <summary>IL2WASM_NO_STRUCT_FIELD_BORROWS=1: a reference read out of a field of a struct variable whose address is
     /// taken (a List's enumerator's _current) is counted, as before.</summary>
     internal static readonly bool NoStructField = Env("IL2WASM_NO_STRUCT_FIELD_BORROWS");
+    /// <summary>IL2WASM_NO_ROOT_EXTEND=1: a borrow whose root value is not live over the borrow's whole interval is counted (as before); otherwise the plan keeps the root alive to the borrow's last use (Plan.Keep) and the borrow holds.</summary>
+    internal static readonly bool NoRootExtend = Env("IL2WASM_NO_ROOT_EXTEND");
     internal static readonly bool NoLocal = Env("IL2WASM_NO_LOCAL_BORROWS");
     internal static readonly bool NoInitOnly = Env("IL2WASM_NO_INIT_ONLY");
     internal static readonly bool NoCctorStatics = Env("IL2WASM_NO_CCTOR_STATICS");
@@ -587,7 +589,7 @@ sealed class Analyzer
         if (g.Path.Root == RootKind.Val)
         {
             var rootNode = g.RootNode;
-            if (rootNode == null || !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode == null || (Borrows.NoRootExtend || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);

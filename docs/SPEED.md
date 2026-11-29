@@ -128,3 +128,43 @@ List<Entity> is cycle-capable (the cycle stream's Entity proof removes it).
 
 Hello world's compile time is not changed by this round (the new passes run per body, once, and only look at bodies
 with array accesses or a foreach).
+
+## Round 3 (2026-11-29): sqrt, borrowed fields of owned values, boxes
+
+Run "r4" on the homelab (same NativeAOT-LLVM builds as the rounds above), against "fe2" of round 2.
+
+| kernel | NativeAOT | fe2 | ratio | r4 | ratio |
+|---|---|---|---|---|---|
+| dictionary | 6.5 | 7.6 | 1.22x | 7.8 | 1.20x |
+| word_count | 3.0 | 2.7 | 0.92x | 2.8 | 0.92x |
+| strings | 2.8 | 3.8 | 1.36x | 3.7 | 1.31x |
+| tree | 9.8 | 28.4 | 2.88x | 20.3 | 2.06x |
+| list_sort | 46.1 | 32.6 | 0.71x | 33.0 | 0.72x |
+| linq | 21.8 | 19.3 | 0.90x | 19.0 | 0.88x |
+| nbody | 1.9 | 2.8 | 1.48x | 2.0 | 1.06x |
+| shapes | 1.4 | 1.6 | 1.19x | 1.6 | 1.20x |
+| linked_list | 3.5 | 12.0 | 3.21x | 6.3 | 1.81x |
+| **geometric mean** | | | **1.36x** | | **1.18x** |
+
+frames (median ratio, p99.9 and worst against NativeAOT's): churn 2.35x to 1.99x (0.15x, 0.15x), collections 1.29x to 1.44x
+(0.17x, 0.14x), strings 1.74x to 1.36x (0.38x, 0.15x), tree 11.4x to 9.3x (2.3x, 1.9x: the groups'), bigdrop 0.97x.
+
+- **sqrt** (IL2WASM_NO_SQRT_BREAK, f90_sqrt_values). nbody was not slow in its loads, checks or struct copies: V8's `vsqrtsd`
+  merges into its destination register, and in the loop that register's last writer was the previous iteration's sqrt, so
+  every iteration waited for the one before (the machine code, V8 --print-wasm-code, showed `vsqrtsd xmm8,xmm8,xmm6` with xmm8
+  written by nothing else; NativeAOT's loop had a vmovq into it just before). Math.Sqrt and MathF.Sqrt are now taken of
+  max(x, -inf), the same value, which gets the sqrt a register of its own: nbody 2.77 to 1.72 ms (NativeAOT 1.59) on the
+  desk machine. Hoisting the repeated `bodies[j]` by hand changed nothing: V8 already merges those loads and null checks,
+  so the load CSE planned for it was not built. NaN: the computed NaN's bits differ between the instruction and the plain
+  one (the plain keeps the input's payload, this gives the default NaN); a stored one is .NET's NaN either way (the
+  array stores in f90 canonicalise: in the plain build a stored sqrt result kept its payload, which the max closes).
+- **A borrow of a field of an owned value holds** (IL2WASM_NO_ROOT_EXTEND, f91_root_extend): `p.Tag.Length` where `p`'s last use
+  is the load of `Tag`. The borrow was counted ("the root dies"); the plan can keep `p` alive to the borrow's last use
+  (Plan.Keep), so it is not. churn: a retain and a release a particle less (170 to 140 us a frame on the desk machine). Phis
+  and anything in a try keep the old rule. linked_list's `n.Name.Length` is the same pattern.
+- **Boxes** (IL2WASM_NO_BOX_CAST_FOLD, IL2WASM_NO_BOX_CALL, f92_box_cast_fold): `value is IFormattable` of a generic T that is
+  a value type is answered at compile time, and `((ISpanFormattable)value).TryFormat(...)` calls T's own method on a copy
+  in the frame: DefaultInterpolatedStringHandler.AppendFormatted<int> makes no box (its body 680 to 336 bytes). strings
+  scene median 1.74x to 1.36x.
+- **An inline-array struct's references** are all counted (IL2WASM_NO_INLINE_ARRAY_COUNTS, f74), from round 2's audit.
+- Not built: the Dictionary probe loop's lazy comparer read (FindValue is cache-miss bound), a load CSE (V8 does it).

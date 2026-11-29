@@ -70,6 +70,7 @@ public sealed partial class IlCompiler
     bool _countWrapping;
     IAddress? _liveTypes;
     const int LiveTypeSlots = 16384;
+    static readonly bool s_noSqrtBreak = Environment.GetEnvironmentVariable("IL2WASM_NO_SQRT_BREAK") == "1";
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
@@ -1074,7 +1075,8 @@ public sealed partial class IlCompiler
         if (TryGroupIntrinsic(e, key)) { fl.SetResult(n); return true; }
         switch (key)
         {
-            case "Rt.Sqrt": e.Op(WOp.F64Sqrt); break;
+            // (x is raised to max(x, -inf), the same value: a square root whose input is a value of its own is not made to wait for the register's last writer, which the engine's sqrtsd merges into, a chain from one iteration of a loop to the next: nbody 2.8 ms to 1.8; IL2WASM_NO_SQRT_BREAK=1: plain)
+            case "Rt.Sqrt": if (!s_noSqrtBreak) { e.F64(double.NegativeInfinity); e.Op(WOp.F64Max); } e.Op(WOp.F64Sqrt); break;
             case "Rt.Floor": e.Op(WOp.F64Floor); break;
             case "Rt.Ceiling": e.Op(WOp.F64Ceil); break;
             case "Rt.Truncate": e.Op(WOp.F64Trunc); break;
@@ -1083,7 +1085,7 @@ public sealed partial class IlCompiler
             case "Rt.Min": e.Op(WOp.F64Min); break;
             case "Rt.Max": e.Op(WOp.F64Max); break;
             case "Rt.CopySign": e.Call(Rt.CanonF64); e.Op(WOp.F64Copysign); break;
-            case "Rt.SqrtF": e.Op(WOp.F32Sqrt); break;
+            case "Rt.SqrtF": if (!s_noSqrtBreak) { e.F32(float.NegativeInfinity); e.Op(WOp.F32Max); } e.Op(WOp.F32Sqrt); break;
             case "Rt.FloorF": e.Op(WOp.F32Floor); break;
             case "Rt.CeilingF": e.Op(WOp.F32Ceil); break;
             case "Rt.TruncateF": e.Op(WOp.F32Trunc); break;
