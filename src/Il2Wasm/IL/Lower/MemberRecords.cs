@@ -320,7 +320,7 @@ public sealed partial class IlCompiler
             var declaredVirtual = new List<string>();
             foreach (var m in b.GetMethods())
             {
-                if (m.HasInstantiation || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor) continue;
+                if (m.HasInstantiation || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)

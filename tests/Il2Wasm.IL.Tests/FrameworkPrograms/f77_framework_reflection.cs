@@ -39,6 +39,9 @@ static class Program
         Console.WriteLine(typeof(TimeSpan).GetField("Zero")!.GetValue(null) + " " + typeof(int).GetField("MaxValue")!.GetValue(null) + " " + typeof(string).GetField("Empty")!.GetValue(null)!.Equals(""));
         Console.WriteLine(typeof(KeyValuePair<string, int>).GetConstructor(new[] { typeof(string), typeof(int) })!.Invoke(new object[] { "k", 2 }));
         Console.WriteLine(typeof(Exception).GetProperty("Message")!.GetValue(new InvalidOperationException("boom")));
+        var inv = typeof(Func<int, int>).GetMethod("Invoke")!;
+        Func<int, int> twice = x => x * 2;
+        Console.WriteLine(inv.Name + " " + inv.ReturnType + " " + inv.GetParameters().Length + " " + inv.Invoke(twice, new object[] { 21 }) + " " + typeof(Func<int, int>).GetMethods().Count(m => m.Name == "Invoke"));
         Console.WriteLine(typeof(object).GetMethod("ToString")!.Invoke(new Uri("http://x.test/a"), null));
     }
 }
