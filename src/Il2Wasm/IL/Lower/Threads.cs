@@ -51,7 +51,7 @@ public sealed partial class IlCompiler
             Ir.Constants.Threads = true;
             try
             {
-                var again = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _restarted = true };
+                var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _restarted = true };
                 foreach (var p in _nativePaths) again.LoadNatives(p);
                 var bytes = again.Compile(entry);
                 Warnings.AddRange(again.Warnings);
