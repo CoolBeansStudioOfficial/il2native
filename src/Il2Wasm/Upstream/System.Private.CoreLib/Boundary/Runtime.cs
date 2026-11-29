@@ -959,8 +959,11 @@ namespace Il2Wasm.Runtime
         /// allocation as a collection, as a runtime that collects before every allocation does (NetWasm's cases of that name).
         /// A counter and no collector: nothing is freed at another time. Folded: a build without it has no code for it.</summary>
         [Intrinsic] public static extern bool GcStress();
-        static long s_allocCount;
-        public static long AllocationCount() => s_allocCount;
+        static class Stress { public static long Allocations; }
+        // (a method of its own: a build without collection stress never reaches it, so the counter takes no place in its statics)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void CountAllocation() => Stress.Allocations++;
+        public static long AllocationCount() => Stress.Allocations;
         /// <summary>Whether the program can add a handler to AppDomain.FirstChanceException (a constant at the end of
         /// the build: Compiler/RuntimeGen.cs).</summary>
         [Intrinsic] public static extern bool FirstChanceWanted();
@@ -1916,7 +1919,7 @@ namespace Il2Wasm.Runtime
         public static int AllocObject(int size, int typeId)
         {
             s_allocated += size;
-            if (GcStress()) s_allocCount++;
+            if (GcStress()) CountAllocation();
             // The usual case in one small piece, without a call (an engine puts a small function into its callers, a
             // large one it calls): the block last freed of the size is taken, cleared and given its header. (An
             // object's identity hash is made when it is first asked for: HashOf.)
@@ -2408,7 +2411,7 @@ namespace Il2Wasm.Runtime
         public static int AllocObjectArena(int size, int typeId)
         {
             s_allocated += size;
-            if (GcStress()) s_allocCount++;
+            if (GcStress()) CountAllocation();
             // (the usual case in one piece, as AllocObject: a freed block of the size, cleared, its header set)
             if (SingleThreaded())
             {
