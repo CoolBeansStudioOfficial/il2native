@@ -31,7 +31,7 @@
 //   --runs <n>          oracle runs per case (default 3)
 //   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET)
 //   --timeout <s>       per process (default 120)
-//   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked} {keep} (--keep-metadata of the library under test, for a library case)
+//   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked}
 //                       ("dotnet-standin": no compiler, the .NET build stands in for the module, to prove the plumbing)
 //   --run "<cmd>"       how a module runs (default "node host/run.mjs {out}")
 //   --modes <list>      checked,shipped (default both)
@@ -134,8 +134,7 @@ async function pool(items, n, fn) {
 // Splits a command template into words (double quotes group) and fills its placeholders.
 function template(cmd, vars) {
   const words = cmd.match(/"[^"]*"|\S+/g) ?? [];
-  // (a variable that is a whole word may be several: keep: '--keep-metadata Name')
-  return words.flatMap((w) => { const v = w.replace(/^"|"$/g, ''); const m = /^\{(\w+)\}$/.exec(v); if (m && typeof vars[m[1]] === 'string' && vars[m[1]].startsWith('--') && vars[m[1]].includes(' ')) return vars[m[1]].split(' '); return [v.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '')]; }).filter((w) => w !== '');
+  return words.map((w) => w.replace(/^"|"$/g, '').replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '')).filter((w) => w !== '');
 }
 
 const readJson = (p, dflt) => existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : dflt;
@@ -366,7 +365,7 @@ async function runIl2wasm(cases) {
     if (!force && results[key]?.status === 'pass' && results[key].compiler === compileCmd && results[key].hash === o.hash) return;
     const out = join(work, 'modules', mode, `${c.dir}.wasm`);
     mkdirSync(dirname(out), { recursive: true });
-    const vars = { dll: dllPath(c), project: join(casesDir, c.dir, 'case.csproj'), casedir: join(casesDir, c.dir), out, mode, checked: mode === 'checked' ? '--checked' : '', keep: c.dir.startsWith('library-') ? '--keep-metadata ' + c.dir.slice(8).replace(/\.Tests$/, '') : '', stress: c.tags.includes('collects-at-every-allocation') ? '--gc-stress' : '', root };
+    const vars = { dll: dllPath(c), project: join(casesDir, c.dir, 'case.csproj'), casedir: join(casesDir, c.dir), out, mode, checked: mode === 'checked' ? '--checked' : '', stress: c.tags.includes('collects-at-every-allocation') ? '--gc-stress' : '', root };
     let compile = { code: 0, ms: 0, stderr: '', stdout: '' };
     if (!standin) {
       const words = template(compileCmd, vars);
