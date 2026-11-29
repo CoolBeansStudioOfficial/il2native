@@ -13,15 +13,15 @@ DN=${DOTNET_ROOT:-/c/Program Files/dotnet}
 REF=$(cygpath -m "$(ls -d "$DN/packs/Microsoft.NETCore.App.Ref/"*/ref/net11.0 | tail -1)")
 IL=src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll
 [ -f $OUT/f69.dll ] || dotnet tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll tests/Il2Wasm.IL.Tests/FrameworkPrograms/f69_weak_idiom.cs -r "$REF" -out $OUT/f69.dll
-if [ ! -f $OUT/self-ms.wasm ] || [ -n "$REBUILD" ]; then
+if [ ! -f $OUT/self-ms${MS:-1}.wasm ] || [ -n "$REBUILD" ]; then
   echo "== build the self-hosted compiler, MEMSTATS=1 $(date +%T)"
-  IL2WASM_MEMSTATS=1 IL2WASM_IL_PHASES=1 node tools/watch-run.mjs --gb 12 --timeout 3000 -- dotnet $IL $IL -o $OUT/self-ms.wasm --max-pages 65536
+  IL2WASM_MEMSTATS=${MS:-1} IL2WASM_IL_PHASES=1 node tools/watch-run.mjs --gb 12 --timeout 3000 -- dotnet $IL $IL -o $OUT/self-ms${MS:-1}.wasm --max-pages 65536
 fi
-ls -la $OUT/self-ms.wasm
+ls -la $OUT/self-ms${MS:-1}.wasm
 P() { echo "$1" | sed 's|^/c||; s|^[A-Za-z]:||'; }   # (a path as the module sees it: the drive's root is "/")
 echo "== run on f69 $(date +%T)"
-IL2WASM_FS_ROOT=C:/ IL2WASM_PROCESSORS=1 IL2WASM_IL_PHASES=${PHASES:-1} IL2WASM_IL_ROUNDS_TRACE=1 \
-  node tools/watch-run.mjs --gb 12 --timeout 5400 -- node --stack-size=4000 host/run.mjs $OUT/self-ms.wasm main -- \
+IL2WASM_HOST_TIMES=1 IL2WASM_FS_ROOT=C:/ IL2WASM_PROCESSORS=1 IL2WASM_IL_PHASES=${PHASES:-1} IL2WASM_IL_ROUNDS_TRACE=1 \
+  node tools/watch-run.mjs --gb 12 --timeout ${TMO:-5400} -- node --stack-size=4000 host/run.mjs $OUT/self-ms${MS:-1}.wasm main -- \
   $(P "$(pwd -W)/$OUT/f69.dll") -o $(P "$(pwd -W)/$OUT/f69.self.wasm") --framework $(P "$(pwd -W)/artifacts/framework")
 echo "exit $?"
 ls -la $OUT
