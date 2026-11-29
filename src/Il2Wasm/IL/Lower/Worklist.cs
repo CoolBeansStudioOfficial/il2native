@@ -82,6 +82,7 @@ public sealed partial class IlCompiler
             Imports++;
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_KEY") is { Length: > 0 } wk && m.ToString()!.Contains(wk)) Console.Error.WriteLine($"imported {m}: summary {(u?.Summary == null ? "none" : "return " + (u.Summary.Return?.ToString() ?? "null"))}, taken {Taken?.Contains(m)}, reachedBefore {ReachedBefore?.Contains(m)}");
             if (u?.Summary is not { } s) return;
+            if (_deferred.TryGetValue(m, out var dl)) foreach (var (dm, dt, dd) in dl) { if (dm != null) Sv.Root(dm, dd); if (dt != null) Sv.SeedConstructed(dt); }
             if (Taken == null || Taken.Contains(m) || !ReachedBefore!.Contains(m)) P.Merge(s);
             else P.SetReturnUnknown(m);
             foreach (var c in s.Calls) Why.TryAdd(c, m);
@@ -105,6 +106,13 @@ public sealed partial class IlCompiler
         }
 
         MethodDesc? _cur;
+        readonly Dictionary<MethodDesc, List<(MethodDesc? M, TypeDesc? T, bool Direct)>> _deferred = new();
+        /// <summary>A seed tied to the method lowering made it for: it is rooted (a type constructed) once that method is reached.</summary>
+        public void Defer(MethodDesc why, MethodDesc? m, TypeDesc? t, bool direct)
+        {
+            if (!_deferred.TryGetValue(why, out var l)) _deferred[why] = l = [];
+            l.Add((m, t, direct));
+        }
         static void Why2(TypeDesc t, string why) { if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_INIT") is { Length: > 0 } wi && t.ToString()!.Contains(wi)) Console.Error.WriteLine($"no preinit of {t}: {why}"); }
         readonly HashSet<TypeDesc> _inited = [];
         readonly Dictionary<FieldDesc, MetadataType> _preWatch = new();
@@ -219,6 +227,11 @@ public sealed partial class IlCompiler
         bool gate = Il2Wasm.IL.Memory.Pipeline.Planned;
         List<MethodDesc> seeds = [];
         List<TypeDesc> seedTypes = [];
+        List<MethodDesc> jSeeds = [];
+        List<TypeDesc> jTypes = [];
+        Dictionary<MethodDesc, MethodDesc?> seedWhy = new();
+        Dictionary<TypeDesc, MethodDesc?> typeWhy = new();
+        HashSet<MethodDesc> seedIndirect = [];
         Il2Wasm.IL.Reach.RoundFacts facts = null!, finalFacts = null!;
         HashSet<MethodDesc>? taken = null, reachedBefore = null;
         int round = 0;
@@ -233,21 +246,29 @@ public sealed partial class IlCompiler
             foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
             host.RootPluginExports();
             host.RootStateExports();
-            foreach (var m in seeds) wl.Sv.Root(m);
-            foreach (var t in seedTypes) wl.Sv.SeedConstructed(t);
+            foreach (var m in seeds) if (s_justified && seedWhy.TryGetValue(m, out var sw) && sw != null) wl.Defer(sw, m, null, !seedIndirect.Contains(m)); else wl.Sv.Root(m, !seedIndirect.Contains(m));
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") { foreach (var t in seedTypes) Console.Error.WriteLine("seed type " + t + " why " + (typeWhy.TryGetValue(t, out var tyw) ? tyw : "-")); foreach (var m in seeds) Console.Error.WriteLine("seed method " + m); }
+            foreach (var t in seedTypes) if (s_justified && typeWhy.TryGetValue(t, out var tw) && tw != null) wl.Defer(tw, null, t, true); else wl.Sv.SeedConstructed(t);
             wl.Sv.Reach();
             facts = wl.P.Close(LiveImplementationsOf(wl), wl.Sv.ConstructedList);
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FIELD") is { Length: > 0 } wf0)
                 foreach (var t in wl.Sv.ConstructedList.Where(t => t is MetadataType))
                     foreach (var fd in ((MetadataType)t).GetFields().Where(x => !x.IsStatic && x.ToString()!.Contains(wf0)))
                         Console.Error.WriteLine($"field {fd}: {facts.Field(fd)} (constructed classes {facts.ConstructedClasses.Contains(fd.OwningType)}, aliased {facts.Aliased.Contains(fd.OwningType)}, aliased list {string.Join(";", facts.Aliased.Select(a => a.ToString()))})");
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SLOT") is { Length: > 0 } wsl)
+                foreach (var rm in wl.Sv.ReachedSet())
+                    if (wl.Sv.SummaryOf(rm) is { } rs0)
+                        foreach (var sl in rs0.Slots) if (sl.ToString()!.Contains(wsl)) Console.Error.WriteLine($"slot {sl} called in {rm}");
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_ARGS") is { Length: > 0 } wa)
                 foreach (var m in wl.Sv.ReachedSet().Where(x => x.ToString()!.Contains(wa)).OrderBy(x => x.ToString(), StringComparer.Ordinal))
                     Console.Error.WriteLine("args of " + m + ": " + string.Join(", ", Enumerable.Range(0, m.Signature.Length + (m.Signature.IsStatic ? 0 : 1)).Select(i => facts.Arg(m, i).ToString())) + " (first caller " + (wl.Why.TryGetValue(m, out var wc) ? wc : null) + ")");
             if (trace) Console.Error.WriteLine($"worklist {iter}: {wl.Sv.ReachedSet().Count} methods reached, {wl.Imports} imports, {wl.Requeues} requeued; {facts}; at {PhaseLog.Stamp} s");
             if (!gate) break;
             var w = FreshRound(round++, false);
-            w.Facts.Previous = facts; w._seedMethods = seeds; w._seedTypes = seedTypes;
+            // (the seeds that count: those tied to a method the facts' reach does not have are not)
+            jSeeds = seeds.Where(m => !s_justified || !seedWhy.TryGetValue(m, out var sw2) || sw2 == null || wl.Sv.IsReached(sw2)).ToList();
+            jTypes = seedTypes.Where(t => !s_justified || !typeWhy.TryGetValue(t, out var tw2) || tw2 == null || wl.Sv.IsReached(tw2)).ToList();
+            w.Facts.Previous = facts; w._seedMethods = jSeeds; w._seedTypes = jTypes;
             w.Reach(entry);
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
             var s2 = Capture(w, wf);
@@ -270,6 +291,9 @@ public sealed partial class IlCompiler
             if (trace) Console.Error.WriteLine($"worklist {iter}: whole round: {w._functions.Count} methods, {wf}{(settled ? " (same facts)" : "")}{(newSeeds ? " (new seeds)" : "")}{(sameLowered ? " (same lowered set)" : "")} at {PhaseLog.Stamp} s");
             if (settled && !newSeeds || iter >= ConvergeWholeBound) break;
             if (sameLowered && !newSeeds) { facts = wf; break; }
+            seedIndirect.UnionWith(s2.Indirect);
+            foreach (var (k, v) in s2.SeedWhy) seedWhy[k] = v;
+            foreach (var (k, v) in s2.TypeWhy) typeWhy[k] = v;
             if (s_seedReplace) { seeds = s2.Seeds; seedTypes = s2.SeedTypes; }
             else
             {
@@ -286,7 +310,10 @@ public sealed partial class IlCompiler
         for (int extra = 0; ; extra++)
         {
             last = FreshRound(round, true);
-            last.Facts.Previous = finalFacts ?? facts; last._seedMethods = seeds; last._seedTypes = seedTypes;
+            last.Facts.Previous = finalFacts ?? facts; last._seedMethods = gate ? jSeeds : seeds; last._seedTypes = gate ? jTypes : seedTypes;
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_NOSEEDTYPES") == "1") last._seedTypes = [];
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_NOSEEDMETHODS") == "1") last._seedMethods = [];
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") foreach (var m in last._seedMethods) Console.Error.WriteLine("final seed method " + m);
             main = last.Reach(entry);
             if (trace) Console.Error.WriteLine($"worklist: final round {round}: {last._functions.Count} methods{CacheText()} at {PhaseLog.Stamp} s");
             if (last._solver?.NeedsAnotherRound != true || extra >= ExtraRounds) break;
@@ -305,18 +332,28 @@ public sealed partial class IlCompiler
 
     /// <summary>What a whole round's lowering added that the IR's summaries do not show: the methods it imported late or
     /// kept from the seeds, and the types it constructed.</summary>
-    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; }
+    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; public Dictionary<MethodDesc, MethodDesc?> SeedWhy = new(); public Dictionary<TypeDesc, MethodDesc?> TypeWhy = new(); public HashSet<MethodDesc> Indirect = []; }
+
+    static readonly bool s_seedIndirectAll = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDINDIRECT") == "1";
+
+    static readonly bool s_justified = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_JUST") == "1";
 
     static readonly bool s_seedReplace = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDREPLACE") == "1";
 
     static WholeState Capture(IlCompiler c, Il2Wasm.IL.Reach.RoundFacts facts)
     {
         var sv = c._solver!;
-        return new WholeState
+        var st = new WholeState
         {
             Seeds = (s_seedReplace ? sv.LateMethods : (c._seedMethods ?? []).Where(sv.WasLowered).Concat(sv.LateMethods)).Distinct().ToList(),
             SeedTypes = c._constructedOrder.Where(t => !sv.IsConstructed(t)).ToList(),
         };
+        // (a seed lowering made while it lowered a method of the reach is tied to that method: it counts as long as the method is reached)
+        foreach (var m in st.Seeds) if (c._lateWhy.TryGetValue(m, out var wm) && wm != null && sv.IsReached(wm)) st.SeedWhy[m] = wm;
+        // (a seed its lowering reached from code the IR does not call it from is a root of unknown callers: its arguments are not known)
+        foreach (var m in st.Seeds) if (!s_seedIndirectAll && !c.Facts.IsIndirect(m)) { } else st.Indirect.Add(m);
+        foreach (var t in st.SeedTypes) if (c.WhyConstructed(t) is { } wt && sv.IsReached(wt)) st.TypeWhy[t] = wt;
+        return st;
     }
 
     static bool SameFacts(Il2Wasm.IL.Reach.RoundFacts a, Il2Wasm.IL.Reach.RoundFacts b) => a.SameAs(b) && FieldsText(a) == FieldsText(b);

@@ -744,6 +744,7 @@ public sealed partial class IlCompiler
         {
             u = ImportMethod(m);
             _solver?.Late(u);
+            _lateWhy[m] = _compiling;
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }
         if (u.ErrorBeforeImport) u.Error!.Throw();
@@ -812,6 +813,9 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, MethodDesc?> _whyConstructed = new();
+    /// <summary>The method being lowered when lowering imported a method late (the worklist ties the seed to it).</summary>
+    internal readonly Dictionary<MethodDesc, MethodDesc?> _lateWhy = new();
+    internal MethodDesc? WhyConstructed(TypeDesc t) => _whyConstructed.GetValueOrDefault(t);
 
     // ------------------------------------------------------------------ dispatch
 
