@@ -654,6 +654,14 @@ public sealed partial class IlCompiler
         bool groups = Groups.Any && TryCoreMethod("Il2Wasm.Runtime", "Rt", "ArenaRetainSlow") != null;
         var retainSlow = groups ? ArenaRt("ArenaRetainSlow") : null;
         var releaseSlow = groups ? ArenaRt("ArenaReleaseSlow") : null;
+        // (the part protocol's count words, -(outside + 2): a part is held by objects no other thread reaches, which is what
+        // lets a pair or list be taken in a threaded build (Memory/Groups.cs PartsThreadLocal), so its first and last
+        // outside references take no lock: PartRetainSlow and PartReleaseSlow, plainly)
+        if (Parts)
+        {
+            retainSlow = PartSlow("rt.retain_slow_part", PartRetainSlowFn, retainSlow);
+            releaseSlow = PartSlow("rt.release_slow_part", PartReleaseSlowFn, releaseSlow);
+        }
         EmitRetain(Rt.Retain, true, retainSlow);
         EmitRelease(Rt.Release, true, releaseSlow);
         // (the same for objects no other thread can reach, Memory/Threads.cs: the word read and written plainly; a group's
@@ -680,6 +688,21 @@ public sealed partial class IlCompiler
                 EmitReleasePlain(_releasePlain, slow);
             }
         }
+    }
+
+    /// <summary>A slow path of the threaded counts that tells a part from a group's member (Rt.PartUOff of its type): the
+    /// part's own, else `other` (a group's, whose answer 0 means no member by then), else 1 (nothing more to do).</summary>
+    WasmFunction PartSlow(string name, WasmFunction part, WasmFunction? other)
+    {
+        var f = Module.AddFunction(name, new FuncType([ValType.I32], [ValType.I32]));
+        var e = new Emitter(f);
+        e.Get(0); e.Load(WOp.I32Load, 4); e.Call(PartUOffFn);
+        e.If(ValType.I32);
+        e.Get(0); e.Call(part); e.I32(1);
+        e.Else();
+        if (other != null) { e.Get(0); e.Call(other); } else e.I32(1);
+        e.End();
+        return f;
     }
 
     /// <summary>The count word exchanged for value (on the stack after the word's address and the old value r): a
