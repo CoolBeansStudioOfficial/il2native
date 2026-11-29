@@ -265,7 +265,12 @@ public sealed class ProgramFacts : ISccpOracle
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
         // a virtual call on an object of a known exact type: its one implementation's value
         if (args.Length > 0 && args[0].Type is { IsValueType: false } exact && Resolve?.Invoke(exact, m) is { } one)
+        {
+            // (the live view: the exact type's implementation counts once the slot's dispatch has found it, so that a receiver
+            // that later loses its exact type reads the same implementations plus more: the value only descends)
+            if (Previous is { Optimistic: true } && Array.IndexOf(Previous.Impls(m)!, one) < 0) return Val.Top;
             return ValueOf(one, args);
+        }
         // otherwise every implementation over the types the round before constructed, with the same value
         if (Previous is { Optimistic: true } && Previous.Impls(m) is { Length: 0 }) return Val.Top;
         if (Previous != null && Previous.Impls(m) is { Length: > 0 } impls)
