@@ -78,3 +78,53 @@ ArenaFree; linked_list 12.9% ArenaDestroyPlain, 7.1% LinkMembers, 5.8% ArenaLink
 ArenaUnlinkOld (the reversal loop links and unlinks every node); the frames tree scene 8.4% ArenaRelease and 5.0%
 ArenaRetain besides the counting. Reported to the coordinator for the groups work (Lower/Groups.cs, Memory/Groups.cs,
 StoreKinds): this branch keeps out of those files.
+
+## Round 2 (2026-11-29): bounds facts, foreach borrows, constant divisors
+
+Runs "cur" (base: claude/speed cc8b5fa, which already had the borrowed returns through throw helpers, the static hoist
+and the inline frames) and "fe2" (c50859e), both on the homelab through speed-run.sh, same NativeAOT-LLVM builds.
+
+| kernel | NativeAOT | il2wasm cur | ratio | il2wasm fe2 | ratio |
+|---|---|---|---|---|---|
+| dictionary | 6.3 | 8.2 | 1.32x | 7.6 | 1.22x |
+| word_count | 3.0 | 4.7 | 1.57x | 2.7 | 0.92x |
+| strings | 3.0 / 2.8 | 3.7 | 1.25x | 3.8 | 1.36x |
+| tree | 11.0 / 9.9 | 42.3 | 3.83x | 28.4 | 2.88x |
+| list_sort | 44.6 / 46.1 | 33.0 | 0.74x | 32.6 | 0.71x |
+| linq | 21.2 / 21.4 | 20.5 | 0.96x | 19.3 | 0.90x |
+| nbody | 1.9 | 2.8 | 1.49x | 2.8 | 1.48x |
+| shapes | 1.3 | 1.9 | 1.42x | 1.6 | 1.19x |
+| linked_list | 3.4 / 3.8 | 12.2 | 3.63x | 12.0 | 3.21x |
+| **geometric mean** | | | **1.56x** | | **1.36x** |
+
+(The homelab is shared and its times move between runs: compare ratios. Code 480.7 KB to 446.1 KB.) On the desk
+machine, a quieter one: nbody 1.70x to 1.60x and shapes 1.50x to 1.30x from the bounds facts alone.
+
+frames, fe2 (median / p99.9 / worst, ratio to NativeAOT): churn 2.35x / 0.19x / 0.18x, collections 1.29x / 0.53x /
+0.43x, strings 1.74x / 0.50x / 0.18x, tree 11.4x (15.6x before) / 2.46x / 2.05x, bigdrop 0.95x / 0.25x / 0.18x.
+Only tree's p99.9 and worst stay above NativeAOT's: the cycle groups' (another stream).
+
+What was built (each has its IL2WASM_NO_ switch and a test):
+
+- **Bounds facts** (Ir/BoundsFacts.cs, IL2WASM_NO_BOUNDS_FACTS, f71_bounds_facts). An array access whose index a dominating
+  branch proves below the array's own length (`for (i < a.Length)`, `(uint)i < (uint)a.Length`, `i >= 0 && i < a.Length`),
+  with the index not negative (a constant, or a counter that starts at a constant and steps by one under such a
+  branch), loses its null and bounds checks; so does an access into a `newarr` of constant length by a constant or a
+  compare with a constant, and the length of such an array is its constant. nbody had 8 `rt.elem_addr` calls in its
+  loops, none now. The machine code before (V8 --print-wasm-code) showed the checks and a second length load per
+  element; after, the inner loop is 42 instructions against NativeAOT's 35.
+- **foreach over a List** (Ir/Importer.cs EmptyFinally, IL2WASM_NO_EMPTY_FINALLY; Memory/Borrows.cs, IL2WASM_NO_STRUCT_FIELD_BORROWS;
+  f72_foreach_borrow). The `finally { Dispose(); }` of a struct enumerator whose Dispose is empty is not imported as a
+  region, so `sum`, the element and the rest of the loop are SSA values instead of frame variables; the element read
+  from `_current` of the enumerator variable is a borrow when only the enumerator's own methods get its address, and
+  a call that is given the variable's address ends it. Walk(Entity)'s loop had a retain and a release per element; it has none.
+- **Division by a constant** (IL2WASM_NO_CONST_DIV, f73_const_div): one instruction, not the helper's call, for a divisor
+  that is neither 0 nor -1.
+- **Inline frames off by default** (IL2WASM_INLINE_SCOPES=1: on): the earlier commit c25d503 made f34_null_location_access,
+  r05_traces and r60_ir_inline differ from .NET (default mode, 5 failures on the homelab); without it they pass.
+
+Still counted in foreach: `GetEnumerator`'s struct goes through rt.copy_assign_linked and release_struct because
+List<Entity> is cycle-capable (the cycle stream's Entity proof removes it).
+
+Hello world's compile time is not changed by this round (the new passes run per body, once, and only look at bodies
+with array accesses or a foreach).
