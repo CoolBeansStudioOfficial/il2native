@@ -197,6 +197,7 @@ public sealed class MethodSummary
     void ConstantFacts(Body body, Sccp s)
     {
         var ret = Val.Top;
+        var derefCache = new Dictionary<Node, HashSet<Block>>();
         foreach (var b in s.ExecutableBlocks)
             foreach (var n in b.Code)
             {
@@ -210,7 +211,12 @@ public sealed class MethodSummary
                         FieldStores.Add((af, Val.Bottom, true));
                         break;
                     case Opc.Ret when n.A.Length > 0:
-                        ret = Val.Meet(ret, s.Operand(n, 0));
+                    {
+                        // (a parameter dereferenced on every path to this return is not null here: Reach/NonNullReturns.cs)
+                        var rv = s.Operand(n, 0);
+                        if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, derefCache)) rv = Val.NonNull;
+                        ret = Val.Meet(ret, rv);
+                    }
                         break;
                     case Opc.StSFld: case Opc.LdSFldA:
                         if (n.X is FieldDesc f) StaticsWritten.Add(f);
