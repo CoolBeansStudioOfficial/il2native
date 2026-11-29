@@ -7,6 +7,7 @@ using Il2Wasm.IL.Lower.Preinit;
 using Il2Wasm.IL.Reach;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
+using WOp = Il2Wasm.Wasm.Op;
 using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Lower;
@@ -37,6 +38,9 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, TypeResult?> _preInfo = new();
     /// <summary>The types with a static constructor the module's code asked about (an access, a call).</summary>
     readonly HashSet<TypeDesc> _cctorTypes = [];
+    /// <summary>The objects each preinitialized type brought into the data (those no earlier type had).</summary>
+    readonly Dictionary<TypeDesc, List<PObj>> _preOwned = new();
+    readonly Dictionary<TypeDesc, WasmFunction> _countInit = new();
     readonly HashSet<PObj> _preSeen = new(ReferenceEqualityComparer.Instance);
     readonly List<PObj> _preObjects = [];
     readonly Dictionary<int, (TypeResult Result, int Kind)> _preBlocks = new();
@@ -47,9 +51,7 @@ public sealed partial class IlCompiler
     /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
     internal TypeResult? Preinit(TypeDesc t)
     {
-        // (a build that counts its objects, the tests' leak check: the objects a constructor makes are counted as it makes them, and the
-        // ones a program never reaches are not made; objects in the data would count either way wrongly: not preinitialized)
-        if (PreinitManager.Off || CountObjects || t is not MetadataType { HasStaticConstructor: true } mt) return null;
+        if (PreinitManager.Off || t is not MetadataType { HasStaticConstructor: true } mt) return null;
         if (_preInfo.TryGetValue(t, out var known)) return known;
         var res = PreMgr.Scan(mt);
         TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;
@@ -114,6 +116,7 @@ public sealed partial class IlCompiler
                 }
         }
         if (why != null) { PreMgr.Refuse(t, why); return null; }
+        _preOwned[t] = found.Where(o => o is not PStr { Literal: true }).ToList();
         foreach (var o in found)
         {
             _preSeen.Add(o);
@@ -178,28 +181,6 @@ public sealed partial class IlCompiler
                     Put(d, 12, s.S.Length);
                     for (int i = 0; i < s.S.Length; i++) { d[16 + 2 * i] = (byte)s.S[i]; d[17 + 2 * i] = (byte)(s.S[i] >> 8); }
                     break;
-            }
-        }
-        // (a build that counts its objects, the tests' leak check: the objects in the data are live ones that were never freed,
-        // as the ones the constructor made were: they start the counts)
-        if (CountObjects && _preObjects.Count > 0)
-        {
-            if (_namedAt.TryGetValue("il2wasm.live", out int li))
-            {
-                var lb = DataBlob(new byte[4], 4);
-                Put(lb.Bytes, 0, _preObjects.Count);
-                _preBlockBlobs[li] = lb;
-            }
-            if (_namedAt.TryGetValue("il2wasm.live_types", out int ti))
-            {
-                var tb = DataBlob(new byte[4 * LiveTypeSlots], 4);
-                foreach (var o in _preObjects)
-                {
-                    int id = o switch { PCls c => _finalIds[_typeIds[c.Type]], PArr a => _finalIds[_typeIds[a.Type]], PBox b => _finalIds[_typeIds[b.Type]], _ => 1 };
-                    int slot = (uint)id < LiveTypeSlots ? id : LiveTypeSlots - 1;
-                    Put(tb.Bytes, 4 * slot, BitConverter.ToInt32(tb.Bytes, 4 * slot) + 1);
-                }
-                _preBlockBlobs[ti] = tb;
             }
         }
         foreach (var (index, (res, kind)) in _preBlocks)
@@ -282,5 +263,36 @@ public sealed partial class IlCompiler
         int arrays = _preObjects.Count(o => o is PArr { E.Length: > 0 }), mutableClasses = _preObjects.Count(o => o is PCls c && c.F.Keys.Any(f => !f.IsInitOnly && Kinds.Counted(f.FieldType)));
         Console.Error.WriteLine($"preinit mutable shapes: {arrays} non-empty arrays, {mutableClasses} objects with a reference field that is not initonly, of {_preObjects.Count}");
         Console.Error.WriteLine($"preinit: {pre} static constructors run at compile time, {lazy} left lazy; {_preObjects.Count} objects and {_preBlocks.Count} blocks of statics in the data");
+    }
+
+    /// <summary>In a build that counts its objects (the tests' leak check), where .NET would run the type's constructor: a body
+    /// that adds the type's data objects to the live counters, once. The objects of a type the program never reaches never count,
+    /// as the ones its constructor would have made. Shipped builds have no such check.</summary>
+    internal void PreinitCountTrigger(Emitter e, TypeDesc t)
+    {
+        if (!CountObjects || !_preOwned.TryGetValue(t, out var objs) || objs.Count == 0) return;
+        if (!_countInit.TryGetValue(t, out var f))
+        {
+            f = Module.AddFunction("count init " + t, new FuncType([], []));
+            _countInit[t] = f;
+            var c = new Emitter(f);
+            var flag = InitFlag(t);
+            c.I32Addr(flag); c.Load(WOp.I32Load); c.I32(-1); c.Op(WOp.I32Eq); c.If(); c.Op(WOp.Return); c.End();
+            c.I32Addr(flag); c.I32(-1); c.Store(WOp.I32Store);
+            _counted ??= NamedStatic("il2wasm.live", 4, 4);
+            _liveTypes ??= NamedStatic("il2wasm.live_types", 4 * LiveTypeSlots, 4);
+            c.I32Addr(_counted); c.I32Addr(_counted); c.Load(WOp.I32Load); c.I32(objs.Count); c.Op(WOp.I32Add); c.Store(WOp.I32Store);
+            int addr = c.AddLocal(ValType.I32), tid = c.AddLocal(ValType.I32);
+            var strT = _ctx.GetWellKnownType(WellKnownType.String);
+            foreach (var g in objs.GroupBy(o => o switch { PCls pc => (TypeDesc)pc.Type, PArr pa => pa.Type, PBox pb => pb.Type, _ => strT }))
+            {
+                Constructed(g.Key);
+                c.Tid(TypeId(g.Key)); c.Set(tid);
+                c.Get(tid); c.I32(LiveTypeSlots - 1); c.Get(tid); c.I32(LiveTypeSlots); c.Op(WOp.I32LtU); c.Op(WOp.Select);
+                c.I32(2); c.Op(WOp.I32Shl); c.I32Addr(_liveTypes); c.Op(WOp.I32Add); c.Set(addr);
+                c.Get(addr); c.Get(addr); c.Load(WOp.I32Load); c.I32(g.Count()); c.Op(WOp.I32Add); c.Store(WOp.I32Store);
+            }
+        }
+        e.I32Addr(InitFlag(t)); e.Load(WOp.I32Load); e.I32(-1); e.Op(WOp.I32Ne); e.If(); e.Call(f); e.End();
     }
 }

@@ -28,7 +28,7 @@ public sealed partial class IlCompiler
         if (t.GetStaticConstructor() is not { } cctor) return;
         _cctorTypes.Add(t);
         // (preinitialized: its statics are data, nothing runs and there is nothing to check, Preinit/Emit.cs)
-        if (Preinit(t) != null) return;
+        if (Preinit(t) != null) { PreinitCountTrigger(e, t); return; }
         if (!_init.TryGetValue(t, out var f))
         {
             f = Module.AddFunction("static init " + t, new FuncType([], []));
