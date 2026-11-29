@@ -32,12 +32,18 @@ namespace Il2Wasm.IL.Memory;
 public sealed class ThreadEscape
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_ESCAPE") == "1";
+    static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_ARRAY_STATICS") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_TRACE") == "1";
 
     /// <summary>Every object may be shared and every static is a worker's (no precision).</summary>
     public readonly bool All;
     readonly HashSet<TypeDesc> _shared = [];
     readonly HashSet<FieldDesc> _workerStatics = [];
+    /// <summary>Types shared for their counts only (the empty array a static readonly holds): their elements are not.</summary>
+    readonly HashSet<TypeDesc> _open = [];
+    readonly Dictionary<FieldDesc, bool> _emptyArrayStatic = new();
+    readonly Dictionary<MethodDesc, MethodDesc?> _parent = new();
+    static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_WHY") is { Length: > 0 } y ? y : null;
     readonly Dictionary<TypeDesc, string> _why = new();
     readonly ProgramSolution _sol;
     readonly TypeDesc[] _constructed;
@@ -125,14 +131,15 @@ public sealed class ThreadEscape
             // the methods a worker can run
             w.Clear();
             var q = new Queue<MethodDesc>();
-            void Add(MethodDesc m) { if (w.Add(m)) q.Enqueue(m); }
+            MethodDesc? cur = null;
+            void Add(MethodDesc m) { if (w.Add(m)) { q.Enqueue(m); if (s_why != null) _parent[m] = cur; } }
             Add(run);
             foreach (var f in finalizers) Add(f);
             bool pointersSeen = false;
             var invoked = new HashSet<TypeDesc>();
             while (q.Count > 0)
             {
-                var m = q.Dequeue();
+                var m = q.Dequeue(); cur = m;
                 if (_sol.Summary(m) is not { } s) continue;
                 foreach (var c in s.Calls) Add(c);
                 foreach (var (slot, receiver, _) in s.SlotCalls) foreach (var t in _sol.Targets(slot, receiver)) Add(t);
@@ -152,11 +159,11 @@ public sealed class ThreadEscape
                     foreach (var f in s.StaticsRead) if (!IsThreadLocalStatic(f)) _workerStatics.Add(f);
 
             // the shared types: the roots, then what their slots hold
-            _shared.Clear();
+            _shared.Clear(); _open.Clear();
             saturated = false;
             var work = new Queue<TypeDesc>();
             string via = "root";
-            void Share(TypeDesc t) { if (_shared.Add(t)) { work.Enqueue(t); if (s_trace) _why[t] = via; } }
+            void Share(TypeDesc t) { if (_shared.Add(t) || _open.Remove(t)) { work.Enqueue(t); if (s_trace) _why[t] = via; } }
             void ShareAll(IEnumerable<TypeDesc>? exact, TypeDesc declared)
             {
                 if (exact == null)
@@ -165,7 +172,8 @@ public sealed class ThreadEscape
                     foreach (var c in Cone(declared)) Share(c);
                     return;
                 }
-                foreach (var t in exact) Share(t);
+                // (static types are truthful: a slot of declared type D holds only what casts to D, as a read of it filters)
+                foreach (var t in exact) if (declared == null || t.CanCastTo(declared)) Share(t);
             }
             void ShareStruct(TypeDesc st)
             {
@@ -183,6 +191,12 @@ public sealed class ThreadEscape
             foreach (var f in _workerStatics)
             {
                 if (f.IsLiteral || f.HasRva || !Kinds.Counted(f.FieldType)) continue;
+                if (Kinds.Of(f.FieldType) == VK.Ref && EmptyArrayStatic(f))
+                {
+                    // (the one empty array a static readonly holds: counted by every thread, but it has no elements to share)
+                    foreach (var t in _sol.FieldHolds(f) ?? Cone(f.FieldType)) if (_shared.Add(t)) { _open.Add(t); if (s_trace) _why[t] = "empty array of " + f; }
+                    continue;
+                }
                 if (Kinds.Of(f.FieldType) == VK.Ref) { via = f.ToString(); ShareAll(_sol.FieldHolds(f), f.FieldType); }
                 else ShareStruct(f.FieldType);
             }
@@ -246,6 +260,16 @@ public sealed class ThreadEscape
             }
         }
         WorkerMethods = w.Count;
+        if (s_why != null)
+            foreach (var f in _workerStatics.Where(f => f.ToString().Contains(s_why)))
+                foreach (var m in w)
+                    if (_sol.Summary(m) is { } su && su.StaticsRead.Contains(f))
+                    {
+                        var chain = new List<string>();
+                        for (MethodDesc? c = m; c != null && chain.Count < 30; c = _parent.GetValueOrDefault(c)) chain.Add(c.ToString()!);
+                        Console.Error.WriteLine("threads: why " + f + " is a worker's: " + string.Join(" <- ", chain));
+                        break;
+                    }
         if (s_trace)
         {
             foreach (var t in _shared.Select(x => x.ToString() + " (" + _why.GetValueOrDefault(x) + ")").OrderBy(x => x, StringComparer.Ordinal)) Console.Error.WriteLine("threads:   shared " + t);
@@ -253,6 +277,43 @@ public sealed class ThreadEscape
             for (int k = 0; k < sites.Count; k++) if (invokable.Contains(k) && sites[k].Caller.OwningType is MetadataType ct && ct.Module != ct.Context.SystemModule) Console.Error.WriteLine($"threads:   invokable {sites[k].Delegate} -> {sites[k].Target} (in {sites[k].Caller})");
         }
         return true;
+    }
+
+    /// <summary>A static readonly array whose every store, in its type's static constructor, is a new array of length 0
+    /// (Array.Empty's, List's and Dictionary's shared empty arrays): the object has no element another thread could reach.
+    /// IL2WASM_NO_EMPTY_ARRAY_STATICS=1: off.</summary>
+    bool EmptyArrayStatic(FieldDesc f)
+    {
+        if (s_noEmpty) return false;
+        f = f.GetTypicalFieldDefinition();
+        if (_emptyArrayStatic.TryGetValue(f, out var r)) return r;
+        r = false;
+        try
+        {
+            if (f.IsStatic && f.IsInitOnly && !f.IsThreadStatic && f.FieldType is ArrayType { Rank: 1 })
+            {
+                bool any = true;
+                foreach (var m in _sol.Methods.Items)
+                {
+                    if (_sol.Summary(m) is not { } su || !su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f)) continue;
+                    if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { any = false; break; }
+                    var body = _sol.HeldBody(m) ?? _sol.BodyOf(m);
+                    int stores = 0;
+                    foreach (var b in body.Blocks)
+                        foreach (var n in b.Code)
+                            if (n.Op == Opc.StSFld && n.X is FieldDesc sf && sf.GetTypicalFieldDefinition() == f)
+                            {
+                                stores++;
+                                var v = n.A[0];
+                                if (!(v.Op == Opc.NewArr && v.A.Length == 1 && v.A[0].Op == Opc.Const && v.A[0].I == 0)) any = false;
+                            }
+                    if (stores == 0) any = false;
+                }
+                r = any;
+            }
+        }
+        catch (Exception) { r = false; }
+        return _emptyArrayStatic[f] = r;
     }
 
     // ---- where a value goes (the delegate sites' flow): within its method, through phis, variables and casts, into

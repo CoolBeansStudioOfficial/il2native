@@ -92,6 +92,8 @@ public sealed class MethodSummary
     public readonly List<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
     public readonly List<TypeDesc> Aliased = [];
+    /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
+    public readonly List<(TypeDesc From, TypeDesc To)> AliasedPairs = [];
 
     // ---- reach edges (from the body lowering lowers)
     /// <summary>Direct calls, constructors and function pointers lowering makes a function for.</summary>
@@ -244,6 +246,12 @@ public sealed class MethodSummary
                         ArgMeets.Add((cm, n.A.Select((_, i) => s.Operand(n, i)).ToArray()));
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe")
                             for (int k = 0; k < cm.Instantiation.Length; k++) Aliased.Add(cm.Instantiation[k]);
+                        if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut2 && ut2.GetName() == "Unsafe")
+                        {
+                            var from = n.A.Length > 0 ? n.A[0].Type : null; if (from is ByRefType fb) from = fb.ParameterType;
+                            var to = cm.Instantiation[^1];
+                            AliasedPairs.Add((cm.Instantiation.Length == 2 ? cm.Instantiation[0] : from ?? to, to));
+                        }
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
                         Direct.Add(ctor);

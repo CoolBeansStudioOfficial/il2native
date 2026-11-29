@@ -1,4 +1,5 @@
 #nullable enable
+using System.Linq;
 using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Memory;
 using Il2Wasm.Wasm;
@@ -16,6 +17,7 @@ namespace Il2Wasm.IL.Lower;
 sealed partial class FunctionLowering
 {
     static readonly bool s_noLockedRefs = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LOCKED_REFS") == "1";
+    static readonly bool s_traceLoads = System.Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_LOADS") == "1";
     static bool LockedRefs => IlCompiler.ThreadBuild && !s_noLockedRefs;
 
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
@@ -25,8 +27,15 @@ sealed partial class FunctionLowering
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
-    WasmFunction RetainFn(Node v) => IlCompiler.ThreadBuild && !Shares(v) ? C.RetainPlain : C.Rt.Retain;
-    WasmFunction ReleaseFn(Node v) => IlCompiler.ThreadBuild && !Shares(v) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction RetainFn(Node v) => CountFn(v, "retain", C.RetainPlain, C.Rt.Retain);
+    WasmFunction ReleaseFn(Node v) => CountFn(v, "release", C.ReleasePlain, C.Rt.Release);
+    WasmFunction CountFn(Node v, string what, WasmFunction plain, WasmFunction atomic)
+    {
+        if (!IlCompiler.ThreadBuild) return atomic;
+        if (!Shares(v)) return plain;
+        if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " (exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
+        return atomic;
+    }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
     WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && !C.SharesType(_body.Vars[i].Type) ? C.ReleasePlain : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
@@ -69,6 +78,7 @@ sealed partial class FunctionLowering
     {
         if (n.Kind == VK.Ref && LoadRetains(n) && LockedRefs && !threadLocal && SlotShared(n))
         {
+            if (s_traceLoads) System.Console.Error.WriteLine($"threads: locked load in {_body.Method} at {n.Op} {n.X} (container {(n.A.Length > 0 ? n.A[0].Op + " " + n.A[0].Type : "-")}, exact {(n.A.Length > 0 && C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, n.A[0])?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-")})");
             Rc(n, LoadCategory(n));
             if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
             E.Call(C.LoadRetainFn);
