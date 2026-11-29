@@ -85,9 +85,9 @@ public static class Inline
     static readonly bool s_noDevirt = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_DEVIRT") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_INLINE_TRACE") == "1";
     static readonly bool s_traceBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_TRACE_BREAK") == "1";
-    /// <summary>IL2WASM_INLINE_SCOPES=1 turns inline frames on (off by default since f34_null_location_access, r05_traces and r60_ir_inline differ with them: a null location through an inlined intrinsic, trace lines). Off: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
-    /// so a callee a trace could show (one that may throw) is not inlined, as before.</summary>
-    internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_INLINE_SCOPES") != "1";
+    /// <summary>IL2WASM_NO_INLINE_SCOPES=1: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
+    /// so a callee a trace could show (one that may throw) is not inlined. A callee that cannot throw by itself gets no frame either way.</summary>
+    internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
     static readonly bool s_noStructs = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_STRUCTS") == "1";
@@ -231,6 +231,8 @@ public static class Inline
             m = targets[0];
         }
         if (m == caller || origin.Intrinsics.Contains(m)) return null;
+        // (an Interlocked or Volatile operation on a location: the call site checks the location for null, FunctionLowering.Call; a body inlined there would not)
+        if (m.OwningType is MetadataType lot && lot.GetNamespace() == "System.Threading" && lot.GetName() is "Interlocked" or "Volatile" && m.Signature.Length > 0 && m.Signature[0].IsByRef) return null;
         if (ProtoOf(sol, m, callee) is not { } p) return null;
         if (!SiteFits(n, p, knownNonNull)) return null;
         return (m, p);
@@ -316,7 +318,7 @@ public static class Inline
         if (p.MayThrow && !s_traceBreak && NoScopes) return false;
         // (a `call` of an instance method can pass null: the callee's dereference throws in its own frame, which the
         // inline frame shows)
-        if (p.DerefsThis && !(knownNonNull || call.Ovf) && !s_traceBreak && NoScopes) return false;
+        if (p.DerefsThis && !(knownNonNull || call.Ovf) && !s_traceBreak) return false;
         return true;
     }
 
@@ -554,7 +556,8 @@ public static class Inline
         StructArgs(cb, call, subst, gone);
         var rets = new List<(Block, Node?)>();
         // (the callee's frame, inside the call's own; the callee's nodes keep their IL offsets, in the callee)
-        var frame = NoScopes ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
+        // (a callee that cannot throw by itself, whose only fault is a null this of a callvirt: .NET's JIT has inlined it, so a trace names the caller; it gets no frame)
+        var frame = NoScopes || !p.MayThrow ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
         foreach (var x in cb.Blocks)
         {
             x.Id = body.Blocks.Count; x.ILStart = -1; x.Region = region;
@@ -563,7 +566,7 @@ public static class Inline
             foreach (var n in x.Phis.Concat(x.Code))
             {
                 n.Id = body.NextId();
-                if (frame == null) n.ILOffset = call.ILOffset;
+                if (frame == null) { n.ILOffset = call.ILOffset; n.Inl = call.Inl; }
                 else if (n.ILOffset >= 0) n.Inl = InlineFrame.Rebase(n.Inl, frame);
                 for (int k = 0; k < n.A.Length; k++) if (subst.TryGetValue(n.A[k], out var r)) n.A[k] = r;
             }
