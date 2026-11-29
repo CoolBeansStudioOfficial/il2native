@@ -1395,6 +1395,15 @@ suites green and a merge to main. The bars apply to each slice in addition to th
   threads), but a site token per `FastAllocateString` call does not make them local: `Exception._capturedTrace` and `_remoteStackTraceString`
   take `Concat` results, `Concat` returns its argument when the other is empty, and the solve is context-insensitive, so every string any
   caller gives `Concat` is shared through a shared exception. It needs the 1-call-site context of 6.3 for pass-through helpers.
+  Done since (2026-11-29, `claude/string-tokens`): pass-through summaries (`TypeSets.cs` `PassThrough`, `CallResult`: a call's result is the
+  actual arguments for the parameters the method returns plus its own returns; the type sets' solve is about 24 % faster on a ComponentModel
+  program, 12.5 s against 16.3 s); a site token per runtime-allocated string; per-call tokens for methods that return fresh allocations
+  (dropped: 750 to 855 shared tokens of 822 to 952, the token solve 36 to 74 ms, no frame gain); and a prototype of an allocation-site-sensitive
+  heap (fields and elements keyed by (site token, field) for types with at most N sites, `claude/site-heap`, not for landing: 855 to 703 shared
+  tokens at N=32, threaded strings unchanged at 1.9x, ComponentModel's token solve out of memory). What keeps strings shared is the
+  constructors: `Exception..ctor(string)` has one `this` and one `message` parameter for every caller, and writes every message into the
+  `_message` slot of every exception token (the shared `OutOfMemoryException` of `ReserveOutOfMemory` then holds all 639 string tokens). It needs
+  object sensitivity (a constructor analyzed once for each receiver token), which this solve has no cost model for. Threaded strings stay atomic.
 
 ### S4. Parallel work
 
