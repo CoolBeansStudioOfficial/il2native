@@ -1816,7 +1816,7 @@ public sealed partial class ProgramSolution
 
         void DetectPartLists()
         {
-            if (Groups.NoPartLists || _reflectionSets) return;
+            if (Groups.NoPartLists || _reflectionSets || S.Threaded) return;   // (as part pairs: the part protocol is not atomic)
             var tried = new HashSet<Hub>();
             foreach (var u in _hubs.ToList())
             {
