@@ -47,6 +47,7 @@ for (int i = 0; i < args.Length; i++)
         case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
         case "--no-build": noBuild = true; break;
         case "--keep-metadata": keepMetadata.Add(args[++i]); break;
+        case "": break;   // (an empty word: the suite's {checked} in the shipped build)
         default:
             if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-il: unknown option {args[i]}"); return 2; }
