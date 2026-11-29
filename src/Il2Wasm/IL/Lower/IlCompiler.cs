@@ -1285,7 +1285,7 @@ public sealed partial class IlCompiler
             case "Mem.Grow": e.Emit(WOp.MemoryGrow); break;
             case "Rt.AddressOf": break;
             case "Rt.Take": if (m.Instantiation[0] is { IsValueType: false, IsInterface: false, IsObject: false } tk && tk is not MetadataType { IsAbstract: true }) Constructed(tk); break;
-            case "Rt.Borrow": e.Call(Rt.Retain); break;
+            case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
             case "Rt.TypeId": e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
