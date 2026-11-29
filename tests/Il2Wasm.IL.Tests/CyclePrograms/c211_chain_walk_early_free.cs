@@ -1,4 +1,5 @@
-// live: 0
+// live: 1
+// (the kept owner, held by a static for the program's life)
 // The smallest program (c090 reduced) in which the chain walk freed a list in use: o.All, the list of a kept owner, is
 // freed by the group machinery (not by a release: IL2WASM_IL_WATCH sees no release of it) in the first Part(), and the second Part()
 // adds to a freed list. Needs: a and both kids with Up = o, a.Peer = a, two kids in a.Kids, a in o.All, then o.All.Clear().

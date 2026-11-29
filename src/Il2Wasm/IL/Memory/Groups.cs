@@ -1716,7 +1716,7 @@ public sealed partial class ProgramSolution
 
         void DetectParts()
         {
-            if (Groups.NoParts || _reflectionSets) return;
+            if (Groups.NoParts || _reflectionSets || S.Threaded) return;
             var tried = new HashSet<Hub>();
             for (bool again = true; again;)
             {
