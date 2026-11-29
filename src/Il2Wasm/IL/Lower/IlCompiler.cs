@@ -1073,7 +1073,6 @@ public sealed partial class IlCompiler
             case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
             case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
             case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
-            case "TypeInfo.GenericParam": e.Op(WOp.Drop); e.I32(-1); fl.SetResult(n); return true;
             case "TypeInfo.GenericParamMethod": e.Op(WOp.Drop); e.I32(0); fl.SetResult(n); return true;
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)

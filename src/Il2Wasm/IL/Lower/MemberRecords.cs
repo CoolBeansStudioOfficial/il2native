@@ -28,7 +28,7 @@ public sealed partial class IlCompiler
     const int MethodEntryWords = 13, FieldEntryWords = 8, CtorEntryWords = 10, PropEntryWords = 9;
 
     /// <summary>A method a type's record lists: its name, its parameters, and its invoke thunk (0: none).</summary>
-    sealed record MethodRecord(MethodDesc Method, string Name, ParamInfo Params, WasmFunction? Thunk, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
+    sealed record MethodRecord(MethodDesc Method, string Name, ParamInfo Params, TypeDesc Ret, WasmFunction? Thunk, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
     sealed record FieldRecord(FieldDesc Field, WasmFunction? Thunk, int Flags, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
     sealed record CtorRecord(MethodDesc Ctor, ParamInfo Params, WasmFunction? Thunk, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
     sealed record PropRecord(string Name, TypeDesc Type, int Flags, MethodDesc? Get, MethodDesc? Set, TypeDesc Declaring, int Token, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
@@ -54,11 +54,15 @@ public sealed partial class IlCompiler
     List<MemberQuery>? _memberQueries;
     List<MemberQuery>? _carriedQueries;
     List<TypeDesc>? _carriedNamed;
+    List<TypeDesc>? _madeTypes, _carriedMadeTypes;
+    List<MethodDesc>? _madeMethods, _carriedMadeMethods;
     /// <summary>The next round's start: this round's queries and named types (SeedNext).</summary>
     void CarryQueries(IlCompiler next)
     {
         next._carriedQueries = _memberQueries;
         next._carriedNamed = [.. Facts.NamedTypes, .. _carriedNamed ?? []];
+        next._carriedMadeTypes = _madeTypes;
+        next._carriedMadeMethods = _madeMethods;
     }
     static readonly bool s_noMemberRecords = Environment.GetEnvironmentVariable("IL2WASM_NO_MEMBER_RECORDS") == "1";
     static readonly bool s_traceMembers = Environment.GetEnvironmentVariable("IL2WASM_MEMBERS_TRACE") == "1";
@@ -113,6 +117,12 @@ public sealed partial class IlCompiler
     /// <summary>The queries the program's reflection can make, from the type flow (Facts.Flow), as of now.</summary>
     List<MemberQuery> ResolveMemberQueries()
     {
+        var ctx = _ctx;
+        Facts.Flow.MakeType = (d, a) => d is MetadataType md && md.Instantiation.Length == a.Length && md.IsGenericDefinition && md.GetTypeDefinition() == md
+            ? md.Context.GetInstantiatedType(md, new Instantiation(a)) is var t && t.CheckConstraints() ? t : null : null;
+        Facts.Flow.MakeMethod = (d, a) => d.IsGenericMethodDefinition && d.Instantiation.Length == a.Length
+            ? d.Context.GetInstantiatedMethod(d, new Instantiation(a)) is var m && m.CheckConstraints() ? m : null : null;
+        Facts.Flow.GenericMethods = (t, name, scope) => GenericMethodsOf(t, name, scope);
         var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warnings.Add("reflection: " + w); });
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
         var seen = new HashSet<MemberQuery>(qs);
@@ -127,6 +137,19 @@ public sealed partial class IlCompiler
             if (m.HasInstantiation && !m.IsGenericMethodDefinition && m.GetMethodDefinition() is EcmaMethod em && Enumerable.Range(0, m.Instantiation.Length).All(i => !m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)))
                 Annotated(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetGenericParameters(), m.Instantiation, Add);
         return qs;
+    }
+
+    static IEnumerable<MethodDesc> GenericMethodsOf(TypeDesc t, string? name, int scope)
+    {
+        if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) yield break;
+        for (TypeDesc? b = t; b != null; b = b.BaseType)
+            foreach (var m in b.GetMethods())
+            {
+                if (!m.IsGenericMethodDefinition) continue;
+                if (name != null && !string.Equals(m.GetName(), name, (scope & QIgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
+                if (((m.Signature.IsStatic ? QStatic : QInstance) & scope) == 0 || ((IsPublic(m) ? QPublic : QNonPublic) & scope) == 0) continue;
+                yield return m;
+            }
     }
 
     static void Annotated(EcmaModule module, GenericParameterHandleCollection parameters, Instantiation args, Action<MemberQuery> add)
@@ -155,8 +178,22 @@ public sealed partial class IlCompiler
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
-        if (!_typeTables.ContainsKey("meta") || s_noMemberRecords || ProgramFacts.Off) return made;
+        bool hasMeta = _typeTables.ContainsKey("meta");
+        if (s_noMemberRecords || ProgramFacts.Off || !hasMeta && _instances == null) return made;
         var queries = ResolveMemberQueries();
+        // (MakeGenericType and MakeGenericMethod over what the flow follows: the instances exist and can be found by their Type objects)
+        _extraMethods.Clear();
+        foreach (var gt in Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Distinct().ToList())
+            if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
+        _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Distinct().ToList();
+        _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Distinct().ToList();
+        if (!hasMeta) return made;
+        foreach (var mm in _madeMethods)
+        {
+            if (mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            queries.Add(new MemberQuery(mm.OwningType, QKind.Method, mm.GetName(), (mm.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(mm) ? QPublic : QNonPublic)));
+            AddExtra(mm);
+        }
         // (Delegate.Method: the methods of the delegates the program makes, DelegateMethods.cs)
         DelegateMethodQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
@@ -193,7 +230,7 @@ public sealed partial class IlCompiler
             foreach (var q in queries)
             {
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
-                if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}")) list.Add(q);
+                if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}")) list.Add(q);
             }
             if (list.Count == 0) continue;
             string key = string.Join("|", clauses);
@@ -249,11 +286,12 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------------------------------------ what a type keeps
 
-    static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic)
+    static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1)
     {
         foreach (var q in qs)
         {
             if (q.Kind != kind && q.Kind != QKind.Member) continue;
+            if (q.Arity >= 0 && paramCount >= 0 && q.Arity != paramCount) continue;
             if (((isStatic ? QStatic : QInstance) & q.Scope) == 0 || ((isPublic ? QPublic : QNonPublic) & q.Scope) == 0) continue;
             if (q.Name != null && !string.Equals(q.Name, name, (q.Scope & QIgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
             return true;
@@ -338,13 +376,13 @@ public sealed partial class IlCompiler
             var declaredVirtual = new List<string>();
             foreach (var m in b.GetMethods())
             {
-                if (m.HasInstantiation || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
+                if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
                     if (inherited || b.IsGenericDefinition) continue;
-                    if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic)) continue;
+                    if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
                 }
@@ -363,7 +401,11 @@ public sealed partial class IlCompiler
         // (the generic method instances the program's delegates are over: not found by the scan)
         if (_extraMethods.TryGetValue(t, out var extras))
             foreach (var xm in extras)
+                {
+                var xdef = xm.GetMethodDefinition();
+                if (xdef != xm && xdef.GetTypicalMethodDefinition() is EcmaMethod dem && Listable(xdef) && !r.Methods.Any(x => x.Method == xdef)) r.Methods.Add(MakeMethod(xdef, dem));
                 if (xm.GetTypicalMethodDefinition() is EcmaMethod xem && Listable(xm) && !r.Methods.Any(x => x.Method == xm)) r.Methods.Add(MakeMethod(xm, xem));
+            }
         // (a property whose accessors the method scan did not reach, from an inherited property: the accessors are added)
         foreach (var am in propMethods)
         {
@@ -394,10 +436,12 @@ public sealed partial class IlCompiler
     static bool Listable(MethodDesc m)
     {
         if (m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        // (a generic method definition names its own generic parameters: they are types with ids, as those of a generic type definition are)
+        bool def = m.IsGenericMethodDefinition && !m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true);
         bool Ok(TypeDesc p)
         {
             if (p.IsByRef) p = ((ByRefType)p).ParameterType;
-            return !(p.IsPointer || p.IsFunctionPointer || p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || p.IsByRef);
+            return !(p.IsPointer || p.IsFunctionPointer || !def && p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || p.IsByRef);
         }
         foreach (var p in m.Signature) if (!Ok(p)) return false;
         var rt = m.Signature.ReturnType;
@@ -439,7 +483,8 @@ public sealed partial class IlCompiler
     MethodRecord MakeMethod(MethodDesc m, EcmaMethod em)
     {
         Reflectable(m.OwningType);
-        Reflectable(m.Signature.ReturnType.IsVoid ? m.OwningType : m.Signature.ReturnType.IsByRef ? ((ByRefType)m.Signature.ReturnType).ParameterType : m.Signature.ReturnType);
+        var ret = OpenOf(m, m.Signature.ReturnType);
+        Reflectable(ret.IsVoid ? m.OwningType : ret.IsByRef ? ((ByRefType)ret).ParameterType : ret);
         var pi = ParamInfoOf(m);
         foreach (var p in pi.Types) Reflectable(p);
         foreach (var a in m.Instantiation) Reflectable(a);
@@ -448,7 +493,7 @@ public sealed partial class IlCompiler
         {
             if (!_methodThunks.TryGetValue(m, out thunk)) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
-        return new MethodRecord(m, m.GetName(), pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
+        return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
@@ -470,6 +515,11 @@ public sealed partial class IlCompiler
         return new CtorRecord(c, pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
+    /// <summary>A type of a generic method definition signature with its own generic parameters (a signature variable names the
+    /// parameter by index: the Instantiation of the definition holds the parameters themselves); other methods types as they are.</summary>
+    static TypeDesc OpenOf(MethodDesc m, TypeDesc t)
+        => m.IsGenericMethodDefinition && t.ContainsSignatureVariables() ? t.InstantiateSignature(m.OwningType.Instantiation, m.Instantiation) : t;
+
     /// <summary>The parameters of a method from its metadata: names, types (with the by-ref bits) and default values.</summary>
     static ParamInfo ParamInfoOf(MethodDesc m)
     {
@@ -481,7 +531,7 @@ public sealed partial class IlCompiler
         Array.Fill(names, "");
         for (int i = 0; i < n; i++)
         {
-            var p = m.Signature[i];
+            var p = OpenOf(m, m.Signature[i]);
             if (p.IsByRef) { bits[i] |= MetaByRef; p = ((ByRefType)p).ParameterType; }
             types[i] = p;
         }
@@ -635,13 +685,30 @@ public sealed partial class IlCompiler
     TypeDesc? _recordFor;
 
     /// <summary>A generic method instance's blob: [2, n, argument ids..., the definition's entry (0: not listed)] (RuntimeMethodInfo.GenericBlob).</summary>
-    IAddress? GenericInstanceBlob(MethodDesc m, Func<TypeDesc, int> final)
+    IAddress? GenericInstanceBlob(MethodDesc m, Func<TypeDesc, int> final, TypeMembers ms, Func<Blob> blob)
     {
         var args = m.Instantiation;
         var words = new List<int> { 2, args.Length };
         for (int i = 0; i < args.Length; i++) words.Add(final(args[i]));
         words.Add(0);
-        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4);
+        var relocs = new List<(int, IAddress)>();
+        int di = ms.Methods.FindIndex(x => x.Method == m.GetMethodDefinition());
+        if (di >= 0) relocs.Add(((words.Count - 1) * 4, new LateAddr(() => blob().Address + 4 * MethodEntryWords * di)));
+        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
+    }
+
+    /// <summary>A generic method definition blob: [1, n, the parameters ids..., count, the entries of its instances...].</summary>
+    IAddress? GenericDefinitionBlob(MethodDesc m, Func<TypeDesc, int> final, TypeMembers ms, Func<Blob> blob)
+    {
+        var ps = m.Instantiation;
+        var words = new List<int> { 1, ps.Length };
+        for (int i = 0; i < ps.Length; i++) words.Add(final(ps[i]));
+        var inst = new List<int>();
+        for (int i = 0; i < ms.Methods.Count; i++) { var x = ms.Methods[i].Method; if (x.HasInstantiation && !x.IsGenericMethodDefinition && x.GetMethodDefinition() == m) inst.Add(i); }
+        words.Add(inst.Count);
+        var relocs = new List<(int, IAddress)>();
+        foreach (var i in inst) { relocs.Add((words.Count * 4, new LateAddr(() => blob().Address + 4 * MethodEntryWords * i))); words.Add(0); }
+        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }
 
     static int TokenOf(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em ? MetadataTokens.GetToken(em.Handle) : 0;
@@ -676,7 +743,7 @@ public sealed partial class IlCompiler
             {
                 int at = bytes.Count;
                 var m = r.Method;
-                var rt = m.Signature.ReturnType;
+                var rt = r.Ret;
                 var w = new int[MethodEntryWords];
                 w[1] = rt.IsVoid ? -1 : final(rt.IsByRef ? ((ByRefType)rt).ParameterType : rt);
                 w[2] = MethodFlagsOf(m);
@@ -689,7 +756,8 @@ public sealed partial class IlCompiler
                 ParamWords(r.Params, final, at, 5, 6, rl);
                 if (AttrList(r.Attrs, final) is { } al) rl.Add((at + 8 * 4, al));
                 if (DefaultsBlob(r.Params) is { } db) rl.Add((at + 11 * 4, db));
-                if (m.HasInstantiation && !m.IsGenericMethodDefinition && GenericInstanceBlob(m, final) is { } gb) rl.Add((at + 10 * 4, gb));
+                if (m.HasInstantiation && !m.IsGenericMethodDefinition && GenericInstanceBlob(m, final, ms, () => methodsBlob!) is { } gb) rl.Add((at + 10 * 4, gb));
+                else if (m.IsGenericMethodDefinition && GenericDefinitionBlob(m, final, ms, () => methodsBlob!) is { } db2) rl.Add((at + 10 * 4, db2));
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
             }
             words[4] = ms.Methods.Count;

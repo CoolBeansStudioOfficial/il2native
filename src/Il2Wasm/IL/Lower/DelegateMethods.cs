@@ -27,18 +27,27 @@ public sealed partial class IlCompiler
     /// <summary>The generic method instances the records list (they are not found by the scan of a type's methods), by owner.</summary>
     readonly Dictionary<TypeDesc, List<MethodDesc>> _extraMethods = new();
 
+    readonly HashSet<WasmFunction> _delegateVirtual = new();
+
     internal WasmFunction DelegateMethodFn => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new FuncType([ValType.I32], [ValType.I32]));
 
     /// <summary>The queries the delegates' methods make: the method by name in its own type, with its own scope.</summary>
     void DelegateMethodQueries(List<MemberQuery> queries)
     {
-        _extraMethods.Clear();
         if (!_delegateMethodUsed) return;
         foreach (var m in _delegateFnMethods.Values)
         {
             if (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
             queries.Add(new MemberQuery(m.OwningType, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
             if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
+            // (a delegate over a virtual method is of what its target's type overrides it with: those are listed too)
+            if (m.IsVirtual && !m.IsFinal && !m.Signature.IsStatic && !m.HasInstantiation)
+                foreach (var t in _constructedOrder.ToList())
+                {
+                    if (t.IsInterface || t.IsValueType || t is not DefType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !t.CanCastTo(m.OwningType)) continue;
+                    var impl = m.OwningType.IsInterface ? null : t.FindVirtualFunctionTargetMethodOnObjectType(m);
+                    if (impl != null && impl != m) queries.Add(new MemberQuery(impl.OwningType, QKind.Method, impl.GetName(), QInstance | (IsPublic(impl) ? QPublic : QNonPublic)));
+                }
         }
     }
 
@@ -57,7 +66,8 @@ public sealed partial class IlCompiler
         {
             if (!_entryOf.TryGetValue(m, out var at)) continue;
             e.Get(0); e.I32Fn(Module, fn); e.Op(WOp.I32Eq);
-            e.If(); e.I32Addr(new LateAddr(at)); e.Op(WOp.Return); e.End();
+            bool virt = _delegateVirtual.Contains(fn);
+            e.If(); e.I32Addr(new LateAddr(virt ? () => at() | 1 : at)); e.Op(WOp.Return); e.End();
         }
         e.I32(0);
     }

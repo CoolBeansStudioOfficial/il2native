@@ -418,7 +418,7 @@ public sealed partial class IlCompiler
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
             "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
-            "Marshaling" => "marshal", "Nested" => "nested",
+            "Marshaling" => "marshal", "Nested" => "nested", "GenericParam" => "generic_param",
             "DelegateArity" => "delegate_arity",
             _ => null,
         };
@@ -481,6 +481,16 @@ public sealed partial class IlCompiler
         return t is MetadataType m ? m.GetNamespace() : "";
     }
 
+    /// <summary>A generic parameter GenericParameterAttributes: variance (1 covariant, 2 contravariant) and the special constraints.</summary>
+    static int GenericAttributes(GenericParameterDesc g)
+    {
+        int a = (int)g.Variance;
+        if (g.HasReferenceTypeConstraint) a |= 4;
+        if (g.HasNotNullableValueTypeConstraint) a |= 8;
+        if (g.HasDefaultConstructorConstraint) a |= 16;
+        return a;
+    }
+
     static int CorElementType(TypeDesc t)
     {
         switch (t.Category)
@@ -494,6 +504,7 @@ public sealed partial class IlCompiler
             case TypeFlags.Int64: return 0x0A; case TypeFlags.UInt64: return 0x0B; case TypeFlags.Single: return 0x0C; case TypeFlags.Double: return 0x0D;
             case TypeFlags.IntPtr: return 0x18; case TypeFlags.UIntPtr: return 0x19; case TypeFlags.Void: return 0x01;
         }
+        if (t is GenericParameterDesc gp) return gp.Kind == GenericParameterKind.Type ? 0x13 : 0x1E;
         if (t.IsString) return 0x0E;
         if (t.IsObject) return 0x1C;
         if (t.HasInstantiation) return 0x15;
@@ -613,6 +624,7 @@ public sealed partial class IlCompiler
                 "element" => t => (null, IdOr((t as ParameterizedType)?.ParameterType)),
                 "rank" => t => (null, t is ArrayType a ? a.Rank : 0),
                 "cor" => t => (null, CorElementType(t)),
+                "generic_param" => t => (null, t is GenericParameterDesc g ? g.Index | (GenericAttributes(g) << 16) : -1),
                 "size" => t => (null, t is DefType dt && !t.IsInterface && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? (t.IsValueType ? SizeOfAny(t) : IlContext.InstanceSize(dt)) : 0),
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),
                 "interfaces" => t => (Ids(t.RuntimeInterfaces), 0),
@@ -850,7 +862,7 @@ public sealed partial class IlCompiler
 
     WasmFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
     {
-        if (!m.Signature.IsStatic && !m.OwningType.IsValueType) return virtualCall && m.IsVirtual && !m.IsFinal ? DispatchFor(m) : FunctionFor(m);
+        if (!m.Signature.IsStatic && !m.OwningType.IsValueType) { if (virtualCall && m.IsVirtual && !m.IsFinal) { var ds = DispatchFor(m); _delegateVirtual.Add(ds); return ds; } return FunctionFor(m); }
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
             && m.Signature.Length == inv.Signature.Length + 1)

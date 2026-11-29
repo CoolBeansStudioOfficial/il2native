@@ -19,8 +19,8 @@ public enum QKind : byte { Field, Property, Method, Ctor, Event, Member, Nested,
 
 /// <summary>A reflection query resolved to a type: the members of Target (null: not known, any type the program
 /// constructs) of this kind, the name asked for (null: any name) and the binding scope (Scope: bits 4 instance, 8
-/// static, 16 public, 32 non-public, as BindingFlags).</summary>
-public readonly record struct MemberQuery(TypeDesc? Target, QKind Kind, string? Name, int Scope);
+/// static, 16 public, 32 non-public, as BindingFlags); Arity: the parameter count of the constructors asked for (-1: any).</summary>
+public readonly record struct MemberQuery(TypeDesc? Target, QKind Kind, string? Name, int Scope, int Arity = -1);
 
 /// <summary>A place a Type object can be held: a parameter (method, argument index; the receiver is 0), a method's
 /// return (index -1) or a field (-2).</summary>
@@ -36,21 +36,52 @@ public sealed class FlowExpr
     public readonly HashSet<TypeDesc> Instances = [];
     /// <summary>Type.BaseType of these (ILLink's Type_get_BaseType: the base types of the types the receiver can be).</summary>
     public readonly List<FlowExpr> BaseOf = [];
+    /// <summary>Type.MakeGenericType of these (ILLink's Type_MakeGenericType: the definition and the arguments, each a flow).</summary>
+    public readonly List<FlowMake> Makes = [];
+    /// <summary>Type.GetInterface(name) and an element of GetInterfaces() of these (ILLink: the interfaces of the types the receiver can be).</summary>
+    public readonly List<(FlowExpr Receiver, string? Name)> Interfaces = [];
     public bool Unknown;
     public static readonly FlowExpr UnknownExpr = new() { Unknown = true };
     public void Add(FlowExpr o)
     {
         Types.UnionWith(o.Types); Locs.UnionWith(o.Locs); Instances.UnionWith(o.Instances); Unknown |= o.Unknown;
         foreach (var b in o.BaseOf) if (!BaseOf.Contains(b)) BaseOf.Add(b);
+        foreach (var k in o.Makes) if (!Makes.Contains(k)) Makes.Add(k);
+        foreach (var k in o.Interfaces) if (!Interfaces.Contains(k)) Interfaces.Add(k);
     }
     /// <summary>The places this expression reads, those under a BaseType included.</summary>
-    public IEnumerable<FlowLoc> AllLocs() => Locs.Concat(BaseOf.SelectMany(b => b.AllLocs()));
-    public bool IsEmpty => !Unknown && Types.Count == 0 && Locs.Count == 0 && Instances.Count == 0;
+    public IEnumerable<FlowLoc> AllLocs() => Locs.Concat(BaseOf.SelectMany(b => b.AllLocs())).Concat(Makes.SelectMany(k => k.AllLocs())).Concat(Interfaces.SelectMany(k => k.Receiver.AllLocs()));
+    public bool IsEmpty => !Unknown && Types.Count == 0 && Locs.Count == 0 && Instances.Count == 0 && Makes.Count == 0 && Interfaces.Count == 0;
+}
+
+/// <summary>A MethodInfo the code gets from Type.GetMethod(name, flags) of a Type flow (the methods it can be, found when the flow is solved), or
+/// does not know.</summary>
+public sealed class MethodExpr
+{
+    public readonly List<(FlowExpr Receiver, string? Name, int Scope)> Sources = [];
+    public bool Unknown;
+}
+
+/// <summary>MakeGenericType (Def: the Type it is called on; Method null) or MakeGenericMethod (Method: the MethodInfo it is called on) over the
+/// arguments the code gives (null: an array the flow cannot follow), where it is (Site) and whether it is in the library.</summary>
+public sealed class FlowMake(FlowExpr? def, MethodExpr? method, FlowExpr[]? args, string site, bool lib)
+{
+    public readonly FlowExpr? Def = def;
+    public readonly MethodExpr? Method = method;
+    public readonly FlowExpr[]? Args = args;
+    public readonly string Site = site;
+    public readonly bool Lib = lib;
+    public IEnumerable<FlowLoc> AllLocs()
+    {
+        if (Def != null) foreach (var l in Def.AllLocs()) yield return l;
+        if (Method != null) foreach (var src in Method.Sources) foreach (var l in src.Receiver.AllLocs()) yield return l;
+        if (Args != null) foreach (var a in Args) foreach (var l in a.AllLocs()) yield return l;
+    }
 }
 
 /// <summary>A reflection call of the known shapes (Type.GetField, GetMethods, Activator.CreateInstance, ...): its kind,
 /// name and scope, and the Type it asks of, with where it is.</summary>
-public sealed record FlowSink(QKind Kind, string? Name, int Scope, FlowExpr Receiver, string Site, bool Lib);
+public sealed record FlowSink(QKind Kind, string? Name, int Scope, FlowExpr Receiver, string Site, bool Lib, int Arity = -1);
 
 /// <summary>Type flow's facts of one method (built from its first import, with the constants the propagation found).</summary>
 public sealed class FlowFacts
@@ -58,7 +89,8 @@ public sealed class FlowFacts
     public readonly List<(FlowLoc Dst, FlowExpr Src, MethodDesc Caller)> Edges = [];
     public readonly List<FlowSink> Sinks = [];
     public readonly List<TypeDesc> NamedTypes = [];
-    public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0;
+    public readonly List<FlowMake> Makes = [];
+    public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0 || Makes.Count > 0;
 }
 
 /// <summary>The local part of the type flow: from one method's SSA body, the Type values its reflection calls ask of
@@ -138,6 +170,13 @@ sealed class FlowBuilder
             case Opc.TypeOf: return n.X is TypeDesc t ? Named(t) : FlowExpr.UnknownExpr;
             case Opc.LdNull: return new FlowExpr();
             case Opc.Const: return new FlowExpr();
+            // (an element of Type.GetInterfaces(): one of the interfaces of the types the receiver can be)
+            case Opc.LdElem when n.A.Length > 0 && n.A[0].Op == Opc.Call && n.A[0].X is MethodDesc gi && gi.GetName() == "GetInterfaces" && !gi.Signature.IsStatic && IsTypeType(gi.OwningType) && n.A[0].A.Length == 1:
+            {
+                var ie = new FlowExpr();
+                ie.Interfaces.Add((Eval(n.A[0].A[0]), null));
+                return ie;
+            }
             case Opc.Arg: { var e = new FlowExpr(); e.Locs.Add(new FlowLoc(_m, (int)n.I)); return e; }
             case Opc.Phi: { var e = new FlowExpr(); foreach (var a in n.A) e.Add(Eval(a)); return e; }
             case Opc.CastClass: case Opc.IsInst: return n.A.Length > 0 ? Eval(n.A[0]) : FlowExpr.UnknownExpr;
@@ -160,7 +199,7 @@ sealed class FlowBuilder
     static FlowExpr Named(TypeDesc t)
     {
         var e = new FlowExpr();
-        if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Unknown = true;
+        if (!t.IsGenericDefinition && t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Unknown = true;
         else e.Types.Add(t);
         return e;
     }
@@ -192,6 +231,18 @@ sealed class FlowBuilder
             if (FindType(c.Context, tn) is { } found) { NamedTypes.Add(found); return Named(found); }
             return new FlowExpr();   // (no such type: null)
         }
+        if (name == "GetInterface" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length >= 2 && c.Signature.Length >= 1 && c.Signature[0].IsString)
+        {
+            var ie = new FlowExpr();
+            ie.Interfaces.Add((Eval(n.A[0]), StringArg(n, 1)));
+            return ie;
+        }
+        if (name == "MakeGenericType" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length == 2)
+        {
+            var me = new FlowExpr();
+            me.Makes.Add(MakeOf(n, c));
+            return me;
+        }
         if (name == "get_BaseType" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length == 1)
         {
             var be = new FlowExpr();
@@ -206,6 +257,81 @@ sealed class FlowBuilder
         }
         return FlowExpr.UnknownExpr;
     }
+
+    readonly Dictionary<Node, FlowMake> _makes = new();
+
+    /// <summary>The MakeGenericType call of a node (one object for the call, whoever asks).</summary>
+    FlowMake MakeOf(Node n, MethodDesc c)
+    {
+        if (!_makes.TryGetValue(n, out var mk))
+        {
+            _makes[n] = mk = new FlowMake(Eval(n.A[0]), null, ArrayElems(n.A[1]), Site(n, c), Lib);
+            Facts.Makes.Add(mk);
+        }
+        return mk;
+    }
+
+    /// <summary>The elements of an array made in place (new Type[n] and its stores of constant indexes): a flow each; null when it is made
+    /// otherwise (a parameter, a field, Type.EmptyTypes) or an element is not stored here.</summary>
+    FlowExpr[]? ArrayElems(Node arr)
+    {
+        if (arr.Op == Opc.LdNull) return [];
+        if (arr.Op == Opc.VarLd && VarStores().TryGetValue(arr.I, out var vst) && vst.Count == 1) return ArrayElems(vst[0]);
+        if (arr.Op != Opc.NewArr || arr.A.Length != 1 || arr.A[0].Op != Opc.Const || arr.A[0].I is < 0 or > 16) return null;
+        var r = new FlowExpr?[(int)arr.A[0].I];
+        foreach (var b in _body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.StElem && n.A.Length == 3 && n.A[0] == arr)
+                {
+                    if (n.A[1].Op != Opc.Const || n.A[1].I < 0 || n.A[1].I >= r.Length) return null;
+                    var e = Eval(n.A[2]);
+                    var cur = r[(int)n.A[1].I];
+                    if (cur == null) r[(int)n.A[1].I] = e; else cur.Add(e);
+                }
+        if (r.Any(x => x == null)) return null;
+        return r!;
+    }
+
+    readonly Dictionary<Node, MethodExpr> _mmemo = new();
+    readonly HashSet<Node> _mactive = [];
+
+    /// <summary>The MethodInfo values of a node: those Type.GetMethod(name, flags) gives, through locals, phis and casts.</summary>
+    MethodExpr EvalMethod(Node n)
+    {
+        if (_mmemo.TryGetValue(n, out var r)) return r;
+        if (!_mactive.Add(n) || _mactive.Count > 100) return new MethodExpr();
+        r = EvalMethodCore(n);
+        _mactive.Remove(n);
+        return _mmemo[n] = r;
+    }
+
+    static MethodExpr UnknownMethod() => new() { Unknown = true };
+
+    MethodExpr EvalMethodCore(Node n)
+    {
+        switch (n.Op)
+        {
+            case Opc.LdNull: return new MethodExpr();
+            case Opc.Phi: { var e = new MethodExpr(); foreach (var a in n.A) Merge(e, EvalMethod(a)); return e; }
+            case Opc.CastClass: case Opc.IsInst: return n.A.Length > 0 ? EvalMethod(n.A[0]) : UnknownMethod();
+            case Opc.VarLd:
+            {
+                var e = new MethodExpr();
+                if (!VarStores().TryGetValue(n.I, out var stores)) return UnknownMethod();
+                foreach (var st in stores) Merge(e, EvalMethod(st));
+                return e;
+            }
+            case Opc.Call when n.X is MethodDesc c && c.GetName() == "GetMethod" && !c.Signature.IsStatic && IsTypeType(c.OwningType) && c.Signature.Length > 0 && c.Signature[0].IsString && n.A.Length >= 2:
+            {
+                var e = new MethodExpr();
+                e.Sources.Add((Eval(n.A[0]), StringArg(n, 1), ScopeOfCall(n, c, 1, DefaultScope)));
+                return e;
+            }
+        }
+        return UnknownMethod();
+    }
+
+    static void Merge(MethodExpr d, MethodExpr s) { d.Sources.AddRange(s.Sources); d.Unknown |= s.Unknown; }
 
     // -------------------------------------------------------------------------------------------------- queries
 
@@ -259,11 +385,12 @@ sealed class FlowBuilder
         // (Activator.CreateInstance(Type) and (Type, bool) are served by the activation switch, not by records)
         bool activation = c.Signature.IsStatic && c.OwningType is MetadataType { Name: var _ } ao && ao.GetName() == "Activator" && ao.GetNamespace() == "System" && c.GetName() == "CreateInstance"
             && sig.Length >= 1 && IsTypeType(sig[0]) && (sig.Length == 1 || sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean));
+        int skipEdge = Narrowed(n, c);
         for (int j = 0; j < sig.Length && j + off < n.A.Length; j++)
         {
             var pt = sig[j];
             var a = n.A[j + off];
-            if (activation) break;
+            if (activation || j + off == skipEdge) continue;
             if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, j + off), Eval(a), _m));
             else if (pt.IsObject && (a.Op == Opc.TypeOf || a.Op == Opc.Call && a.X is MethodDesc gm && gm.GetName() == "GetType" && !gm.Signature.IsStatic))
             {
@@ -271,8 +398,58 @@ sealed class FlowBuilder
                 if (!ev.Unknown) Facts.Edges.Add((new FlowLoc(c, j + off), ev, _m));
             }
         }
+        // (MethodInfo.MakeGenericMethod: the instantiations of the method it is called on that the arguments name)
+        if (c.GetName() == "MakeGenericMethod" && !sig.IsStatic && n.A.Length == 2 && c.OwningType is MetadataType { Name: var _ } mo && mo.GetNamespace() == "System.Reflection" && mo.GetName() is "MethodInfo" or "RuntimeMethodInfo")
+            Facts.Makes.Add(new FlowMake(null, EvalMethod(n.A[0]), ArrayElems(n.A[1]), Site(n, c), Lib));
         // (a reflection call of a known shape is a sink; the receiver of another call on a Type goes to the callee's own annotation)
         if (!Sink(n, c) && !sig.IsStatic && n.A.Length > 0 && IsTypeType(c.OwningType)) Facts.Edges.Add((new FlowLoc(c, 0), Eval(n.A[0]), _m));
+    }
+
+    /// <summary>The calls ILLink follows more narrowly than the annotation of their Type parameter says (HandleCallAction: Activator.CreateInstance with
+    /// arguments, Expression.New, Field, Property, Call): their own sinks, with the names, binding flags and parameter counts they give. Returns the
+    /// index of the argument whose annotation edge is then not needed (-1: none).</summary>
+    int Narrowed(Node n, MethodDesc c)
+    {
+        if (c.OwningType is not MetadataType o || !c.Signature.IsStatic) return -1;
+        string ons = o.GetNamespace(), on = o.GetName(), name = c.GetName();
+        var sig = c.Signature;
+        if (ons == "System" && on == "Activator" && name == "CreateInstance" && sig.Length >= 2 && IsTypeType(sig[0]) && n.A.Length == sig.Length && !(sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean)))
+        {
+            // (CreateInstance(Type, params object[]), (Type, object[], object[]), (Type, BindingFlags, Binder, object[], CultureInfo[, object[]]))
+            int argsAt = sig.Length <= 3 ? 1 : 3;
+            if (!sig[argsAt].IsSzArray) return -1;
+            int scope = sig.Length > 3 ? (sig[1] is MetadataType { Name: var _ } bt && bt.GetName() == "BindingFlags" && ConstArg(n, 1) is { } bf ? Instance | ScopeOf(bf) : Instance | Public | NonPublic) : Instance | Public;
+            var elems = ArrayElems(n.A[argsAt]);
+            Facts.Sinks.Add(new FlowSink(QKind.Ctor, null, scope, Eval(n.A[0]), Site(n, c), Lib, elems?.Length ?? -1));
+            return 0;
+        }
+        if (ons == "System.Linq.Expressions" && on == "Expression")
+        {
+            if (name == "New" && sig.Length >= 1 && IsTypeType(sig[0]) && n.A.Length == sig.Length)
+                Facts.Sinks.Add(new FlowSink(QKind.Ctor, null, Instance | Public | NonPublic, Eval(n.A[0]), Site(n, c), Lib));
+            else if (name is "Field" or "Property" && sig.Length == 3 && IsTypeType(sig[1]) && sig[2].IsString && n.A.Length == 3 && StringArg(n, 2) is { } member)
+            {
+                int scope = n.A[0].Op == Opc.LdNull ? Static | Public | NonPublic : Instance | Static | Public | NonPublic;
+                Facts.Sinks.Add(new FlowSink(name == "Field" ? QKind.Field : QKind.Property, member, scope, Eval(n.A[1]), Site(n, c), Lib));
+                return 1;
+            }
+            else if (name == "Call" && sig.Length == 4 && IsTypeType(sig[0]) && sig[1].IsString && n.A.Length == 4 && StringArg(n, 1) is { } method)
+            {
+                const int scope = Static | Public | NonPublic;
+                var recv = Eval(n.A[0]);
+                Facts.Sinks.Add(new FlowSink(QKind.Method, method, scope, recv, Site(n, c), Lib));
+                // (with type arguments, the generic method over them, as MakeGenericMethod)
+                var targs = ArrayElems(n.A[2]);
+                if (targs == null || targs.Length > 0)
+                {
+                    var me = new MethodExpr();
+                    me.Sources.Add((recv, method, scope));
+                    Facts.Makes.Add(new FlowMake(null, me, targs, Site(n, c), Lib));
+                }
+                return 0;
+            }
+        }
+        return -1;
     }
 
     static int ScopeOf(long bf) => (int)(bf & (IgnoreCase | Instance | Static | Public | NonPublic));
@@ -371,8 +548,18 @@ public sealed class FlowSolver
 {
     readonly List<(FlowLoc Dst, FlowExpr Src, MethodDesc Caller)> _edges = [];
     readonly List<FlowSink> _sinks = [];
+    readonly List<FlowMake> _makes = [];
+    /// <summary>The generic types and methods the MakeGenericType and MakeGenericMethod calls make (as of the last Resolve), when the
+    /// definitions and the arguments can be followed.</summary>
+    public readonly List<TypeDesc> MadeTypes = [];
+    public readonly List<MethodDesc> MadeMethods = [];
+    /// <summary>The type system's: a generic definition over arguments (null when it is not valid); the generic method definitions a
+    /// type has (by name and scope); a generic method definition over arguments.</summary>
+    public Func<TypeDesc, TypeDesc[], TypeDesc?> MakeType = (_, _) => null;
+    public Func<TypeDesc, string?, int, IEnumerable<MethodDesc>> GenericMethods = (_, _, _) => [];
+    public Func<MethodDesc, TypeDesc[], MethodDesc?> MakeMethod = (_, _) => null;
 
-    public void Add(FlowFacts f) { _edges.AddRange(f.Edges); _sinks.AddRange(f.Sinks); }
+    public void Add(FlowFacts f) { _edges.AddRange(f.Edges); _sinks.AddRange(f.Sinks); _makes.AddRange(f.Makes); }
 
     sealed class Value { public readonly HashSet<TypeDesc> Types = []; public readonly HashSet<TypeDesc> Instances = []; public readonly HashSet<TypeDesc> Expanded = []; public bool Unknown; }
 
@@ -418,6 +605,7 @@ public sealed class FlowSolver
             if (Merge(Of(dst), src, Of, derived) && readers.TryGetValue(dst, out var rs))
                 foreach (var j in rs) if (!queued[j]) { queued[j] = true; queue.Enqueue(j); }
         }
+        ResolveMakes(Of, derived, warn);
         var result = new List<MemberQuery>();
         var seen = new HashSet<MemberQuery>();
         void Emit(MemberQuery q) { if (seen.Add(q)) result.Add(q); }
@@ -425,11 +613,11 @@ public sealed class FlowSolver
         {
             var tmp = new Value();
             Merge(tmp, sk.Receiver, Of, derived);
-            foreach (var t in tmp.Types) Emit(new MemberQuery(t, sk.Kind, sk.Name, sk.Scope));
+            foreach (var t in tmp.Types) Emit(new MemberQuery(t, sk.Kind, sk.Name, sk.Scope, sk.Arity));
             if (tmp.Unknown && !sk.Lib)
             {
                 warn(sk.Site + ": the Type it asks of cannot be followed; the members of the types the program constructs are kept");
-                Emit(new MemberQuery(null, sk.Kind, sk.Name, sk.Scope));
+                Emit(new MemberQuery(null, sk.Kind, sk.Name, sk.Scope, sk.Arity));
             }
         }
         // (an argument that cannot be followed into a parameter annotated for reflection: where the call is)
@@ -454,9 +642,10 @@ public sealed class FlowSolver
         return result;
     }
 
-    static bool Merge(Value d, FlowExpr src, Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived)
+    bool Merge(Value d, FlowExpr src, Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived)
     {
         bool ch = false;
+        foreach (var mk in src.Makes) ch |= ExpandType(d, mk, of, derived);
         foreach (var t in src.Types) ch |= d.Types.Add(t);
         foreach (var t in src.Instances) ch |= d.Instances.Add(t);
         if (src.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
@@ -476,12 +665,115 @@ public sealed class FlowSolver
             foreach (var t in tmp.Types) if (t.BaseType is { } bt) ch |= d.Types.Add(bt);
             if (tmp.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
         }
+        // (the interfaces of what a receiver can be)
+        foreach (var (recv, iname) in src.Interfaces)
+        {
+            var tmp = new Value();
+            Merge(tmp, recv, of, derived);
+            if (tmp.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
+            foreach (var t in tmp.Types.Concat(tmp.Instances.SelectMany(st => derived(st))))
+                foreach (var it in t.RuntimeInterfaces)
+                    if (iname == null || InterfaceNamed(it, iname)) ch |= d.Types.Add(it);
+        }
         // (the objects' types: the types an object of the static type can be, added to the types themselves)
         if (d.Instances.Count > d.Expanded.Count)
             foreach (var st in d.Instances.ToList())
                 if (d.Expanded.Add(st))
                     foreach (var t in derived(st)) ch |= d.Types.Add(t);
         return ch;
+    }
+
+    /// <summary>Whether Type.GetInterface(name) finds the interface: by its full name (a name with a dot) or its name, as a mangled generic name.</summary>
+    static bool InterfaceNamed(TypeDesc it, string name)
+    {
+        if (it is not MetadataType m) return false;
+        var def = (MetadataType)m.GetTypeDefinition();
+        string simple = def.GetName(), full = def.GetNamespace().Length > 0 ? def.GetNamespace() + "." + simple : simple;
+        return string.Equals(name.Contains('.') ? full : simple, name, StringComparison.OrdinalIgnoreCase) || name == simple || name == full;
+    }
+
+    /// <summary>The types a MakeGenericType call can make, added to d: each generic definition the receiver can be over each combination
+    /// of the arguments (as many as 64), as ILLink follows typeof(Foo&lt;&gt;).MakeGenericType(typeof(X)); not followed: d is unknown.</summary>
+    bool ExpandType(Value d, FlowMake mk, Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived)
+    {
+        bool ch = false;
+        var defs = new Value();
+        Merge(defs, mk.Def!, of, derived);
+        var args = ArgValues(mk.Args, of, derived);
+        if (defs.Unknown || args == null) { if (!d.Unknown) { d.Unknown = true; ch = true; } }
+        if (args == null) return ch;
+        foreach (var def in defs.Types)
+        {
+            if (!def.IsGenericDefinition || def.Instantiation.Length != args.Count) continue;
+            foreach (var combo in Combos(args))
+                if (MakeType(def, combo) is { } made) ch |= d.Types.Add(made);
+        }
+        return ch;
+    }
+
+    /// <summary>The values of the arguments of a Make call; null when the array is not followed or an argument is unknown.</summary>
+    List<Value>? ArgValues(FlowExpr[]? args, Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived)
+    {
+        if (args == null) return null;
+        var r = new List<Value>();
+        foreach (var a in args)
+        {
+            var v = new Value();
+            Merge(v, a, of, derived);
+            if (v.Unknown) return null;
+            r.Add(v);
+        }
+        return r;
+    }
+
+    static IEnumerable<TypeDesc[]> Combos(List<Value> args)
+    {
+        var sets = args.Select(a => a.Types.Where(t => !t.IsByRef && !t.IsPointer && !t.IsFunctionPointer && !t.IsVoid && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && t is not DefType { IsByRefLike: true }).ToArray()).ToList();
+        if (sets.Any(x => x.Length == 0)) yield break;
+        var idx = new int[sets.Count];
+        for (int made = 0; made < 64; made++)
+        {
+            yield return [.. sets.Select((x, i) => x[idx[i]])];
+            int k = sets.Count - 1;
+            while (k >= 0 && ++idx[k] == sets[k].Length) idx[k--] = 0;
+            if (k < 0) yield break;
+        }
+    }
+
+    /// <summary>The Make calls, resolved: the types and the methods they make (MadeTypes, MadeMethods), and where one cannot be followed.</summary>
+    void ResolveMakes(Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived, Action<string> warn)
+    {
+        MadeTypes.Clear(); MadeMethods.Clear();
+        var seenT = new HashSet<TypeDesc>(); var seenM = new HashSet<MethodDesc>();
+        foreach (var mk in _makes)
+        {
+            if (mk.Method == null)
+            {
+                var tmp = new Value();
+                var one = new FlowExpr(); one.Makes.Add(mk);
+                Merge(tmp, one, of, derived);
+                foreach (var t in tmp.Types) if (seenT.Add(t)) MadeTypes.Add(t);
+                if (tmp.Unknown && !mk.Lib) warn(mk.Site + ": the generic type or its arguments cannot be followed; only the instances the program makes exist");
+                continue;
+            }
+            var args = ArgValues(mk.Args, of, derived);
+            bool unknown = mk.Method.Unknown || args == null;
+            if (args != null)
+                foreach (var (receiver, name, scope) in mk.Method.Sources)
+                {
+                    var rv = new Value();
+                    Merge(rv, receiver, of, derived);
+                    unknown |= rv.Unknown;
+                    foreach (var t in rv.Types)
+                        foreach (var def in GenericMethods(t, name, scope))
+                        {
+                            if (def.Instantiation.Length != args.Count) continue;
+                            foreach (var combo in Combos(args))
+                                if (MakeMethod(def, combo) is { } made && seenM.Add(made)) MadeMethods.Add(made);
+                        }
+                }
+            if (unknown && !mk.Lib) warn(mk.Site + ": the generic method or its arguments cannot be followed; only the instances the program makes exist");
+        }
     }
 
     /// <summary>DynamicallyAccessedMemberTypes: what a mask keeps.</summary>

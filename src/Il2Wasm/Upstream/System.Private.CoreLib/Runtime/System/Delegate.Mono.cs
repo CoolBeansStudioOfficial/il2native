@@ -310,7 +310,24 @@ namespace System
             if (Binding is { } b) return b.Method;
             int e = Rt.DelegateMethodEntry(_fn);
             if (e == 0) throw TypeInfo.NotYet("Delegate.Method of a lambda or local function");
-            return new RuntimeMethodInfo(e, Meta.S(Meta.I(e, 0)), RuntimeType.FromId(Meta.I(e, 9)));
+            // (a delegate over a virtual method: bit 0 of the entry; the method is the target's type's override, as under .NET)
+            bool virt = (e & 1) != 0;
+            e &= ~1;
+            var mi = new RuntimeMethodInfo(e, Meta.S(Meta.I(e, 0)), RuntimeType.FromId(Meta.I(e, 9)));
+            if (virt && _target != null && _target.GetType() != mi.DeclaringType)
+            {
+                var ps = mi.GetParameters();
+                for (Type? t = _target.GetType(); t != null && t != mi.DeclaringType; t = t.BaseType)
+                    foreach (var c in t.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    {
+                        if (c.Name != mi.Name || c.IsAbstract) continue;
+                        var cp = c.GetParameters();
+                        bool same = cp.Length == ps.Length;
+                        for (int i = 0; same && i < cp.Length; i++) same = cp[i].ParameterType == ps[i].ParameterType;
+                        if (same) return c;
+                    }
+            }
+            return mi;
         }
 
         internal static bool InternalEqualTypes(object source, object value) => Rt.TypeId(source) == Rt.TypeId(value);
