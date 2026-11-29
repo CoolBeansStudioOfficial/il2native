@@ -11,6 +11,7 @@ using System.Reflection;
 class A { public int X = 1; public int Y = 2; public string Z = "z"; public int Prop { get; set; } = 10; private int hidden = 4; }
 class B { public int P { get; set; } = 5; public int Q = 6; public static string S = "static-b"; }
 class C : A { public int W = 3; }
+class Node { public Node Next; public Node[] Kids; public List<Node> More; public Type Of = typeof(Node); public int V = 1; public Node Self => this; }
 sealed class D { public string Only = "only"; public D() { } public D(int n) { Only = "n" + n; } }
 interface IPick { Type Which(); }
 class PickA : IPick { public Type Which() => typeof(A); }
@@ -69,6 +70,9 @@ static class Program
         // Activator over a parameter
         Console.WriteLine("activator: " + ((D)Util.Make(typeof(D))!).Only);
         Console.WriteLine("ctor via GetConstructor: " + ((D)typeof(D).GetConstructor(new[] { typeof(int) })!.Invoke(new object[] { 7 })).Only);
+        // a type whose members refer back to it
+        var node = new Node { V = 5 }; node.Next = node;
+        Console.WriteLine("recursive: " + string.Join(",", typeof(Node).GetFields().Select(f => f.Name + ":" + f.FieldType.Name)) + " " + typeof(Node).GetProperty("Self")!.PropertyType.Name + " " + typeof(Node).GetField("Next")!.GetValue(node)!.GetType().GetField("V")!.GetValue(node));
         // GetMembers and GetMember
         Console.WriteLine("members: " + string.Join(",", typeof(B).GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(m => m.MemberType + ":" + m.Name)));
         Console.WriteLine("member: " + typeof(B).GetMember("Q")[0].MemberType);

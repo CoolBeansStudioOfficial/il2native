@@ -113,7 +113,8 @@ sealed class FlowBuilder
     {
         if (_memo.TryGetValue(n, out var r)) return r;
         if (!_active.Add(n)) return new FlowExpr();   // (a loop: what it adds the rest of the union has)
-        r = EvalCore(n);
+        // (a chain deeper than any real one is not followed: no deep recursion in the compiler)
+        r = _active.Count > 200 ? FlowExpr.UnknownExpr : EvalCore(n);
         _active.Remove(n);
         return _memo[n] = r;
     }
@@ -351,14 +352,20 @@ public sealed class FlowSolver
 
     public void Add(FlowFacts f) { _edges.AddRange(f.Edges); _sinks.AddRange(f.Sinks); }
 
-    sealed class Value { public readonly HashSet<TypeDesc> Types = []; public readonly HashSet<TypeDesc> Instances = []; public bool Unknown; }
+    sealed class Value { public readonly HashSet<TypeDesc> Types = []; public readonly HashSet<TypeDesc> Instances = []; public readonly HashSet<TypeDesc> Expanded = []; public bool Unknown; }
 
     /// <summary>The queries the flows resolve to. <paramref name="indirect"/>: whether a method is reached other than by
     /// calls the analysis saw (its parameters are then unknown unless annotated). <paramref name="annotated"/>: the
     /// DynamicallyAccessedMembers mask of a place (0: none). <paramref name="derived"/>: the types an object of a
     /// static type can be. <paramref name="warn"/>: where a flow could not be followed.</summary>
-    public List<MemberQuery> Resolve(Func<MethodDesc, bool> indirect, Func<FlowLoc, int> annotated, Func<TypeDesc, IEnumerable<TypeDesc>> derived, Action<string> warn)
+    public List<MemberQuery> Resolve(Func<MethodDesc, bool> indirect, Func<FlowLoc, int> annotated, Func<TypeDesc, IEnumerable<TypeDesc>> derivedOf, Action<string> warn)
     {
+        // (the types an object of a static type can be: asked once for each)
+        var derivedMemo = new Dictionary<TypeDesc, TypeDesc[]>();
+        IEnumerable<TypeDesc> derived(TypeDesc st) => derivedMemo.TryGetValue(st, out var d) ? d : derivedMemo[st] = [.. derivedOf(st)];
+        var annotatedMemo = new Dictionary<FlowLoc, int>();
+        var annotatedFn = annotated;
+        annotated = l => annotatedMemo.TryGetValue(l, out var m) ? m : annotatedMemo[l] = annotatedFn(l);
         var values = new Dictionary<FlowLoc, Value>();
         Value Of(FlowLoc l)
         {
@@ -370,18 +377,24 @@ public sealed class FlowSolver
             }
             return v;
         }
-        // (the closure: a place holds what its edges bring, until nothing changes)
-        bool changed = true;
-        int rounds = 0;
-        var cache = new Dictionary<FlowExpr, Value>();
-        while (changed && rounds++ < 64)
-        {
-            changed = false;
-            foreach (var (dst, src, _) in _edges)
+        // (the closure: a place holds what its edges bring; an edge is looked at again when a place it reads changes)
+        var readers = new Dictionary<FlowLoc, List<int>>();
+        for (int i = 0; i < _edges.Count; i++)
+            foreach (var l in _edges[i].Src.Locs)
             {
-                var d = Of(dst);
-                changed |= Merge(d, src, Of, derived);
+                if (!readers.TryGetValue(l, out var rl)) readers[l] = rl = [];
+                rl.Add(i);
             }
+        var queue = new Queue<int>(Enumerable.Range(0, _edges.Count));
+        var queued = new bool[_edges.Count];
+        Array.Fill(queued, true);
+        while (queue.Count > 0)
+        {
+            int i = queue.Dequeue();
+            queued[i] = false;
+            var (dst, src, _) = _edges[i];
+            if (Merge(Of(dst), src, Of, derived) && readers.TryGetValue(dst, out var rs))
+                foreach (var j in rs) if (!queued[j]) { queued[j] = true; queue.Enqueue(j); }
         }
         var result = new List<MemberQuery>();
         var seen = new HashSet<MemberQuery>();
@@ -434,9 +447,10 @@ public sealed class FlowSolver
             if (s.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
         }
         // (the objects' types: the types an object of the static type can be, added to the types themselves)
-        if (d.Instances.Count > 0)
+        if (d.Instances.Count > d.Expanded.Count)
             foreach (var st in d.Instances.ToList())
-                foreach (var t in derived(st)) ch |= d.Types.Add(t);
+                if (d.Expanded.Add(st))
+                    foreach (var t in derived(st)) ch |= d.Types.Add(t);
         return ch;
     }
 
