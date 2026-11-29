@@ -338,6 +338,14 @@ public sealed partial class IlCompiler
             facts = last.Facts.Close(last.SlotImplementations(), last._constructedOrder);
             round++;
         }
+        // (the worklist's state, its summaries, reader sets and requeue lists, and the earlier passes' rounds, are not needed from
+        // here: collected before the lowering of what is left and the encode, which is where the peak was; IL2WASM_IL_WORKLIST_NOGC=1: not)
+        wl = null; taken = null; reachedBefore = null;
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_NOGC") != "1")
+        {
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            if (trace) Console.Error.WriteLine($"worklist: collected, heap {GC.GetTotalMemory(false) / (1 << 20)} MB at {PhaseLog.Stamp} s");
+        }
         Facts.Cache = null;
         if (ProgramFacts.VerifyLog && ProgramFacts.Rises > 0) throw new InvalidOperationException($"worklist: {ProgramFacts.Rises} facts did not descend (IL2WASM_VERIFY_WORKLIST=log lists them)");
         last._solver?.CheckEncodable();
