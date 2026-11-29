@@ -28,6 +28,10 @@ public sealed partial class IlCompiler : IReachHost
         {
             var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
             MethodIL? il = typical != null ? EcmaMethodIL.Create(typical) : null;
+            // (System.Runtime.CompilerServices.Unsafe's methods are the compiler's: a call is expanded where it is made, and the
+            // function of one, for a method group or a function pointer, has NativeAOT's body for it: UnsafeIntrinsics.cs)
+            if (typical is { OwningType: MetadataType { Name: var _ } uo } && uo.GetName() == "Unsafe" && uo.GetNamespace() == "System.Runtime.CompilerServices" && uo.Module == _ctx.SystemModule
+                && Internal.IL.Stubs.UnsafeIntrinsics.EmitIL(typical) is { } uil) il = uil;
             if (il != null && m != typical) il = new InstantiatedMethodIL(m, il);
             // ([UnsafeAccessor]: a body made for the instantiation)
             il ??= UnsafeAccessors.Body(m);
