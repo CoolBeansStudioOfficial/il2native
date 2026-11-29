@@ -115,7 +115,18 @@ static class EndToEnd
         // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
         foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
-        var bytes = Dump("fw." + name, comp.Compile(entry));
+        // ("// gc-stress": the build counts each allocation as a collection, as --gc-stress does)
+        bool stress = source.Contains("// gc-stress", StringComparison.Ordinal);
+        var oldStress = Environment.GetEnvironmentVariable("IL2WASM_GC_STRESS");
+        if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1");
+        byte[] bytes;
+        // ("// no-threads": the build has one thread, as IL2WASM_NO_THREADS=1: timers and the pool's work run when it waits)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal);
+        bool oldNoThreads = IlCompiler.NoThreads;
+        if (noThreads) IlCompiler.NoThreads = true;
+        try { bytes = Dump("fw." + name, comp.Compile(entry)); }
+        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; }
+        if (Environment.GetEnvironmentVariable("IL2WASM_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }

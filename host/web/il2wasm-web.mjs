@@ -74,6 +74,8 @@ export function webImports(module, getMemory, out, options = {}) {
     main_can_block: () => (out.mainCanBlock ? 1 : 0),
     now_ms: () => Date.now(),
     monotonic_ns: () => BigInt(Math.round((performance.timeOrigin - epoch + performance.now()) * 1e6)),
+    // sleeps the calling thread (a worker waits; a page's main thread has no wait, it spins for the time)
+    sleep_ms: (ms) => { const end = performance.now() + ms; try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { while (performance.now() < end) { } } },
     // Console.Clear (Natives/InternalCalls.cs: as Mono's browser runtime, the console's own clear)
     console_clear: () => console.clear(),
     // Mono's JavaScript interop (Natives/InternalCalls.cs): its JavaScript side is not implemented in this host

@@ -60,6 +60,8 @@ namespace Il2Wasm.Runtime
         /// <summary>The type's marshalling record (IlCompiler.MarshalRecord: its fields for the native layout), 0 when no
         /// marshalling call the program makes can name the type.</summary>
         [Intrinsic] public static extern int Marshaling(int id);
+        /// <summary>A Nullable&lt;T&gt;'s layout: the offset of hasValue in the low 16 bits, of value above (0 for other types).</summary>
+        [Intrinsic] public static extern int NullableInfo(int id);
         /// <summary>Calls a reflection thunk or attribute factory by its table index + 1.</summary>
         [Intrinsic] public static extern object? Invoke(int thunk, object? target, object?[]? args);
         /// <summary>[count, ids...]: all the interfaces the type implements.</summary>

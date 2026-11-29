@@ -79,6 +79,8 @@ public static class Constants
     {
         static string Snake(string s) => string.Concat(s.Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + c : char.ToUpperInvariant(c).ToString()));
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2WASM_" + s);
+        // (the same answer as the solver's: IL2WASM_NO_THREADS=1, or what a test set before the compile)
+        if (name == "NoThreads") return Il2Wasm.IL.Lower.IlCompiler.NoThreads ? 1 : 0;
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
         // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 13, Q1-Q3: the drop check stays, the run-time
@@ -96,7 +98,7 @@ public static class Constants
         if (name == "NoFreeList" && ObjectsCounted) return 1;
         if (name == "NoDropCheck") return Env("NO_DROP_CHECK") == "1" ? 1 : 0;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
-        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
+        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")
             return Env(Snake(name)) == "1" ? 1 : 0;
         return null;
     }

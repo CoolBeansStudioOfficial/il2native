@@ -28,6 +28,10 @@ public sealed partial class IlCompiler : IReachHost
         {
             var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
             MethodIL? il = typical != null ? EcmaMethodIL.Create(typical) : null;
+            // (System.Runtime.CompilerServices.Unsafe's methods are the compiler's: a call is expanded where it is made, and the
+            // function of one, for a method group or a function pointer, has NativeAOT's body for it: UnsafeIntrinsics.cs)
+            if (typical is { OwningType: MetadataType { Name: var _ } uo } && uo.GetName() == "Unsafe" && uo.GetNamespace() == "System.Runtime.CompilerServices" && uo.Module == _ctx.SystemModule
+                && Internal.IL.Stubs.UnsafeIntrinsics.EmitIL(typical) is { } uil) il = uil;
             if (il != null && m != typical) il = new InstantiatedMethodIL(m, il);
             // ([UnsafeAccessor]: a body made for the instantiation)
             il ??= UnsafeAccessors.Body(m);
@@ -91,6 +95,8 @@ public sealed partial class IlCompiler : IReachHost
     IEnumerable<MethodDesc> IReachHost.TypeEdges(TypeDesc constructed) => FinalizerOf(constructed) is { } fin ? [fin] : [];
 
     MethodDesc? IReachHost.Resolve(TypeDesc exact, MethodDesc slot) => Implementation(exact, slot);
+
+    DispatchIndex.Defs IReachHost.DispatchDefs => _dispatchDefs;
 
     /// <summary>A method's plan, between the solve and lowering (section 1.2's per-method phase). The naive plan
     /// (Ir/Ownership.cs) only with IL2WASM_MEM_NAIVE=1; the planner is the default; IL2WASM_MEM_NAIVE=1 always means the naive

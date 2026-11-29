@@ -4,7 +4,7 @@
 #   bash tools/net-baseline-f69.sh [phases level: 1 (default), 2 = heap live after a collection, and a gc dump at a phase: PAUSE=text]
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
-export DOTNET_GCHeapHardLimit=${DOTNET_GCHeapHardLimit:-0x200000000} IL2WASM_FRAMEWORK="$PWD/artifacts/framework"
+export DOTNET_GCHeapHardLimit=${DOTNET_GCHeapHardLimit:-0x200000000} IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
 OUT=${OUT:-tests/out/ms}
 mkdir -p $OUT
 DN=${DOTNET_ROOT:-/c/Program Files/dotnet}

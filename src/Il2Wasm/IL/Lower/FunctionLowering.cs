@@ -698,7 +698,9 @@ sealed partial class FunctionLowering
                 // a handle: its one field the type's id (a field's or method's: not used yet, 0)
                 Get(n); E.I32(0); E.I32(SizeOfStruct(n.Type!)); E.Emit(WOp.MemoryFill);
                 Get(n);
-                if (n.X is TypeDesc tt) E.Tid(C.TypeId(tt)); else E.I32(0);
+                if (n.X is TypeDesc tt) E.Tid(C.TypeId(tt));
+                else if (n.X is FieldDesc or MethodDesc) { var member = n.X; C.NoteToken(member); E.I32Addr(new LateAddr(() => C.TokenAddress(member))); }
+                else E.I32(0);
                 E.Store(WOp.I32Store);
                 return;
             }
@@ -1043,7 +1045,7 @@ sealed partial class FunctionLowering
     static TypeDesc NonNullable(TypeDesc t) => t.IsNullable ? t.Instantiation[0] : t;
 
     /// <summary>A Nullable&lt;T&gt;'s hasValue and value offsets.</summary>
-    static (int hasValue, int value) NullableFields(TypeDesc t)
+    internal static (int hasValue, int value) NullableFields(TypeDesc t)
     {
         var fs = t.GetFields().Where(f => !f.IsStatic).ToList();
         return (IlContext.FieldOffset(fs.First(f => f.GetName() == "hasValue")), IlContext.FieldOffset(fs.First(f => f.GetName() == "value")));

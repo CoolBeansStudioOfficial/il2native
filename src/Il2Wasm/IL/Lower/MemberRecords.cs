@@ -197,6 +197,8 @@ public sealed partial class IlCompiler
         }
         // (Delegate.Method: the methods of the delegates the program makes, DelegateMethods.cs)
         DelegateMethodQueries(queries);
+        // (ldtoken of a field, method or constructor: the handle is the record entry, DelegateMethods.cs)
+        TokenQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (queries.Count == 0) return made;
@@ -735,7 +737,13 @@ public sealed partial class IlCompiler
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
             }
             words[0] = ms.Fields.Count;
-            relocs.Add((1 * 4, DataBlob([.. bytes], 4, rl)));
+            var fieldsBlob = DataBlob([.. bytes], 4, rl);
+            relocs.Add((1 * 4, fieldsBlob));
+            for (int fi = 0; fi < ms.Fields.Count; fi++)
+            {
+                int idx = fi; var fb = fieldsBlob;
+                if (ms.Fields[fi].Field.OwningType == _recordFor || !_fieldEntryOf.ContainsKey(ms.Fields[fi].Field)) _fieldEntryOf[ms.Fields[fi].Field] = () => fb.Address + 4 * FieldEntryWords * idx;
+            }
         }
         Blob? methodsBlob = null;
         if (ms.Methods.Count > 0)
@@ -808,7 +816,13 @@ public sealed partial class IlCompiler
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
             }
             words[6] = ms.Ctors.Count;
-            relocs.Add((7 * 4, DataBlob([.. bytes], 4, rl)));
+            var ctorsBlob = DataBlob([.. bytes], 4, rl);
+            relocs.Add((7 * 4, ctorsBlob));
+            for (int ci = 0; ci < ms.Ctors.Count; ci++)
+            {
+                int idx = ci; var cb = ctorsBlob;
+                if (!_ctorEntryOf.ContainsKey(ms.Ctors[ci].Ctor)) _ctorEntryOf[ms.Ctors[ci].Ctor] = () => cb.Address + 4 * CtorEntryWords * idx;
+            }
         }
     }
 }

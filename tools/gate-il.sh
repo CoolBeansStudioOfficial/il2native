@@ -3,7 +3,7 @@
 # Run in a checkout (on the homelab: bash tools/hl-detach.sh <branch> gate bash tools/gate-il.sh).
 # usage: bash tools/gate-il.sh [filter]    ("" = all)
 cd "$(dirname "$0")/.."
-export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$PWD/artifacts/framework"
+export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
 dotnet build -c Release tests/Il2Wasm.IL.Tests -v q -nologo 2>&1 | grep -E " error |Warn.*0|Elapsed"
 node tools/build-corelib.mjs 2>&1 | tail -3
 F=$1

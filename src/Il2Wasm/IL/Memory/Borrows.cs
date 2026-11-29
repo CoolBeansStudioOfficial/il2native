@@ -948,14 +948,14 @@ sealed class ProgramBorrows
         var own = f.OwningType.GetTypeDefinition();
         var key = MemKey.Field(f);
         var writers = new List<MethodDesc>();
-        foreach (var m in _s.Methods.Items)
+        // (the stores of every key indexed once: ProgramSolution.StoreIdx)
+        if (_s.AddressTaken(key)) return false;
         {
-            if (_s.Summary(m) is not { } su) continue;
-            foreach (var (sf, _, addr) in su.FieldStores) if (addr && MemKey.Field(sf) == key) return false;
-            int n = su.Stores.Count(x => x == key);
-            if (n == 0) continue;
-            if (n > 1 || !m.IsConstructor || m.OwningType.GetTypeDefinition() != own) return false;
-            writers.Add(m);
+            foreach (var (m, n) in _s.StoresOfKey(key))
+            {
+                if (n > 1 || !m.IsConstructor || m.OwningType.GetTypeDefinition() != own) return false;
+                writers.Add(m);
+            }
         }
         foreach (var w in writers) if (!OnceOnThis(w, key, writers)) return false;
         return true;

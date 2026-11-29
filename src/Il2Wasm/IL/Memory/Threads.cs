@@ -31,6 +31,7 @@ namespace Il2Wasm.IL.Memory;
 /// (the threaded build's conservative start).</para></summary>
 public sealed class ThreadEscape
 {
+    static readonly bool s_nothing = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_NOTHING_SHARED") == "1";
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_ESCAPE") == "1";
     static readonly bool s_noFreshTakes = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_TAKES") == "1";
     static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_ARRAY_STATICS") == "1";
@@ -71,7 +72,7 @@ public sealed class ThreadEscape
     /// <summary>The objects of these types (exact types; null: the declared type's cone) may be reached by two threads.</summary>
     public bool MayShare(IEnumerable<TypeDesc>? exact, TypeDesc? declared)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
         if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
@@ -90,7 +91,7 @@ public sealed class ThreadEscape
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
     public bool MayShareNode(MethodDesc m, Node v)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids) return AnyShared(ids, v.Type);
         return MayShare(_sol.ExactTypes(m, v), v.Type);
@@ -114,7 +115,7 @@ public sealed class ThreadEscape
     /// <summary>What a field (or static) holds, of declared type t, may be reached by two threads.</summary>
     public bool MayShareField(FieldDesc f, TypeDesc t)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t);
         return MayShare(_sol.FieldHolds(f), t);
@@ -123,7 +124,7 @@ public sealed class ThreadEscape
     /// <summary>What the elements of arrays of an element type hold (exact: those of an array of exactly that type), declared type t, may be shared.</summary>
     public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t);
         return MayShare(exact ? _sol.ElementsHoldExact(elementType) : _sol.ElementsHold(elementType), t);
@@ -132,7 +133,7 @@ public sealed class ThreadEscape
     /// <summary>A struct (by definition) sits in a slot of a shared container or a worker's static, or is boxed as a shared object.</summary>
     public bool StructMayBeShared(TypeDesc st)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         var def = st.GetTypeDefinition();
         return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def);
@@ -143,7 +144,7 @@ public sealed class ThreadEscape
     /// element of an array type that may be shared, a worker's static; anything the solve does not place is.</summary>
     public bool KeyMayBeShared(MemKey k)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         switch (k.Kind)
         {
@@ -174,7 +175,7 @@ public sealed class ThreadEscape
     }
 
     /// <summary>The static may be read or stored by a worker thread.</summary>
-    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || _workerStatics.Contains(f));
+    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && !s_nothing && (All || _workerStatics.Contains(f));
 
     IEnumerable<TypeDesc> Cone(TypeDesc t)
     {
@@ -222,6 +223,7 @@ public sealed class ThreadEscape
                     if (i.GetName() is "Take" && i.HasInstantiation && !i.Instantiation[0].IsObject && i.OwningType is MetadataType rt && rt.GetName() == "Rt" && !FreshTakes(m, i))
                         takes.Add(i.Instantiation[0]);
 
+        Trace("Rt.Take roots: " + string.Join(", ", takes.Select(x => x.ToString()).Distinct()));
         // the delegates a worker can invoke: those made by worker code, and those whose value may land in a slot another
         // thread can reach (a fixed point with the methods a worker runs and the types it can reach)
         var invokable = new HashSet<int>();
@@ -396,7 +398,8 @@ public sealed class ThreadEscape
         var work = new Queue<int>();
         var structs = new HashSet<TypeDesc>();
         var sharedStructs = new HashSet<TypeDesc>();
-        bool Share(int t) { if (!shared.Add(t)) return false; work.Enqueue(t); return true; }
+        string cause = ""; bool saidString = false;
+        bool Share(int t) { if (!shared.Add(t)) return false; if (!saidString && s_trace && !_sol.IsSiteToken(t) && _sol.TokenType(t).IsString) { saidString = true; Trace("the unknown string is shared by " + cause); } work.Enqueue(t); return true; }
         void ShareSet(IdSet? set, TypeDesc? declared)
         {
             if (set is not { } ids) { if (declared != null) foreach (int c in _sol.TokenCone(declared)) Share(c); return; }
@@ -426,12 +429,14 @@ public sealed class ThreadEscape
                 foreach (int c in _sol.TokFieldHolds(f)?.Items.ToArray() ?? _sol.TokenCone(f.FieldType)) shared.Add(c);
                 continue;
             }
+            cause = "worker static " + f;
             if (Kinds.Of(f.FieldType) == VK.Ref) ShareSet(_sol.TokFieldHolds(f), f.FieldType);
             else ShareStruct(f.FieldType);
         }
         while (work.Count > 0)
         {
             int tok = work.Dequeue();
+            cause = "a slot of shared " + _sol.TokenType(tok) + (_sol.IsSiteToken(tok) ? " (site token)" : " (unknown)");
             var t = _sol.TokenType(tok);
             if (t is ArrayType at)
             {
@@ -461,7 +466,7 @@ public sealed class ThreadEscape
                 foreach (var f in c.GetFields())
                 {
                     if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                    if (Kinds.Of(f.FieldType) == VK.Ref) ShareSet(_sol.TokFieldHolds(f), f.FieldType);
+                    if (Kinds.Of(f.FieldType) == VK.Ref) { var fh = _sol.TokFieldHolds(f); if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t); ShareSet(fh, f.FieldType); }
                     else ShareStruct(f.FieldType);
                 }
             }
@@ -504,9 +509,8 @@ public sealed class ThreadEscape
             if (f.IsStatic && f.IsInitOnly && !f.IsThreadStatic && f.FieldType is ArrayType { Rank: 1 })
             {
                 bool any = true;
-                foreach (var m in _sol.Methods.Items)
+                foreach (var m in _sol.StaticsWrittenByOf(f))
                 {
-                    if (_sol.Summary(m) is not { } su || !su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f)) continue;
                     if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { any = false; break; }
                     var body = _sol.HeldBody(m) ?? _sol.BodyOf(m);
                     int stores = 0;
@@ -527,6 +531,23 @@ public sealed class ThreadEscape
         return _emptyArrayStatic[f] = r;
     }
 
+    static bool IsRtAlloc(Node? a) =>
+        a is { Op: Opc.Call, X: MethodDesc am } && am.OwningType is MetadataType at && at.GetName() == "Rt" && am.GetName().StartsWith("Alloc", StringComparison.Ordinal);
+
+    /// <summary>A frame variable that is stored only Rt.Alloc* results and whose address is never taken (Rt.StringOf: `int a = AllocString(n);
+    /// ...; Take&lt;string&gt;(a)`): its value is a fresh allocation's address at every load.</summary>
+    static bool VarOnlyAllocs(Body body, int slot)
+    {
+        bool any = false;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+            {
+                if (n.Op == Opc.LocA && (int)n.I == slot) return false;
+                if (n.Op == Opc.VarSt && (int)n.I == slot) { if (!IsRtAlloc(n.A.Length > 0 ? n.A[0] : null)) return false; any = true; }
+            }
+        return any && body.Vars[slot].ArgIndex < 0;
+    }
+
     /// <summary>Every Rt.Take of the method is of a fresh allocation (the argument is a call of Rt.Alloc*: AllocString,
     /// AllocArray, AllocObject): no other thread has its address. Only a Take of an address that came from elsewhere (a
     /// thread's start) makes the type shared. IL2WASM_NO_FRESH_TAKES=1: every Take is a root.</summary>
@@ -544,7 +565,7 @@ public sealed class ThreadEscape
                     {
                         any = true;
                         var a = n.A.Length > 0 ? n.A[0] : null;
-                        if (!(a is { Op: Opc.Call, X: MethodDesc am } && am.OwningType is MetadataType at && at.GetName() == "Rt" && am.GetName().StartsWith("Alloc", StringComparison.Ordinal))) return false;
+                        if (!(IsRtAlloc(a) || a is { Op: Opc.VarLd } && VarOnlyAllocs(body, (int)a.I))) return false;
                     }
             return any;
         }

@@ -11,7 +11,14 @@ namespace System.Reflection
 {
     public partial class FieldInfo
     {
-                private static FieldInfo internal_from_handle_type(IntPtr field_handle, IntPtr type_handle) => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's internal_from_handle_type): il2wasm's reflection reads the compiler's metadata");
+                private static FieldInfo internal_from_handle_type(IntPtr field_handle, IntPtr type_handle)
+        {
+            // (the handle is the field's record entry, which the compiler keeps for each field the code takes the handle of)
+            int entry = (int)field_handle;
+            if (type_handle != IntPtr.Zero && Il2Wasm.Runtime.TypeInfo.Type((int)type_handle) is { } rt && rt != Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(entry, 4)))
+                return new System.Reflection.RuntimeFieldInfo(entry, rt);
+            return Il2Wasm.Runtime.Meta.FieldFromEntry(entry);
+        }
 
         public static FieldInfo GetFieldFromHandle(RuntimeFieldHandle handle)
         {
