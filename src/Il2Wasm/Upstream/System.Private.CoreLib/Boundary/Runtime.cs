@@ -5056,115 +5056,100 @@ namespace Il2Wasm.Runtime
         }
 
         // ------------------------------------------------------------------ parts (docs/MEMORY-IR.md 5.2)
-        // The part protocol: the run-time half of the owner-chain proofs (Memory/Groups.cs). A part p is held by one
-        // owning slot of its owner (a Down slot of an exclusive-part edge), and its back reference U (an Up(k) field, the
-        // owner or an ancestor) is not counted while p is attached and nothing outside holds p. Two bits of p's hash
-        // word say where it is: PartAttachedBit (in an owning slot) and UpCountedBit (its U holds a count). The rule
-        // every call keeps, in O(1) with no walk and nothing deferred:
-        //   p holds exactly one count on the object in its U slot when K(p) = UpCounted || (Attached && outside > 0),
-        //   and none otherwise; outside = p's count - 1 while attached (the owning slot's count), its count otherwise.
-        // So while an outside holder of an attached part exists, the part keeps its owner alive (the hold), as .NET's
-        // child keeps its parent through U; a detached part with holders keeps a counted U; and a part whose last count
-        // goes has K = UpCounted, which is what its destruction releases (UpCountedAtDeath). Destroying an owner
-        // releases its part slots first (children first), so an uncounted U is never read after the owner is freed.
-        // The calls take addresses (the compiler's i32s); `uOff` is the U field's offset in p. A part is a plain object
-        // (a count above 0): a member of a group, or an immortal one, is counted as any (the fallback's own counts).
-        // Without threads (S4 brings the atomic forms).
+        // The part protocol: the run-time half of the part pairs (Memory/Groups.cs DetectParts). A part p is held by one
+        // owning slot D of its owner c (a field), and its back reference U is the owner. The state is in p's count word:
+        //   detached: the count is positive and counts every reference including the owning slot's; U is counted;
+        //   attached: the count is -(k + 2), k the references from outside (the slot's is not counted) and U is c (it
+        //   is checked at each attach); U is counted exactly when k > 0 (the hold: an outside holder of the part keeps
+        //   its owner alive, as under .NET), and uncounted when k == 0, so the pair closes no cycle in the counts.
+        // The generic rt.retain and rt.release do the arithmetic for k > 1 and call PartRetainSlow (k 0 to 1) and
+        // PartReleaseSlow (k 1 to 0) for the hold. The calls below are made by the stores of the slot and of U, and by
+        // the owner's destruction, which are known by field (Lower/Parts.cs); nothing in them walks. Without threads.
+        // A part with a finalizer is no part (DetectParts), so no code reads U while its owner is freed: the owner's
+        // destruction detaches the part first (children first), and a part that dies attached has U cleared.
 
-        /// <summary>Bit 28 of the hash word: the part is in its owner's owning slot.</summary>
-        public const int PartAttachedBit = 0x10000000;
-        /// <summary>Bit 27 of the hash word: the part's U holds a count (it was detached with outside holders, or
-        /// stored while detached).</summary>
-        public const int UpCountedBit = 0x08000000;
-        /// <summary>The identity hash's bits (HashOf): what the flags above leave.</summary>
+        /// <summary>The identity hash's bits (HashOf).</summary>
         const int HashMask = 0x07FFFFFF;
 
-        static int PartFlags(int p) => Mem.LoadI32(p + 8) & (PartAttachedBit | UpCountedBit);
-        static void SetPartFlags(int p, int flags) => Mem.StoreI32(p + 8, (Mem.LoadI32(p + 8) & ~(PartAttachedBit | UpCountedBit)) | flags);
+        /// <summary>The Up field's offset of a part type (by type id): 0 for any other type.</summary>
+        [Intrinsic] static extern int PartUOff(int typeId);
 
-        /// <summary>K(p): p holds a count on its U's object.</summary>
-        static bool PartHoldsUp(int p)
+        /// <summary>The first outside reference of an attached part (count -2 to -3): it holds its owner.</summary>
+        public static void PartRetainSlow(int p)
         {
-            int f = PartFlags(p);
-            return (f & UpCountedBit) != 0 || (f & PartAttachedBit) != 0 && Mem.LoadI32(p) > 1;
+            Mem.StoreI32(p, -3);
+            int u = PartUOff(Mem.LoadI32(p + 4));
+            if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Retain(Borrow<object>(o)); }
         }
 
-        /// <summary>A counted reference to p from outside its owner (a store into a non-part slot, an owned local, a
-        /// flip): its count goes up, and an attached part's first outside holder makes it hold its owner (U's object).</summary>
-        public static void PartRetain(int p, int uOff)
+        /// <summary>The last outside reference of an attached part goes (count -3 to -2): the hold on its owner is let
+        /// go (which may destroy the owner, and with it this part: its slot's release comes through PartDetach). A
+        /// release at -2 has no outside reference to be: a release too many (the owner's slot goes through PartDetach).</summary>
+        public static void PartReleaseSlow(int p)
         {
-            if (p == 0) return;
-            int n = Mem.LoadI32(p);
-            if (n <= 0) { Retain(Borrow<object>(p)); return; }
-            Mem.StoreI32(p, n + 1);
-            if (n == 1 && PartFlags(p) == PartAttachedBit) { int u = Mem.LoadI32(p + uOff); if (u != 0) Retain(Borrow<object>(u)); }
+            int w = Mem.LoadI32(p);
+            int u = PartUOff(Mem.LoadI32(p + 4));
+            if (w == -3)
+            {
+                Mem.StoreI32(p, -2);
+                if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Release(Borrow<object>(o)); }
+                return;
+            }
+            if (Checked()) { ChkSay("il2wasm checked: a " + TypeName(Borrow<object>(p)) + ", an attached part with no outside reference, released"); Unreachable(); }
         }
 
-        /// <summary>The reverse of PartRetain: an attached part's last outside holder lets the owner go (which may
-        /// destroy it, inline: its owning slot then releases p, children first).</summary>
-        public static void PartRelease(int p, int uOff)
-        {
-            if (p == 0) return;
-            int n = Mem.LoadI32(p);
-            if (n <= 1) { Release(Borrow<object>(p)); return; }
-            bool unhold = n == 2 && PartFlags(p) == PartAttachedBit;
-            int u = unhold ? Mem.LoadI32(p + uOff) : 0;
-            Mem.StoreI32(p, n - 1);
-            if (u != 0) Release(Borrow<object>(u));
-        }
-
-        /// <summary>The owning store `c.D = p` was made (as the plain counted store: p's count includes the slot's):
-        /// p is attached; with outside holders it holds its U's object. The checked build stops at a part attached
-        /// twice (two owning slots: the proof's obligation broken).</summary>
+        /// <summary>The owning store `c.D = p` was made (as a plain counted store: p's count includes the slot's): p is
+        /// attached when it is detached and its U is c; else the slot is a plain counted reference (U names another
+        /// owner, or p is attached to one). The count becomes -(outside + 2); with no outside holder U, which counted
+        /// c, is let go (c is held by the caller).</summary>
         public static void PartAttach(int c, int p, int uOff)
         {
             if (p == 0) return;
             int n = Mem.LoadI32(p);
-            if (n <= 0) return;
-            int f = PartFlags(p);
-            if ((f & PartAttachedBit) != 0)
-            {
-                if (Checked()) { ChkSay("il2wasm checked: a " + TypeName(Borrow<object>(p)) + " attached to a second owner (" + TypeName(Borrow<object>(c)) + ")"); Unreachable(); }
-                return;
-            }
-            SetPartFlags(p, f | PartAttachedBit);
-            if ((f & UpCountedBit) == 0 && n > 1) { int u = Mem.LoadI32(p + uOff); if (u != 0) Retain(Borrow<object>(u)); }
+            if (n <= 0 || Mem.LoadI32(p + uOff) != c) return;
+            int k = n - 1;
+            Mem.StoreI32(p, -(k + 2));
+            if (k == 0) Release(Borrow<object>(c));
         }
 
-        /// <summary>The store that takes p out of c's owning slot was made (the slot holds something else now; p's
-        /// count still has the slot's): p is detached, and the slot's count released. A part that lives on with outside
-        /// holders keeps its owner by a counted U from here on (the hold becomes U's count: UpCountedBit).</summary>
+        /// <summary>The store that takes p out of c's owning slot (or c's destruction) was made: p's reference from the
+        /// slot is let go. An attached part of c (U is c) goes with no outside reference, or is detached with its
+        /// holders, whose hold on c becomes the counted U; any other part's slot was a plain counted reference.</summary>
         public static void PartDetach(int c, int p, int uOff)
         {
             if (p == 0) return;
             int n = Mem.LoadI32(p);
-            if (n <= 0) { Release(Borrow<object>(p)); return; }
-            int f = PartFlags(p);
-            if ((f & PartAttachedBit) != 0)
-                SetPartFlags(p, (f & ~PartAttachedBit) | (n > 1 && (f & UpCountedBit) == 0 ? UpCountedBit : f & UpCountedBit));
+            if (n <= -2 && Mem.LoadI32(p + uOff) == c)
+            {
+                int k = -n - 2;
+                if (k == 0) { Mem.StoreI32(p + uOff, 0); Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
+                else Mem.StoreI32(p, k);
+                return;
+            }
             Release(Borrow<object>(p));
         }
 
-        /// <summary>The U store `p.U = q` (q lent by the caller): counted unless p is attached with no outside holder;
-        /// the old value released if it was counted.</summary>
-        public static void UpStore(int p, int uOff, int q)
+        /// <summary>The U store `p.U = q` (q counted by the caller; dOff: the owner's slot): a detached part counts it
+        /// as any store; an attached one whose U changes is detached (the owning slot's count is counted from here, U
+        /// counted); and a detached part that sits in q's slot is attached to q (the slot was stored first).</summary>
+        public static void UpStore(int p, int uOff, int q, int dOff)
         {
-            if (p == 0) return;
             int slot = p + uOff;
             int old = Mem.LoadI32(slot);
-            bool oldCounted = PartHoldsUp(p);
-            int f = PartFlags(p);
-            bool attached = (f & PartAttachedBit) != 0;
-            // (attached: K is the hold's alone, UpCounted goes; detached: U is an ordinary counted reference)
-            SetPartFlags(p, attached ? PartAttachedBit : UpCountedBit);
-            bool newCounted = PartHoldsUp(p);
-            if (newCounted && q != 0) Retain(Borrow<object>(q));
+            int w = Mem.LoadI32(p);
+            if (w <= -2)
+            {
+                if (old == q) { if (q != 0) Release(Borrow<object>(q)); return; }
+                int k = -w - 2;
+                Mem.StoreI32(p, k + 1);
+                Mem.StoreI32(slot, q);
+                if (k > 0 && old != 0) Release(Borrow<object>(old));
+                return;
+            }
             Mem.StoreI32(slot, q);
-            if (oldCounted && old != 0) Release(Borrow<object>(old));
+            if (old != 0) Release(Borrow<object>(old));
+            if (q != 0 && w > 0 && Mem.LoadI32(q + dOff) == p) PartAttach(q, p, uOff);
         }
-
-        /// <summary>A part's destruction (its count gone): whether its U holds a count to release.</summary>
-        public static bool UpCountedAtDeath(int p) => (Mem.LoadI32(p + 8) & UpCountedBit) != 0;
 
         // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
         // A dependent handle's dependent (a ConditionalWeakTable's value) is a key-to-value edge: the handle's slot

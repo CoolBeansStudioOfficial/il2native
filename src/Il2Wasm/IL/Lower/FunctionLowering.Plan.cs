@@ -211,7 +211,7 @@ sealed partial class FunctionLowering
                 foreach (var fd in c.GetFields())
                 {
                     if (fd.IsStatic) continue;
-                    if (Kinds.Of(fd.FieldType) == VK.Ref) { FrameAddr(off); E.Load(WOp.I32Load, IlContext.FieldOffset(fd)); E.Call(C.Rt.Release); }
+                    if (Kinds.Of(fd.FieldType) == VK.Ref) C.ReleaseField(E, () => FrameAddr(off), fd);
                     else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { FrameAddr(off + IlContext.FieldOffset(fd)); E.Call(C.Rt.ReleaseStruct(fd.FieldType)); }
                 }
         FrameAddr(off); E.I32(0); E.I32(size); E.Emit(WOp.MemoryFill);
