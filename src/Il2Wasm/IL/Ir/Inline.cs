@@ -85,6 +85,9 @@ public static class Inline
     static readonly bool s_noDevirt = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_DEVIRT") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_INLINE_TRACE") == "1";
     static readonly bool s_traceBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_TRACE_BREAK") == "1";
+    /// <summary>IL2WASM_NO_INLINE_SCOPES=1: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
+    /// so a callee a trace could show (one that may throw) is not inlined, as before.</summary>
+    internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
     static readonly bool s_noStructs = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_STRUCTS") == "1";
@@ -308,9 +311,12 @@ public static class Inline
         bool refThis = args.Length > 0 && !p.Body.Method.Signature.IsStatic && args[0].Kind == VK.Ref;
         if (refThis && call.Ovf && !knownNonNull && !p.FirstEffectDerefsThis && !s_nullBreak) return false;
         if (p.Hidden && !s_noHidden) return true;
-        if (p.MayThrow && !s_traceBreak) return false;
-        // (a `call` of an instance method can pass null: the callee's dereference would throw in its own frame)
-        if (p.DerefsThis && !(knownNonNull || call.Ovf) && !s_traceBreak) return false;
+        // (with inline frames (Node.Inl) a trace taken inside the inlined body shows the callee's frame where the call
+        // was, as a call would; without them, a callee that may throw is not inlined)
+        if (p.MayThrow && !s_traceBreak && NoScopes) return false;
+        // (a `call` of an instance method can pass null: the callee's dereference throws in its own frame, which the
+        // inline frame shows)
+        if (p.DerefsThis && !(knownNonNull || call.Ovf) && !s_traceBreak && NoScopes) return false;
         return true;
     }
 
@@ -547,6 +553,8 @@ public static class Inline
         var gone = new HashSet<Node>();
         StructArgs(cb, call, subst, gone);
         var rets = new List<(Block, Node?)>();
+        // (the callee's frame, inside the call's own; the callee's nodes keep their IL offsets, in the callee)
+        var frame = NoScopes ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
         foreach (var x in cb.Blocks)
         {
             x.Id = body.Blocks.Count; x.ILStart = -1; x.Region = region;
@@ -554,19 +562,21 @@ public static class Inline
             x.Code.RemoveAll(n => n.Op == Opc.Arg || gone.Contains(n));
             foreach (var n in x.Phis.Concat(x.Code))
             {
-                n.Id = body.NextId(); n.ILOffset = call.ILOffset;
+                n.Id = body.NextId();
+                if (frame == null) n.ILOffset = call.ILOffset;
+                else if (n.ILOffset >= 0) n.Inl = InlineFrame.Rebase(n.Inl, frame);
                 for (int k = 0; k < n.A.Length; k++) if (subst.TryGetValue(n.A[k], out var r)) n.A[k] = r;
             }
             if (x.Term is { Op: Opc.Ret } ret)
             {
                 rets.Add((x, ret.A.Length > 0 ? ret.A[0] : null));
-                x.Code[^1] = new Node { Op = Opc.Br, Kind = VK.Void, Block = x, Id = body.NextId(), ILOffset = call.ILOffset };
+                x.Code[^1] = new Node { Op = Opc.Br, Kind = VK.Void, Block = x, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl };
                 x.Succs.Clear(); x.Succs.Add(tail); tail.Preds.Add(x);
             }
         }
         // the call's block branches into the callee's entry
         var entry = cb.Blocks[0];
-        blk.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = blk, Id = body.NextId(), ILOffset = call.ILOffset });
+        blk.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = blk, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
         blk.Succs.Add(entry); entry.Preds.Add(blk);
         touched.Add(blk);
         foreach (var (rb, _) in rets) touched.Add(rb);
@@ -577,7 +587,7 @@ public static class Inline
             if (rets.Count == 1) result = rets[0].Item2!;
             else
             {
-                result = new Node { Op = Opc.Phi, Kind = call.Kind, SType = call.SType, Type = call.Type, Block = tail, Id = body.NextId(), ILOffset = call.ILOffset, A = rets.Select(r => r.Item2!).ToArray() };
+                result = new Node { Op = Opc.Phi, Kind = call.Kind, SType = call.SType, Type = call.Type, Block = tail, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl, A = rets.Select(r => r.Item2!).ToArray() };
                 tail.Phis.Add(result);
             }
             replaced[call] = result;
@@ -628,7 +638,7 @@ public static class Inline
                 nmap[n] = new Node
                 {
                     Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Ovf = n.Ovf,
-                    Unsigned = n.Unsigned, Small = n.Small, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset,
+                    Unsigned = n.Unsigned, Small = n.Small, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset, Inl = n.Inl,
                 };
         foreach (var x in src.Blocks)
         {

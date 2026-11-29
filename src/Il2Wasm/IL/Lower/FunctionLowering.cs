@@ -351,7 +351,7 @@ sealed partial class FunctionLowering
         foreach (var n in b.Code)
         {
             // il-runtime: each operation's file and line, from the PDB (DebugInfo.cs)
-            if (n.ILOffset >= 0) E.CurrentPos = C.PositionOf(_body.Method, n.ILOffset);
+            if (n.ILOffset >= 0) { E.CurrentPos = C.PositionOf(n.Inl?.Method ?? _body.Method, n.ILOffset); E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); }
             if (n.IsTerminator) { EmitTerminator(x, b, n, ctx); return; }
             EmitOp(n);
         }

@@ -8,6 +8,8 @@ internal sealed class Emitter
     public readonly WasmFunction Fn;
     readonly List<Label?> _blocks = [];
     public int CurrentPos = -1;
+    /// <summary>The inlined call the instructions emitted now come from (Instr.Inl; 0: the function's own code).</summary>
+    public int CurrentInl;
     /// <summary>Reference values pushed since the last instruction (Instr.Probes).</summary>
     public int PendingProbes;
     public Emitter(WasmFunction fn) { Fn = fn; }
@@ -18,7 +20,7 @@ internal sealed class Emitter
 
     public ref Instr Emit(Op op, long imm = 0, long imm2 = 0, object? r = null)
     {
-        Fn.Body.Add(new Instr { Op = op, Imm = imm, Imm2 = imm2, Ref = r, Pos = CurrentPos, Probes = (ushort)PendingProbes });
+        Fn.Body.Add(new Instr { Op = op, Imm = imm, Imm2 = imm2, Ref = r, Pos = CurrentPos, Inl = CurrentInl, Probes = (ushort)PendingProbes });
         PendingProbes = 0;
         return ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Fn.Body)[^1];
     }
