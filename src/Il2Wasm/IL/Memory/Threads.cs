@@ -31,6 +31,7 @@ namespace Il2Wasm.IL.Memory;
 /// (the threaded build's conservative start).</para></summary>
 public sealed class ThreadEscape
 {
+    static readonly bool s_nothing = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_NOTHING_SHARED") == "1";
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_ESCAPE") == "1";
     static readonly bool s_noFreshTakes = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_TAKES") == "1";
     static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_ARRAY_STATICS") == "1";
@@ -71,7 +72,7 @@ public sealed class ThreadEscape
     /// <summary>The objects of these types (exact types; null: the declared type's cone) may be reached by two threads.</summary>
     public bool MayShare(IEnumerable<TypeDesc>? exact, TypeDesc? declared)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
         if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
@@ -90,7 +91,7 @@ public sealed class ThreadEscape
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
     public bool MayShareNode(MethodDesc m, Node v)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids) return AnyShared(ids, v.Type);
         return MayShare(_sol.ExactTypes(m, v), v.Type);
@@ -114,7 +115,7 @@ public sealed class ThreadEscape
     /// <summary>What a field (or static) holds, of declared type t, may be reached by two threads.</summary>
     public bool MayShareField(FieldDesc f, TypeDesc t)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t);
         return MayShare(_sol.FieldHolds(f), t);
@@ -123,7 +124,7 @@ public sealed class ThreadEscape
     /// <summary>What the elements of arrays of an element type hold (exact: those of an array of exactly that type), declared type t, may be shared.</summary>
     public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t);
         return MayShare(exact ? _sol.ElementsHoldExact(elementType) : _sol.ElementsHold(elementType), t);
@@ -132,7 +133,7 @@ public sealed class ThreadEscape
     /// <summary>A struct (by definition) sits in a slot of a shared container or a worker's static, or is boxed as a shared object.</summary>
     public bool StructMayBeShared(TypeDesc st)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         var def = st.GetTypeDefinition();
         return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def);
@@ -143,7 +144,7 @@ public sealed class ThreadEscape
     /// element of an array type that may be shared, a worker's static; anything the solve does not place is.</summary>
     public bool KeyMayBeShared(MemKey k)
     {
-        if (!_sol.Threaded) return false;
+        if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
         switch (k.Kind)
         {
@@ -174,7 +175,7 @@ public sealed class ThreadEscape
     }
 
     /// <summary>The static may be read or stored by a worker thread.</summary>
-    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || _workerStatics.Contains(f));
+    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && !s_nothing && (All || _workerStatics.Contains(f));
 
     IEnumerable<TypeDesc> Cone(TypeDesc t)
     {

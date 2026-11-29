@@ -1150,8 +1150,8 @@ public sealed partial class IlCompiler
             case "Rt.I32Rotr": e.Op(WOp.I32Rotr); break;
             case "Rt.I64Rotl": e.Op(WOp.I64Rotl); break;
             case "Rt.I64Rotr": e.Op(WOp.I64Rotr); break;
-            case "Rt.Retain": e.Call(Rt.Retain); e.Op(WOp.Drop); break;
-            case "Rt.Release": e.Call(Rt.Release); break;
+            case "Rt.Retain": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); e.Op(WOp.Drop); break;
+            case "Rt.Release": e.Call(fl.InPartProtocol ? ReleasePlain : Rt.Release); break;
             case "Rt.RetainContents": e.Call(Rt.RetainContents); break;
             case "Rt.IsInstanceOf": e.Call(IsInstFn(m.Instantiation[0])); e.I32(0); e.Op(WOp.I32Ne); break;
             case "Rt.BoxDataOffset": e.I32(IlContext.ObjectHeader); break;
