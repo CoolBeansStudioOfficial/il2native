@@ -68,13 +68,11 @@ public static class Constants
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
         // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 13, Q1-Q3: the drop check stays, the run-time
         // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
-        // cuts it. The drop check, the owner chain and AddNode's walk are on; IL2WASM_NO_DROP_CHECK=1, IL2WASM_NO_OWNED_CHAIN=1
-        // and IL2WASM_NO_NODE_PATH=1 turn each off, to measure)
+        // cuts it. All on; IL2WASM_NO_DROP_CHECK=1, IL2WASM_NO_OWNED_CHAIN=1, IL2WASM_NO_CHAIN_WALK=1 and IL2WASM_NO_NODE_PATH=1
+        // turn each off, to measure)
         if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" ? 1 : 0;
-        // (the walk up the owner chain for up-references, Rt.OnChain: OFF until c090's premature free is found: with it on, the
-        // list `o.All` of a kept owner is freed while it is in use (c090, a use after free); with it off c205's "cut" and
-        // "linq" still leak. IL2WASM_CHAIN_WALK=1 turns it on)
-        if (name == "ChainWalk") return Env("CHAIN_WALK") == "1" ? 1 : 0;
+        // (the walk up the owner chain for up-references, Rt.OnChain)
+        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" ? 0 : 1;
         if (name == "NoNodePath") return Env("NO_NODE_PATH") == "1" ? 1 : 0;
         // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
         // up-references it left an arena an outside count it never gave back, c017; IL2WASM_ARRAY_REPLACE=1 turns it on)

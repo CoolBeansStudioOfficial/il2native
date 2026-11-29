@@ -1,4 +1,3 @@
-// EXPECTED TO FAIL (known leaks, on record: "cut 8" and "linq 11" live at the end, .NET 0).
 // c127 without its tasks (they need threads): the same shapes, run alone (docs/MEMORY-IR.md S2).
 // Objects held every ordinary way, then let go: each kind must be gone afterwards (counted by finalizers, as .NET's
 // collector leaves none). Cycles of every shape among them: parent links, events, closures, collections that hold

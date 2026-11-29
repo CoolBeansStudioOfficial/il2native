@@ -2898,6 +2898,7 @@ namespace Il2Wasm.Runtime
                 if ((fl & Owned) == 0) { PS(v, 20, 0); Adopt(v); }
                 int n = PL(w, 4) - 1;
                 PS(w, 4, n);
+                ChkOwner(n >= 0, "UpdateHold: a hold given back below zero", w);
                 if (n == 0 && Mem.LoadI32(w) == -2) { Kill(w); return; }
                 v = w;
             }
@@ -2920,10 +2921,21 @@ namespace Il2Wasm.Runtime
             return !want && (fl & Owned) != 0 && StickyHolds() && (Mem.LoadI32(Mem.LoadI32(v - 20) - 24) & Dying) == 0;
         }
 
+        /// <summary>The checked build's assert of the owner bookkeeping (IL2WASM_IL_CHECKED=1): the first wrong step traps,
+        /// with what it saw. (docs/MEMORY-IR.md 5.4: the hold counts never go below zero; a member is killed or destroyed only
+        /// with no reference of either kind; the u of a member never goes below zero.)</summary>
+        static void ChkOwner(bool ok, string what, int m)
+        {
+            if (ok || !Checked() || !SingleThreaded()) return;
+            ChkSay("checked: " + what + ": type " + Mem.LoadI32(m + 4) + " @" + m + ", count " + Mem.LoadI32(m) + " inside " + PL(m, 4) + " flags " + PL(m, 24).ToString("x") + " owner " + PL(m, 20));
+            Mem.StoreI32(-4, 0);
+        }
+
         /// <summary>A member no reference of either kind refers to, found while another change is under way: destroyed
         /// when that change is done (DrainKills, before the operation returns), or with the others of a destruction.</summary>
         static void Kill(int w)
         {
+            ChkOwner(PL(w, 4) == 0 && Mem.LoadI32(w) == -2, "kill of a member with references", w);
             int fl = PL(w, 24);
             if ((fl & (Dying | Queued)) != 0) return;
             if (s_destroying != 0)
@@ -2999,7 +3011,7 @@ namespace Il2Wasm.Runtime
             // (odd: a top's note, Dropped; and nothing adopts a member that is dying)
             if (p == 0 || (p & 1) != 0 || (PL(v, 24) & Dying) != 0) return;
             PSW(v, 0);
-            if (Mem.LoadI32(p) >= -1) return;
+            if (Mem.LoadI32(p) >= -1 || (PL(p, 24) & Dying) != 0) return;
             // (as the first container to hold it would have: the ownership turns round where the member owns
             // what is above the container, a parent it referred to before it was in the parent's list)
             TakeOwnership(v, p);
@@ -5943,6 +5955,7 @@ namespace Il2Wasm.Runtime
                     PS(m, 24, fl & ~Held);
                     int n = PL(w, 4) - 1;
                     PS(w, 4, n);
+                    ChkOwner(n >= 0, "ArenaDestroyFrom: a hold given back below zero", w);
                     if (n == 0 && Mem.LoadI32(w) == -2) Kill(w); else UpdateHold(w);
                 }
                 ArenaVisitObject(m);

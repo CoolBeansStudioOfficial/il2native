@@ -1,4 +1,4 @@
-// EXPECTED TO FAIL (on record): k3 leaves 7 live (.NET 0): OrderByDescending.GroupBy.SelectMany((n, owner)).ToDictionary with owner.Tag = the dictionary. The acyclic leaks (k2 and k4) were an InlineArray count bug, fixed on claude/speed (ba8c5db4, in this branch). Probe for c127 / c205 "linq".
+// c206: the LINQ closure pipelines of c127 reduced (they leaked: an InlineArray count bug, fixed on claude/speed ba8c5db4, and the cycle through a dictionary of tuples, freed with the drop check and the chain walk).
 using System;
 using System.Collections.Generic;
 using System.Linq;

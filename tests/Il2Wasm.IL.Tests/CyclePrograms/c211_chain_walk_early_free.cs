@@ -1,8 +1,8 @@
 // live: 0
-// The smallest program (c090 reduced) in which the chain walk (IL2WASM_CHAIN_WALK=1) frees a list in use: o.All, the list of a kept owner, is
+// The smallest program (c090 reduced) in which the chain walk freed a list in use: o.All, the list of a kept owner, is
 // freed by the group machinery (not by a release: IL2WASM_IL_WATCH sees no release of it) in the first Part(), and the second Part()
 // adds to a freed list. Needs: a and both kids with Up = o, a.Peer = a, two kids in a.Kids, a in o.All, then o.All.Clear().
-// It passes with the walk off (the default); a regression test for turning the walk on.
+// The cause: Adopt gave a member without an owner to a container that was dying (a kid of a dead group), so the kept owner became owned by it and its own list an ancestor (its slot an up-reference, uncounted); Adopt now leaves a dying container alone.
 using System;
 using System.Collections.Generic;
 sealed class Res
