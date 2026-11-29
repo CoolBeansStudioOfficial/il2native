@@ -93,13 +93,29 @@ public sealed class DispatchIndex
     /// <paramref name="to"/>, of the types that may be cast to the slot's owner, in order.</summary>
     public IEnumerable<int> Candidates(List<TypeDesc> constructed, TypeDesc owner, int from, int to)
     {
-        if (!Verify) return Find(constructed, owner, from, to);
-        var got = Find(constructed, owner, from, to).ToList();
+        if (!Verify) return Off || EverythingCasts(owner) ? Find(constructed, owner, from, to) : Related(constructed, owner, from, to);
+        var got = Related(constructed, owner, from, to).ToList();
         var set = new HashSet<int>(got);
         for (int i = from; i < to; i++)
             if (!set.Contains(i) && constructed[i].CanCastTo(owner))
                 throw new InvalidOperationException($"dispatch index: {constructed[i]} casts to {owner} but is not a candidate of it");
         return got;
+    }
+
+    sealed class OwnerList { public readonly List<int> Pos = []; public int Scanned; }
+    readonly Dictionary<TypeDesc, OwnerList> _owners = new();
+
+    /// <summary>The candidates that really cast to the owner, kept per owner (the slots of one owner share them, and a
+    /// variant owner's definition has many instantiations that do not): each type is asked the cast once per owner.</summary>
+    IEnumerable<int> Related(List<TypeDesc> constructed, TypeDesc owner, int from, int to)
+    {
+        if (!_owners.TryGetValue(owner, out var ol)) _owners[owner] = ol = new OwnerList();
+        if (ol.Scanned < to)
+        {
+            foreach (int i in Find(constructed, owner, ol.Scanned, to)) if (constructed[i].CanCastTo(owner)) ol.Pos.Add(i);
+            ol.Scanned = to;
+        }
+        for (int k = Lower(ol.Pos, from); k < ol.Pos.Count && ol.Pos[k] < to; k++) yield return ol.Pos[k];
     }
 
     IEnumerable<int> Find(List<TypeDesc> constructed, TypeDesc owner, int from, int to)

@@ -366,7 +366,7 @@ public sealed partial class IlCompiler
     string CacheText()
     {
         if (Facts.Cache is not { } k) return "";
-        var t = $"; imports kept {k.Hits}, made {k.Misses}; pure calls: memo {Il2Wasm.IL.Reach.PureCalls.MemoHits}, local {Il2Wasm.IL.Reach.PureCalls.LocalHits}, run {Il2Wasm.IL.Reach.PureCalls.Runs} ({Il2Wasm.IL.Reach.PureCalls.TaintedRuns} tainted)"; Il2Wasm.IL.Reach.PureCalls.MemoHits = Il2Wasm.IL.Reach.PureCalls.LocalHits = Il2Wasm.IL.Reach.PureCalls.Runs = Il2Wasm.IL.Reach.PureCalls.TaintedRuns = 0;
+        var t = $"; dispatch pairs {ImplCalls}, kept {ImplHits}, none {ImplNull}; imports kept {k.Hits}, made {k.Misses}; pure calls: memo {Il2Wasm.IL.Reach.PureCalls.MemoHits}, local {Il2Wasm.IL.Reach.PureCalls.LocalHits}, run {Il2Wasm.IL.Reach.PureCalls.Runs} ({Il2Wasm.IL.Reach.PureCalls.TaintedRuns} tainted)"; Il2Wasm.IL.Reach.PureCalls.MemoHits = Il2Wasm.IL.Reach.PureCalls.LocalHits = Il2Wasm.IL.Reach.PureCalls.Runs = Il2Wasm.IL.Reach.PureCalls.TaintedRuns = 0; ImplCalls = ImplHits = ImplNull = 0;
         k.Hits = 0; k.Misses = 0;
         return t;
     }
@@ -822,10 +822,14 @@ public sealed partial class IlCompiler
         return f;
     }
 
+    internal static long ImplCalls, ImplHits, ImplNull;
+
     MethodDesc? Implementation(TypeDesc x, MethodDesc slot)
     {
-        if (_impl.TryGetValue((x, slot), out var r)) return r;
+        ImplCalls++;
+        if (_impl.TryGetValue((x, slot), out var r)) { ImplHits++; return r; }
         r = ImplementationOn(_ctx, x, slot);
+        if (r == null) ImplNull++;
         // (a type unrelated to the slot's owner is answered by CanCastTo alone: not kept, so that the cache grows with
         // the pairs that can dispatch, not with every constructed type times every slot)
         if (r != null || slot.HasInstantiation && !slot.IsGenericMethodDefinition) _impl[(x, slot)] = r;
