@@ -107,7 +107,10 @@ internal sealed class PFieldHandle(FieldDesc f)
 }
 
 /// <summary>The interpretation cannot go on: the static constructor stays lazy.</summary>
-internal sealed class PreinitFail(string reason) : Exception(reason);
+internal sealed class PreinitFail(string reason, int depth = 0) : Exception(reason)
+{
+    public readonly int Depth = depth;
+}
 
 /// <summary>A System.Type object (typeof, GetType): one per type, compared by reference. It has no place in the module's
 /// data (RuntimeType objects are made at run time, Type.FromId), so a static constructor that leaves one in a static or an

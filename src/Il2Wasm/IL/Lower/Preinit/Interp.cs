@@ -53,6 +53,7 @@ internal sealed class Interp
 
     internal static PStruct NewStruct(TypeDesc t)
     {
+        if (t is MetadataType { IsExplicitLayout: true } or MetadataType { IsInlineArray: true }) throw Fail("a type with explicit layout or an inline array: " + t);
         var s = new PStruct(t);
         foreach (var f in ((DefType)t).GetFields()) if (!f.IsStatic) s.F[f] = Default(f.FieldType);
         return s;
@@ -62,6 +63,7 @@ internal sealed class Interp
 
     PCls NewObject(DefType t)
     {
+        if (t is MetadataType { IsExplicitLayout: true } or MetadataType { IsInlineArray: true }) throw Fail("a type with explicit layout or an inline array: " + t);
         var o = new PCls(t) { Owner = this };
         for (TypeDesc? c = t; c != null; c = c.BaseType)
             foreach (var f in c.GetFields()) if (!f.IsStatic) o.F[f] = Default(f.FieldType);
@@ -129,6 +131,8 @@ internal sealed class Interp
     {
         if (++_depth > MaxDepth) throw Fail("call depth");
         try { return InvokeCore(m, args); }
+        // (where it failed, the first few frames: what to look at to teach the interpreter more)
+        catch (PreinitFail e) when (e.Depth < 3) { throw new PreinitFail(e.Message + " < " + m.OwningType.ToString().Split(']').Last() + "." + m.GetName(), e.Depth + 1); }
         finally { _depth--; }
     }
 
@@ -177,6 +181,13 @@ internal sealed class Interp
                     if (a[0] is not PStr s1 || a[1] is not int i1 || (uint)i1 >= (uint)s1.S.Length) throw Fail("string index");
                     result = (int)s1.S[i1];
                     return true;
+                case "ToCharArray" when a.Length == 1 && m.Signature.Length == 0 && a[0] is PStr tca:
+                {
+                    var chars = new object?[tca.S.Length];
+                    for (int i = 0; i < chars.Length; i++) chars[i] = (int)tca.S[i];
+                    result = new PArr(_type.Context.GetWellKnownType(WellKnownType.Char).MakeArrayType(), chars) { Owner = this };
+                    return true;
+                }
                 case "IsNullOrEmpty" when a.Length == 1:
                     result = a[0] == null || a[0] is PStr { S.Length: 0 } ? 1 : 0;
                     return true;
@@ -204,6 +215,17 @@ internal sealed class Interp
         if (ns == "System" && tn == "Type")
         {
             if (name == "GetTypeFromHandle" && a.Length == 1 && a[0] is PTypeHandle th) { result = _mgr.TypeObject(th.T); return true; }
+            if (name is "get_IsValueType" or "get_IsEnum" or "get_IsInterface" or "get_IsClass" or "get_IsArray" or "get_IsPrimitive" && a.Length == 1 && a[0] is PTypeObj to && !to.T.ContainsSignatureVariables())
+            {
+                var tt = to.T;
+                result = (name switch
+                {
+                    "get_IsValueType" => tt.IsValueType, "get_IsEnum" => tt.IsEnum, "get_IsInterface" => tt.IsInterface,
+                    "get_IsClass" => !tt.IsValueType && !tt.IsInterface && !tt.IsArray && !tt.IsPointer && !tt.IsByRef,
+                    "get_IsArray" => tt.IsArray, _ => tt.IsPrimitive,
+                }) ? 1 : 0;
+                return true;
+            }
             if (name is "op_Equality" or "op_Inequality" && a.Length == 2 && (a[0] is PTypeObj or null) && (a[1] is PTypeObj or null))
             {
                 bool eq = ReferenceEquals(a[0], a[1]);
@@ -692,7 +714,8 @@ internal sealed class Interp
         var arr = Pop(f);
         if (arr is not PArr a) throw Fail("array access on null");
         if (idx is not int i || (uint)i >= (uint)a.E.Length) throw Fail("IndexOutOfRangeException");
-        if (write) Owned(a);
+        // (an array another static constructor made may change before this one would run at run time: its elements are not read)
+        Owned(a);
         return (a, i);
     }
 
@@ -728,6 +751,8 @@ internal sealed class Interp
         else throw Fail(inst == null ? "NullReferenceException" : "ldfld on " + inst.GetType().Name);
         if (!dict.ContainsKey(field)) throw Fail("no such field " + field);
         if (address && inst is PObj ao) Owned(ao);
+        // (a field of an object another static constructor made is read only when it never changes: initonly)
+        if (!address && inst is PCls fc && !ReferenceEquals(fc.Owner, this) && !field.IsInitOnly) throw Fail("read of the mutable field " + field + " of an object another static constructor made");
         if (address) Push(f, new PRef(new PFieldLoc(dict, field)));
         else Push(f, Rd(dict[field]));
     }
@@ -814,11 +839,17 @@ internal sealed class Interp
         for (int i = n - 1; i >= 0; i--) args[i] = Pop(f);
         var owner = method.OwningType;
 
-        if (constrained != null)
+        if (constrained != null && sig.IsStatic)
+        {
+            // (constrained. T call M of a static virtual: T's implementation)
+            method = ResolveOn(constrained, method, true) ?? throw Fail("no implementation of " + method + " on " + constrained);
+            owner = method.OwningType; virt = false;
+        }
+        else if (constrained != null)
         {
             // (constrained. T callvirt M: T's own implementation when T is a value type that has one; a reference type:
             // the virtual call on the object the pointer holds)
-            if (args[0] is not PRef cr) throw Fail("constrained without a managed pointer");
+            if (args[0] is not PRef cr) throw Fail("constrained without a managed pointer: " + method + " on " + constrained + " got " + args[0]?.GetType().Name);
             if (!constrained.IsValueType)
             {
                 args[0] = cr.Get();
@@ -862,6 +893,25 @@ internal sealed class Interp
         if (!sig.IsStatic && args[0] == null && !owner.IsValueType) throw Fail("NullReferenceException");
         var r = Invoke(method, args);
         if (!sig.ReturnType.IsVoid) Push(f, Rd(r));
+    }
+
+    /// <summary>The implementation of an interface or class method on a type (the importer's ResolveOn).</summary>
+    static MethodDesc? ResolveOn(TypeDesc ct, MethodDesc m, bool isStatic)
+    {
+        var def = m.HasInstantiation ? m.GetMethodDefinition() : m;
+        var algo = ct.Context.GetVirtualMethodAlgorithmForType(ct);
+        MethodDesc? r;
+        if (isStatic)
+        {
+            r = algo.ResolveInterfaceMethodToStaticVirtualMethodOnType(def, ct) ?? algo.ResolveVariantInterfaceMethodToStaticVirtualMethodOnType(def, ct);
+            if (r == null && algo.ResolveInterfaceMethodToDefaultImplementationOnType(def, ct, out var dim) == DefaultInterfaceMethodResolution.DefaultImplementation) r = dim;
+        }
+        else
+        {
+            r = def.OwningType.IsInterface ? ct.ResolveInterfaceMethodToVirtualMethodOnType(def) ?? ct.ResolveVariantInterfaceMethodToVirtualMethodOnType(def) : ct.FindVirtualFunctionTargetMethodOnObjectType(def);
+        }
+        if (r != null && m.HasInstantiation) r = ct.Context.GetInstantiatedMethod(r.GetMethodDefinition(), m.Instantiation);
+        return r;
     }
 
     void EnsureInitForCall(TypeDesc owner)
