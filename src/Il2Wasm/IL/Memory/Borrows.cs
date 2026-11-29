@@ -53,47 +53,6 @@ public sealed class BorrowFacts
 /// IL2WASM_BORROW_STATS=1: counts per program on stderr at exit; IL2WASM_BORROW_TRACE=1: each flip.</para></summary>
 public static class Borrows
 {
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, bool> s_onCycle = new();
-
-    /// <summary>The type may be on a cycle of references (its own fields lead back to it, or to a type that could be anything:
-    /// object, an interface, an abstract class): a root that is one is a cycle-group member's, whose counts the root-extend
-    /// rule leaves alone (c082_parent_links). A string, a type of numbers and references to such types, is not.</summary>
-    internal static bool MayBeOnCycle(TypeDesc? t)
-    {
-        if (t == null) return true;
-        return s_onCycle.GetOrAdd(t, x =>
-        {
-            var seen = new HashSet<TypeDesc>();
-            var work = new Stack<TypeDesc>();
-            work.Push(x);
-            int budget = 400;
-            bool first = true;
-            while (work.Count > 0)
-            {
-                var c = work.Pop();
-                if (--budget < 0) return true;
-                if (c is ArrayType at) { if (Kinds.Of(at.ElementType) is VK.Ref or VK.Struct) work.Push(at.ElementType); continue; }
-                if (c.IsPrimitive || c.IsEnum || c.IsPointer || c.IsByRef || c.IsFunctionPointer) continue;
-                if (c is not MetadataType mt) return true;
-                if (!first && c == x) return true;
-                first = false;
-                if (!seen.Add(c)) continue;
-                if (c.IsInterface || mt.IsAbstract && !mt.IsValueType || c.IsObject) return true;
-                if (c.IsString) continue;
-                for (TypeDesc? b = c; b != null; b = b.BaseType)
-                    foreach (var f in b.GetFields())
-                    {
-                        if (f.IsStatic) continue;
-                        var ft = f.FieldType;
-                        if (ft.IsPrimitive || ft.IsEnum || ft.IsPointer || ft.IsByRef || ft.IsFunctionPointer || ft.IsString) continue;
-                        if (ft == x) return true;
-                        work.Push(ft);
-                    }
-            }
-            return false;
-        });
-    }
-
     static bool Env(string n) => Environment.GetEnvironmentVariable(n) == "1";
     internal static readonly bool NoSpec = Env("IL2WASM_NO_SPEC_BORROWS");
     internal static readonly bool NoField = Env("IL2WASM_NO_FIELD_BORROWS");
@@ -643,7 +602,7 @@ sealed class Analyzer
         if (g.Path.Root == RootKind.Val)
         {
             var rootNode = g.RootNode;
-            if (rootNode == null || (Borrows.NoRootExtend || Borrows.MayBeOnCycle(rootNode.Type) || g.Loop || interval.Count != 1 || interval.Keys.First() != rootNode.Block || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode == null || (Borrows.NoRootExtend || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
