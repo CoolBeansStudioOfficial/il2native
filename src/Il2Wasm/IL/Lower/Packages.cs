@@ -32,6 +32,9 @@ public sealed partial class IlCompiler
     /// libraries' tables and the roots.</summary>
     void CarryOver(IlCompiler next)
     {
+        // (what is a function of the types alone: dispatch's owner definitions and the implementations found)
+        next._dispatchDefs = _dispatchDefs;
+        next._impl = _impl;
         foreach (var p in _nativePaths) next.LoadNatives(p);
         next.ExportModules.AddRange(ExportModules);
         next.ProgramModule = ProgramModule;

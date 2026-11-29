@@ -43,7 +43,16 @@ public sealed partial class IlCompiler
     /// <summary>Per dispatch slot, how many of _constructedOrder (append-only) its implementations were resolved over:
     /// the pairs resolved are a prefix for each slot, so a count stands for them (a set of the pairs was quadratic).</summary>
     readonly Dictionary<MethodDesc, int> _resolvedUpTo = new();
-    readonly Dictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
+    Dictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
+    DispatchIndex.Defs _dispatchDefs = new();
+    DispatchIndex? _dispatchIndex;
+
+    /// <summary>The constructed types (positions in _constructedOrder, from..to) that may implement the slot (DispatchIndex).</summary>
+    IEnumerable<TypeDesc> RelatedConstructed(TypeDesc owner, int from, int to)
+    {
+        _dispatchIndex ??= new DispatchIndex(_dispatchDefs);
+        foreach (int i in _dispatchIndex.Candidates(_constructedOrder, owner, from, to)) yield return _constructedOrder[i];
+    }
     readonly Dictionary<TypeDesc, WasmFunction> _isinst = new(), _cast = new(), _unbox = new(), _init = new();
     readonly Dictionary<string, (IAddress addr, int index)> _literals = new();
     readonly List<string> _literalOrder = [];
@@ -370,7 +379,7 @@ public sealed partial class IlCompiler
     {
         var r = new Dictionary<MethodDesc, MethodDesc[]>();
         foreach (var slot in _stubs.Keys)
-            r[slot] = _constructedOrder.Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
+            r[slot] = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
         return r;
     }
 
@@ -876,9 +885,8 @@ public sealed partial class IlCompiler
         foreach (var slot in _stubs.Keys.ToList())
         {
             int n = _constructedOrder.Count;
-            for (int i = _resolvedUpTo.GetValueOrDefault(slot); i < n; i++)
+            foreach (var x in RelatedConstructed(slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
             {
-                var x = _constructedOrder[i];
                 if (Implementation(x, slot) is { } impl && !_functions.ContainsKey(impl)) { _compiling = null; _dispatchWhy = (slot, x); FunctionFor(impl); _dispatchWhy = default; any = true; }
             }
             _resolvedUpTo[slot] = n;
@@ -1463,7 +1471,7 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            foreach (var g in _constructedOrder.Select(x => (x, impl: Implementation(x, slot))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Where(p => p.impl != null).GroupBy(p => p.impl!))
             {
                 EmitIdTest(e, tid, g.Select(p => Final(p.x)));
                 e.If();
@@ -1481,7 +1489,7 @@ public sealed partial class IlCompiler
         foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())
         {
             var e = new Emitter(f);
-            var ids = _constructedOrder.Where(x => unbox ? x.IsValueType && UnboxableKind(x) == UnboxableKind(t) : x.CanCastTo(t)).Select(Final).ToList();
+            var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
             e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
             if (ids.Count == 0) { e.I32(0); continue; }
             int tid = e.AddLocal(ValType.I32);

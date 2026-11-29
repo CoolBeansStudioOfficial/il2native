@@ -57,6 +57,8 @@ public interface IReachHost
     IEnumerable<MethodDesc> TypeEdges(TypeDesc constructed);
     /// <summary>The implementation of a dispatch slot on an exact type (the compiler's dispatch).</summary>
     MethodDesc? Resolve(TypeDesc exact, MethodDesc slot);
+    /// <summary>The types' owner definitions, shared by the compilation's rounds (DispatchIndex).</summary>
+    Il2Wasm.IL.Lower.DispatchIndex.Defs DispatchDefs { get; }
 }
 
 /// <summary>A method's local transfer summary (section 2.8, the local part; section 3.2's transfer functions): built

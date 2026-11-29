@@ -114,13 +114,15 @@ public sealed class Solver
 
     /// <summary>Each (constructed type, called slot) pair not yet resolved: its implementation reached. True when
     /// anything new was reached.</summary>
+    Il2Wasm.IL.Lower.DispatchIndex? _index;
     bool Dispatch()
     {
         bool any = false;
         foreach (var slot in _slots.ToList())
         {
             int n = _constructed.Count;
-            for (int i = _resolvedUpTo.GetValueOrDefault(slot); i < n; i++)
+            _index ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
+            foreach (int i in _index.Candidates(_constructed, slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
                 if (_host.Resolve(_constructed[i], slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
             _resolvedUpTo[slot] = n;
         }

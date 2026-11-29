@@ -34,7 +34,8 @@ date +%T
 if [ "$PROFILE" = 1 ]; then
   # (the profiler starts the compiler itself, sampling the managed threads)
   export DOTNET_ROLL_FORWARD=Major
-  node tools/watch-run.mjs --gb $GB --timeout $TO -- dotnet C:/Users/Levi/tools-trace/tools/net8.0/any/dotnet-trace.dll collect \
+  TRACE=C:/Users/Levi/tools-trace/tools/net8.0/any/dotnet-trace.dll; [ -f $TRACE ] || TRACE=$(ls /c/Users/Levi/.dotnet/tools/.store/dotnet-trace/*/dotnet-trace/*/tools/net8.0/any/dotnet-trace.dll | head -1)
+  node tools/watch-run.mjs --gb $GB --timeout $TO -- dotnet $TRACE collect \
     --profile dotnet-sampled-thread-time --format speedscope -o tests/out/cb/$(basename $NAME .cs) -- $CLI
 else
   node tools/watch-run.mjs --gb $GB --timeout $TO -- $CLI
