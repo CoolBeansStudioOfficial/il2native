@@ -348,6 +348,8 @@ Steps, smallest end-to-end slice first. Sizes are judgments from the code, not m
    - the libraries' own native shims (D2);
    - then NetWasm's test projects as the main suite (SPEC 13), with .NET as the oracle.
 
+   The first three are built: docs/PACKAGES.md (project input, P/Invoke marshalling, the shims, `tools/packages.mjs`).
+
    *Large*, and not sized here.
 9. **Removal of the operation-tree front end** as each family moves. Per SPEC 12 it is not kept beside the new
    one, and no side-by-side runs of the two are made.
