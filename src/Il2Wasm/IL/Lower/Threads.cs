@@ -1,0 +1,831 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Types;
+using Il2Wasm.Wasm;
+using Internal.TypeSystem;
+using WOp = Il2Wasm.Wasm.Op;
+
+namespace Il2Wasm.IL.Lower;
+
+// Threads in the IL front end (docs/MEMORY-IR.md 6.1; slice S3), ported from the operation-tree front end
+// (RuntimeGen.FinishExports, RuntimeFns2.EmitThreadSupport and EmitCctorSupport, SharedCounts.EmitSharing):
+//   - the threaded build: a program whose reach finds Threads.SpawnCore is compiled again with the runtime's thread
+//     code in (Ir.Constants.Threads: Rt.ThreadMode 1, Rt.SingleThreaded 0), the restart below. A program that starts no
+//     thread is compiled once, as before, byte for byte;
+//   - __thread_entry(stack top, thread-local block, id, thread): a worker instance's start (SPEC 6.1, host/worker.mjs);
+//   - [ThreadStatic] statics live in a block per thread (the main thread's in the statics, a worker's made by
+//     Threads.TakeBlocks), at __tls_base; rt.release_thread_statics lets go of a thread's references when it ends;
+//   - the runtime lock (reentrant, by thread id), the places' locks (rt.ref_lock, rt.load_retain, rt.store_ref) and
+//     every place's lock at once (rt.bulk_enter);
+//   - counts: every rt.retain and rt.release is atomic (a compare-and-swap loop, as the old front end's), every
+//     reference loaded from memory with a count is read under its place's lock (rt.load_retain) and every reference
+//     stored there exchanged under it (rt.store_ref). Correct first, for any object (S3 step 1); the plain counts for
+//     objects proven thread-local come with the escape analysis (6.2-6.5);
+//   - Atomic.Wait32 and Notify are the instructions; Interlocked.MemoryBarrier is atomic.fence.
+// IL2WASM_NO_THREADS=1: a module for an engine without threads (Thread.Start throws PlatformNotSupportedException,
+// Rt.NoThreads), compiled once.
+public sealed partial class IlCompiler
+{
+    internal static readonly bool NoThreads = Environment.GetEnvironmentVariable("IL2WASM_NO_THREADS") == "1";
+    static readonly bool s_traceThreads = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_TRACE") == "1";
+    /// <summary>This compile is the threaded build.</summary>
+    internal static bool ThreadBuild => Ir.Constants.Threads;
+
+    /// <summary>Thrown out of a round's solve when the program can start threads and the build is not the threaded one.</summary>
+    sealed class ThreadsSeen : Exception { }
+    bool _restarted;
+
+    public byte[] Compile(MethodDesc entry)
+    {
+        // (a measurement: the threaded build's code and runtime for a program that starts no thread, which then shares nothing)
+        if (Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_FORCE_THREAD_BUILD") == "1" && !_restarted) { Ir.Constants.Threads = true; try { return CompileOnce(entry); } finally { Ir.Constants.Threads = false; } }
+        if (_round != 0 || _restarted) return CompileOnce(entry);
+        Ir.Constants.Threads = false;
+        try { return CompileOnce(entry); }
+        catch (ThreadsSeen)
+        {
+            if (s_traceThreads) Console.Error.WriteLine("threads: Threads.SpawnCore reached, compiled again as the threaded build");
+            Ir.Constants.Threads = true;
+            try
+            {
+                var again = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _restarted = true };
+                foreach (var p in _nativePaths) again.LoadNatives(p);
+                var bytes = again.Compile(entry);
+                Warnings.AddRange(again.Warnings);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                return bytes;
+            }
+            finally { Ir.Constants.Threads = false; }
+        }
+    }
+
+    /// <summary>After a round's solve: the single-threaded build stops when the program can start a thread.</summary>
+    void CheckThreadsSeen()
+    {
+        if (Solution != null && Solution.Threaded && !ThreadBuild) throw new ThreadsSeen();
+    }
+
+    /// <summary>A runtime method of Il2Wasm.Runtime by its type and name.</summary>
+    internal WasmFunction CoreFn(string type, string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", type, name));
+
+    // ------------------------------------------------------------------ globals
+
+    WasmGlobal? _threadId, _tlsBase;
+    /// <summary>The current thread's managed id (1 for the main thread; a worker's from __thread_entry).</summary>
+    internal WasmGlobal ThreadIdGlobal { get { if (_threadId == null) { _threadId = new WasmGlobal("__thread_id", ValType.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
+    /// <summary>The current thread's block of thread statics.</summary>
+    internal WasmGlobal TlsBaseGlobal { get { if (_tlsBase == null) { _tlsBase = new WasmGlobal("__tls_base", ValType.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
+
+    // ------------------------------------------------------------------ thread statics
+
+    readonly Dictionary<(TypeDesc, int), int> _tlsBlockAt = new();
+    readonly List<(TypeDesc t, int size, int align)> _tlsBlocks = [];
+    readonly HashSet<FieldDesc> _tlsFieldSet = [];
+    readonly List<FieldDesc> _tlsFields = [];
+    readonly Dictionary<FieldDesc, int> _tlsIntrinsicAt = new();
+    readonly Dictionary<FieldDesc, bool> _intrinsicStatic = new();
+    int[]? _tlsOffsets;
+
+    bool IsIntrinsicStatic(FieldDesc f)
+    {
+        if (_intrinsicStatic.TryGetValue(f, out bool b)) return b;
+        b = f.IsStatic && f.GetTypicalFieldDefinition() is Internal.TypeSystem.Ecma.EcmaField ef && ef.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute");
+        if (b && Kinds.Counted(f.FieldType)) throw new NotSupportedException($"an [Intrinsic] static of a counted type: {f}");
+        return _intrinsicStatic[f] = b;
+    }
+    int _tlsSize;
+    IAddress? _tlsMain;
+
+    /// <summary>The address of a static field: in the threaded build a [ThreadStatic] one is the current thread's, at
+    /// __tls_base; any other is its place in the statics.</summary>
+    internal void EmitStaticAddr(Emitter e, FieldDesc f)
+    {
+        if (!ThreadBuild || f.HasRva || f.IsLiteral) { e.I32Addr(StaticAddress(f)); return; }
+        if (!f.IsThreadStatic)
+        {
+            // (a runtime static marked [Intrinsic]: the arena machinery's scratch state, each thread's own in a program
+            // with threads, Runtime.cs's IntrinsicAttribute; in a block of its own in the thread's block)
+            if (!IsIntrinsicStatic(f)) { e.I32Addr(StaticAddress(f)); return; }
+            if (!_tlsIntrinsicAt.TryGetValue(f, out int at))
+            {
+                if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
+                at = _tlsBlocks.Count;
+                _tlsIntrinsicAt[f] = at;
+                _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
+            }
+            int j = at;
+            e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(WOp.I32Add);
+            return;
+        }
+        var owner = f.OwningType;
+        int kind = f.HasGCStaticBase ? 3 : 2;
+        if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
+        {
+            if (_tlsOffsets != null) throw new InvalidOperationException($"a thread static of {owner} reached after the thread-local block was laid out");
+            var dt = (DefType)owner;
+            int size = kind == 2 ? dt.ThreadNonGcStaticFieldSize.AsInt : dt.ThreadGcStaticFieldSize.AsInt;
+            int align = kind == 2 ? Math.Max(8, dt.ThreadNonGcStaticFieldAlignment.AsInt) : 8;
+            idx = _tlsBlocks.Count;
+            _tlsBlockAt[(owner, kind)] = idx;
+            _tlsBlocks.Add((owner, size, align));
+        }
+        if (_tlsFieldSet.Add(f)) _tlsFields.Add(f);
+        int off = f.Offset.AsInt, i = idx;
+        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add);
+    }
+
+    /// <summary>Each thread-local block's offset in a thread's block (laid out once, when first asked: after lowering).</summary>
+    int[] TlsOffsets()
+    {
+        if (_tlsOffsets != null) return _tlsOffsets;
+        _tlsOffsets = new int[_tlsBlocks.Count];
+        int at = 0;
+        for (int i = 0; i < _tlsBlocks.Count; i++)
+        {
+            var (_, size, align) = _tlsBlocks[i];
+            at = (at + align - 1) / align * align;
+            _tlsOffsets[i] = at;
+            at += Math.Max(size, 0);
+        }
+        _tlsSize = (at + 15) & ~15;
+        return _tlsOffsets;
+    }
+
+    int TlsSize { get { TlsOffsets(); return _tlsSize; } }
+
+    /// <summary>Layout's start: the main thread's block of thread statics among the statics.</summary>
+    void PrepareThreadLayout()
+    {
+        if (!ThreadBuild) return;
+        _tlsMain = NamedStatic("rt.tls.main", Math.Max(16, TlsSize), 16);
+    }
+
+    /// <summary>init: the main thread's block.</summary>
+    void EmitThreadInit(Emitter e)
+    {
+        if (!ThreadBuild) return;
+        e.I32Addr(_tlsMain!); e.GSet(TlsBaseGlobal);
+    }
+
+    WasmFunction? _releaseThreadStatics;
+    WasmFunction ReleaseThreadStaticsFn => _releaseThreadStatics ??= Module.AddFunction("rt.release_thread_statics", new FuncType([], []));
+
+    // ------------------------------------------------------------------ intrinsics
+
+    /// <summary>The threaded build's own lowering of the runtime's thread intrinsics (the single-threaded build's are in
+    /// IlCompiler.TryIntrinsic).</summary>
+    bool TryThreadIntrinsic(Emitter e, string key)
+    {
+        if (!ThreadBuild) return false;
+        switch (key)
+        {
+            case "Rt.ThreadId": e.GGet(ThreadIdGlobal); return true;
+            case "Rt.TlsBase": e.GGet(TlsBaseGlobal); return true;
+            case "Rt.TlsSize": e.I32Addr(new LateAddr(() => TlsSize)); return true;
+            case "Rt.RuntimeLock": e.Call(LockEnter); return true;
+            case "Rt.RuntimeUnlock": e.Call(LockExit); return true;
+            case "Rt.RuntimeLockHeld": e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.GGet(ThreadIdGlobal); e.Op(WOp.I32Eq); return true;
+            case "Rt.RefLock": e.Call(RefLockFn); return true;
+            case "Rt.RefUnlock": e.Call(RefUnlockFn); return true;
+            case "Rt.BulkEnter": e.Call(BulkEnterFn); return true;
+            case "Rt.BulkExit": e.Call(BulkExitFn); return true;
+            case "Rt.ReleaseThreadStatics": e.Call(ReleaseThreadStaticsFn); return true;
+            case "Atomic.Wait32": e.Load(WOp.MemoryAtomicWait32); return true;
+            case "Atomic.Notify": e.Load(WOp.MemoryAtomicNotify); return true;
+            // (every count is atomic: a hand-off marks nothing)
+            case "Rt.Share": e.Op(WOp.Drop); return true;
+            // (an object is destroyed when its count reaches zero, on every thread: no epoch to hold)
+            case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ the runtime lock and the places' locks
+
+    IAddress LockOwner => NamedStatic("rt.lock.owner", 4, 4);
+    IAddress LockDepth => NamedStatic("rt.lock.depth", 4, 4);
+    IAddress LockWaiters => NamedStatic("rt.lock.waiters", 4, 4);
+    /// <summary>The places' locks: one of 64 words by the place's address, each on a line of its own
+    /// (Rt.PlaceLockWord's table).</summary>
+    const int RefLockBytes = 64 * 64;
+    IAddress RefLocks => NamedStatic("rt.ref.locks", RefLockBytes, 64);
+
+    WasmFunction? _lockEnter, _lockExit, _refLock, _refUnlock, _bulkEnter, _bulkExit, _loadRetain, _storeRef;
+
+    /// <summary>The runtime lock (allocator's slow paths, groups, marks): reentrant, owned by a thread id. A short spin,
+    /// then a wait for the owner's leaving (the main thread, which may not block, spins on).</summary>
+    WasmFunction LockEnter
+    {
+        get
+        {
+            if (_lockEnter != null) return _lockEnter;
+            _lockEnter = Module.AddFunction("rt.lock_enter", new FuncType([], []));
+            var e = new Emitter(_lockEnter);
+            int cur = e.AddLocal(ValType.I32), n = e.AddLocal(ValType.I32);
+            var tid = ThreadIdGlobal;
+            e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.GGet(tid); e.Op(WOp.I32Eq);
+            e.If(); e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); e.Op(WOp.Return); e.End();
+            var brk = e.Block(); var top = e.Loop();
+            e.I32Addr(LockOwner); e.I32(0); e.GGet(tid); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(brk);
+            e.I32(0); e.Set(n);
+            {
+                var spin = e.Loop();
+                e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.Tee(cur); e.Op(WOp.I32Eqz); e.BrIf(top);
+                e.Get(n); e.I32(1); e.Op(WOp.I32Add); e.Tee(n); e.I32(200); e.Op(WOp.I32LtS); e.BrIf(spin);
+                e.End();
+            }
+            e.GGet(tid); e.I32(1); e.Op(WOp.I32Ne);
+            e.If();
+            e.I32Addr(LockWaiters); e.I32(1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop);
+            e.I32Addr(LockOwner); e.Get(cur); e.I64(1000000); e.Load(WOp.MemoryAtomicWait32); e.Op(WOp.Drop);
+            e.I32Addr(LockWaiters); e.I32(1); e.Load(WOp.I32AtomicRmwSub); e.Op(WOp.Drop);
+            e.End();
+            e.Br(top); e.End(); e.End();
+            e.I32Addr(LockDepth); e.I32(1); e.Store(WOp.I32Store);
+            return _lockEnter;
+        }
+    }
+
+    WasmFunction LockExit
+    {
+        get
+        {
+            if (_lockExit != null) return _lockExit;
+            _lockExit = Module.AddFunction("rt.lock_exit", new FuncType([], []));
+            var e = new Emitter(_lockExit);
+            e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+            e.I32Addr(LockDepth); e.Load(WOp.I32Load); e.Op(WOp.I32Eqz);
+            e.If();
+            e.I32Addr(LockOwner); e.I32(0); e.Store(WOp.I32AtomicStore);
+            e.I32Addr(LockWaiters); e.Load(WOp.I32AtomicLoad);
+            e.If(); e.I32Addr(LockOwner); e.I32(1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop); e.End();
+            // (the group destructions this thread left for when it gives the lock back: Rt.RunDeferredDestroys; not
+            // before the thread has its block of thread statics, where the list is)
+            if (TryCoreMethod("Il2Wasm.Runtime", "Rt", "RunDeferredDestroys") is { } rdd && Groups.Any)
+            { e.GGet(TlsBaseGlobal); e.If(); e.Call(FunctionFor(rdd)); e.End(); }
+            e.End();
+            return _lockExit;
+        }
+    }
+
+    /// <summary>(place address) -> its lock's word, taken (a spin: held for a few instructions, never across a call
+    /// into the program).</summary>
+    void EmitRefLock(Emitter e, int addrLocal, int lockLocal)
+    {
+        e.I32Addr(RefLocks); e.Get(addrLocal); e.I32(2); e.Op(WOp.I32ShrU); e.I32(63); e.Op(WOp.I32And); e.I32(6); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Set(lockLocal);
+        var brk = e.Block(); var top = e.Loop();
+        e.Get(lockLocal); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(brk);
+        e.Br(top); e.End(); e.End();
+    }
+
+    static void EmitRefUnlock(Emitter e, int lockLocal) { e.Get(lockLocal); e.I32(0); e.Store(WOp.I32AtomicStore); }
+
+    WasmFunction RefLockFn
+    {
+        get
+        {
+            if (_refLock != null) return _refLock;
+            _refLock = Module.AddFunction("rt.ref_lock", new FuncType([ValType.I32], [ValType.I32]));
+            var e = new Emitter(_refLock);
+            int s = e.AddLocal(ValType.I32);
+            EmitRefLock(e, 0, s); e.Get(s);
+            return _refLock;
+        }
+    }
+
+    WasmFunction RefUnlockFn
+    {
+        get
+        {
+            if (_refUnlock != null) return _refUnlock;
+            _refUnlock = Module.AddFunction("rt.ref_unlock", new FuncType([ValType.I32], []));
+            EmitRefUnlock(new Emitter(_refUnlock), 0);
+            return _refUnlock;
+        }
+    }
+
+    /// <summary>Every place's lock, after the runtime lock (taken first, as everywhere): while they are held no
+    /// reference anywhere is stored over, so a range of them can be read and counted, or taken out, as it is.</summary>
+    WasmFunction BulkEnterFn
+    {
+        get
+        {
+            if (_bulkEnter != null) return _bulkEnter;
+            _bulkEnter = Module.AddFunction("rt.bulk_enter", new FuncType([], []));
+            var e = new Emitter(_bulkEnter);
+            int p = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
+            e.Call(LockEnter);
+            e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(WOp.I32Add); e.Set(end);
+            var done = e.Block(); var next = e.Loop();
+            e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(done);
+            { var got = e.Block(); var spin = e.Loop(); e.Get(p); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(got); e.Br(spin); e.End(); e.End(); }
+            e.Get(p); e.I32(64); e.Op(WOp.I32Add); e.Set(p);
+            e.Br(next); e.End(); e.End();
+            return _bulkEnter;
+        }
+    }
+
+    WasmFunction BulkExitFn
+    {
+        get
+        {
+            if (_bulkExit != null) return _bulkExit;
+            _bulkExit = Module.AddFunction("rt.bulk_exit", new FuncType([], []));
+            var e = new Emitter(_bulkExit);
+            int p = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
+            e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(WOp.I32Add); e.Set(end);
+            var done = e.Block(); var next = e.Loop();
+            e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(done);
+            e.Get(p); e.I32(0); e.Store(WOp.I32AtomicStore);
+            e.Get(p); e.I32(64); e.Op(WOp.I32Add); e.Set(p);
+            e.Br(next); e.End(); e.End();
+            e.Call(LockExit);
+            return _bulkExit;
+        }
+    }
+
+    /// <summary>(address) -> the reference there, counted: read and counted under the place's lock, so that a store
+    /// over it (rt.store_ref) leaves it counted until this count is taken (the threaded build).</summary>
+    internal WasmFunction LoadRetainFn
+    {
+        get
+        {
+            if (_loadRetain != null) return _loadRetain;
+            _loadRetain = Module.AddFunction("rt.load_retain", new FuncType([ValType.I32], [ValType.I32]));
+            var e = new Emitter(_loadRetain);
+            int s = e.AddLocal(ValType.I32), p = e.AddLocal(ValType.I32), r = e.AddLocal(ValType.I32);
+            bool groups = Groups.Any && TryCoreMethod("Il2Wasm.Runtime", "Rt", "LoadRetainSlow") != null;
+            EmitRefLock(e, 0, s);
+            e.Get(0); e.Load(WOp.I32Load); e.Tee(p);
+            e.If();
+            // (a compare-and-swap: the object may change between a plain one and a group's member meanwhile, see
+            // rt.retain; a member with outside references takes one more with no other lock)
+            var counted = e.Block(); var again = e.Loop();
+            e.Get(p); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+            e.If();
+            e.Get(p); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(counted);
+            e.Br(again);
+            e.End();
+            if (groups)
+            {
+                e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+                e.If();
+                e.Get(p); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(counted);
+                e.Br(again);
+                e.End();
+                // (a member's first outside reference: under its group's lock, which is taken before a place's lock,
+                // never after: let go, Rt.LoadRetainSlow reads again under it)
+                e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
+                e.If();
+                EmitRefUnlock(e, s);
+                e.Get(0); e.Call(CoreFn("Rt", "LoadRetainSlow")); e.Op(WOp.Return);
+                e.End();
+            }
+            e.End(); e.End();
+            e.End();
+            EmitRefUnlock(e, s);
+            e.Get(p);
+            return _loadRetain;
+        }
+    }
+
+    /// <summary>(address, value) -> the old value: the value stored under the place's lock (its count is the caller's:
+    /// handed in; the old value's is handed out).</summary>
+    internal WasmFunction StoreRefFn
+    {
+        get
+        {
+            if (_storeRef != null) return _storeRef;
+            _storeRef = Module.AddFunction("rt.store_ref", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+            var e = new Emitter(_storeRef);
+            int s = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32);
+            EmitRefLock(e, 0, s);
+            e.Get(0); e.Load(WOp.I32Load); e.Set(old); e.Get(0); e.Get(1); e.Store(WOp.I32Store);
+            EmitRefUnlock(e, s);
+            e.Get(old);
+            return _storeRef;
+        }
+    }
+
+    readonly Dictionary<(TypeDesc, int), WasmFunction> _structLocked = new();
+
+    /// <summary>(dst, src): a struct with references stored into memory another thread may read (the threaded build):
+    /// each reference exchanged under its place's lock (rt.store_ref: counted first unless the value is moved in, the
+    /// old one released), the bytes between them copied. A plain copy of the whole struct raced with another thread's
+    /// store into the same place: both released the one old value (FunctionLowering.Threads.cs).</summary>
+    internal WasmFunction StructStoreLockedFn(TypeDesc t, bool moved) => StructLockedFn(t, moved ? 1 : 0);
+    /// <summary>(dst, src): a struct with references read from memory another thread may store into, into a copy of
+    /// its own: the bytes copied, then each reference read again under its place's lock, counted (rt.load_retain).</summary>
+    internal WasmFunction StructLoadLockedFn(TypeDesc t) => StructLockedFn(t, 2);
+
+    WasmFunction StructLockedFn(TypeDesc t, int kind)
+    {
+        if (_structLocked.TryGetValue((t, kind), out var f)) return f;
+        f = Module.AddFunction((kind == 2 ? "rt.load_struct_locked " : kind == 1 ? "rt.store_struct_moved " : "rt.store_struct_locked ") + t, new FuncType([ValType.I32, ValType.I32], []));
+        _structLocked[(t, kind)] = f;
+        var e = new Emitter(f);
+        int size = ((DefType)t).InstanceFieldSize.AsInt;
+        var leaves = ReferenceLeaves(t).Select(l => l.Off).OrderBy(o => o).ToList();
+        if (kind == 2)
+        {
+            e.Get(0); e.Get(1); e.I32(size); e.Emit(WOp.MemoryCopy);
+            foreach (int off in leaves) { e.Get(0); e.Get(1); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } e.Call(LoadRetainFn); e.Store(WOp.I32Store, off); }
+            return f;
+        }
+        int at = 0;
+        void Gap(int to) { if (to > at) { e.Get(0); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.Get(1); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.I32(to - at); e.Emit(WOp.MemoryCopy); } }
+        foreach (int off in leaves)
+        {
+            Gap(off);
+            e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); }
+            e.Get(1); e.Load(WOp.I32Load, off); if (kind == 0) e.Call(Rt.Retain);
+            e.Call(StoreRefFn); e.Call(Rt.Release);
+            at = off + 4;
+        }
+        Gap(size);
+        return f;
+    }
+
+    /// <summary>Groups.cs's rt.copy_assign_linked and rt.clear_linked in the threaded build: each reference stored as a
+    /// store through its address in a store's region (Rt.StoreLockAtIf; the exchange Rt.RegionExchange inside one,
+    /// rt.store_ref outside), then only the bytes between the references copied or zeroed (a copy over a reference
+    /// would undo another thread's store meanwhile).</summary>
+    void EmitLinkedStructThreaded(Emitter e, TypeDesc st, bool copy)
+    {
+        int v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32), took = e.AddLocal(ValType.I32);
+        int size = ((DefType)st).InstanceFieldSize.AsInt;
+        var leaves = ReferenceLeaves(st).Select(l => l.Off).OrderBy(o => o).ToList();
+        int at = 0;
+        void Gap(int to)
+        {
+            if (to <= at) return;
+            e.Get(0); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); }
+            if (copy) { e.Get(1); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.I32(to - at); e.Emit(WOp.MemoryCopy); }
+            else { e.I32(0); e.I32(to - at); e.Emit(WOp.MemoryFill); }
+        }
+        foreach (int off in leaves)
+        {
+            Gap(off);
+            void Slot() { e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } }
+            Slot(); e.Call(CoreFn("Rt", "StoreLockAtIf")); e.Set(took);
+            if (copy) { e.Get(1); e.Load(WOp.I32Load, off); e.Call(Rt.Retain); } else e.I32(0);
+            Slot(); e.Call(LinkAtFn); e.Set(v);
+            e.Get(took); e.I32(1); e.Op(WOp.I32Eq);
+            e.If(ValType.I32); Slot(); e.Get(v); e.Call(CoreFn("Rt", "RegionExchange"));
+            e.Else(); Slot(); e.Get(v); e.Call(StoreRefFn); e.End();
+            e.Set(old);
+            e.Get(old); Slot(); e.Call(UnlinkAtFn);
+            e.Get(took); e.Call(CoreFn("Rt", "StoreUnlockIf"));
+            at = off + 4;
+        }
+        Gap(size);
+    }
+
+    // ------------------------------------------------------------------ static constructors (Statics.cs)
+
+    /// <summary>Thread ids rt.cctor_enter notes waits for (beyond them a wait is not followed: a deadlock among
+    /// initializers of threads made later than the 4096th is not seen).</summary>
+    const int CctorWaitThreads = 4096;
+    WasmFunction? _cctorEnter, _cctorExit;
+
+    /// <summary>(state word) -> 1 when this thread is to run the initializer (it claimed the word), 2 when it failed
+    /// before, 0 when it is done, or is this thread's own (running further up its stack), or waiting would close a
+    /// cycle. A thread that waits for another's initializer notes which (rt.cctor.waits, a word per thread id), and
+    /// before it waits follows the owners: the owner of the one it waits for, what that owner waits for, and so on.
+    /// Back at itself, waiting would never end: it goes on without waiting, the other type's statics as they are so
+    /// far, as .NET does (and as one thread does for its own initializers).</summary>
+    WasmFunction CctorEnterFn
+    {
+        get
+        {
+            if (_cctorEnter != null) return _cctorEnter;
+            _cctorEnter = Module.AddFunction("rt.cctor_enter", new FuncType([ValType.I32], [ValType.I32]));
+            var e = new Emitter(_cctorEnter);
+            var tid = ThreadIdGlobal;
+            int s = e.AddLocal(ValType.I32), o = e.AddLocal(ValType.I32), k = e.AddLocal(ValType.I32), w = e.AddLocal(ValType.I32), noted = e.AddLocal(ValType.I32);
+            var waits = NamedStatic("rt.cctor.waits", CctorWaitThreads * 4, 4);
+            void Slot(int t) { e.I32Addr(waits); e.Get(t); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); }
+            void Me() { e.I32Addr(waits); e.GGet(tid); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); }
+            void Unnote() { e.Get(noted); e.If(); Me(); e.I32(0); e.Store(WOp.I32AtomicStore); e.End(); }
+            var top = e.Loop();
+            e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(s); e.I32(-2); e.Op(WOp.I32Eq);
+            e.If(); Unnote(); e.I32(2); e.Op(WOp.Return); e.End();
+            e.Get(s); e.I32(0); e.Op(WOp.I32LtS);
+            e.Get(s); e.GGet(tid); e.Op(WOp.I32Eq); e.Op(WOp.I32Or);
+            e.If(); Unnote(); e.I32(0); e.Op(WOp.Return); e.End();
+            e.Get(s); e.Op(WOp.I32Eqz);
+            e.If();
+            e.Get(0); e.I32(0); e.GGet(tid); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz);
+            e.If(); Unnote(); e.I32(1); e.Op(WOp.Return); e.End();
+            e.Else();
+            // another thread (s) runs it: note the wait, then follow the owners
+            e.GGet(tid); e.I32(CctorWaitThreads); e.Op(WOp.I32LtU);
+            e.If(); Me(); e.Get(0); e.Store(WOp.I32AtomicStore); e.I32(1); e.Set(noted); e.End();
+            e.Get(s); e.Set(o); e.I32(0); e.Set(k);
+            {
+                var chainDone = e.Block(); var chain = e.Loop();
+                e.Get(o); e.GGet(tid); e.Op(WOp.I32Eq);
+                e.If(); Unnote(); e.I32(0); e.Op(WOp.Return); e.End();
+                e.Get(o); e.I32(1); e.Op(WOp.I32LtS); e.Get(o); e.I32(CctorWaitThreads); e.Op(WOp.I32GeU); e.Op(WOp.I32Or);
+                e.Get(k); e.I32(64); e.Op(WOp.I32GeU); e.Op(WOp.I32Or); e.BrIf(chainDone);
+                Slot(o); e.Load(WOp.I32AtomicLoad); e.Tee(w); e.Op(WOp.I32Eqz); e.BrIf(chainDone);
+                e.Get(w); e.Load(WOp.I32AtomicLoad); e.Set(o);
+                e.Get(k); e.I32(1); e.Op(WOp.I32Add); e.Set(k);
+                e.Br(chain); e.End(); e.End();
+            }
+            // (workers sleep on the word, the main thread spins: it may not block)
+            e.GGet(tid); e.I32(1); e.Op(WOp.I32Ne);
+            e.If(); e.Get(0); e.Get(s); e.I64(1000000); e.Load(WOp.MemoryAtomicWait32); e.Op(WOp.Drop); e.End();
+            e.End();
+            e.Br(top);
+            e.End();
+            e.I32(0);
+            return _cctorEnter;
+        }
+    }
+
+    /// <summary>(state word): the initializer ran: done, and the threads that wait for it woken.</summary>
+    WasmFunction CctorExitFn
+    {
+        get
+        {
+            if (_cctorExit != null) return _cctorExit;
+            _cctorExit = Module.AddFunction("rt.cctor_exit", new FuncType([ValType.I32], []));
+            var e = new Emitter(_cctorExit);
+            e.Get(0); e.I32(-1); e.Store(WOp.I32AtomicStore);
+            e.Get(0); e.I32(-1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop);
+            return _cctorExit;
+        }
+    }
+
+    // ------------------------------------------------------------------ the generated parts
+
+    /// <summary>Finish's end, the threaded build: the worker's start and the parking exports (SPEC 7.2).</summary>
+    void EmitThreadEntry()
+    {
+        if (!ThreadBuild) return;
+        void Export(string name, string method)
+        {
+            var target = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Threads", method));
+            var w = Module.AddFunction("export " + name, target.Type);
+            w.Exports.Add(name);
+            var we = new Emitter(w);
+            for (int i = 0; i < target.Type.Params.Length; i++) we.Get(i);
+            we.Call(target);
+        }
+        Export("il2wasm_park", "ParkAll");
+        Export("il2wasm_resume", "ResumeAll");
+        Export("il2wasm_parked_count", "ParkedCount");
+        Export("il2wasm_live_workers", "LiveCount");
+        // (what the counts and the lock call, asked for here, with the program, not when they are written late)
+        if (Groups.Any)
+            foreach (var name in new[] { "ArenaRetainSlow", "ArenaReleaseSlow", "RunDeferredDestroys" })
+                if (TryCoreMethod("Il2Wasm.Runtime", "Rt", name) is { } m) FunctionFor(m);
+        _ = LockExit;
+        if (Solution != null) _ = Solution.ThreadEscape; // (IL2WASM_IL_THREADS_TRACE=1 reports it)
+        var run = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Threads", "Run"));
+        var f = Module.AddFunction("__thread_entry", new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []));
+        f.Exports.Add("__thread_entry");
+        var e = new Emitter(f);
+        e.Get(0); e.GSet(StackPointer);
+        e.Get(1); e.GSet(TlsBaseGlobal);
+        e.Get(2); e.GSet(ThreadIdGlobal);
+        var caught = e.Block(ValType.I32);
+        e.TryTable(null, (0, ExceptionTag, caught));
+        e.Get(3); e.Call(run);
+        // (the thread's stack and thread-local block are not used any more: Threads can reuse them)
+        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore);
+        e.Op(WOp.Return);
+        e.End();
+        e.Op(WOp.Unreachable);
+        e.End();
+        int ex = e.AddLocal(ValType.I32);
+        e.Set(ex);
+        if (TryCoreMethod("Il2Wasm.Runtime", "Rt", "ReportUnhandled") is { } report) { e.Get(ex); e.Call(FunctionFor(report)); }
+        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore);
+    }
+
+    /// <summary>GenerateLate's end, the threaded build: the counts made atomic (after the groups' rewrite, whose member
+    /// counts they keep, with the group's lock: Rt.ArenaRetainSlow, ArenaReleaseSlow), and the release of a thread's
+    /// thread statics.</summary>
+    void EmitThreadsLate()
+    {
+        if (!ThreadBuild) return;
+        AtomicCounts();
+        if (_releaseThreadStatics != null)
+        {
+            var e = new Emitter(_releaseThreadStatics);
+            foreach (var f in _tlsFields)
+            {
+                var k = Kinds.Of(f.FieldType);
+                if (k == VK.Ref)
+                {
+                    int i = _tlsBlockAt[(f.OwningType, 3)], off = f.Offset.AsInt;
+                    var at = new LateAddr(() => TlsOffsets()[i] + off);
+                    int old = e.AddLocal(ValType.I32);
+                    e.GGet(TlsBaseGlobal); e.I32Addr(at); e.Op(WOp.I32Add); e.Load(WOp.I32Load); e.Set(old);
+                    e.GGet(TlsBaseGlobal); e.I32Addr(at); e.Op(WOp.I32Add); e.I32(0); e.Store(WOp.I32Store);
+                    e.Get(old); e.Call(Rt.Release);
+                }
+                else if (k == VK.Struct && Kinds.Counted(f.FieldType))
+                {
+                    int i = _tlsBlockAt[(f.OwningType, 3)], off = f.Offset.AsInt;
+                    e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType));
+                }
+            }
+        }
+    }
+
+    /// <summary>rt.retain and rt.release as compare-and-swap loops (RuntimeFns2.EmitThreadSupport): the count is
+    /// exchanged for the new one, so a count that changes its meaning meanwhile (an object joining a group, Rt.ArenaJoin)
+    /// is seen; the release that takes the last reference destroys the object, at once. Immortal (-1) and dead (0) stay.
+    /// A group's member (below -1) counts in its word with no lock while it keeps outside references; its first and
+    /// its last go under its group's lock (Rt.ArenaRetainSlow, ArenaReleaseSlow: 0 when it was no member by then).</summary>
+    void AtomicCounts()
+    {
+        bool groups = Groups.Any && TryCoreMethod("Il2Wasm.Runtime", "Rt", "ArenaRetainSlow") != null;
+        var retainSlow = groups ? ArenaRt("ArenaRetainSlow") : null;
+        var releaseSlow = groups ? ArenaRt("ArenaReleaseSlow") : null;
+        EmitRetain(Rt.Retain, true, retainSlow);
+        EmitRelease(Rt.Release, true, releaseSlow);
+        // (the same for objects no other thread can reach, Memory/Threads.cs: the word read and written plainly; a group's
+        // member's first and last outside references still under its group's lock, which other members' threads share)
+        // (a body with no loop, as the unthreaded build's rt.retain and rt.release are, so that V8 inlines it into the caller;
+        // what is not a plain count goes to the loops, as before. IL2WASM_NO_STRAIGHT_PLAIN=1: the loop bodies)
+        if (_retainPlain != null)
+        {
+            if (s_noStraightPlain) EmitRetain(_retainPlain, false, retainSlow);
+            else
+            {
+                var slow = Module.AddFunction("rt.retain_plain_slow", new FuncType([ValType.I32], [ValType.I32]));
+                EmitRetain(slow, false, retainSlow);
+                EmitRetainPlain(_retainPlain, slow);
+            }
+        }
+        if (_releasePlain != null)
+        {
+            if (s_noStraightPlain) EmitRelease(_releasePlain, false, releaseSlow);
+            else
+            {
+                var slow = Module.AddFunction("rt.release_plain_slow", new FuncType([ValType.I32], []));
+                EmitRelease(slow, false, releaseSlow);
+                EmitReleasePlain(_releasePlain, slow);
+            }
+        }
+    }
+
+    /// <summary>The count word exchanged for value (on the stack after the word's address and the old value r): a
+    /// compare-and-swap that branches to done when it took, or (plain) a store that always takes.</summary>
+    static void Exchange(Emitter e, bool atomic, int r, Action value, Label done)
+    {
+        if (atomic) { e.Get(0); e.Get(r); value(); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done); }
+        else { e.Get(0); value(); e.Store(WOp.I32Store); e.Br(done); }
+    }
+
+    static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2WASM_NO_STRAIGHT_PLAIN") == "1";
+
+    /// <summary>rt.retain_plain without a loop: a plain object's count plus one, a member's outside count one more, anything
+    /// else (a member with no outside reference: the group's lock) by the loop's function.</summary>
+    void EmitRetainPlain(WasmFunction f, WasmFunction slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 1);
+        CheckedCount(e, false);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Else();
+        e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.Else();
+        e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(slow); e.Op(WOp.Drop); e.End();
+        e.End();
+        e.End();
+        e.End();
+        e.Get(0);
+    }
+
+    /// <summary>rt.release_plain without a loop (see EmitRetainPlain).</summary>
+    void EmitReleasePlain(WasmFunction f, WasmFunction slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 2);
+        CheckedCount(e, true);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
+        e.Else();
+        e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Else();
+        e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
+        e.If(); e.Get(0); e.Call(slow); e.End();
+        e.End();
+        e.End();
+        e.End();
+    }
+
+    void EmitRetain(WasmFunction f, bool atomic, WasmFunction? slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 1);
+        CheckedCount(e, false);
+        e.Get(0); e.If();
+        var done = e.Block(); var top = e.Loop();
+        e.Get(0); e.Load(atomic ? WOp.I32AtomicLoad : WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Add); }, done);
+        e.Br(top);
+        e.End();
+        if (slow != null)
+        {
+            e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
+            e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+            e.If();
+            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Sub); }, done);
+            e.Br(top);
+            e.End();
+            e.Get(0); e.Call(slow); e.BrIf(done);
+            e.Br(top);
+        }
+        e.End(); e.End();
+        e.End();
+        e.Get(0);
+    }
+
+    void EmitRelease(WasmFunction f, bool atomic, WasmFunction? slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 2);
+        CheckedCount(e, true);
+        e.Get(0); e.If();
+        var done = e.Block(); var top = e.Loop();
+        e.Get(0); e.Load(atomic ? WOp.I32AtomicLoad : WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        if (atomic) { e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Ne); e.BrIf(top); }
+        else { e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store); }
+        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
+        e.Br(done);
+        e.End();
+        if (slow != null)
+        {
+            e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
+            e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
+            e.If();
+            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Add); }, done);
+            e.Br(top);
+            e.End();
+            e.Get(0); e.Call(slow); e.BrIf(done);
+            e.Br(top);
+        }
+        e.End(); e.End();
+        e.End();
+    }
+
+    WasmFunction? _retainPlain, _releasePlain;
+    /// <summary>rt.retain_plain and rt.release_plain: the counts of objects no other thread can reach (the threaded
+    /// build; Memory/Threads.cs); bodies written with rt.retain's (AtomicCounts).</summary>
+    internal WasmFunction RetainPlain => _retainPlain ??= Module.AddFunction("rt.retain_plain", new FuncType([ValType.I32], [ValType.I32]));
+    internal WasmFunction ReleasePlain => _releasePlain ??= Module.AddFunction("rt.release_plain", new FuncType([ValType.I32], []));
+
+    /// <summary>The release of what a slot holds (its type set, or its declared type's cone): rt.release_plain where no
+    /// object of those types can be reached by another thread, else rt.release (always rt.release without threads).</summary>
+    internal WasmFunction ReleaseOfHeld(IEnumerable<TypeDesc>? holds, TypeDesc declared) =>
+        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShare(holds, declared) ? ReleasePlain : Rt.Release;
+
+    /// <summary>Objects of this declared type may be reached by another thread.</summary>
+    internal bool SharesType(TypeDesc? t) => ThreadBuild && (Solution is not { } sol || sol.ThreadEscape.MayShare(null, t));
+
+    /// <summary>What the slot a store at this site replaces may be reached by another thread (by the slot's type set).</summary>
+    internal bool SharesSlot(Il2Wasm.IL.Ir.Node site, TypeDesc t)
+    {
+        if (!ThreadBuild) return false;
+        if (Solution is not { } sol) return true;
+        IEnumerable<TypeDesc>? holds = site.Op switch
+        {
+            Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.FieldHolds(f),
+            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ElementsHold(at.ElementType),
+            _ => null,
+        };
+        return sol.ThreadEscape.MayShare(holds, t);
+    }
+}

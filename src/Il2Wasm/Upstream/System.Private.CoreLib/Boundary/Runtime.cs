@@ -5038,6 +5038,23 @@ namespace Il2Wasm.Runtime
             return val;
         }
 
+        /// <summary>The elements of a static readonly array, as ArenaPin pins the array: the objects it holds when it is
+        /// stored (filled by its maker, a static constructor's helper) live as long as the program too (MEMORY-IR 2.5's
+        /// Persistent), so they join no group: a store into one is a plain counted reference, and what is linked into
+        /// it is not merged with the queue's other holders (TimerQueue.Instances: its Timers' garbage never reached a
+        /// total of 0 when a queue joined it). One level; `dataOffset` is the array's first element.</summary>
+        public static int ArenaPinElements(int arr, int dataOffset)
+        {
+            if (arr == 0 || Mem.LoadI32(arr) <= 0) return arr;
+            int n = Mem.LoadI32(arr + 12);
+            for (int i = 0; i < n; i++)
+            {
+                int e = Mem.LoadI32(arr + dataOffset + 4 * i);
+                if (e != 0 && Mem.LoadI32(e) > 0) Mem.StoreI32(e + 8, Mem.LoadI32(e + 8) | int.MinValue);
+            }
+            return arr;
+        }
+
         // ------------------------------------------------------------------ parts (docs/MEMORY-IR.md 5.2)
         // The part protocol: the run-time half of the owner-chain proofs (Memory/Groups.cs). A part p is held by one
         // owning slot of its owner (a Down slot of an exclusive-part edge), and its back reference U (an Up(k) field, the

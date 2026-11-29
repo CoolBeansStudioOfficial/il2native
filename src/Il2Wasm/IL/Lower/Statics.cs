@@ -15,9 +15,9 @@ namespace Il2Wasm.IL.Lower;
 //     now and again, the same object, at every later access, as CoreCLR does.
 // The check at an access is the back end's shape (i32.const flag; i32.load; i32.const -1; i32.ne; if; call
 // "static init T"; end) so Wasm/InitChecks.cs removes the ones that follow another.
-// Threads: the IL front end compiles one thread today (Rt.ThreadMode 0). The threaded protocol (the word holds the
-// running thread's id, other threads wait, a wait that would close a cycle goes on: RuntimeFns2.EmitCctorSupport)
-// comes with threads; it is not here yet.
+// Threads (the threaded build, Threads.cs): the word holds the running thread's id while its initializer runs, other
+// threads wait for it, and a wait that would close a cycle (two types whose initializers use each other, started by two
+// threads at once) goes on without waiting, as .NET does (RuntimeFns2.EmitCctorSupport's protocol, rt.cctor_enter).
 public sealed partial class IlCompiler
 {
     WasmFunction? _cctorFailed, _cctorCheck;
@@ -74,7 +74,9 @@ public sealed partial class IlCompiler
                 f.Get(3); f.Call(Rt.Release);
             }
             else { f.Get(1); f.Get(3); f.Store(WOp.I32Store); }
-            f.Get(0); f.I32(-2); f.Store(WOp.I32Store);
+            // (threads: atomic, and the threads that wait for the initializer woken, Threads.cs)
+            f.Get(0); f.I32(-2); f.Store(ThreadBuild ? WOp.I32AtomicStore : WOp.I32Store);
+            if (ThreadBuild) { f.Get(0); f.I32(-1); f.Load(WOp.MemoryAtomicNotify); f.Op(WOp.Drop); }
             f.Get(1); f.Load(WOp.I32Load); f.Call(Rt.Retain);
             EmitThrow(f);
             // (flag, saved): the type's initializer failed before: its exception again
@@ -83,9 +85,21 @@ public sealed partial class IlCompiler
             c.Get(0); c.Load(WOp.I32Load); c.I32(-2); c.Op(WOp.I32Eq);
             c.If(); c.Get(1); c.Load(WOp.I32Load); c.Call(Rt.Retain); EmitThrow(c); c.End();
         }
-        e.I32Addr(flag); e.Load(WOp.I32Load); e.Op(WOp.I32Eqz);
-        e.If();
-        e.I32Addr(flag); e.I32(-1); e.Store(WOp.I32Store);
+        if (ThreadBuild)
+        {
+            // (threads: rt.cctor_enter says 1 run it, 0 done or this thread's own or a cycle, 2 failed before)
+            int r = e.AddLocal(ValType.I32);
+            e.I32Addr(flag); e.Call(CctorEnterFn); e.Tee(r); e.I32(2); e.Op(WOp.I32Eq);
+            e.If(); e.I32Addr(flag); e.I32Addr(saved); e.Call(_cctorCheck!); e.End();
+            e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+            e.If();
+        }
+        else
+        {
+            e.I32Addr(flag); e.Load(WOp.I32Load); e.Op(WOp.I32Eqz);
+            e.If();
+            e.I32Addr(flag); e.I32(-1); e.Store(WOp.I32Store);
+        }
         // (a boundary for the first pass: what the initializer throws is the runtime's to wrap, Filters.cs)
         int rec = e.AddLocal(ValType.I32);
         e.I32(0); e.I32(0); e.Call(EhPush); e.Set(rec);
@@ -94,6 +108,7 @@ public sealed partial class IlCompiler
         e.Call(FunctionFor(cctor));
         e.End();
         e.Get(rec); e.Call(EhPop);
+        if (ThreadBuild) { e.I32Addr(flag); e.Call(CctorExitFn); }
         e.Op(WOp.Return);
         e.End();
         // (the inner exception on the stack, owned: wrapped and thrown)
@@ -103,8 +118,7 @@ public sealed partial class IlCompiler
         e.I32Addr(flag); e.I32Addr(saved); e.I32Addr(StringLiteral(InitName(t))); e.Get(inner);
         e.Call(_cctorFailed);
         e.Op(WOp.Unreachable);
-        e.Else();
-        e.I32Addr(flag); e.I32Addr(saved); e.Call(_cctorCheck!);
+        if (!ThreadBuild) { e.Else(); e.I32Addr(flag); e.I32Addr(saved); e.Call(_cctorCheck!); }
         e.End();
     }
 

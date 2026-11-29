@@ -54,6 +54,8 @@ try
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
     if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name: the cycle tests fail until cycles are freed)
+    // (only by name, "threads" or a program's "tNNN", until they all pass: docs/MEMORY-IR.md S3)
+    if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);
     if (RuntimePrograms.Wants(filter)) RuntimePrograms.Run(c, filter);
 }
 finally { try { Directory.Delete(Build.Dir, true); } catch { } }
