@@ -118,6 +118,7 @@ public sealed partial class Importer
         ForeachList.Run(_body); // (`foreach` over a List without its enumerator: ForeachList.cs)
         foreach (var b in _body.Blocks) b.Region.Blocks.Add(b);
         for (int i = 0; i < _body.Blocks.Count; i++) _body.Blocks[i].Id = i;
+        Il2Wasm.IL.Memory.Idioms.Apply(_body);
         return _body;
     }
 
