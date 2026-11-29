@@ -1384,6 +1384,18 @@ suites green and a merge to main. The bars apply to each slice in addition to th
     last outside reference take the fast paths a program without threads has (`ArenaRetain`, `ArenaRelease`). `IL2WASM_NO_LOCAL_GROUPS=1`:
     every component locked. t285, t286. idle tree on the desk machine 2.48x to 2.02x the no-threads build.
 
+- **Late imports in a threaded build (2026-11-29, `claude/late-shared`)**: a function lowering imports itself (Solver.Late: the runtime's helpers
+  generated code calls, a generic instantiation only the last round names: `ArrayPool<int>`'s `Rent`/`Return`, `Array.Empty<int>`,
+  `Interlocked.CompareExchange<EqualityComparer<ushort>>`, the long and char formatters) is outside the escape analysis' call graph, so the statics
+  it touches looked the main thread's alone. Interim, sound for the late function's own code: in a threaded build a function the solution does
+  not cover is shared in everything it does (`FunctionLowering.LateMethod`: static accesses and loads, Interlocked targets and addresses, counts;
+  `IL2WASM_NO_LATE_SHARED=1` restores the old way); the runtime's own statics are always shared (ca98d356); t290 guards it. **Open, the proper fix
+  closes both holes**: (1) a static a late function touches that a covered function also touches stays plain on the covered side (the covered code
+  was lowered by the analysis' answer: main thread only); (2) a struct counted through `rt.retain_struct` and `rt.release_struct` is decided by
+  type, which a late function can reach. The fix is to hand late requests to the analysis (the compile-speed agent's `NeedLog.LateMethods()`): the
+  late methods join the round's method set, so the worker statics, the escape closure and every lowering decision see them, or an extra round
+  whenever a late function touches a static.
+
 ### S4. Parallel work
 
 - **Threads**: context-sensitive sites widened where 9.1 shows misclassified hot sites; `Parallel.For`/PLINQ shapes;

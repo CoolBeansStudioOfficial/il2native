@@ -24,6 +24,9 @@ static class P
             if (cmp.Equals((ushort)(i & 7), 3)) n++;
             for (int k = 0; k < 32; k++) if (a[k] != seed + k) bad++;
             ArrayPool<int>.Shared.Return(a);
+            // (the instantiations the runtime's own code names: a long and a char formatted, a list of ints grown, an uninitialized int array)
+            n += ((long)i * 1000003L).ToString().Length + ((char)('a' + (i & 7))).ToString().Length + (GC.AllocateUninitializedArray<int>(8).Length == 8 ? 1 : 0);
+            if ((i & 1023) == 0) { var l = new List<int>(); for (int k = 0; k < 40; k++) l.Add(k); n += l.Count; }
         }
         return bad * 1000000 + n;
     }
