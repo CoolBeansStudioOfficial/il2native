@@ -243,20 +243,29 @@ public sealed partial class IlCompiler
         IlCompiler? last = null;
         WasmFunction? main = null;
         bool accepted = false;
+        // (the worklist goes on across the passes: a seed a whole round found is one more root of the same facts, which only
+        // descend, so what was reached stays reached and only what the seed adds is imported; IL2WASM_IL_WORKLIST_FRESH=1: a new one each pass)
+        Worklist? wl = null;
+        var rootedSeeds = new HashSet<MethodDesc>();
+        var rootedTypes = new HashSet<TypeDesc>();
         for (int iter = 0; ; iter++)
         {
-            var host = FreshRound(round++, false);
-            host.Facts.Cache = null;
-            var wl = host._wl = new Worklist(host, taken, reachedBefore);
-            host._solver = wl.Sv;
-            // (the roots: what code outside the IR calls)
-            if (entry != null) wl.Sv.Root(entry);
-            foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
-            host.RootPluginExports();
-            host.RootStateExports();
-            foreach (var m in seeds) if (s_justified && seedWhy.TryGetValue(m, out var sw)) wl.Defer(sw, m, null, !seedIndirect.Contains(m)); else wl.Sv.Root(m, !seedIndirect.Contains(m));
+            if (wl == null || s_fresh)
+            {
+                var host = FreshRound(round++, false);
+                host.Facts.Cache = null;
+                wl = host._wl = new Worklist(host, taken, reachedBefore);
+                host._solver = wl.Sv;
+                rootedSeeds.Clear(); rootedTypes.Clear();
+                // (the roots: what code outside the IR calls)
+                if (entry != null) wl.Sv.Root(entry);
+                foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
+                host.RootPluginExports();
+                host.RootStateExports();
+            }
+            foreach (var m in seeds) if (rootedSeeds.Add(m)) { if (s_justified && seedWhy.TryGetValue(m, out var sw)) wl.Defer(sw, m, null, !seedIndirect.Contains(m)); else wl.Sv.Root(m, !seedIndirect.Contains(m)); }
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") { foreach (var t in seedTypes) Console.Error.WriteLine("seed type " + t + " why " + (typeWhy.TryGetValue(t, out var tyw) ? string.Join(",", tyw.Select(x => x.ToString())) : "-")); foreach (var m in seeds) Console.Error.WriteLine("seed method " + m); }
-            foreach (var t in seedTypes) if (s_justified && typeWhy.TryGetValue(t, out var tw)) wl.Defer(tw, null, t, true); else wl.Sv.SeedConstructed(t);
+            foreach (var t in seedTypes) if (rootedTypes.Add(t)) { if (s_justified && typeWhy.TryGetValue(t, out var tw)) wl.Defer(tw, null, t, true); else wl.Sv.SeedConstructed(t); }
             wl.Sv.Reach();
             facts = wl.P.Close(LiveImplementationsOf(wl), wl.Sv.ConstructedList);
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FIELD") is { Length: > 0 } wf0)
@@ -339,6 +348,7 @@ public sealed partial class IlCompiler
     }
 
     const int ConvergeWholeBound = 6;
+    static readonly bool s_fresh = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FRESH") == "1";
     static readonly bool s_direct = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DIRECT") != "0";
 
     /// <summary>What a whole round's lowering added that the IR's summaries do not show: the methods it imported late or
