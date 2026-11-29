@@ -32,7 +32,15 @@ sealed partial class FunctionLowering
     internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
         && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
 
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
+    bool Shares(Node v) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
+
+    /// <summary>This function was imported after the thread escape analysis (a late import: a runtime function generated code calls, a
+    /// generic instantiation only a later round names): it is outside the analysis' call graph, so the statics it touches look the
+    /// main thread's alone, and nothing it loads or counts can be taken for local. In a threaded build everything it does is shared: its
+    /// static accesses, its Interlocked operations and addresses, its counts. (The proper fix is to hand late requests to the analysis,
+    /// NeedLog.LateMethods(); until then this is sound and slow only for these functions. IL2WASM_NO_LATE_SHARED=1: as before.)</summary>
+    bool LateMethod => IlCompiler.ThreadBuild && !s_noLateShared && C.Solution is { } lsol && !lsol.Covers(_body.Method);
+    static readonly bool s_noLateShared = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LATE_SHARED") == "1";
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
@@ -52,9 +60,9 @@ sealed partial class FunctionLowering
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
-    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !C.SharesType(_body.Vars[i].Type)) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? C.ReleasePlain : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
-    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !C.SharesSlot(site, t)) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? C.ReleasePlain : C.Rt.Release;
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
     /// object's field or element another thread may reach, a static a worker touches, or a place known only by its
@@ -62,6 +70,7 @@ sealed partial class FunctionLowering
     bool SlotShared(Node site)
     {
         if (!IlCompiler.ThreadBuild) return false;
+        if (LateMethod) return true;
         switch (site.Op)
         {
             case Opc.LdFld: case Opc.StFld: case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
@@ -85,6 +94,7 @@ sealed partial class FunctionLowering
 
     bool AddressShared(Node a)
     {
+        if (LateMethod) return true;
         switch (a.Op)
         {
             case Opc.LdFldA: return a.A.Length == 0 || Place(a.A[0]);
