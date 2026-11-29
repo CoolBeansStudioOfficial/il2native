@@ -357,7 +357,7 @@ namespace System
 
         internal object? InternalGetValue(nint index)
         {
-            if (GetType().GetElementType()!.IsPointer)
+            if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
                 throw new NotSupportedException(SR.NotSupported_Type);
 
             // (il2wasm: the array and the value as values, not through handles, so that the type sets follow them)
@@ -366,7 +366,7 @@ namespace System
 
         internal void InternalSetValue(object? value, nint index)
         {
-            if (GetType().GetElementType()!.IsPointer)
+            if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
                 throw new NotSupportedException(SR.NotSupported_Type);
 
             SetValueImpl(this, value, (int)index);

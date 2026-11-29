@@ -558,6 +558,8 @@ public sealed partial class IlCompiler
         if (t.IsPointer) f |= 32;
         if (t.IsGenericDefinition) f |= 64;
         if (t.IsNullable) f |= 128;
+        // (a function pointer of an unmanaged calling convention: delegate* unmanaged<...>)
+        if (t is FunctionPointerType fp && (fp.Signature.Flags & MethodSignatureFlags.UnmanagedCallingConventionMask) != 0) f |= 256;
         return f;
     }
 

@@ -221,6 +221,8 @@ namespace System.Runtime.CompilerServices
                 throw new SerializationException(SR.Format(SR.Serialization_InvalidType, type));
             }
 
+            // (a pointer, a function pointer or a by-ref type has no object: ArgumentException, as the desktop runtime says)
+            if (rt.IsPointer || rt.IsFunctionPointer || rt.IsByRef) throw new ArgumentException(SR.NotSupported_Type);
             return GetUninitializedObjectInternal(new RuntimeTypeHandle(rt).Value);
         }
 
