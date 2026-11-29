@@ -1736,11 +1736,20 @@ public sealed partial class ProgramSolution
         internal readonly Dictionary<FieldDesc, FieldDesc> PartUp = new();
         internal readonly List<(TypeDesc Type, FieldDesc Up)> PartTypes = [];
 
+        bool PartsThreadLocal(IEnumerable<int> types)
+        {
+            if (!S.Threaded) return true;
+            var esc = S.ThreadEscape;
+            if (esc.All) return false;
+            foreach (int i in types) if (esc.MayShare(null, _all[i])) return false;
+            return true;
+        }
+
         static bool IsClassField(FieldDesc f) => f.FieldType is DefType { IsValueType: false, IsInterface: false } && !f.FieldType.IsString && !f.IsStatic;
 
         void DetectParts()
         {
-            if (Groups.NoParts || _reflectionSets || S.Threaded) return;
+            if (Groups.NoParts || _reflectionSets) return;
             var tried = new HashSet<Hub>();
             for (bool again = true; again;)
             {
@@ -1773,6 +1782,7 @@ public sealed partial class ProgramSolution
                     // the parts have no finalizer (a finalizer would read the Up field while its owner is being freed)
                     var parts = Enumerable.Range(0, N).Where(i => _all[i] is DefType { IsValueType: false } x && x.CanCastTo(pt)).ToList();
                     if (parts.Any(i => Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(_all[i]) != null)) continue;
+                    if (!PartsThreadLocal(parts.Concat(tu))) continue;
                     // (what if: the Up edge out; the parts must be on no cycle-capable component after it)
                     var savedAdj = _adj[u.Node].ToList();
                     var comp0 = _comp; var members0 = _members.ToList(); var capable0 = _capable.ToList();
@@ -1816,7 +1826,7 @@ public sealed partial class ProgramSolution
 
         void DetectPartLists()
         {
-            if (Groups.NoPartLists || _reflectionSets || S.Threaded) return;   // (as part pairs: the part protocol is not atomic)
+            if (Groups.NoPartLists || _reflectionSets) return;   // (as part pairs: the part protocol is not atomic)
             var tried = new HashSet<Hub>();
             foreach (var u in _hubs.ToList())
             {
@@ -1877,6 +1887,7 @@ public sealed partial class ProgramSolution
                 if (partArray != null && _newArrays.Any(x => x.Type == partArray && x.M.OwningType != listType)) { Why("an array of the parts made outside the list"); continue; }
                 var parts = Enumerable.Range(0, N).Where(i => _all[i] is DefType { IsValueType: false } x && x.CanCastTo(pt)).ToList();
                 if (parts.Any(i => Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(_all[i]) != null)) { Why("a part has a finalizer"); continue; }
+                if (!PartsThreadLocal(parts.Concat(tu).Append(lti).Concat(Array.FindIndex(_all, t => t is ArrayType at && at.IsSzArray && at.ElementType == pt) is var ai && ai >= 0 ? [ai] : []))) { Why("a type of the pair may be reached by two threads"); continue; }
                 // (what if: the Up edge out; the owners, the list, its array and the parts must be on no cycle-capable component)
                 var owners = tu.Select(t => t).ToList();
                 var arrNode = Array.FindIndex(_all, t => t is ArrayType at && at.IsSzArray && at.ElementType == pt);

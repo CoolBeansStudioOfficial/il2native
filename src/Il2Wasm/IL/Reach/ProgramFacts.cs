@@ -110,6 +110,7 @@ public sealed class ProgramFacts : ISccpOracle
         MarshalUnknown |= sum.MarshalUnknown;
         AttributeQueryUnknownTarget |= sum.AttributeQueryUnknownTarget;
         AttributeQueryUnknownType |= sum.AttributeQueryUnknownType;
+        if (sum.Flow != null) { Flow.Add(sum.Flow); foreach (var nt in sum.Flow.NamedTypes) { TypeObjects.Add(nt); NamedTypes.Add(nt); } }
         foreach (var (c, args) in sum.ArgMeets) Meet(c, args);
         foreach (var t in sum.Aliased) _aliased.Add(t);
         if (sum.Return is { } ret) _returns[m] = ret;
@@ -131,6 +132,12 @@ public sealed class ProgramFacts : ISccpOracle
     /// DestroyStructure) name; MarshalUnknown when a call's type is not one the code names (any type then).</summary>
     public readonly HashSet<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
+    /// <summary>Type flow (SPEC 6.6): where the Type values of the code that can run go, and its reflection calls.</summary>
+    public readonly FlowSolver Flow = new();
+    /// <summary>The types Type.GetType("name") with a constant name finds: Type objects the program can get (like typeof's).</summary>
+    public readonly HashSet<TypeDesc> NamedTypes = [];
+    /// <summary>A method reached other than by the calls the propagation saw (its parameters' values are not known).</summary>
+    public bool IsIndirect(MethodDesc m) => _indirect.Contains(m);
     readonly Dictionary<FieldDesc, Val> _fields = new();
 
     public Val InstanceField(Node load) => Previous != null && load.X is FieldDesc f ? Previous.Field(f) : Val.Bottom;

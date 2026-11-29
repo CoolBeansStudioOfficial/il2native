@@ -38,6 +38,7 @@ public sealed partial class IlCompiler
         foreach (var p in _nativePaths) next.LoadNatives(p);
         next.ExportModules.AddRange(ExportModules);
         next.ProgramModule = ProgramModule;
+        next.KeepMetadata.AddRange(KeepMetadata);
         CarryOverLibraries(next);
         // (the plugins: what they registered, the state exports, Facts.Rewrite: PluginHooks.cs)
         next.StateExports = StateExports;

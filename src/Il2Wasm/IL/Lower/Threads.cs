@@ -52,6 +52,8 @@ public sealed partial class IlCompiler
             try
             {
                 var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = true };
+                // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
+                again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
                 again.Plugins.AddRange(Plugins);
                 foreach (var p in _nativePaths) again.LoadNatives(p);
                 var bytes = again.Compile(entry);
@@ -654,8 +656,26 @@ public sealed partial class IlCompiler
         bool groups = Groups.Any && TryCoreMethod("Il2Wasm.Runtime", "Rt", "ArenaRetainSlow") != null;
         var retainSlow = groups ? ArenaRt("ArenaRetainSlow") : null;
         var releaseSlow = groups ? ArenaRt("ArenaReleaseSlow") : null;
-        EmitRetain(Rt.Retain, true, retainSlow);
-        EmitRelease(Rt.Release, true, releaseSlow);
+        // (the part protocol's count words, -(outside + 2): a part is held by objects no other thread reaches, which is what
+        // lets a pair or list be taken in a threaded build (Memory/Groups.cs PartsThreadLocal), so its first and last
+        // outside references take no lock: PartRetainSlow and PartReleaseSlow, plainly)
+        if (Parts)
+        {
+            retainSlow = PartSlow("rt.retain_slow_part", PartRetainSlowFn, retainSlow);
+            releaseSlow = PartSlow("rt.release_slow_part", PartReleaseSlowFn, releaseSlow);
+        }
+        // (the shared counts as straight bodies too, without a loop: an immortal or dead object at once, a positive count by one
+        // compare-and-swap, anything else, or a lost race, by the loop's function. IL2WASM_STRAIGHT_ATOMIC=1 only: measured no gain on the tree scene)
+        if (s_noStraightPlain || s_straightAtomic != "1") { EmitRetain(Rt.Retain, true, retainSlow); EmitRelease(Rt.Release, true, releaseSlow); }
+        else
+        {
+            var rl = Module.AddFunction("rt.retain_loop", new FuncType([ValType.I32], [ValType.I32]));
+            EmitRetain(rl, true, retainSlow);
+            EmitRetainAtomic(Rt.Retain, rl);
+            var ll = Module.AddFunction("rt.release_loop", new FuncType([ValType.I32], []));
+            EmitRelease(ll, true, releaseSlow);
+            EmitReleaseAtomic(Rt.Release, ll);
+        }
         // (the same for objects no other thread can reach, Memory/Threads.cs: the word read and written plainly; a group's
         // member's first and last outside references still under its group's lock, which other members' threads share)
         // (a body with no loop, as the unthreaded build's rt.retain and rt.release are, so that V8 inlines it into the caller;
@@ -682,6 +702,21 @@ public sealed partial class IlCompiler
         }
     }
 
+    /// <summary>A slow path of the threaded counts that tells a part from a group's member (Rt.PartUOff of its type): the
+    /// part's own, else `other` (a group's, whose answer 0 means no member by then), else 1 (nothing more to do).</summary>
+    WasmFunction PartSlow(string name, WasmFunction part, WasmFunction? other)
+    {
+        var f = Module.AddFunction(name, new FuncType([ValType.I32], [ValType.I32]));
+        var e = new Emitter(f);
+        e.Get(0); e.Load(WOp.I32Load, 4); e.Call(PartUOffFn);
+        e.If(ValType.I32);
+        e.Get(0); e.Call(part); e.I32(1);
+        e.Else();
+        if (other != null) { e.Get(0); e.Call(other); } else e.I32(1);
+        e.End();
+        return f;
+    }
+
     /// <summary>The count word exchanged for value (on the stack after the word's address and the old value r): a
     /// compare-and-swap that branches to done when it took, or (plain) a store that always takes.</summary>
     static void Exchange(Emitter e, bool atomic, int r, Action value, Label done)
@@ -690,6 +725,7 @@ public sealed partial class IlCompiler
         else { e.Get(0); value(); e.Store(WOp.I32Store); e.Br(done); }
     }
 
+    static readonly string? s_straightAtomic = System.Environment.GetEnvironmentVariable("IL2WASM_STRAIGHT_ATOMIC");
     static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2WASM_NO_STRAIGHT_PLAIN") == "1";
 
     /// <summary>rt.retain_plain without a loop: a plain object's count plus one, a member's outside count one more, anything
@@ -711,7 +747,10 @@ public sealed partial class IlCompiler
         e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
         e.Else();
         e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
-        e.If(); e.Get(0); e.Call(slow); e.Op(WOp.Drop); e.End();
+        e.If();
+        if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartRetainSlowFn); }, () => { e.Get(0); e.Call(slow); e.Op(WOp.Drop); });
+        else { e.Get(0); e.Call(slow); e.Op(WOp.Drop); }
+        e.End();
         e.End();
         e.End();
         e.End();
@@ -738,7 +777,57 @@ public sealed partial class IlCompiler
         e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
         e.Else();
         e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
-        e.If(); e.Get(0); e.Call(slow); e.End();
+        e.If();
+        if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartReleaseSlowFn); }, () => { e.Get(0); e.Call(slow); });
+        else { e.Get(0); e.Call(slow); }
+        e.End();
+        e.End();
+        e.End();
+        e.End();
+    }
+
+    /// <summary>rt.retain without a loop: immortal (-1) and dead (0) objects are left at once, a positive count goes up by one
+    /// compare-and-swap that took, and anything else (a group's member, a lost race) goes to the loop's function.</summary>
+    void EmitRetainAtomic(WasmFunction f, WasmFunction loop)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 1);
+        CheckedCount(e, false);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(-1); e.Op(WOp.I32LtS);
+        e.If(); e.Get(0); e.Call(loop); e.Op(WOp.Drop);
+        e.Else();
+        e.Get(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Ne);
+        e.If(); e.Get(0); e.Call(loop); e.Op(WOp.Drop); e.End();
+        e.End();
+        e.End();
+        e.End();
+        e.Get(0);
+    }
+
+    /// <summary>rt.release without a loop (see EmitRetainAtomic): the last reference, a group's member and a lost race go to the loop.</summary>
+    void EmitReleaseAtomic(WasmFunction f, WasmFunction loop)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 2);
+        CheckedCount(e, true);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(-1); e.Op(WOp.I32LtS);
+        e.If(); e.Get(0); e.Call(loop);
+        e.Else();
+        e.Get(r); e.I32(1); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Ne);
+        e.If(); e.Get(0); e.Call(loop); e.End();
+        e.Else();
+        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(loop); e.End();
         e.End();
         e.End();
         e.End();
