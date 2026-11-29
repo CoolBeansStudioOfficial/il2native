@@ -61,6 +61,7 @@ public static class Borrows
     internal static readonly bool NoVar = Env("IL2WASM_NO_VAR_BORROWS");
     internal static readonly bool NoLocal = Env("IL2WASM_NO_LOCAL_BORROWS");
     internal static readonly bool NoInitOnly = Env("IL2WASM_NO_INIT_ONLY");
+    internal static readonly bool NoCctorStatics = Env("IL2WASM_NO_CCTOR_STATICS");
     internal static readonly bool NoSelfStores = Env("IL2WASM_NO_SELF_STORES");
     internal static readonly bool NoReturnMods = Env("IL2WASM_NO_RETURN_MODS");
     internal static readonly bool BreakSpec = Env("IL2WASM_SPEC_BORROWS_BREAK");
@@ -534,7 +535,7 @@ sealed class Analyzer
         foreach (var m in g.Members)
             foreach (var (b, r) in LiveRange(m, live))
                 interval[b] = interval.TryGetValue(b, out var o) ? (Math.Min(o.From, r.From), Math.Max(o.To, r.To)) : r;
-        var keys = g.Keys.Where(k => !_pb.InitOnly(k)).ToList();
+        var keys = g.Keys.Where(k => !_pb.InitOnly(k) && !CctorOnlyStatic(k)).ToList();
         int initOnly = g.Keys.Count - keys.Count;
         if (initOnly > 0) Borrows.Count(Borrows.Stat.InitOnlyUse);
         // proof 2: no other thread
@@ -760,6 +761,16 @@ sealed class Analyzer
                 if (live.Bases.TryGetValue(a, out var bs)) foreach (var x in bs) if (!lo.Contains(x)) d[x] = i;
             }
         return d;
+    }
+
+    /// <summary>A static only its own type's static constructor stores (ProgramSolution.WrittenOnlyByOwnCctor), read
+    /// anywhere but in that constructor: no call or store of this body can write it, so its key needs no write check
+    /// (the object it holds keeps the static's count). IL2WASM_NO_CCTOR_STATICS=1: off.</summary>
+    bool CctorOnlyStatic(MemKey k)
+    {
+        if (k.Kind != KeyKind.Static || Borrows.NoCctorStatics || k.Target is not FieldDesc f) return false;
+        if (_ctx.Method.IsStaticConstructor && _ctx.Method.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) return false;
+        return _ctx.Solution.WrittenOnlyByOwnCctor(f);
     }
 }
 

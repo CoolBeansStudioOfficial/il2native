@@ -1,7 +1,9 @@
 // A static's reference read once before a loop (Wasm/StaticLoads.cs fed by IlCompiler.NoteStableStatic): only a
 // static nothing but its own type's static constructor stores. A static the loop's callees replace, one whose
 // address is taken, and one the constructor fills in a loop of its own must each be read again where the program
-// reads it. IL2WASM_NO_STATIC_HOIST=1: every read stays where it is.
+// reads it. Such a static is also borrowed across calls (Memory/Borrows.cs CctorOnlyStatic): its constructor
+// replaces it between calls of a helper that reads it, and the old objects must be freed then, not kept.
+// IL2WASM_NO_STATIC_HOIST=1: every read stays where it is; IL2WASM_NO_CCTOR_STATICS=1: such reads are counted.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -46,6 +48,22 @@ static class SelfLoop
     }
 }
 
+sealed class Box { public int V; public static int Live; public Box(int v) { V = v; Live++; } ~Box() { } }
+
+static class Replacing
+{
+    public static Box s_box;
+    public static readonly List<int> s_seen = new();
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Note() { var b = s_box; s_seen.Add(b.V); Touch(); s_seen.Add(b.V * 10); }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Touch() { s_seen.Add(-1); }
+    static Replacing()
+    {
+        s_box = new Box(1);
+        for (int i = 2; i < 5; i++) { Note(); s_box = new Box(i); }
+        Note();
+    }
+}
+
 static class Program
 {
     static int Main()
@@ -75,6 +93,7 @@ static class Program
         long sl = 0;
         for (int i = 0; i < SelfLoop.s_arr.Length; i++) sl += SelfLoop.s_arr[i] * (i + 1);
         Console.WriteLine($"selfloop {SelfLoop.s_arr.Length} {sl}");
+        Console.WriteLine("replacing " + string.Join(",", Replacing.s_seen) + " " + Replacing.s_box.V);
         return 0;
     }
 }
