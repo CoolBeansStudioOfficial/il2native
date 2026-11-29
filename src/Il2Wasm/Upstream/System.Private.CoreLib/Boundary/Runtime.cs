@@ -5886,6 +5886,22 @@ namespace Il2Wasm.Runtime
         [System.ThreadStatic] static int t_defQ, t_defN, t_defCap, t_defRunning;
         const int DefEntry = 28;
 
+        // (the checked build's ring of the last deferrals and runs: kind (1 push, 2 pop), first, link, thread, the queue's length after)
+        static int s_defLog, s_defLogN;
+        static void DefNote(int kind, int first, int link, int left)
+        {
+            if (!Checked()) return;
+            if (s_defLog == 0) s_defLog = Alloc(32 * 20);
+            int at = s_defLog + 20 * (s_defLogN++ & 31);
+            Mem.StoreI32(at, kind); Mem.StoreI32(at + 4, first); Mem.StoreI32(at + 8, link); Mem.StoreI32(at + 12, ThreadId()); Mem.StoreI32(at + 16, left);
+        }
+        static string DefLogText()
+        {
+            string t = "";
+            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : "pop") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " thread " + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
+            return t;
+        }
+
         /// <summary>The checked build's walk of a deferred destruction's member list (through the word `link`): its length, or -1 - the step
         /// at which a member is no block of the heap.</summary>
         static int DefWalk(int first, int link)
@@ -5918,6 +5934,7 @@ namespace Il2Wasm.Runtime
             if (walked < 0) { ChkSay("checked: a destruction deferred with a member that is no block of the heap: first @" + first + " link " + link + " step " + (-1 - walked)); Mem.StoreI32(-4, 0); }
             Mem.StoreI32(e + 24, walked);
             t_defN++;
+            DefNote(1, first, link, t_defN);
         }
 
         /// <summary>Called by the outermost RuntimeUnlock (threads): the destructions this thread left for then.</summary>
@@ -5932,12 +5949,13 @@ namespace Il2Wasm.Runtime
                 int first = Mem.LoadI32(e), link = Mem.LoadI32(e + 4), ar = Mem.LoadI32(e + 8), cuts = Mem.LoadI32(e + 16), n = Mem.LoadI32(e + 20);
                 bool fin = Mem.LoadI32(e + 12) != 0;
                 int end = link == 12 ? first : 0;
+                DefNote(2, first, link, t_defN);
                 if (Checked())
                 {
                     int was = Mem.LoadI32(e + 24), now = DefWalk(first, link);
                     if (was != now)
                     {
-                        ChkSay("checked: a deferred destruction's members changed between the deferral and its run: first @" + first + " link " + link + " fin " + fin + " length then " + was + " now " + now + " (negative: the step - 1 at which a member is no block)");
+                        ChkSay("checked: a deferred destruction's members changed between the deferral and its run: first @" + first + " link " + link + " fin " + fin + " length then " + was + " now " + now + " (negative: the step - 1 at which a member is no block); queue @" + t_defQ + " cap " + t_defCap + " left " + t_defN + " entry @" + e + " thread " + ThreadId() + " words " + Mem.LoadI32(e) + " " + Mem.LoadI32(e + 4) + " " + Mem.LoadI32(e + 8) + " " + Mem.LoadI32(e + 12) + " " + Mem.LoadI32(e + 16) + " " + Mem.LoadI32(e + 20) + " " + Mem.LoadI32(e + 24) + " log" + DefLogText());
                         Mem.StoreI32(-4, 0);
                     }
                 }
