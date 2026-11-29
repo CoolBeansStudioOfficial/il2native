@@ -1122,7 +1122,7 @@ public sealed partial class IlCompiler
             case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
             // (a delegate's Target: the object it holds; lambdas' singletons are .NET's targets too, as the IL has them)
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
-            case "Rt.DelegateMethodEntry": e.Op(WOp.Drop); e.I32(0); break;
+            case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
             case "Generics.IsNullable": e.I32(m.Instantiation[0].IsNullable ? 1 : 0); break;
             case "Generics.IsEnum": e.I32(m.Instantiation[0].IsEnum ? 1 : 0); break;
@@ -1539,6 +1539,7 @@ public sealed partial class IlCompiler
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
         EmitDelegateSupport();
+        EmitDelegateMethods();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
     }

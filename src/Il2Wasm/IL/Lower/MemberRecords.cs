@@ -157,6 +157,8 @@ public sealed partial class IlCompiler
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
         if (!_typeTables.ContainsKey("meta") || s_noMemberRecords || ProgramFacts.Off) return made;
         var queries = ResolveMemberQueries();
+        // (Delegate.Method: the methods of the delegates the program makes, DelegateMethods.cs)
+        DelegateMethodQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (queries.Count == 0) return made;
@@ -195,6 +197,7 @@ public sealed partial class IlCompiler
             }
             if (list.Count == 0) continue;
             string key = string.Join("|", clauses);
+            if (_extraMethods.TryGetValue(t, out var extra)) key += "|x:" + string.Join(",", extra.Select(x => x.ToString()));
             if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
             _typeMembersKey[t] = key;
             var members = MembersOf(t, list);
@@ -357,6 +360,10 @@ public sealed partial class IlCompiler
             }
             foreach (var k in declaredVirtual) overriddenMethods.Add(k);
         }
+        // (the generic method instances the program's delegates are over: not found by the scan)
+        if (_extraMethods.TryGetValue(t, out var extras))
+            foreach (var xm in extras)
+                if (xm.GetTypicalMethodDefinition() is EcmaMethod xem && Listable(xm) && !r.Methods.Any(x => x.Method == xm)) r.Methods.Add(MakeMethod(xm, xem));
         // (a property whose accessors the method scan did not reach, from an inherited property: the accessors are added)
         foreach (var am in propMethods)
         {
@@ -435,6 +442,7 @@ public sealed partial class IlCompiler
         Reflectable(m.Signature.ReturnType.IsVoid ? m.OwningType : m.Signature.ReturnType.IsByRef ? ((ByRefType)m.Signature.ReturnType).ParameterType : m.Signature.ReturnType);
         var pi = ParamInfoOf(m);
         foreach (var p in pi.Types) Reflectable(p);
+        foreach (var a in m.Instantiation) Reflectable(a);
         WasmFunction? thunk = null;
         if (RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic))
         {
@@ -624,6 +632,18 @@ public sealed partial class IlCompiler
         return DataBlob([.. bytes], 4, relocs);
     }
 
+    TypeDesc? _recordFor;
+
+    /// <summary>A generic method instance's blob: [2, n, argument ids..., the definition's entry (0: not listed)] (RuntimeMethodInfo.GenericBlob).</summary>
+    IAddress? GenericInstanceBlob(MethodDesc m, Func<TypeDesc, int> final)
+    {
+        var args = m.Instantiation;
+        var words = new List<int> { 2, args.Length };
+        for (int i = 0; i < args.Length; i++) words.Add(final(args[i]));
+        words.Add(0);
+        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4);
+    }
+
     static int TokenOf(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em ? MetadataTokens.GetToken(em.Handle) : 0;
 
     /// <summary>The type's members as the record's words: (nfields, fields, nprops, props, nmethods, methods, nctors, ctors).</summary>
@@ -669,10 +689,16 @@ public sealed partial class IlCompiler
                 ParamWords(r.Params, final, at, 5, 6, rl);
                 if (AttrList(r.Attrs, final) is { } al) rl.Add((at + 8 * 4, al));
                 if (DefaultsBlob(r.Params) is { } db) rl.Add((at + 11 * 4, db));
+                if (m.HasInstantiation && !m.IsGenericMethodDefinition && GenericInstanceBlob(m, final) is { } gb) rl.Add((at + 10 * 4, gb));
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
             }
             words[4] = ms.Methods.Count;
             methodsBlob = DataBlob([.. bytes], 4, rl);
+            for (int mi = 0; mi < ms.Methods.Count; mi++)
+            {
+                int idx = mi; var mb = methodsBlob;
+                if (ms.Methods[mi].Method.OwningType == _recordFor || !_entryOf.ContainsKey(ms.Methods[mi].Method)) _entryOf[ms.Methods[mi].Method] = () => mb.Address + 4 * MethodEntryWords * idx;
+            }
             relocs.Add((5 * 4, methodsBlob));
         }
         if (ms.Props.Count > 0)

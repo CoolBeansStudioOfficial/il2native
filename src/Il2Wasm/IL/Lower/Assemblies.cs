@@ -161,6 +161,7 @@ public sealed partial class IlCompiler
             words[8] = list.Count;
             relocs.Add((9 * 4, lb));
         }
+        _recordFor = t;
         if (members != null) MemberTables(members, final, words, relocs);
         return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }

@@ -842,6 +842,14 @@ public sealed partial class IlCompiler
     /// passes a boxed struct's data.</summary>
     internal WasmFunction DelegateTargetFn(MethodDesc m, bool virtualCall, TypeDesc? delegateType = null)
     {
+        var fn = DelegateTargetFn0(m, virtualCall, delegateType);
+        // (Delegate.Method: the method a delegate's function calls, kept for the program that asks: DelegateMethods.cs)
+        _delegateFnMethods.TryAdd(fn, m);
+        return fn;
+    }
+
+    WasmFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
+    {
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType) return virtualCall && m.IsVirtual && !m.IsFinal ? DispatchFor(m) : FunctionFor(m);
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
