@@ -20,11 +20,11 @@
 //   -p:<name>=<value>      an MSBuild property for the project's build (repeatable)
 //   -r <assembly>          one more assembly in the program (repeatable): its exports are roots too
 //   --no-build             a project's output as the last build left it
+//   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
+//   --state-exports        export the program's state (docs/SNAPSHOT.md)
 //   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
 //                          reflection can find, with its attributes (repeatable; the project's Il2WasmKeepMetadata property, a
 //                          semicolon-separated list, says the same)
-//   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
-//   --state-exports        export the program's state (docs/SNAPSHOT.md)
 using System.Diagnostics;
 using System.Reflection.Metadata;
 using Il2Wasm.IL.Lower;
@@ -39,8 +39,8 @@ bool isChecked = false, noBuild = false, stateExports = false;
 int maxPages = 0;
 var properties = new List<string>();
 var extra = new List<string>();
-var keepMetadata = new List<string>();
 var plugins = new List<string>();
+var keepMetadata = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
