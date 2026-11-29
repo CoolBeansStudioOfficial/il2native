@@ -24,6 +24,10 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// <summary>The object header il2wasm's runtime uses: count, type id, hash code (12 bytes).</summary>
     public const int ObjectHeader = 12;
 
+    /// <summary>The static constructor preinterpreter's results for this compilation (Lower/Preinit/Manager.cs): they do
+    /// not depend on a round's facts, so every round reads them.</summary>
+    public object? PreinitState;
+
     public IlContext() : base(new TargetDetails(TargetArchitecture.Wasm32, TargetOS.Browser, TargetAbi.Unknown)) { }
 
     /// <summary>Makes the assemblies at these paths loadable (by their file's simple name); the first named
@@ -46,6 +50,9 @@ public sealed class IlContext : MetadataTypeSystemContext
         _modules[simpleName] = m;
         return m;
     }
+
+    /// <summary>The files of every assembly made loadable (the plugins' generated sources compile against them).</summary>
+    public IEnumerable<string> AssemblyPaths => _paths.Values;
 
     /// <summary>The assemblies loaded so far.</summary>
     public IEnumerable<EcmaModule> Modules => _modules.Values;

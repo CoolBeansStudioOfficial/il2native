@@ -31,7 +31,7 @@
 //   --runs <n>          oracle runs per case (default 3)
 //   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET)
 //   --timeout <s>       per process (default 120)
-//   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {checked}
+//   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked}
 //                       ("dotnet-standin": no compiler, the .NET build stands in for the module, to prove the plumbing)
 //   --run "<cmd>"       how a module runs (default "node host/run.mjs {out}")
 //   --modes <list>      checked,shipped (default both)
@@ -78,18 +78,33 @@ if (resolve(cache).toLowerCase().startsWith(root.toLowerCase())) {
 
 // ---- processes ----
 
-function run(cmd, args, { cwd, env, timeout = timeoutMs, input } = {}) {
+function run(cmd, args, opts = {}) {
+  // (a spawn whose stdio pipe fails to connect (ENOTCONN, seen on Windows under load) is made again, up to 3 times)
+  return (async () => {
+    let r;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      r = await runOnce(cmd, args, opts);
+      if (!r.pipeError) return r;
+    }
+    return r;
+  })();
+}
+
+function runOnce(cmd, args, { cwd, env, timeout = timeoutMs, input } = {}) {
   return new Promise((done) => {
     const t0 = Date.now();
+    if (process.env.NW_TRACE) console.error('spawn', cmd, args.join(' ').slice(0, 200), 'cwd', cwd);
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, windowsHide: true });
     const out = [], err = [];
-    let timedOut = false;
+    let timedOut = false, pipeError = false;
     const timer = setTimeout(() => { timedOut = true; killTree(p.pid); }, timeout);
+    const onPipe = (e) => { if (e?.code === 'ENOTCONN') { pipeError = true; try { killTree(p.pid); } catch { } } };
+    p.stdout.on('error', onPipe); p.stderr.on('error', onPipe); p.stdin.on('error', onPipe);
     p.stdout.on('data', (d) => out.push(d));
     p.stderr.on('data', (d) => err.push(d));
     if (input !== undefined) p.stdin.end(input); else p.stdin.end();
     p.on('error', (e) => { clearTimeout(timer); done({ code: -1, stdout: '', stderr: String(e), ms: Date.now() - t0, timedOut }); });
-    p.on('close', (code) => { clearTimeout(timer); done({ code, stdout: Buffer.concat(out).toString('latin1'), stderr: Buffer.concat(err).toString('utf8'), ms: Date.now() - t0, timedOut }); });
+    p.on('close', (code) => { clearTimeout(timer); done({ code, stdout: Buffer.concat(out).toString('latin1'), stderr: Buffer.concat(err).toString('utf8'), ms: Date.now() - t0, timedOut, pipeError }); });
   });
 }
 
@@ -350,7 +365,7 @@ async function runIl2wasm(cases) {
     if (!force && results[key]?.status === 'pass' && results[key].compiler === compileCmd && results[key].hash === o.hash) return;
     const out = join(work, 'modules', mode, `${c.dir}.wasm`);
     mkdirSync(dirname(out), { recursive: true });
-    const vars = { dll: dllPath(c), project: join(casesDir, c.dir, 'case.csproj'), casedir: join(casesDir, c.dir), out, mode, checked: mode === 'checked' ? '--checked' : '', root };
+    const vars = { dll: dllPath(c), project: join(casesDir, c.dir, 'case.csproj'), casedir: join(casesDir, c.dir), out, mode, checked: mode === 'checked' ? '--checked' : '', stress: c.tags.includes('collects-at-every-allocation') ? '--gc-stress' : '', root };
     let compile = { code: 0, ms: 0, stderr: '', stdout: '' };
     if (!standin) {
       const words = template(compileCmd, vars);

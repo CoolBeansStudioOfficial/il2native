@@ -46,7 +46,7 @@ public sealed partial class ProgramSolution
         public bool[] Has = [];
         public Dictionary<int, MethodDesc[]>? Targets;
     }
-    readonly Dictionary<MethodDesc, MethodTypes> _methodTypes = new();
+    Dictionary<MethodDesc, MethodTypes> _methodTypes = new();
 
     /// <summary>The exact types a value of a method's body can have (constructed types, in stable order), or null when
     /// not known (Top, or the sets were not solved): then the value's static type's cone is all one can say.</summary>
@@ -104,9 +104,11 @@ public sealed partial class ProgramSolution
         return Filter(acc, e);
     }
 
-    internal IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e)
+    internal IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e) => ElementsHoldExactSet(e) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+
+    IdSet? ElementsHoldExactSet(TypeDesc e)
     {
-        if (s_noExactElements || e.IsValueType || e.IsPointer || e.IsByRef) return ElementsHold(e);
+        if (s_noExactElements || e.IsValueType || e.IsPointer || e.IsByRef) return HoldsSet(MemKey.Elem(e));
         if (!TypeSetsSolved || _ts is not { } st) return null;
         var own = MemKey.Elem(e);
         int id = VarId(st, new Var(VarKind.Key, null, 0, own));
@@ -118,11 +120,14 @@ public sealed partial class ProgramSolution
             if (!ViewOfExactElements(e, own, k)) continue;
             acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
         }
-        return acc is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+        return acc;
     }
     static readonly bool s_noExactElements = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_ELEMENTS") == "1";
 
-    IEnumerable<TypeDesc>? Holds(MemKey k)
+    IEnumerable<TypeDesc>? Holds(MemKey k) => HoldsSet(k) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+
+    /// <summary>What a key holds, as the solve's ids (types, or in the site-token solve tokens); null: unknown or not solved.</summary>
+    IdSet? HoldsSet(MemKey k)
     {
         if (!TypeSetsSolved || _ts is not { } st) return null;
         // (a key no operation named: a fresh one, as a reader would make it, empty but for the slots it may alias)
@@ -133,7 +138,7 @@ public sealed partial class ProgramSolution
             if (acc == null) break;
             acc = Join(acc, st.Sets[s]);
         }
-        return acc is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+        return acc;
     }
 
     /// <summary>A virtual call's targets over its receiver's types (null: not solved; use the slot's).</summary>
@@ -311,7 +316,7 @@ public sealed partial class ProgramSolution
     /// <summary>A key's alias list and how far into the candidate list (SlotLike or ReadKeyList) it is made.</summary>
     sealed class AliasList { public readonly List<int> Ids = []; public int Seen; }
 
-    readonly Dictionary<int, AliasList> _aliasesOf = new();
+    Dictionary<int, AliasList> _aliasesOf = new();
 
     /// <summary>The slot-like keys that may alias a read key (other than itself): each list is brought up to date with
     /// the keys that appeared since it was last asked for.</summary>
@@ -326,7 +331,7 @@ public sealed partial class ProgramSolution
         return r.Ids;
     }
 
-    readonly Dictionary<int, AliasList> _aliasesOfWrite = new();
+    Dictionary<int, AliasList> _aliasesOfWrite = new();
 
     /// <summary>The read keys a write to slot-like key id may reach (other than itself), brought up to date the same way.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] List<int> ReadersOfWrite(State st, int id)
@@ -346,7 +351,7 @@ public sealed partial class ProgramSolution
     {
         if (a is not { } x || b is not { } y) return null;
         var u = Pool.Join(x, y);
-        return u.Count > Cap ? null : u;
+        return u.Count > (_tokMode ? s_tokCap : Cap) ? null : u;
     }
 
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
@@ -436,7 +441,7 @@ public sealed partial class ProgramSolution
         return _aliasCache[(r, w)] = KeysMayAlias0(r, w);
     }
 
-    readonly Dictionary<long, bool> _aliasById = new();
+    Dictionary<long, bool> _aliasById = new();
 
     /// <summary>KeysMayAlias of two key variables, by their ids (an element store reaches elements only: no lookup).</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] bool KeysMayAlias(State st, int rid, int wid)
@@ -490,7 +495,8 @@ public sealed partial class ProgramSolution
         var list = Reinterpretations();
         if (list.Count == 0) return false;
         var cr = ContainerOf(r); var cw = ContainerOf(w);
-        static bool Rel(TypeDesc? a, TypeDesc b) => a == null || a.CanCastTo(b) || b.CanCastTo(a);
+        var casts = _host.DispatchDefs;
+        bool Rel(TypeDesc? a, TypeDesc b) => a == null || casts.CanCast(a, b) || casts.CanCast(b, a);
         foreach (var (from, to) in list)
             if (Rel(cr, from) && Rel(cw, to) || Rel(cr, to) && Rel(cw, from)) return true;
         return false;
@@ -514,7 +520,8 @@ public sealed partial class ProgramSolution
         // sets' flow through Unsafe.As does. IL2WASM_NO_ALIAS_PAIRS=1: the old rule)
         if (_anyUnsafeAs == true && (s_noAliasPairs || ReinterpretAliases(r, w))) return true;
         if (rt.IsInterface || wt.IsInterface || rt.IsObject || wt.IsObject || rt.IsGenericParameter || wt.IsGenericParameter) return true;
-        return rt.CanCastTo(wt) || wt.CanCastTo(rt);
+        var casts = _host.DispatchDefs;
+        return casts.CanCast(rt, wt) || casts.CanCast(wt, rt);
     }
 
     /// <summary>A read of a key: the key's set and those of the slot-like keys that may alias it, kept to the types the
@@ -540,7 +547,7 @@ public sealed partial class ProgramSolution
         // (unknown: every constructed type the static type admits, when they are few: the cone the static type gives)
         if (s == null) return ConeSet(t);
         if (s is not { } set || t == null || t.IsObject || set.IsEmpty) return s;
-        var cone = ConeOf(t);
+        var cone = ConeIds(t);
         var items = set.Items;
         int kept = 0;
         foreach (int i in items) if (Array.BinarySearch(cone, i) >= 0) kept++;
@@ -551,7 +558,7 @@ public sealed partial class ProgramSolution
         return Pool.OfSorted(keep);
     }
 
-    readonly Dictionary<TypeDesc, IdSet?> _coneSets = new();
+    Dictionary<TypeDesc, IdSet?> _coneSets = new();
 
     /// <summary>A static type's cone as a set, or null (no type, or more than Cap types).</summary>
     IdSet? ConeSet(TypeDesc? t)
@@ -559,8 +566,8 @@ public sealed partial class ProgramSolution
         if (t == null || t.IsObject || t.IsPointer || t.IsByRef || t.IsGenericParameter) return null;
         if (t.IsValueType) t = t.IsNullable ? t.Instantiation[0] : t;
         if (_coneSets.TryGetValue(t, out var r)) return r;
-        var cone = t.IsValueType ? (Exact(t) is { } e ? e.Items.ToArray() : []) : ConeOf(t);
-        r = cone.Length > Cap ? null : Pool.Of(cone);
+        var cone = t.IsValueType ? (Exact(t) is { } e ? e.Items.ToArray() : []) : ConeIds(t);
+        r = cone.Length > (_tokMode ? s_tokCap : Cap) ? null : Pool.Of(cone);
         _coneSets[t] = r;
         return r;
     }
@@ -980,6 +987,72 @@ public sealed partial class ProgramSolution
         return null;
     }
 
+    static readonly bool s_noStringCtorResult = Environment.GetEnvironmentVariable("IL2WASM_NO_STRING_CTOR_RESULT") == "1";
+    static readonly bool s_noPassThrough = Environment.GetEnvironmentVariable("IL2WASM_NO_PASS_THROUGH") == "1";
+    readonly Dictionary<MethodDesc, int[]?> _passThrough = new();
+
+    /// <summary>The parameters a method may return as they came in (the leaves of its Ret operands that are Arg nodes, through phis),
+    /// or null: none, or the method is not analyzed (a call's result is then the method's return set). The rest of what it returns is
+    /// its RetOther variable (Ret, index 1). A call's result is the actual arguments' sets for these parameters (this call's, not every
+    /// caller's) and what the method returns of its own: the one-call-site context of docs/MEMORY-IR.md 6.3 where the result is a
+    /// parameter. IL2WASM_NO_PASS_THROUGH=1: off.</summary>
+    int[]? PassThrough(MethodDesc m)
+    {
+        if (s_noPassThrough) return null;
+        if (_passThrough.TryGetValue(m, out var r)) return r;
+        r = null;
+        if (Covers(m) && HeldBody(m) is { } body)
+        {
+            var ps = new SortedSet<int>();
+            bool refs = false;
+            foreach (var b in body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.Ret && n.A.Length > 0 && n.A[0].Kind == VK.Ref)
+                    {
+                        refs = true;
+                        CollectArgs(n.A[0], ps, new HashSet<Node>());
+                    }
+            if (refs && ps.Count > 0) r = [.. ps];
+        }
+        return _passThrough[m] = r;
+    }
+
+    static void CollectArgs(Node v, SortedSet<int> ps, HashSet<Node> seen)
+    {
+        if (!seen.Add(v)) return;
+        if (v.Op == Opc.Arg && v.Kind == VK.Ref) ps.Add((int)v.I);
+        else if (v.Op == Opc.Phi) foreach (var a in v.A) CollectArgs(a, ps, seen);
+    }
+
+    /// <summary>The leaves of a returned value that are not parameters (through phis): what the method returns of its own.</summary>
+    static IEnumerable<Node> OtherLeaves(Node v)
+    {
+        var seen = new HashSet<Node>();
+        var stack = new Stack<Node>();
+        stack.Push(v);
+        while (stack.Count > 0)
+        {
+            var x = stack.Pop();
+            if (!seen.Add(x)) continue;
+            if (x.Op == Opc.Arg && x.Kind == VK.Ref) continue;
+            if (x.Op == Opc.Phi) { foreach (var a in x.A) stack.Push(a); continue; }
+            yield return x;
+        }
+    }
+
+    /// <summary>What a call of `target` returns at this call node: the method's own returns (RetOther) and the arguments given for the
+    /// parameters it passes through, where it has a pass-through summary; else its return set.</summary>
+    IdSet? CallResult(State st, MethodDesc caller, MethodDesc target, Node call, Func<Node, IdSet?> of)
+    {
+        if (PassThrough(target) is { } ps && ps.All(p => p < call.A.Length && call.A[p].Kind == VK.Ref))
+        {
+            var acc = ReadVar(st, new Var(VarKind.Ret, target, 1, default), caller);
+            foreach (int p in ps) { acc = Join(acc, of(call.A[p])); if (acc == null) break; }
+            return acc;
+        }
+        return ReadVar(st, new Var(VarKind.Ret, target, 0, default), caller);
+    }
+
     static bool Same(IdSet? a, IdSet? b) => a is { } x ? b is { } y && x.Equals(y) : b == null;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] IdSet? Value(MethodDesc m, Body body, Node n, State st, Func<Node, IdSet?> of, MethodState ms, Dictionary<int, IdSet?> addrs)
@@ -987,12 +1060,15 @@ public sealed partial class ProgramSolution
         switch (n.Op)
         {
             case Opc.LdNull: return IdSet.Empty;
-            case Opc.LdStr: return Exact(n.Type);
+            case Opc.LdStr: return _tokMode && LiteralToken(n) is int lt ? Pool.Of(lt) : Exact(n.Type);
             // (a type object is CoreLib's RuntimeType for the type)
             case Opc.TypeOf: return Exact(_all![0].Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false));
-            case Opc.NewArr: return Exact(n.Type);
-            case Opc.Box: return Exact(n.X as TypeDesc ?? n.Type);
-            case Opc.NewObj when n.X is MethodDesc ctor: return Exact(ctor.OwningType);
+            case Opc.NewArr: return _tokMode && SiteToken(m, n) is int at0 ? Pool.Of(at0) : Exact(n.Type);
+            case Opc.Box: return _tokMode && SiteToken(m, n) is int bt0 ? Pool.Of(bt0) : Exact(n.X as TypeDesc ?? n.Type);
+            // (string's constructors are static factories that return the string: what they return, not any string)
+            case Opc.NewObj when n.X is MethodDesc sctor && !s_noStringCtorResult && _host.ConstructorTarget(sctor) is { } stgt && stgt != sctor && !stgt.OwningType.IsValueType && stgt.Signature.ReturnType.IsString:
+                return CallResult(st, m, stgt, n, of);
+            case Opc.NewObj when n.X is MethodDesc ctor: return _tokMode && SiteToken(m, n) is int nt0 ? Pool.Of(nt0) : Exact(ctor.OwningType);
             // (as its static type admits, as a key's read is: a parameter of type char[] holds no Array[] whatever the
             // callers' sets say, Unsafe.As's results among them; IL2WASM_NO_PARAM_FILTER=1: unfiltered)
             case Opc.Arg: return s_noParamFilter ? ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m) : Filter(ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m), n.Type);
@@ -1016,6 +1092,8 @@ public sealed partial class ProgramSolution
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
+            // (a string.FastAllocateString call in the token solve: its site's token)
+            case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && (IsFastAllocateString(sfa) || IsTakeOfNewString(n)): return Pool.Of(st0);
             case Opc.Call when n.X is MethodDesc cm:
             {
                 // (Interlocked.Exchange/CompareExchange and Volatile.Read of a reference, whatever their IL does with
@@ -1032,10 +1110,10 @@ public sealed partial class ProgramSolution
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 0) return ReadThrough(m, n.A[0], n.Type, st, addrs);
                     return null;
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) return s_noParamFilter ? ReadVar(st, new Var(VarKind.Ret, cm, 0, default), m) : Filter(ReadVar(st, new Var(VarKind.Ret, cm, 0, default), m), n.Type);
+                if ((CallKind)n.Sub == CallKind.Direct) return s_noParamFilter ? CallResult(st, m, cm, n, of) : Filter(CallResult(st, m, cm, n, of), n.Type);
                 // (a virtual call: the results of the targets over the receiver's types)
                 IdSet? acc = IdSet.Empty;
-                foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { acc = Join(acc, ReadVar(st, new Var(VarKind.Ret, t, 0, default), m)); if (acc == null) break; }
+                foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { acc = Join(acc, CallResult(st, m, t, n, of)); if (acc == null) break; }
                 return acc;
             }
             default: return null;
@@ -1097,7 +1175,7 @@ public sealed partial class ProgramSolution
         IdSet? acc = IdSet.Empty;
         foreach (int i in set.Items)
         {
-            if (_all![i] is not ArrayType at) return null;
+            if (TypeOfId(i) is not ArrayType at) return null;
             var e = at.ElementType;
             if (e.IsPointer || e.IsByRef || e.IsFunctionPointer) return null;
             acc = Join(acc, e.IsValueType ? Exact(e) : ReadElemsExact(st, e, reader));
@@ -1119,7 +1197,7 @@ public sealed partial class ProgramSolution
         if (arrays is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
         foreach (int i in set.Items)
         {
-            if (_all![i] is not ArrayType at) { Put(_all[0].Context.GetWellKnownType(WellKnownType.Object), value); continue; }
+            if (TypeOfId(i) is not ArrayType at) { Put(_all[0].Context.GetWellKnownType(WellKnownType.Object), value); continue; }
             if (at.ElementType.IsValueType || at.ElementType.IsPointer || at.ElementType.IsByRef) continue;
             Put(at.ElementType, value);
         }
@@ -1150,17 +1228,26 @@ public sealed partial class ProgramSolution
         if (from is not { } src || to is not { } dst) { Put(obj, null); return; }
         foreach (int j in dst.Items)
         {
-            if (_all[j] is not ArrayType dt) { Put(obj, null); continue; }
+            if (TypeOfId(j) is not ArrayType dt) { Put(obj, null); continue; }
             if (dt.ElementType.IsValueType || dt.ElementType.IsPointer || dt.ElementType.IsByRef) continue;
             foreach (int i in src.Items)
             {
-                if (_all[i] is not ArrayType stt) continue;
+                if (TypeOfId(i) is not ArrayType stt) continue;
                 if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
                 // (a value element goes into a reference array as its box)
                 if (stt.ElementType.IsValueType) { Put(dt.ElementType, Exact(stt.ElementType)); continue; }
                 Put(dt.ElementType, ReadElemsExact(st, stt.ElementType, reader));
             }
         }
+    }
+
+    /// <summary>The memory keys the byref a method returns may point at (Var(-1): a frame variable). Null: not solved or unknown.</summary>
+    internal IReadOnlyList<MemKey>? AddrRetKeys(MethodDesc m)
+    {
+        if (!TypeSetsSolved || _ts is not { } st || !Covers(m)) return null;
+        if (!st.Ids.TryGetValue(new Var(VarKind.AddrRet, m, 0, default), out int id)) return [];
+        if (st.Sets[id] is not { } set) return null;
+        return set.Items.ToArray().Select(k => Keys[k]).ToArray();
     }
 
     /// <summary>The library's reference-slot methods: "exchange" (Interlocked.Exchange, CompareExchange: read the old
@@ -1187,7 +1274,7 @@ public sealed partial class ProgramSolution
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
         if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
         var r = new HashSet<MethodDesc>();
-        foreach (int i in set.Items) if (_host.Resolve(_all![i], slot) is { } impl) r.Add(impl);
+        foreach (int i in set.Items) if (_host.Resolve(TypeOfId(i), slot) is { } impl) r.Add(impl);
         return _targetsOver[(slot, set)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
@@ -1196,7 +1283,7 @@ public sealed partial class ProgramSolution
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Sinks(MethodDesc m, Node n, State st, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {
-        void Key(MemKey k, Node v) { if (v.Kind == VK.Ref) Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue); }
+        void Key(MemKey k, Node v) { if (v.Kind == VK.Ref) { Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue); } }
         if (!s_noFieldEscapes)
             for (int k = 0; k < n.A.Length; k++)
                 if (IsRef(n.A[k]) && !Follows(m, n, k)) EscapeKeys(st, AddrOf(m, n.A[k], st, addrs), enqueue);
@@ -1205,7 +1292,7 @@ public sealed partial class ProgramSolution
             if (self != null || skip == 1 && call.Op == Opc.NewObj) Write(st, new Var(VarKind.Param, target, 0, default), self, enqueue);
             for (int i = 0; i < call.A.Length; i++)
             {
-                if (call.A[i].Kind == VK.Ref) Write(st, new Var(VarKind.Param, target, i + skip, default), of(call.A[i]), enqueue);
+                if (call.A[i].Kind == VK.Ref) { Write(st, new Var(VarKind.Param, target, i + skip, default), of(call.A[i]), enqueue); }
                 else if (IsRef(call.A[i])) WriteAddr(st, new Var(VarKind.AddrParam, target, i + skip, default), AddrOf(m, call.A[i], st, addrs), enqueue);
             }
         }
@@ -1217,14 +1304,18 @@ public sealed partial class ProgramSolution
                 Key(n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? _all![0].Context.GetWellKnownType(WellKnownType.Object)), n.A[2]);
                 break;
             case Opc.StInd when n.A.Length > 1 && n.A[1].Kind == VK.Ref: WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue); break;
-            case Opc.Ret when n.A.Length > 0 && n.A[0].Kind == VK.Ref: Write(st, new Var(VarKind.Ret, m, 0, default), of(n.A[0]), enqueue); break;
+            case Opc.Ret when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+                Write(st, new Var(VarKind.Ret, m, 0, default), of(n.A[0]), enqueue);
+                // (a method that returns some of its parameters: what else it returns, apart from them: PassThrough)
+                if (PassThrough(m) is { } pt) foreach (var leaf in OtherLeaves(n.A[0])) Write(st, new Var(VarKind.Ret, m, 1, default), of(leaf), enqueue);
+                break;
             case Opc.Ret when n.A.Length > 0 && IsRef(n.A[0]): WriteAddr(st, new Var(VarKind.AddrRet, m, 0, default), AddrOf(m, n.A[0], st, addrs), enqueue); break;
             case Opc.NewObj when n.X is MethodDesc ctor:
             {
                 var target = _host.ConstructorTarget(ctor);
                 // (string's constructors are static methods: the arguments shift down)
                 if (target != ctor) Args(target, n, 0, null);
-                else Args(target, n, 1, Exact(ctor.OwningType));
+                else Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType));
                 break;
             }
             case Opc.Call when n.X is MethodDesc cm:

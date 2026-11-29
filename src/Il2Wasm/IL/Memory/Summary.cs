@@ -57,6 +57,8 @@ public interface IReachHost
     IEnumerable<MethodDesc> TypeEdges(TypeDesc constructed);
     /// <summary>The implementation of a dispatch slot on an exact type (the compiler's dispatch).</summary>
     MethodDesc? Resolve(TypeDesc exact, MethodDesc slot);
+    /// <summary>The types' owner definitions, shared by the compilation's rounds (DispatchIndex).</summary>
+    Il2Wasm.IL.Lower.DispatchIndex.Defs DispatchDefs { get; }
 }
 
 /// <summary>A method's local transfer summary (section 2.8, the local part; section 3.2's transfer functions): built
@@ -91,6 +93,8 @@ public sealed class MethodSummary
     public bool AttributeQueryUnknownTarget, AttributeQueryUnknownType;
     public readonly List<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
+    /// <summary>Type flow (SPEC 6.6): where Type values go, and the reflection calls that ask of them (Reach/TypeFlow.cs).</summary>
+    public Il2Wasm.IL.Reach.FlowFacts? Flow;
     public readonly List<TypeDesc> Aliased = [];
     /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
     public readonly List<(TypeDesc From, TypeDesc To)> AliasedPairs = [];
@@ -207,9 +211,12 @@ public sealed class MethodSummary
         else MarshalTargets.Add(target);
     }
 
+    static readonly bool s_noFlow = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_FLOW") == "1";
+
     void ConstantFacts(Body body, Sccp s)
     {
         var ret = Val.Top;
+        var derefCache = new Dictionary<Node, HashSet<Block>>();
         foreach (var b in s.ExecutableBlocks)
             foreach (var n in b.Code)
             {
@@ -223,7 +230,12 @@ public sealed class MethodSummary
                         FieldStores.Add((af, Val.Bottom, true));
                         break;
                     case Opc.Ret when n.A.Length > 0:
-                        ret = Val.Meet(ret, s.Operand(n, 0));
+                    {
+                        // (a parameter dereferenced on every path to this return is not null here: Reach/NonNullReturns.cs)
+                        var rv = s.Operand(n, 0);
+                        if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, derefCache)) rv = Val.NonNull;
+                        ret = Val.Meet(ret, rv);
+                    }
                         break;
                     case Opc.StSFld: case Opc.LdSFldA:
                         if (n.X is FieldDesc f) StaticsWritten.Add(f);
@@ -260,6 +272,7 @@ public sealed class MethodSummary
                 }
             }
         if (!body.Method.Signature.ReturnType.IsVoid && !ProgramFacts.Opaque(body.Method)) Return = ret;
+        if (!s_noFlow && !ProgramFacts.Opaque(body.Method) && new Il2Wasm.IL.Reach.FlowBuilder(body, s).Build() is { Any: true } flow) Flow = flow;
     }
 
     void Edges(Body body, IReachHost host)

@@ -32,10 +32,18 @@ public sealed partial class IlCompiler
     /// libraries' tables and the roots.</summary>
     void CarryOver(IlCompiler next)
     {
+        // (what is a function of the types alone: dispatch's owner definitions and the implementations found)
+        next._dispatchDefs = _dispatchDefs;
+        if (System.Environment.GetEnvironmentVariable("IL2WASM_NO_SHARED_IMPL") != "1") next._impl = _impl;
         foreach (var p in _nativePaths) next.LoadNatives(p);
         next.ExportModules.AddRange(ExportModules);
         next.ProgramModule = ProgramModule;
+        next.KeepMetadata.AddRange(KeepMetadata);
         CarryOverLibraries(next);
+        // (the plugins: what they registered, the state exports, Facts.Rewrite: PluginHooks.cs)
+        next.StateExports = StateExports;
+        next.Plugins.AddRange(Plugins);
+        next.PluginResult = PluginResult;
     }
 
     /// <summary>Whether the program has any export (a library with none has no roots).</summary>

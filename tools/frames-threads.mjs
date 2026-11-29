@@ -69,7 +69,7 @@ if (!noAot && args.includes('--aot-threads')) {
 const ilTests = join(root, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll');
 if (!args.includes('--no-build')) execFileSync('dotnet', ['build', join(root, 'tests', 'Il2Wasm.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
 const framework = opt('--fw', process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework'));
-function ilBuild(sources, wasm) {
+function ilBuild(sources, wasm, env) {
   const usings = [], body = [];
   for (const f of sources)
     for (const line of readFileSync(f, 'utf8').replace(/^﻿/, '').split(/\r?\n/))
@@ -77,13 +77,17 @@ function ilBuild(sources, wasm) {
   const cs = wasm.replace(/\.wasm$/, '.cs');
   writeFileSync(cs, [...usings, ...body, 'static class IlMain { static void Main() { } }', ''].join('\n'));
   const t0 = Date.now();
-  execFileSync('dotnet', [ilTests, 'framework', framework, cs, wasm], { stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync('dotnet', [ilTests, 'framework', framework, cs, wasm], { stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, ...env } });
   return Date.now() - t0;
 }
-const single = join(out, 'single.wasm'), threads = join(out, 'threads.wasm');
+const single = join(out, 'single.wasm'), threads = join(out, 'threads.wasm'), plain = join(out, 'plain.wasm');
 const msSingle = ilBuild([frames, join(src, 'Work.cs'), join(src, 'WasmMainSingle.cs')], single);
 const msThreads = ilBuild([frames, join(src, 'Work.cs'), join(src, 'Threaded.cs'), join(src, 'WasmMainThreads.cs')], threads);
 console.log(`built: without threads ${statSync(single).size} B in ${msSingle} ms, with threads ${statSync(threads).size} B in ${msThreads} ms`);
+// --plain: the same threaded program built with IL2WASM_EXPERIMENT_PLAIN_CORELIB=1 (every CoreLib type unshared: unsound, an
+// upper bound of what finer sharing can give): the threaded build's own overhead beside the sharing the analysis cannot split
+const withPlain = args.includes('--plain');
+if (withPlain) ilBuild([frames, join(src, 'Work.cs'), join(src, 'Threaded.cs'), join(src, 'WasmMainThreads.cs')], plain, { IL2WASM_EXPERIMENT_PLAIN_CORELIB: '1' });
 
 const peakJs = join(root, 'tools', 'bench-naot-wasm', 'peak.cjs');
 function stats(text, memory) {
@@ -123,6 +127,7 @@ for (let i = 0; i < runs; i++)
     const e = res[r.scene] ??= { row: r };
     const t = runWasm(threads, r.scene);
     e.threads = low(e.threads, stats(t.text, t.memory));
+    if (withPlain) { const p = runWasm(plain, r.scene); e.plain = low(e.plain, stats(p.text, p.memory)); }
     if (aotThreads) { const a = runAot(aotThreadsJs, aotThreadsDir, r.scene); e.aotThreads = low(e.aotThreads, stats(a.text, a.memory)); }
     // (the programs without threads: once a round for each scene, whichever rows share it)
     if (baseDone[r.base + ':' + i]) continue;
@@ -148,6 +153,7 @@ for (const r of rows) {
     lastBase = r.base;
   }
   line(r.scene, 'il2wasm, threads', e.threads, b.aot ?? b.single);
+  if (e.plain) line('', 'threads, CoreLib plain', e.plain, b.aot ?? b.single);
   if (e.aotThreads) line('', 'NativeAOT, threads', e.aotThreads, b.aot);
   // (one world's checksum is the base's; N private worlds differ by their seeds: compared with NativeAOT's when it ran)
   if (r.group !== 'private' || r.n === 1) { if (e.threads.check !== b.single.check) { bad++; console.log(`  CHECKSUM DIFFERS from the program without threads: ${e.threads.check} vs ${b.single.check}`); } }

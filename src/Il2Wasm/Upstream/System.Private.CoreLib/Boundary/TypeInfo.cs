@@ -51,6 +51,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int EnumInfo(int id);
         /// <summary>[count, ids...]</summary>
         [Intrinsic] public static extern int GenericArgs(int id);
+        /// <summary>A delegate type's parameter count (its Invoke's), -1 for other types.</summary>
+        [Intrinsic] public static extern int DelegateArity(int id);
         /// <summary>The id of the type's one-dimensional array type, -1 when the program has none.</summary>
         [Intrinsic] public static extern int ArrayOf(int id);
         /// <summary>The type's reflection record (Meta), 0 when reflection does not reach it.</summary>
@@ -58,6 +60,8 @@ namespace Il2Wasm.Runtime
         /// <summary>The type's marshalling record (IlCompiler.MarshalRecord: its fields for the native layout), 0 when no
         /// marshalling call the program makes can name the type.</summary>
         [Intrinsic] public static extern int Marshaling(int id);
+        /// <summary>A Nullable&lt;T&gt;'s layout: the offset of hasValue in the low 16 bits, of value above (0 for other types).</summary>
+        [Intrinsic] public static extern int NullableInfo(int id);
         /// <summary>Calls a reflection thunk or attribute factory by its table index + 1.</summary>
         [Intrinsic] public static extern object? Invoke(int thunk, object? target, object?[]? args);
         /// <summary>[count, ids...]: all the interfaces the type implements.</summary>
@@ -164,6 +168,15 @@ namespace Il2Wasm.Runtime
                 return false;
             }
             for (int b = BaseId(from); b >= 0; b = BaseId(b)) if (b == to) return true;
+            return false;
+        }
+
+        /// <summary>Type.IsAssignableFrom and IsInstanceOfType: IsAssignable, and a Nullable&lt;T&gt; assigned from a T (a boxed T is
+        /// one; Flags2 bit 128 marks a Nullable&lt;T&gt;, its argument is the T).</summary>
+        public static bool IsAssignableOrNullable(int to, int from)
+        {
+            if (IsAssignable(to, from)) return true;
+            if ((Flags2(to) & 128) != 0) { int ga = GenericArgs(to); if (Mem.LoadI32(ga) == 1 && Mem.LoadI32(ga + 4) == from) return true; }
             return false;
         }
 

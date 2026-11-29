@@ -740,6 +740,14 @@ namespace Il2Wasm.Runtime
         /// <summary>IL2WASM_NO_TAKE_IN=1 (a diagnosis, at compile time): the check at the drop tries what the top owns
         /// alone, as before 2026-11-21 (Dropped).</summary>
         [Intrinsic] static extern bool NoTakeIn();
+        /// <summary>The module has state exports (docs/SNAPSHOT.md): a worker counts itself in and out and parks at safe points.</summary>
+        [Intrinsic] internal static extern bool StateWanted();
+        [Intrinsic] internal static extern void StateWorkerEnter();
+        [Intrinsic] internal static extern void StateWorkerExit();
+        [Intrinsic] internal static extern void StateSafePoint();
+        /// <summary>A safe point of a worker for a snapshot (SNAPSHOT.md): parks while the host has asked for it, at a place
+        /// where the thread holds neither the runtime lock nor the heap lock. Nothing in a build without state exports.</summary>
+        internal static void ParkHere() { if (StateWanted() && ThreadId() != 1 && !RuntimeLockHeld()) StateSafePoint(); }
         /// <summary>IL2WASM_NO_FRESH_JOIN=1 (at compile time): an object that joins an arena for the store that links it is
         /// asked whether it is above its container, as any member is (LinkMembers, TakeOwnership).</summary>
         [Intrinsic] static extern bool NoFreshJoin();
@@ -913,6 +921,24 @@ namespace Il2Wasm.Runtime
             // (and the paths' counts so far: between two drops of a program that builds and drops, one build's)
             DsPrint();
         }
+        static int s_dsEdges, s_dsEdgeN, s_dsEntry;
+        static void DsEdge(int obj, int off, int bits, int child, bool elem)
+        {
+            if (s_dsEdges == 0) s_dsEdges = Alloc(20 * 4096);
+            if (s_dsEdgeN >= 4096) return;
+            int i = s_dsEdgeN++;
+            Mem.StoreI32(s_dsEdges + 20 * i, obj); Mem.StoreI32(s_dsEdges + 20 * i + 4, off); Mem.StoreI32(s_dsEdges + 20 * i + 8, bits | (elem ? 16 : 0)); Mem.StoreI32(s_dsEdges + 20 * i + 12, child); Mem.StoreI32(s_dsEdges + 20 * i + 16, 0);
+        }
+        static void DsEdgesSay(int top)
+        {
+            ChkSay("DEADCHECK top " + TypeName(Borrow<object>(top)) + " members " + s_trN + " topcount " + PL(top, 4));
+            for (int i = 0; i < s_dsEdgeN; i++)
+            {
+                int o = Mem.LoadI32(s_dsEdges + 20 * i), off = Mem.LoadI32(s_dsEdges + 20 * i + 4), b = Mem.LoadI32(s_dsEdges + 20 * i + 8), c = Mem.LoadI32(s_dsEdges + 20 * i + 12);
+                bool ownerEdge = PL(c, 20) == o;
+                ChkSay("DEADEDGE " + TypeName(Borrow<object>(o)) + " +" + off + ((b & 16) != 0 ? " elem" : "") + " bits " + (b & 3) + " -> " + TypeName(Borrow<object>(c)) + (c == top ? " TOP" : "") + (ownerEdge ? " owner" : " notowner"));
+            }
+        }
         static void DsPrint()
         {
             if (s_dsBuf == 0) s_dsBuf = Alloc(4096);
@@ -947,6 +973,15 @@ namespace Il2Wasm.Runtime
         }
         /// <summary>No other thread can ever run: the program starts none (known when the whole program is compiled).</summary>
         [Intrinsic] public static extern bool SingleThreaded();
+        /// <summary>The module is built for collection stress (--gc-stress, IL2WASM_GC_STRESS=1): GC.CollectionCount counts each
+        /// allocation as a collection, as a runtime that collects before every allocation does (NetWasm's cases of that name).
+        /// A counter and no collector: nothing is freed at another time. Folded: a build without it has no code for it.</summary>
+        [Intrinsic] public static extern bool GcStress();
+        static class Stress { public static long Allocations; }
+        // (a method of its own: a build without collection stress never reaches it, so the counter takes no place in its statics)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void CountAllocation() => Stress.Allocations++;
+        public static long AllocationCount() => Stress.Allocations;
         /// <summary>Whether the program can add a handler to AppDomain.FirstChanceException (a constant at the end of
         /// the build: Compiler/RuntimeGen.cs).</summary>
         [Intrinsic] public static extern bool FirstChanceWanted();
@@ -1240,6 +1275,7 @@ namespace Il2Wasm.Runtime
         /// is one; else a new page of the thread's own, its current one (AllocLocal takes from it).</summary>
         static void Refill(int slot, int size, int kind)
         {
+            ParkHere();
             HeapLock();
             if (s_top == 0) InitHeap();
             int shared = Lists(kind) + (size >> 2) * 4;
@@ -1903,6 +1939,7 @@ namespace Il2Wasm.Runtime
         public static int AllocObject(int size, int typeId)
         {
             s_allocated += size;
+            if (GcStress()) CountAllocation();
             // The usual case in one small piece, without a call (an engine puts a small function into its callers, a
             // large one it calls): the block last freed of the size is taken, cleared and given its header. (An
             // object's identity hash is made when it is first asked for: HashOf.)
@@ -2394,6 +2431,7 @@ namespace Il2Wasm.Runtime
         public static int AllocObjectArena(int size, int typeId)
         {
             s_allocated += size;
+            if (GcStress()) CountAllocation();
             // (the usual case in one piece, as AllocObject: a freed block of the size, cleared, its header set)
             if (SingleThreaded())
             {
@@ -2535,7 +2573,7 @@ namespace Il2Wasm.Runtime
         static int NewArenaFor(int obj)
         {
             int ar = NewArena();
-            if (ThreadMode()) Mem.StoreI32(ar + 28, HashStripe(obj));
+            if (ThreadMode()) Mem.StoreI32(ar + 28, GroupLocalType(Mem.LoadI32(obj + 4)) != 0 ? LocalStripe : HashStripe(obj));
             return ar;
         }
 
@@ -3653,6 +3691,7 @@ namespace Il2Wasm.Runtime
         /// holds it, the check. True when it was destroyed, with all it owns.</summary>
         static bool Dropped(int x)
         {
+            if (DropStats()) { s_dsEntry++; if ((s_dsEntry & 1023) == 1) ChkSay("DROPSTATS entries " + s_dsEntry + " calls " + s_dsCalls + " destroying " + s_destroying + " trial " + s_trial); }
             if (NoDropCheck() || s_destroying != 0 || s_trial != 0) return false;
             if (Mem.LoadI32(x) != -2 || PL(x, 4) == 0) return false;
             if ((PL(x, 24) & (Owned | Dying)) != 0) return false;
@@ -3663,6 +3702,7 @@ namespace Il2Wasm.Runtime
             if (PLW(x) != 0 && !Under(PLW(x), x)) return false;
             int ar = ArenaOf(x);
             if (Mem.LoadI64(ar + 12) != 0) { if (ArenaReport()) { s_repRefused++; s_repRefusedFlags |= Mem.LoadI32(ar + 12); } return false; }
+            if (DropStats() && s_dsCalls == 0) ChkSay("DROPSTATS first check");
             ClearMark(x);
             s_trial = 1;
             int held, outside; bool inside, dead;
@@ -3691,6 +3731,7 @@ namespace Il2Wasm.Runtime
             while (true)
             {
                 // the counted references among them, off
+                s_dsEdgeN = 0;
                 TrVisit(14);
                 held = 0; outside = 0; inside = true;
                 for (int i = 0; i < s_trN; i++)
@@ -3702,6 +3743,7 @@ namespace Il2Wasm.Runtime
                 }
                 TrVisit(15);
                 dead = inside && held == 0;
+                if (DropStats() && dead) DsEdgesSay(x);
                 if (ArenaReport()) RepEv(1, x, dead ? 1 : inside ? 2 : 3, (s_trExt << 16) | (inside ? held : outside));
                 if (dead || s_trExt <= 1) break;
                 // (failed by members that code holds: all of them are what the top owns, since one under a top taken in
@@ -3788,7 +3830,7 @@ namespace Il2Wasm.Runtime
             // record not merged into another (ArenaOf would follow it), under no top whose number of held members is
             // kept (TopHeld has nothing to do), and its hold settled: with no up-reference below it, or holding its owner
             // already, as one more outside reference wants (UpdateHold has nothing to do))
-            if (!ThreadMode())
+            if (!ThreadMode() || LocalMember(p))
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24);
                 if (Mem.LoadI32(p) == -2 && Mem.LoadI32(ar0 + 16) == 0 && (s_failedTops == 0 || !HeldMarked(PLM(p)))
@@ -3815,7 +3857,7 @@ namespace Il2Wasm.Runtime
             // drop is not for it), under no top whose number of held members is kept (TopHeld), and its hold settled:
             // with no up-reference below it and not holding, or holding while others than its owner still refer to it
             // from inside (UpdateHold))
-            if (!ThreadMode() && !Checked())
+            if ((!ThreadMode() || LocalMember(p)) && !Checked())
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24), total0 = Mem.LoadI32(ar0) - 1, in0 = PL(p, 4);
                 if (Mem.LoadI32(p) == -3 && Mem.LoadI32(ar0 + 16) == 0 && total0 != 0 && (Mem.LoadI32(ar0 + 12) & ArenaBusy) == 0 && in0 != 0
@@ -5118,7 +5160,9 @@ namespace Il2Wasm.Runtime
                 if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Release(Borrow<object>(o)); }
                 return;
             }
-            if (Checked()) { ChkSay("il2wasm checked: a " + TypeName(Borrow<object>(p)) + ", an attached part with no outside reference, released"); Unreachable(); }
+            // (-2: no outside reference to let go, so the release is the slot's: the array of a list that holds the part
+            // dying, or the part's last slot cleared. The part goes, with its U uncounted cleared first)
+            if (w == -2) { if (u != 0) Mem.StoreI32(p + u, 0); Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
         }
 
         /// <summary>The owning store `c.D = p` was made (as a plain counted store: p's count includes the slot's): p is
@@ -5171,7 +5215,65 @@ namespace Il2Wasm.Runtime
             }
             Mem.StoreI32(slot, q);
             if (old != 0) Release(Borrow<object>(old));
-            if (q != 0 && w > 0 && Mem.LoadI32(q + dOff) == p) PartAttach(q, p, uOff);
+            if (q != 0 && w > 0 && dOff >= 0 && Mem.LoadI32(q + dOff) == p) PartAttach(q, p, uOff);
+        }
+
+        // ---- parts held by a List<P> (the owner's field F: Memory/Groups.cs DetectPartLists). The list's own code stores
+        // the elements, knowing no owner, so the calls that add or remove one are wrapped where the owner is known (the
+        // receiver is the load of F from it): an element added is attached when its U is the owner (PartAttach), and
+        // one about to be removed goes detached first (its slot's count counted again), so that the list's own release
+        // of the slot is the plain one. Moves of elements inside the list (growing, shifting) count as outside
+        // references that come and go: balanced, as the generic code does them.
+
+        /// <summary>p, attached to c, becomes detached: its slot's reference counted (the count is the outside ones and
+        /// the slot's), U counted. `dying`: c is being destroyed (its count 0): U's count is added without a retain.</summary>
+        static void PartToDetached(int c, int p, int uOff, bool dying)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n > -2 || Mem.LoadI32(p + uOff) != c) return;
+            int k = -n - 2;
+            Mem.StoreI32(p, k + 1);
+            if (k == 0) { if (dying) Mem.StoreI32(c, Mem.LoadI32(c) + 1); else Retain(Borrow<object>(c)); }
+        }
+
+        static int ListElement(int list, int idx, int itemsOff, int dataOff) => Mem.LoadI32(Mem.LoadI32(list + itemsOff) + dataOff + 4 * idx);
+
+        /// <summary>After c.F.Add(p) (idx: the last element) or Insert(idx, p) or F[idx] = p: the element at idx is attached.</summary>
+        public static void PartListAttach(int c, int list, int idx, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0) return;
+            if (idx < 0) idx = Mem.LoadI32(list + sizeOff) - 1;
+            if (idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
+            PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+        }
+
+        /// <summary>Before c.F.RemoveAt(idx) or F[idx] = other: the element at idx goes detached.</summary>
+        public static void PartListDetachAt(int c, int list, int idx, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0 || idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
+            PartToDetached(c, ListElement(list, idx, itemsOff, dataOff), uOff, false);
+        }
+
+        /// <summary>Before c.F.Clear(): every element goes detached.</summary>
+        public static void PartListDetachAll(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list + sizeOff);
+            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, false);
+        }
+
+        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached.</summary>
+        public static void PartListDetachItem(int c, int p, int uOff) => PartToDetached(c, p, uOff, false);
+
+        /// <summary>The owner c is being destroyed (count 0) and its list is held from outside (an enumerator, a copy of
+        /// the reference): the list outlives it, with elements whose U would dangle. Each attached element goes detached,
+        /// U counted, and c is counted by each: it lives on (the destroy leaves when its count is no longer 0).</summary>
+        public static void PartListEscape(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0 || Mem.LoadI32(list) <= 1) return;
+            int n = Mem.LoadI32(list + sizeOff);
+            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, true);
         }
 
         // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
@@ -5438,6 +5540,7 @@ namespace Il2Wasm.Runtime
                 int ti = s_visitElem != 0 ? -1 : SlotIndex(s_visitObj, slot);
                 int tb = ti >= 0 ? SlotBits(s_visitObj, ti) : -1;
                 if (tb == 0 || tb == 2) return;
+                if (DropStats() && s_visitMode == 14) DsEdge(s_visitObj, slot - s_visitObj, tb, child, s_visitElem != 0);
                 PS(child, 4, PL(child, 4) + (s_visitMode == 14 ? -1 : 1));
                 return;
             }
@@ -6760,8 +6863,11 @@ namespace Il2Wasm.Runtime
             Rt.Retain(t); // the worker's reference, taken back in Run
             Atomic.Store32(ref s_spawned, 1);
             Atomic.Add32(ref s_live, 1);
+            // (a worker is counted from here, so a host that parks the workers waits for one still starting)
+            if (Rt.StateWanted()) Rt.StateWorkerEnter();
             if (Engine.ThreadSpawn(stack + StackSize, tls, t.ManagedThreadId, Rt.AddressOf(t), t.IsBackground ? 1 : 0) != 0)
             {
+                if (Rt.StateWanted()) Rt.StateWorkerExit();
                 Rt.Release(t);
                 throw new System.OutOfMemoryException("Thread failed to start.");
             }
@@ -6770,11 +6876,13 @@ namespace Il2Wasm.Runtime
         /// <summary>The worker side: runs the delegate, then marks the thread finished and wakes joiners.</summary>
         public static void Run(int threadAddr)
         {
+            Rt.ParkHere(); // (a thread that starts while a snapshot's park is requested waits for the release)
             var t = Rt.Take<System.Threading.Thread>(threadAddr);
             System.Threading.Thread.SetCurrent(t);
             try { t.StartCallback(); }
             finally
             {
+                Rt.ParkHere();
                 Atomic.Add32(ref s_live, -1);
                 System.Threading.Thread.OnThreadExiting(t);
                 System.Threading.Thread.SetCurrent(null);
@@ -6805,6 +6913,7 @@ namespace Il2Wasm.Runtime
 
         internal static void SafePoint()
         {
+            Rt.ParkHere();
             if (Atomic.Load32(ref s_parkRequested) == 0 || Rt.ThreadId() == 1) return;
             Atomic.Add32(ref s_parked, 1);
             while (Atomic.Load32(ref s_parkRequested) != 0) Atomic.Wait32(ref s_parkRequested, 1, -1);
@@ -6829,6 +6938,7 @@ namespace Il2Wasm.Runtime
 
         internal static void ParkPoint()
         {
+            Rt.ParkHere();
             if (Atomic.Load32(ref s_parkRequested) == 0 || Rt.ThreadId() == 1) return;
             Atomic.Add32(ref s_parked, 1);
             while (Atomic.Load32(ref s_parkRequested) != 0) Atomic.Wait32(ref s_parkRequested, 1, -1);

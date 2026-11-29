@@ -75,7 +75,7 @@ public sealed partial class IlCompiler
         if (t.IsString) return (4, null);
         if (t.IsInterface) return (2, null);
         if (t.IsNullable) return (5, null);
-        if (t is not DefType dt || t.IsArray || t.IsPointer || t.IsByRef || t.IsFunctionPointer || t.IsGenericDefinition || t.ContainsSignatureVariables()) return (6, null);
+        if (t is not DefType dt || t.IsArray || t.IsPointer || t.IsByRef || t.IsFunctionPointer || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return (6, null);
         if (t.IsByRefLike) return (6, null);
         var ctor = ParameterlessCtor(dt);
         if (t.IsValueType) return (0, ctor);
@@ -84,7 +84,7 @@ public sealed partial class IlCompiler
         return (!IsPublic(ctor) ? 3 : 0, ctor);
     }
 
-    IEnumerable<TypeDesc> ActivationCandidates() => _typeOfOrder.Concat(_constructedOrder).Where(t => !t.IsCanonicalSubtype(CanonicalFormKind.Any)).Distinct();
+    IEnumerable<TypeDesc> ActivationCandidates() => _typeOfOrder.Concat(_constructedOrder).Where(t => !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)).Distinct();
 
     /// <summary>Once Activator is reached: each candidate's constructor compiled (ResolveDispatch's fixed point).</summary>
     bool RequestActivation()

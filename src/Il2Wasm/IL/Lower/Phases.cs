@@ -28,9 +28,15 @@ public sealed partial class IlCompiler : IReachHost
         {
             var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
             MethodIL? il = typical != null ? EcmaMethodIL.Create(typical) : null;
+            // (System.Runtime.CompilerServices.Unsafe's methods are the compiler's: a call is expanded where it is made, and the
+            // function of one, for a method group or a function pointer, has NativeAOT's body for it: UnsafeIntrinsics.cs)
+            if (typical is { OwningType: MetadataType { Name: var _ } uo } && uo.GetName() == "Unsafe" && uo.GetNamespace() == "System.Runtime.CompilerServices" && uo.Module == _ctx.SystemModule
+                && Internal.IL.Stubs.UnsafeIntrinsics.EmitIL(typical) is { } uil) il = uil;
             if (il != null && m != typical) il = new InstantiatedMethodIL(m, il);
             // ([UnsafeAccessor]: a body made for the instantiation)
             il ??= UnsafeAccessors.Body(m);
+            // (a reflection record's thunk: ReflectionThunk.cs)
+            il ??= (m as Internal.IL.Stubs.ILStubMethod)?.EmitIL();
             u.Il = il;
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); u.ErrorBeforeImport = true; return u; }
@@ -90,6 +96,8 @@ public sealed partial class IlCompiler : IReachHost
 
     MethodDesc? IReachHost.Resolve(TypeDesc exact, MethodDesc slot) => Implementation(exact, slot);
 
+    DispatchIndex.Defs IReachHost.DispatchDefs => _dispatchDefs;
+
     /// <summary>A method's plan, between the solve and lowering (section 1.2's per-method phase). The naive plan
     /// (Ir/Ownership.cs) only with IL2WASM_MEM_NAIVE=1; the planner is the default; IL2WASM_MEM_NAIVE=1 always means the naive
     /// plan (the baseline the removal share is measured against).</summary>
@@ -107,6 +115,7 @@ public sealed partial class IlCompiler : IReachHost
         plan.Entry = entry;
         if (Pipeline.Inline && ctx.FinalRound)
         {
+            Inline.PreinitedType = s_noPreinitInline ? null : t => Preinit(t) != null;
             for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
             {
                 Canon.Run(ctx, plan, site);

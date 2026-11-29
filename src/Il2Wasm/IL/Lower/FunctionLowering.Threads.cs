@@ -20,15 +20,26 @@ sealed partial class FunctionLowering
     static readonly bool s_traceLoads = System.Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_LOADS") == "1";
     static readonly bool s_noArgAddresses = System.Environment.GetEnvironmentVariable("IL2WASM_NO_ARG_ADDRESSES") == "1";
     static readonly bool s_noPlainRegions = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_REGIONS") == "1";
+    readonly System.Collections.Generic.HashSet<Node> _addrPhis = new();
     static bool LockedRefs => IlCompiler.ThreadBuild && !s_noLockedRefs;
 
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
 
     /// <summary>The value's objects may be reached by another thread (the threaded build; always false without).</summary>
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShare(sol.ExactTypes(_body.Method, v), v.Type));
+    /// <summary>The counts in the part protocol's own runtime code (Rt.PartAttach and its kin, Rt.UpStore) are of owners, lists and
+    /// parts, which a threaded build takes only where no other thread can reach them (Memory/Groups.cs PartsThreadLocal): the
+    /// plain counts. False without threads (rt.retain is plain there).</summary>
+    internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
+        && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
+
+    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
+    static readonly bool s_noPlainLinkedStores = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_LINKED_STORES") == "1";
+    /// <summary>The count of a value stored into a linked (cycle-capable), part or delegate slot: the plain one where the value's objects
+    /// can be reached by no other thread, as every other store's. IL2WASM_NO_PLAIN_LINKED_STORES=1: always the atomic one.</summary>
+    WasmFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
     WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
     WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
     WasmFunction CountFn(Node v, string what, bool retain)
@@ -36,7 +47,7 @@ sealed partial class FunctionLowering
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         if (!Shares(v)) return retain ? C.RetainPlain : C.ReleasePlain;
-        if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " (exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
+        if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
@@ -80,6 +91,16 @@ sealed partial class FunctionLowering
             case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
             case Opc.LocA: return false;
             case Opc.Unbox: return Shares(a.A[0]);
+            // (a byref a direct call returns: the keys its result may name; a phi of addresses: any of them)
+            case Opc.Call when a.X is MethodDesc rm && (CallKind)a.Sub == CallKind.Direct && C.Solution is { } rsol && !s_noArgAddresses:
+                return rsol.AddrRetKeys(rm) is not { } rkeys || rkeys.Any(k => rsol.ThreadEscape.KeyMayBeShared(k));
+            case Opc.Phi when !s_noArgAddresses && a.A.Length > 0:
+            {
+                if (!_addrPhis.Add(a)) return false; // (a cycle through the phi: what its other inputs say)
+                bool any = a.A.Any(x => AddressShared(x));
+                _addrPhis.Remove(a);
+                return any;
+            }
             // (a byref parameter: the places the callers' addresses name; a struct's `this` in a frame variable is no one else's)
             case Opc.Arg when a.Type is ByRefType && C.Solution is { } sol && !s_noArgAddresses:
                 return sol.AddrParamKeys(_body.Method, (int)a.I) is not { } keys || keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Lower.Preinit;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.IL;
@@ -43,7 +44,16 @@ public sealed partial class IlCompiler
     /// <summary>Per dispatch slot, how many of _constructedOrder (append-only) its implementations were resolved over:
     /// the pairs resolved are a prefix for each slot, so a count stands for them (a set of the pairs was quadratic).</summary>
     readonly Dictionary<MethodDesc, int> _resolvedUpTo = new();
-    readonly Dictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
+    Dictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
+    DispatchIndex.Defs _dispatchDefs = new();
+    DispatchIndex? _dispatchIndex;
+
+    /// <summary>The constructed types (positions in _constructedOrder, from..to) that may implement the slot (DispatchIndex).</summary>
+    IEnumerable<TypeDesc> RelatedConstructed(TypeDesc owner, int from, int to)
+    {
+        _dispatchIndex ??= new DispatchIndex(_dispatchDefs);
+        foreach (int i in _dispatchIndex.Candidates(_constructedOrder, owner, from, to)) yield return _constructedOrder[i];
+    }
     readonly Dictionary<TypeDesc, WasmFunction> _isinst = new(), _cast = new(), _unbox = new(), _init = new();
     readonly Dictionary<string, (IAddress addr, int index)> _literals = new();
     readonly List<string> _literalOrder = [];
@@ -104,6 +114,8 @@ public sealed partial class IlCompiler
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
         Facts.Resolve = Implementation;
+        // (the manager is the compilation's, not the round's: the facts it answers go into RoundFacts, which outlive the round)
+        if (!PreinitOff) { var pm = PreMgr; Facts.PreinitStatic = pm.StaticValue; }
         Facts.Native = NativeMethod;
         if (RcStats.On) RcStats = new RcStats(this);
         _literalAt = [];
@@ -135,6 +147,8 @@ public sealed partial class IlCompiler
     byte[] CompileOnce(MethodDesc? entry)
     {
         PhaseLog.Watch();
+        // (plugins: run once, before the compile's first round, PluginHooks.cs)
+        if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
@@ -190,6 +204,7 @@ public sealed partial class IlCompiler
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
+        x.Facts.Pure.ShareWith(Facts.Pure);
         return x;
     }
 
@@ -288,6 +303,7 @@ public sealed partial class IlCompiler
             CarryOver(x);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
+            x.Facts.Pure.ShareWith(Facts.Pure);
             x._seedMethods = seedMethods; x._seedTypes = seedTypes;
             return x;
         }
@@ -350,7 +366,7 @@ public sealed partial class IlCompiler
     string CacheText()
     {
         if (Facts.Cache is not { } k) return "";
-        var t = $"; imports kept {k.Hits}, made {k.Misses}";
+        var t = $"; dispatch pairs {ImplCalls}, kept {ImplHits}, none {ImplNull}; imports kept {k.Hits}, made {k.Misses}; pure calls: memo {Il2Wasm.IL.Reach.PureCalls.MemoHits}, local {Il2Wasm.IL.Reach.PureCalls.LocalHits}, run {Il2Wasm.IL.Reach.PureCalls.Runs} ({Il2Wasm.IL.Reach.PureCalls.TaintedRuns} tainted)"; Il2Wasm.IL.Reach.PureCalls.MemoHits = Il2Wasm.IL.Reach.PureCalls.LocalHits = Il2Wasm.IL.Reach.PureCalls.Runs = Il2Wasm.IL.Reach.PureCalls.TaintedRuns = 0; ImplCalls = ImplHits = ImplNull = 0;
         k.Hits = 0; k.Misses = 0;
         return t;
     }
@@ -368,7 +384,7 @@ public sealed partial class IlCompiler
     {
         var r = new Dictionary<MethodDesc, MethodDesc[]>();
         foreach (var slot in _stubs.Keys)
-            r[slot] = _constructedOrder.Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
+            r[slot] = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
         return r;
     }
 
@@ -394,6 +410,8 @@ public sealed partial class IlCompiler
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
         if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
+        RootPluginExports();
+        RootStateExports();
         _solver.Reach();
         PhaseLog.Mark($"r{_round} reach");
     }
@@ -406,6 +424,7 @@ public sealed partial class IlCompiler
     void SeedNext(IlCompiler next)
     {
         next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
+        CarryQueries(next);
         next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
         // (this round's solve is done with: its summaries go)
         _solver = null;
@@ -440,6 +459,8 @@ public sealed partial class IlCompiler
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var em in ExportModulesOf(entry)) RootExports(em);
+        ExportPluginParts();
+        ExportStateParts();
         for (; ; )
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -457,7 +478,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords())
+        while (RequestBoxedElements() | RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -473,6 +494,8 @@ public sealed partial class IlCompiler
     byte[] Emit(WasmFunction? main)
     {
         GenerateLate();
+        AddPluginSections();
+        ReportPreinit();
         PhaseLog.Mark($"r{_round} generate late");
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 } reach) WriteReach(reach);
         Layout();
@@ -538,6 +561,7 @@ public sealed partial class IlCompiler
         if (m.GetTypicalMethodDefinition() is EcmaMethod em && em.GetDecodedCustomAttribute("Il2Wasm.Runtime", "ImportAttribute") is { } imp)
         {
             f = Module.AddImport((string)imp.FixedArguments[0].Value!, (string)imp.FixedArguments[1].Value!, m.ToString(), Sig(m));
+            f = SuppressibleImport(m, f); // (a plugin's clone may suppress it: PluginHooks.cs)
             _functions[m] = f;
             return f;
         }
@@ -699,12 +723,14 @@ public sealed partial class IlCompiler
         finally { _compiling = null; }
     }
 
+    static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_WHY") is { Length: > 0 } why0 ? why0 : null;
+
     void CompileMethodCore(MethodDesc m, WasmFunction f)
     {
         _compiling = m;
         PhaseLog.Lowered++;
         // (IL2WASM_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_WHY") is { Length: > 0 } why && m.ToString()!.Contains(why))
+        if (s_why != null && m.ToString()!.Contains(s_why))
             Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
         // (the body the reach phase imported; a method only lowering reaches is imported now: a late import. A variant
         // is imported afresh, as the inliner's callees are: the entry's body is the entry's; its facts are merged
@@ -733,8 +759,8 @@ public sealed partial class IlCompiler
             new Emitter(f).Op(WOp.Unreachable);
             return;
         }
-        if (typical!.IsAggressiveInlining) f.InlineHint = true;
-        if (typical.IsNoInlining) f.NoInline = true;
+        if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
+        if (typical?.IsNoInlining == true) f.NoInline = true;
         // (an ILLink substitution: the stub is the body)
         if (Facts.Substitutions.Method(m) is { } stub)
         {
@@ -797,18 +823,31 @@ public sealed partial class IlCompiler
         return f;
     }
 
+    internal static long ImplCalls, ImplHits, ImplNull;
+
     MethodDesc? Implementation(TypeDesc x, MethodDesc slot)
     {
-        if (_impl.TryGetValue((x, slot), out var r)) return r;
+        ImplCalls++;
+        if (_impl.TryGetValue((x, slot), out var r)) { ImplHits++; return r; }
+        r = ImplementationOn(_ctx, x, slot);
+        if (r == null) ImplNull++;
+        // (a type unrelated to the slot's owner is answered by CanCastTo alone: not kept, so that the cache grows with
+        // the pairs that can dispatch, not with every constructed type times every slot)
+        if (r != null || slot.HasInstantiation && !slot.IsGenericMethodDefinition) _impl[(x, slot)] = r;
+        if (s_dispatchTrace) Console.Error.WriteLine($"dispatch {slot} on {x}: {r?.ToString() ?? "none"}");
+        return r;
+    }
+
+    /// <summary>The implementation of a slot on objects of this exact type (also the static constructor interpreter's
+    /// virtual calls, Preinit/Interp.cs: it must not hold a round's compiler).</summary>
+    internal static MethodDesc? ImplementationOn(IlContext _ctx, TypeDesc x, MethodDesc slot)
+    {
         if (slot.HasInstantiation && !slot.IsGenericMethodDefinition)
         {
             // a generic virtual method: the override of its definition (on the slot's instantiated type), then that
             // method instantiated with the call's method arguments
-            var def = Implementation(x, slot.GetMethodDefinition());
-            r = def == null ? null : _ctx.GetInstantiatedMethod(def.GetMethodDefinition(), slot.Instantiation);
-            _impl[(x, slot)] = r;
-            if (s_dispatchTrace) Console.Error.WriteLine($"dispatch {slot} on {x}: {r?.ToString() ?? "none"}");
-            return r;
+            var def = ImplementationOn(_ctx, x, slot.GetMethodDefinition());
+            return def == null ? null : _ctx.GetInstantiatedMethod(def.GetMethodDefinition(), slot.Instantiation);
         }
         MethodDesc? impl = null;
         bool related = x.CanCastTo(slot.OwningType);
@@ -849,10 +888,6 @@ public sealed partial class IlCompiler
             else impl = x.FindVirtualFunctionTargetMethodOnObjectType(slot);
             if (impl != null && impl.IsAbstract) impl = null;
         }
-        // (a type unrelated to the slot's owner is answered by CanCastTo alone: not kept, so that the cache grows with
-        // the pairs that can dispatch, not with every constructed type times every slot)
-        if (related) _impl[(x, slot)] = impl;
-        if (s_dispatchTrace) Console.Error.WriteLine($"dispatch {slot} on {x}: {impl?.ToString() ?? "none"}");
         return impl;
     }
 
@@ -868,9 +903,8 @@ public sealed partial class IlCompiler
         foreach (var slot in _stubs.Keys.ToList())
         {
             int n = _constructedOrder.Count;
-            for (int i = _resolvedUpTo.GetValueOrDefault(slot); i < n; i++)
+            foreach (var x in RelatedConstructed(slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
             {
-                var x = _constructedOrder[i];
                 if (Implementation(x, slot) is { } impl && !_functions.ContainsKey(impl)) { _compiling = null; _dispatchWhy = (slot, x); FunctionFor(impl); _dispatchWhy = default; any = true; }
             }
             _resolvedUpTo[slot] = n;
@@ -957,6 +991,7 @@ public sealed partial class IlCompiler
             i = _staticBlocks.Count;
             _staticBlockAt[(owner, kind)] = i;
             _staticBlocks.Add((owner, kind != 0, size, align));
+            NotePreinitBlock(i, owner, kind);
         }
         int idx = i;
         return new LateAddr(() => _blockOffsets[idx]);
@@ -993,10 +1028,12 @@ public sealed partial class IlCompiler
         bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
         if (s_staticHoistDebug) Console.Error.WriteLine($"static hoist {m} {f}: {(ok ? "yes" : "no")}");
         if (!ok) return;
-        (fn.StableStatics ??= new(ReferenceEqualityComparer.Instance))[slot] = f.OwningType.GetStaticConstructor() != null ? InitFlag(f.OwningType) : null;
+        // (a preinitialized type has no flag: its constructor ran at compile time)
+        (fn.StableStatics ??= new(ReferenceEqualityComparer.Instance))[slot] = f.OwningType.GetStaticConstructor() != null && Preinit(f.OwningType) == null ? InitFlag(f.OwningType) : null;
     }
 
     readonly Dictionary<string, IAddress> _named = new();
+    readonly Dictionary<string, int> _namedAt = new();
 
     /// <summary>A zeroed static block of the runtime's own, by name.</summary>
     internal IAddress NamedStatic(string name, int size, int align)
@@ -1006,6 +1043,7 @@ public sealed partial class IlCompiler
         _staticBlocks.Add((null!, false, size, align));
         a = new LateAddr(() => _blockOffsets[i]);
         _named[name] = a;
+        _namedAt[name] = i;
         return a;
     }
 
@@ -1088,11 +1126,10 @@ public sealed partial class IlCompiler
                 e.Emit(WOp.CallIndirect, 0, 0, ThunkType);
                 fl.SetResult(n); return true;
             }
-            case "TypeInfo.NameTable": case "TypeInfo.Instances": case "TypeInfo.ProgramTypes":
-                e.I32Addr(EmptyTable); fl.SetResult(n); return true;
-            case "TypeInfo.Nested": case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
-            case "TypeInfo.GenericParam": e.Op(WOp.Drop); e.I32(-1); fl.SetResult(n); return true;
-            case "TypeInfo.GenericParamMethod": e.Op(WOp.Drop); e.I32(0); fl.SetResult(n); return true;
+            case "TypeInfo.Instances": e.I32Addr(InstancesTable); fl.SetResult(n); return true;
+            case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
+            case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
+            case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
         if (TryGroupIntrinsic(e, key)) { fl.SetResult(n); return true; }
@@ -1129,8 +1166,8 @@ public sealed partial class IlCompiler
             case "Rt.I32Rotr": e.Op(WOp.I32Rotr); break;
             case "Rt.I64Rotl": e.Op(WOp.I64Rotl); break;
             case "Rt.I64Rotr": e.Op(WOp.I64Rotr); break;
-            case "Rt.Retain": e.Call(Rt.Retain); e.Op(WOp.Drop); break;
-            case "Rt.Release": e.Call(Rt.Release); break;
+            case "Rt.Retain": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); e.Op(WOp.Drop); break;
+            case "Rt.Release": e.Call(fl.InPartProtocol ? ReleasePlain : Rt.Release); break;
             case "Rt.RetainContents": e.Call(Rt.RetainContents); break;
             case "Rt.IsInstanceOf": e.Call(IsInstFn(m.Instantiation[0])); e.I32(0); e.Op(WOp.I32Ne); break;
             case "Rt.BoxDataOffset": e.I32(IlContext.ObjectHeader); break;
@@ -1142,7 +1179,7 @@ public sealed partial class IlCompiler
             case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
             // (a delegate's Target: the object it holds; lambdas' singletons are .NET's targets too, as the IL has them)
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
-            case "Rt.DelegateMethodEntry": e.Op(WOp.Drop); e.I32(0); break;
+            case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
             case "Generics.IsNullable": e.I32(m.Instantiation[0].IsNullable ? 1 : 0); break;
             case "Generics.IsEnum": e.I32(m.Instantiation[0].IsEnum ? 1 : 0); break;
@@ -1191,7 +1228,7 @@ public sealed partial class IlCompiler
             case "Rt.ReleaseThreadStatics": case "Rt.RefLock": case "Rt.RefUnlock": break;
             case "Rt.WeakDying": case "Rt.FirstChance": case "Rt.MemStatsRecord": e.Op(WOp.Drop); if (n.HasValue) e.I32(0); break;
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
-            case "Rt.SccOf": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
+            case "Rt.SccOf": case "Rt.GroupLocalType": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
             case "Rt.ArrayMoveMode": e.I32(0); break;
@@ -1206,7 +1243,7 @@ public sealed partial class IlCompiler
             case "Il2WasmArrays.HasCountedElements": e.Call(ArrayFn("counted")); break;
             case "Il2WasmArrays.CopyElements": e.Call(ArrayFn("copy")); break;
             case "Il2WasmArrays.ClearElements": e.Call(ArrayFn("clear")); break;
-            case "Il2WasmArrays.BoxesElements": break;
+            case "Il2WasmArrays.BoxesElements": _boxesElements = true; break;
             case "TextScan.Eq16":
             {
                 int v = e.AddLocal(ValType.I32);
@@ -1281,11 +1318,11 @@ public sealed partial class IlCompiler
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
             case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
-            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
+            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": case "Rt.StateWanted": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
             case "Rt.ThreadId": e.I32(1); break;
-            case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
+            case "Rt.StateSafePoint": case "Rt.StateWorkerEnter": case "Rt.StateWorkerExit": case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
             case "Rt.PartWeak": e.Op(WOp.Drop); break;
             // (no groups: a dependent is a plain counted reference, Runtime.cs's dependents)
             case "Rt.LinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); break;
@@ -1455,7 +1492,7 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            foreach (var g in _constructedOrder.Select(x => (x, impl: Implementation(x, slot))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Where(p => p.impl != null).GroupBy(p => p.impl!))
             {
                 EmitIdTest(e, tid, g.Select(p => Final(p.x)));
                 e.If();
@@ -1473,7 +1510,7 @@ public sealed partial class IlCompiler
         foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())
         {
             var e = new Emitter(f);
-            var ids = _constructedOrder.Where(x => unbox ? x.IsValueType && UnboxableKind(x) == UnboxableKind(t) : x.CanCastTo(t)).Select(Final).ToList();
+            var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
             e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
             if (ids.Count == 0) { e.I32(0); continue; }
             int tid = e.AddLocal(ValType.I32);
@@ -1490,6 +1527,7 @@ public sealed partial class IlCompiler
             void Case(TypeDesc x)
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
+                EmitPartListEscape(e, x);
                 EmitFinalizeStep(e, x);
                 if (x is ArrayType at)
                 {
@@ -1500,7 +1538,7 @@ public sealed partial class IlCompiler
                         e.Get(0); e.Load(WOp.I32Load, 12); e.Set(n); e.I32(0); e.Set(i);
                         var brk = e.Block(); var loop = e.Loop();
                         e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(brk);
-                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeld(Solution?.ElementsHold(at.ElementType), at.ElementType));
+                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeldElements(at.ElementType));
                         e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
                         e.End(); e.End();
                     }
@@ -1577,6 +1615,7 @@ public sealed partial class IlCompiler
         EmitPartsLate(Final, _types.Count + 2);
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
+        EmitDelegateMethods();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
     }
@@ -1624,7 +1663,9 @@ public sealed partial class IlCompiler
         Align(4);
         _nameTableAt = dataBase + data.Count;
         foreach (var name in _typeNamesByFinal) I32(name != null ? _literalOffsets[_literals[name].index] : 0);
-        // the blobs (field data, type tables), then their addresses patched in
+        // the preinitialized objects and statics (Preinit/Emit.cs), then the blobs (field data, type tables), then their
+        // addresses patched in
+        BuildPreinitData();
         foreach (var b in _blobs)
         {
             Align(Math.Max(1, b.Align));
@@ -1643,6 +1684,8 @@ public sealed partial class IlCompiler
         _blockOffsets = new int[_staticBlocks.Count];
         for (int i = 0; i < _staticBlocks.Count; i++)
         {
+            // (a preinitialized type's block is in the data, with its values)
+            if (_preBlockBlobs.TryGetValue(i, out var pb)) { _blockOffsets[i] = pb.Offset; continue; }
             var (_, _, size, align) = _staticBlocks[i];
             at = (at + align - 1) / align * align;
             _blockOffsets[i] = at;
@@ -1923,7 +1966,7 @@ public sealed partial class IlCompiler
             var brk = e.Block(); var loop = e.Loop();
             e.Get(i); e.Get(1); e.Op(WOp.I32GeU); e.BrIf(brk);
             e.Get(0); e.Get(i); e.I32(size); e.Op(WOp.I32Mul); e.Op(WOp.I32Add);
-            if (Kinds.Of(t) == VK.Ref) { e.Load(WOp.I32Load); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+            if (Kinds.Of(t) == VK.Ref) { bool plain = PlainElements(t); e.Load(WOp.I32Load); if (retain) { e.Call(plain ? c.RetainPlain : Retain); e.Op(WOp.Drop); } else e.Call(plain ? c.ReleasePlain : Release); }
             else e.Call(StructCounts(t, retain));
             e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
             e.End(); e.End();
@@ -1961,6 +2004,13 @@ public sealed partial class IlCompiler
         public WasmFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
         static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_ARRAY_COUNTS") == "1";
+        static readonly bool s_noPlainStructCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_STRUCT_COUNTS") == "1";
+
+        /// <summary>What a struct's reference field holds, or the elements of a reference array, can be reached by no other thread
+        /// (thread escape, by the field's or the elements' key): the count of such a reference is the plain one in the threaded build.
+        /// IL2WASM_NO_PLAIN_STRUCT_COUNTS=1: always the atomic one.</summary>
+        bool PlainField(FieldDesc f) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType);
+        bool PlainElements(TypeDesc e) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareElements(e, false, e);
         WasmFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
             // (an inline array: its one field is the element, repeated InlineArrayLength times at the element's size)
@@ -1974,7 +2024,7 @@ public sealed partial class IlCompiler
                 for (int i = 0; i < repeat; i++)
                 {
                     int off = IlContext.FieldOffset(f) + i * stride;
-                    if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+                    if (k == VK.Ref) { bool plain = PlainField(f); e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(plain ? c.RetainPlain : Retain); e.Op(WOp.Drop); } else e.Call(plain ? c.ReleasePlain : Release); }
                     else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
                 }
             }

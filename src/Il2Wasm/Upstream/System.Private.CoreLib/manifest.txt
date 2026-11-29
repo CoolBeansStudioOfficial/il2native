@@ -1092,7 +1092,6 @@ file src/libraries/System.Private.CoreLib/src/System/Runtime/AmbiguousImplementa
 file src/libraries/System.Private.CoreLib/src/System/Runtime/BypassReadyToRunAttribute.cs
 file src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AccessedThroughPropertyAttribute.cs
 file src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AsyncHelpers.cs
-file src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AsyncHelpers.Browser.cs
 file src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AsyncIteratorMethodBuilder.cs
 file src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AsyncIteratorStateMachineAttribute.cs
 file src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AsyncMethodBuilderAttribute.cs

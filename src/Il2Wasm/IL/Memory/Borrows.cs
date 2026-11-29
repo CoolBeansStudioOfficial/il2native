@@ -59,6 +59,7 @@ public static class Borrows
     internal static readonly bool NoElem = Env("IL2WASM_NO_ELEM_BORROWS");
     internal static readonly bool NoStatic = Env("IL2WASM_NO_STATIC_BORROWS");
     internal static readonly bool NoVar = Env("IL2WASM_NO_VAR_BORROWS");
+    internal static readonly bool NoThreadBorrows = Env("IL2WASM_NO_THREAD_BORROWS");
     /// <summary>IL2WASM_NO_STRUCT_FIELD_BORROWS=1: a reference read out of a field of a struct variable whose address is
     /// taken (a List's enumerator's _current) is counted, as before.</summary>
     internal static readonly bool NoStructField = Env("IL2WASM_NO_STRUCT_FIELD_BORROWS");
@@ -204,6 +205,15 @@ sealed class Group
 sealed class Analyzer
 {
     readonly PlanContext _ctx;
+
+    /// <summary>Another thread may write a slot of the path (a key of a type it may reach, a static a worker touches).</summary>
+    bool PathMayBeShared(Group g, List<MemKey> keys)
+    {
+        var esc = _ctx.Solution.ThreadEscape;
+        if (g.Path.Root == RootKind.Static && esc.KeyMayBeShared(_ctx.Solution.Keys[g.Path.Index])) return true;
+        foreach (var k in keys) if (k.Kind != KeyKind.Var && esc.KeyMayBeShared(k)) return true;
+        return false;
+    }
     readonly Body _body;
     readonly Ownership.Info? _info;
     readonly bool _decide;
@@ -583,7 +593,10 @@ sealed class Analyzer
         int initOnly = g.Keys.Count - keys.Count;
         if (initOnly > 0) Borrows.Count(Borrows.Stat.InitOnlyUse);
         // proof 2: no other thread
-        if (_ctx.Threaded && (g.Path.Root == RootKind.Static || keys.Any(k => k.Kind != KeyKind.Var)))
+        // (a path over memory no other thread can write is as safe as without threads: the keys' containers are
+        // unshared by the thread escape analysis, Memory/Threads.cs. IL2WASM_NO_THREAD_BORROWS=1: every path through
+        // memory fails in a threaded build, as before)
+        if (_ctx.Threaded && (Borrows.NoThreadBorrows ? g.Path.Root == RootKind.Static || keys.Any(k => k.Kind != KeyKind.Var) : PathMayBeShared(g, keys)))
         { Fail(g, Borrows.Stat.FlipThread, new BorrowEvidence(KeySet.Empty, false, true)); return; }
         // the root alive
         if (g.Path.Root == RootKind.Val)
@@ -927,14 +940,14 @@ sealed class ProgramBorrows
         var own = f.OwningType.GetTypeDefinition();
         var key = MemKey.Field(f);
         var writers = new List<MethodDesc>();
-        foreach (var m in _s.Methods.Items)
+        // (the stores of every key indexed once: ProgramSolution.StoreIdx)
+        if (_s.AddressTaken(key)) return false;
         {
-            if (_s.Summary(m) is not { } su) continue;
-            foreach (var (sf, _, addr) in su.FieldStores) if (addr && MemKey.Field(sf) == key) return false;
-            int n = su.Stores.Count(x => x == key);
-            if (n == 0) continue;
-            if (n > 1 || !m.IsConstructor || m.OwningType.GetTypeDefinition() != own) return false;
-            writers.Add(m);
+            foreach (var (m, n) in _s.StoresOfKey(key))
+            {
+                if (n > 1 || !m.IsConstructor || m.OwningType.GetTypeDefinition() != own) return false;
+                writers.Add(m);
+            }
         }
         foreach (var w in writers) if (!OnceOnThis(w, key, writers)) return false;
         return true;

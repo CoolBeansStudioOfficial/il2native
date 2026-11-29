@@ -1,4 +1,5 @@
 #nullable enable
+using Il2Wasm.IL.Ir;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -63,6 +64,25 @@ public sealed partial class IlCompiler
     /// so is each attribute type a Type object names (an attribute query makes its result as an array of that type);
     /// a Type that comes from elsewhere still finds no array (the runtime says so) unless the program makes it
     /// (IL2WASM_NO_REFLECTED_ARRAYS=1: none); true when any is new.</summary>
+    bool _boxesElements;
+
+    /// <summary>Array.GetValue, SetValue and the copies that box (Il2WasmArrays.BoxesElements) make a box of the element at run
+    /// time: each value type that is the element of a constructed array is then one the program boxes (its contents are
+    /// counted by RetainContents, its plan and its type tables are made).</summary>
+    bool RequestBoxedElements()
+    {
+        if (!_boxesElements) return false;
+        bool any = false;
+        foreach (var t in _constructedOrder.ToList())
+            if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
+            {
+                Boxed(et);
+                Reflectable(et);
+                any = true;
+            }
+        return any;
+    }
+
     bool RequestArrayTypes()
     {
         if (!_typeTables.ContainsKey("array_of") || s_noReflectedArrays) return false;
@@ -75,7 +95,7 @@ public sealed partial class IlCompiler
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
         foreach (var t in Facts.ArrayElementTypes.Concat(attributeArrays).ToList())
         {
-            if (t.IsByRef || t.IsPointer || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables()
+            if (t.IsByRef || t.IsPointer || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;
@@ -114,7 +134,7 @@ public sealed partial class IlCompiler
         foreach (var t in _types.ToList())
         {
             if (!IsReflectable(t) || _typeAttributesDone.Contains(t) || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
-            if (!anyTarget && !targets.Contains(t)) continue;
+            if (!anyTarget && !targets.Contains(t) && !KeptWhole(t)) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
             var m = (EcmaModule)et.Module;
@@ -125,7 +145,7 @@ public sealed partial class IlCompiler
                 var ca = md.GetCustomAttribute(h);
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
                 var at = ctor.OwningType;
-                bool wanted = anyType;
+                bool wanted = anyType || KeptWhole(t);
                 for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.AttributeQueryTypes.Contains(b)) wanted = true;
                 if (!wanted) continue;
                 var f = AttributeFactory(m, ca, ctor);
@@ -144,16 +164,26 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noTypeAttributes = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_ATTRIBUTES") == "1";
 
-    /// <summary>A type's reflection record for Meta: ten words, all zero but nattrs (word 8) and attrs (word 9, a list
-    /// of (type id, factory + 1) pairs). Null when the type has no attribute the program can ask for.</summary>
+    /// <summary>A type's reflection record for Meta: ten words (Boundary/Meta.cs): the fields, properties, methods and
+    /// constructors the program can ask for (words 0 to 7: MemberRecords.cs), nattrs (word 8) and attrs (word 9, a list of
+    /// (type id, factory + 1) pairs). Null when the type has neither an attribute nor a member the program can ask for.</summary>
     Blob? TypeRecord(TypeDesc t, Func<TypeDesc, int> final)
     {
-        if (!_typeAttributes.TryGetValue(t, out var list)) return null;
-        var pairs = list.SelectMany(a => new[] { final(a.Type), Module.TableSlot(a.Factory) + 1 }).ToArray();
-        var lb = DataBlob([.. pairs.SelectMany(BitConverter.GetBytes)], 4);
+        _typeAttributes.TryGetValue(t, out var list);
+        _typeMembers.TryGetValue(t, out var members);
+        if ((list == null || list.Count == 0) && (members == null || !members.Any)) return null;
         var words = new int[10];
-        words[8] = list.Count;
-        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, new List<(int, IAddress)> { (9 * 4, lb) });
+        var relocs = new List<(int, IAddress)>();
+        if (list is { Count: > 0 })
+        {
+            var pairs = list.SelectMany(a => new[] { final(a.Type), Module.TableSlot(a.Factory) + 1 }).ToArray();
+            var lb = DataBlob([.. pairs.SelectMany(BitConverter.GetBytes)], 4);
+            words[8] = list.Count;
+            relocs.Add((9 * 4, lb));
+        }
+        _recordFor = t;
+        if (members != null) MemberTables(members, final, words, relocs);
+        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }
 
     /// <summary>The assemblies' attributes the program can ask for, with their factories; true when anything new was
@@ -200,6 +230,7 @@ public sealed partial class IlCompiler
         var e = new Emitter(f);
         int o = e.AddLocal(ValType.I32);
         bool ok = true;
+        _attributeTemps.Clear();
         Constructed(t);
         Reflectable(t);
         // (GetCustomAttributes makes an array of the attribute's type, and reads AttributeUsage of it)
@@ -209,7 +240,7 @@ public sealed partial class IlCompiler
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
         e.Get(o);
         for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value);
-        if (ok) e.Call(FunctionFor(ctor));
+        if (ok) { e.Call(FunctionFor(ctor)); ReleaseAttributeTemps(e); }
         foreach (var na in v.NamedArguments)
         {
             if (!ok) break;
@@ -233,6 +264,7 @@ public sealed partial class IlCompiler
                     case (_, Il2Wasm.IL.Ir.VK.F64): e.Store(WOp.F64Store, off); break;
                     default: e.Store(WOp.I32Store, off); break;
                 }
+                ReleaseAttributeTemps(e);
             }
             else
             {
@@ -241,7 +273,7 @@ public sealed partial class IlCompiler
                 if (setter == null) { ok = false; break; }
                 e.Get(o);
                 ok = AttributeValue(e, setter.Signature[0], na.Value);
-                if (ok) e.Call(FunctionFor(setter));
+                if (ok) { e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
             }
         }
         if (!ok)
@@ -277,8 +309,46 @@ public sealed partial class IlCompiler
             e.Tid(TypeId(td)); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
             return true;
         }
+        // (an array of primitives, strings, enums or Types: made here, owned by the call that takes it: AttributeFactory releases it after)
+        if (t is ArrayType { IsSzArray: true } sz && Kinds.Of(sz.ElementType) is not (VK.Struct or VK.Ptr))
+        {
+            if (value == null) { e.I32(0); return true; }
+            if (value is not System.Collections.Immutable.ImmutableArray<CustomAttributeTypedArgument<TypeDesc>> items) return false;
+            var et = sz.ElementType;
+            Constructed(sz);
+            Reflectable(sz);
+            int size = Kinds.SizeOf(et), data = ArrayDataOffset(sz), arr = e.AddLocal(ValType.I32);
+            e.I32(items.Length); e.I32(size); e.Tid(TypeId(sz)); e.Call(Rt.AllocArray); e.Set(arr);
+            for (int i = 0; i < items.Length; i++)
+            {
+                e.Get(arr);
+                if (!AttributeValue(e, et, items[i].Value)) return false;
+                int off = data + i * size;
+                switch (size, Kinds.Of(et))
+                {
+                    case (1, _): e.Store(WOp.I32Store8, off); break;
+                    case (2, _): e.Store(WOp.I32Store16, off); break;
+                    case (_, VK.I64): e.Store(WOp.I64Store, off); break;
+                    case (_, VK.F32): e.Store(WOp.F32Store, off); break;
+                    case (_, VK.F64): e.Store(WOp.F64Store, off); break;
+                    default: e.Store(WOp.I32Store, off); break;
+                }
+            }
+            e.Get(arr);
+            _attributeTemps.Add(arr);
+            return true;
+        }
         if (value == null && !t.IsValueType) { e.I32(0); return true; }
         return false;
+    }
+
+    /// <summary>The arrays an attribute factory made for the arguments of the call it is about to make (released after it).</summary>
+    readonly List<int> _attributeTemps = [];
+
+    void ReleaseAttributeTemps(Emitter e)
+    {
+        foreach (var l in _attributeTemps) { e.Get(l); e.Call(Rt.Release); }
+        _attributeTemps.Clear();
     }
 
     /// <summary>The assembly table ([count, full name..., (attribute count, list)...]; a list is (type id, factory

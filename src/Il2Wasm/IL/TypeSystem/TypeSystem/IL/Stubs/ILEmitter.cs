@@ -110,6 +110,31 @@ namespace Internal.IL.Stubs
             }
         }
 
+        public void EmitLdcI8(long value)
+        {
+            Emit(ILOpcode.ldc_i8);
+            EmitUInt32((int)value);
+            EmitUInt32((int)(value >> 32));
+        }
+
+        public void EmitLdcR4(float value)
+        {
+            Emit(ILOpcode.ldc_r4);
+            EmitUInt32(BitConverter.SingleToInt32Bits(value));
+        }
+
+        public void EmitLdcR8(double value)
+        {
+            EmitLdcR8Bits(BitConverter.DoubleToInt64Bits(value));
+        }
+
+        private void EmitLdcR8Bits(long bits)
+        {
+            Emit(ILOpcode.ldc_r8);
+            EmitUInt32((int)bits);
+            EmitUInt32((int)(bits >> 32));
+        }
+
         public void EmitLdArg(int index)
         {
             Debug.Assert(index >= 0);
