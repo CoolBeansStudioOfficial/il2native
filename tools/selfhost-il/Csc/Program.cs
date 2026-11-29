@@ -1,0 +1,64 @@
+// il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to]
+//
+// Roslyn's C# compiler as the self-hosted toolchain runs it: the files are parsed (C# preview), bound against the
+// references (a directory gives every *.dll in it), and emitted deterministically (the portable PDB next to the DLL).
+// Single-threaded (concurrent build off), so a build is the same on every engine.
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
+
+var files = new List<string>();
+var refs = new List<string>();
+string? output = null;
+var kind = OutputKind.ConsoleApplication;
+var pathMap = new List<KeyValuePair<string, string>>();
+for (int i = 0; i < args.Length; i++)
+{
+    switch (args[i])
+    {
+        case "-r": refs.Add(args[++i]); break;
+        case "-out": output = args[++i]; break;
+        case "-target": kind = args[++i] == "library" ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication; break;
+        case "-pathmap":
+            var m = args[++i];
+            int eq = m.IndexOf('=');
+            pathMap.Add(new(m[..eq], m[(eq + 1)..]));
+            break;
+        default:
+            if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-csc: unknown option {args[i]}"); return 2; }
+            files.Add(args[i]);
+            break;
+    }
+}
+if (files.Count == 0 || output == null)
+{
+    Console.Error.WriteLine("usage: il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to]");
+    return 2;
+}
+var parse = new CSharpParseOptions(LanguageVersion.Preview);
+var trees = files.Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), parse, path: f, encoding: System.Text.Encoding.UTF8)).ToList();
+var references = new List<MetadataReference>();
+foreach (var r in refs)
+{
+    if (Directory.Exists(r))
+        foreach (var d in Directory.GetFiles(r, "*.dll").OrderBy(d => d, StringComparer.Ordinal)) references.Add(MetadataReference.CreateFromFile(d));
+    else references.Add(MetadataReference.CreateFromFile(r));
+}
+var options = new CSharpCompilationOptions(kind, optimizationLevel: OptimizationLevel.Release, deterministic: true, concurrentBuild: false, allowUnsafe: true, nullableContextOptions: NullableContextOptions.Enable);
+if (pathMap.Count > 0) options = options.WithSourceReferenceResolver(new SourceFileResolver(ImmutableArray<string>.Empty, null, pathMap.ToImmutableArray()));
+var compilation = CSharpCompilation.Create(Path.GetFileNameWithoutExtension(output), trees, references, options);
+var pdb = Path.ChangeExtension(output, ".pdb");
+using var dll = new MemoryStream();
+using var pdbStream = new MemoryStream();
+var result = compilation.Emit(dll, pdbStream, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb, pdbFilePath: Path.GetFileName(pdb)));
+int errors = 0;
+foreach (var d in result.Diagnostics.OrderBy(d => d.Location.SourceSpan.Start))
+{
+    if (d.Severity == DiagnosticSeverity.Error) errors++;
+    if (d.Severity >= DiagnosticSeverity.Warning) Console.Error.WriteLine(d.ToString());
+}
+if (!result.Success) { Console.Error.WriteLine($"il2wasm-csc: {errors} error(s)"); return 1; }
+File.WriteAllBytes(output, dll.ToArray());
+File.WriteAllBytes(pdb, pdbStream.ToArray());
+return 0;

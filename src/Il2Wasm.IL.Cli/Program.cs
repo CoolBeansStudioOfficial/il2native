@@ -14,6 +14,7 @@
 // options:
 //   -o <file>              the module
 //   --checked              the checked build (freed memory poisoned, never reused; counts verified)
+//   --max-pages <n>        the module's largest memory in 64 KiB pages (default 16384, 1 GiB; at most 65536)
 //   --framework <dir>      the framework directory
 //   -c <configuration>     the configuration a project is built in (default Release)
 //   -p:<name>=<value>      an MSBuild property for the project's build (repeatable)
@@ -30,6 +31,7 @@ if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
 string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK"), configuration = "Release";
 bool isChecked = false, noBuild = false;
+int maxPages = 0;
 var properties = new List<string>();
 var extra = new List<string>();
 for (int i = 0; i < args.Length; i++)
@@ -38,6 +40,7 @@ for (int i = 0; i < args.Length; i++)
     {
         case "-o": output = args[++i]; break;
         case "--checked": isChecked = true; break;
+        case "--max-pages": maxPages = int.Parse(args[++i]); break;
         case "--framework": framework = args[++i]; break;
         case "-c": configuration = args[++i]; break;
         case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
@@ -51,7 +54,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-il <project | main assembly> -o <module.wasm> [--checked] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build]");
+    Console.Error.WriteLine("usage: il2wasm-il <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build]");
     return 2;
 }
 framework ??= FindFramework();
@@ -78,7 +81,7 @@ try
     var entry = main.EntryPoint;
     // (the project's feature switches: its runtimeconfig.json's configProperties)
     Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(assembly, ".runtimeconfig.json"));
-    var c = new IlCompiler(ctx) { Checked = isChecked };
+    var c = new IlCompiler(ctx) { Checked = isChecked, MaxPages = maxPages };
     c.ProgramModule = main;
     foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
     var natives = Path.Combine(framework, "il2wasm.natives.txt");

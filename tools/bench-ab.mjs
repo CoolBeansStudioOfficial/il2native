@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ilBuild } from './il-build.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -19,14 +20,15 @@ const src = join(root, 'tools', 'bench');
 const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
 for (const b of builds) {
   b.wasm = join(out, `bench-${b.name}.wasm`);
-  execFileSync(cli, [join(src, 'Programs.cs'), join(src, 'WasmMain.cs'), '-o', b.wasm], { stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, ...b.env } });
+  // (the IL front end, tools/il-build.mjs)
+  ilBuild(root, { sources: [join(src, 'Programs.cs')], main: 'static class IlMain { static void Main() => Bench.RunAll(); }', out: b.wasm, build: b === builds[0], env: { ...process.env, ...b.env } });
   b.times = new Map(); b.checks = new Map();
 }
 let names = [], bad = 0;
 for (let r = 0; r < rounds; r++)
   for (let k = 0; k < builds.length; k++) {
     const b = builds[(k + r) % builds.length];
-    const w = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), b.wasm, 'main'], { encoding: 'utf8' });
+    const w = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), b.wasm], { encoding: 'utf8' });
     if (w.status !== 0) { console.error(w.stdout.slice(-1000), w.stderr); throw new Error(`${b.name} failed`); }
     for (const m of w.stdout.matchAll(/^bench (\S+) best_us=(\d+) first_us=\d+ check=(-?\d+)/gm)) {
       if (!names.includes(m[1])) names.push(m[1]);

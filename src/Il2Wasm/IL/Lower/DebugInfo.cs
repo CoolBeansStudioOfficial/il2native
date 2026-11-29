@@ -94,6 +94,27 @@ public sealed partial class IlCompiler
         return i < 0 ? -1 : t.pos[i];
     }
 
+    readonly Dictionary<(Il2Wasm.IL.Ir.InlineFrame, MethodDesc), int> _inlineScopes = new();
+    readonly Dictionary<MethodDesc, WasmFunction?> _frameHolders = new();
+
+    /// <summary>The back end's scope (WasmModule.InlineScopes) of an IR inline frame (Node.Inl): the callee's frame name
+    /// on a stand-in function (it is no function of the module), the call's position in the method around it. A
+    /// hidden frame (DebugInfo.IsHiddenFrame) has no scope of its own: its code is its caller's, as a trace shows it.</summary>
+    internal int InlineScopeOf(Il2Wasm.IL.Ir.InlineFrame? f, MethodDesc bodyMethod)
+    {
+        if (f == null) return 0;
+        if (_inlineScopes.TryGetValue((f, bodyMethod), out int s)) return s;
+        int parent = InlineScopeOf(f.Parent, bodyMethod);
+        if (!_frameHolders.TryGetValue(f.Method, out var holder))
+        {
+            holder = null;
+            if (!IsHiddenFrame(f.Method)) { holder = new WasmFunction("inline frame " + f.Method, new FuncType([], [])); SetFrame(holder, f.Method); }
+            _frameHolders[f.Method] = holder;
+        }
+        s = holder == null ? parent : Module.InlineScope(parent, holder, f.CallILOffset >= 0 ? PositionOf(f.Parent?.Method ?? bodyMethod, f.CallILOffset) : -1);
+        return _inlineScopes[(f, bodyMethod)] = s;
+    }
+
     /// <summary>A method's function: its frame name (null: no frame of a trace) and whether it is the program's.</summary>
     internal void SetFrame(WasmFunction f, MethodDesc m)
     {
