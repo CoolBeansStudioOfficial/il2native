@@ -36,6 +36,9 @@ public sealed partial class IlCompiler
     public int MaxPages;
     readonly Dictionary<MethodDesc, WasmFunction> _functions = new();
     readonly Queue<(MethodDesc, WasmFunction)> _queue = new();
+    /// <summary>Set once the last compile of what was reached is done (Emit): a method asked for after it would be made and queued but never compiled, its call left to a function with no body, so it is a build error (LateRequest).</summary>
+    bool _lateClosed;
+
     readonly Dictionary<TypeDesc, int> _typeIds = new();
     readonly List<TypeDesc> _types = [];
     readonly HashSet<TypeDesc> _constructed = [];
@@ -445,6 +448,7 @@ public sealed partial class IlCompiler
     /// <summary>Phase 3: every method reached from main lowered (and the generated parts, and what they reach).</summary>
     WasmFunction? LowerPhase(MethodDesc? entry)
     {
+        _lateClosed = false;
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var em in ExportModulesOf(entry)) RootExports(em);
@@ -482,6 +486,7 @@ public sealed partial class IlCompiler
 
     byte[] Emit(WasmFunction? main)
     {
+        _lateClosed = true;
         GenerateLate();
         AddPluginSections();
         ReportPreinit();
@@ -537,6 +542,12 @@ public sealed partial class IlCompiler
     }
 
     static readonly string? s_fnTrace = Environment.GetEnvironmentVariable("IL2WASM_FN_TRACE") is { Length: > 0 } ft ? ft : null;
+    /// <summary>A method first asked for once everything reached is compiled (the parts GenerateLate makes call it) would have no body: the module is wrong, silently (a call to it is dropped), so the build fails. The runtime function the generated code calls is asked for earlier (Finish, or where its call is first lowered).</summary>
+    void LateRequest(MethodDesc m)
+    {
+        if (_lateClosed) throw new InvalidOperationException($"{m} was first asked for after the last compile (GenerateLate): it would never be compiled; ask for it in Finish");
+    }
+
     internal WasmFunction FunctionFor(MethodDesc m)
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
@@ -594,6 +605,7 @@ public sealed partial class IlCompiler
         f = Module.AddFunction(m.ToString(), Sig(m));
         SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
         _functions[m] = f;
+        LateRequest(m);
         _queue.Enqueue((m, f));
         _why[m] = _compiling;
         if (_dispatchWhy.slot != null) _whyDispatch[m] = _dispatchWhy;
@@ -627,6 +639,7 @@ public sealed partial class IlCompiler
         SetFrame(f, m);
         _variantFns[(m, v)] = f;
         _variantOf[f] = v;
+        LateRequest(m);
         _queue.Enqueue((m, f));
         if (!_why.ContainsKey(m)) _why[m] = _compiling;
         return f;
@@ -1214,6 +1227,7 @@ public sealed partial class IlCompiler
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
             case "Rt.SccOf": case "Rt.GroupLocalType": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
+            case "Rt.PartListInfo": if (Parts) e.Call(PartListInfoFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
             case "Rt.ArrayMoveMode": e.I32(0); break;
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
@@ -1430,6 +1444,12 @@ public sealed partial class IlCompiler
         }
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
+        // (the part protocol's calls the generated destroys make, asked for before the last compile: a call asked for later has no body)
+        if (Parts)
+        {
+            if (Groups.PartTypes.Count > 0) _ = PartDetachFn;
+            if (Groups.PartListTypes.Any()) _ = PartListSlotDetachFn;
+        }
         _ = Rt.NonNull;
         _ = ThrowHook; _ = OnCatchFn; // il-runtime: throws the generated parts make (Filters.cs, DebugInfo.cs)
         EmitThreadEntry(); // (the threaded build: __thread_entry, Threads.cs)
@@ -1511,7 +1531,6 @@ public sealed partial class IlCompiler
             void Case(TypeDesc x)
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
-                EmitPartListEscape(e, x);
                 EmitFinalizeStep(e, x);
                 if (x is ArrayType at)
                 {
