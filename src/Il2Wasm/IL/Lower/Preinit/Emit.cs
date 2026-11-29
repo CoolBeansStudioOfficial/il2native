@@ -29,6 +29,7 @@ public sealed partial class IlCompiler
         }
     }
 
+    static readonly bool s_noWrittenCheck = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_WRITTEN_CHECK") == "1";
     static readonly bool s_noPreinitInline = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_INLINE") == "1";
     static readonly bool s_noPreinitFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_FACTS") == "1";
     static readonly bool s_preinitStats = Environment.GetEnvironmentVariable("IL2WASM_PREINIT_STATS") == "1";
@@ -86,6 +87,18 @@ public sealed partial class IlCompiler
             }
         }
         foreach (var v in res.Statics!.Values) Walk(v);
+        // (an object a static holds, replaced by code that runs later, would stay as data after .NET frees it: a leak by the
+        // bar. So only a type none of whose reference statics lowered code writes is preinitialized: the round before's
+        // facts know (none in round 0, which is never the last of several; the constructor, not lowered when preinitialized, is no
+        // writer. IL2WASM_NO_PREINIT_WRITTEN_CHECK=1: off)
+        if (why == null && !s_noWrittenCheck)
+        {
+            var prev = Facts.Previous;
+            if (prev != null)
+            foreach (var (f, v) in res.Statics)
+                if (v != null && Kinds.Counted(f.FieldType) && prev.Written(f)) { why = "the reference static " + f + " is written after the constructor"; break; }
+            if (why != null) { PreMgr.Refuse(t, why); return null; }
+        }
         if (why == null)
         {
             // (an object of a cycle-capable type has the arena's words before its header: not made in data yet)
@@ -262,6 +275,10 @@ public sealed partial class IlCompiler
     {
         if (!s_preinitStats) return;
         int pre = _cctorTypes.Count(t => _preInfo.GetValueOrDefault(t) != null), lazy = _cctorTypes.Count - pre;
+        // (the shape the owner may weigh: objects in the data that code can change afterwards, which stay as frozen data if
+        // the program drops what they hold: arrays, and classes with a field that is not initonly)
+        int arrays = _preObjects.Count(o => o is PArr { E.Length: > 0 }), mutableClasses = _preObjects.Count(o => o is PCls c && c.F.Keys.Any(f => !f.IsInitOnly && Kinds.Counted(f.FieldType)));
+        Console.Error.WriteLine($"preinit mutable shapes: {arrays} non-empty arrays, {mutableClasses} objects with a reference field that is not initonly, of {_preObjects.Count}");
         Console.Error.WriteLine($"preinit: {pre} static constructors run at compile time, {lazy} left lazy; {_preObjects.Count} objects and {_preBlocks.Count} blocks of statics in the data");
     }
 }

@@ -16,11 +16,13 @@ sealed class Pal { public string Label; public Pal(string l) { Label = l; } }
 
 sealed class Box { public Item Held; public List<Item> Many = new List<Item>(); public object Extra; }
 
+// a reference static that code replaces: its type stays lazy (an object kept after .NET frees it is a leak)
+static class Replaced { public static Item Slot = new Item(2, "slot"); }
+
 static class Shared
 {
     public static readonly Item One = new Item(1, "one");
     public static readonly Item[] All = { new Item(10, "ten"), new Item(11, "eleven"), new Item(12, "twelve") };
-    public static Item Slot = new Item(2, "slot");
     public static readonly object Gate = new object();
     public static readonly Pal Pal = new Pal("shared pal");
     public static readonly string[] Words = { "alpha", "beta" };
@@ -37,10 +39,10 @@ static class Program
         {
             var b = new Box { Held = Shared.One };
             b.Many.Add(Shared.All[0]); b.Many.Add(Shared.All[round]); b.Many.Add(Make(round));
-            b.Extra = Shared.Slot;
+            b.Extra = Replaced.Slot;
             Console.WriteLine(b.Held.Name + " " + b.Many.Count + " " + b.Many[2].Name + " " + ((Item)b.Extra).Id);
         }
-        Console.WriteLine(Shared.One.Name + Shared.All[2].Name + Shared.Slot.Name);
+        Console.WriteLine(Shared.One.Name + Shared.All[2].Name + Replaced.Slot.Name);
         // fields of an immortal object replaced by counted ones, and back
         Shared.One.Partner = new Pal("p1");
         Shared.One.Partner = new Pal("p2" + 1);
@@ -61,9 +63,9 @@ static class Program
         Shared.All[0] = Make(5);
         Console.WriteLine(Shared.All[0].Name + " " + Shared.All[1].Name);
         // a static replaced: the old object is not freed under us
-        var old = Shared.Slot;
-        Shared.Slot = Make(9);
-        Console.WriteLine(old.Name + " " + Shared.Slot.Name);
+        var old = Replaced.Slot;
+        Replaced.Slot = Make(9);
+        Console.WriteLine(old.Name + " " + Replaced.Slot.Name);
         old = null;
         // weak references and the lock
         var weak = new WeakReference(Shared.One);
