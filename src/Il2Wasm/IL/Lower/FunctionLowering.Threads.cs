@@ -29,9 +29,31 @@ sealed partial class FunctionLowering
             E.Call(C.LoadRetainFn);
             return;
         }
-        Load(t, offset);
+        if (n.Volatile && IlCompiler.ThreadBuild) VolatileLoad(t, offset); else Load(t, offset);
         if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(C.Rt.Retain); }
     }
+
+    /// <summary>A volatile. load in the threaded build (.NET's acquire; seq_cst here, which is stronger and allowed): a
+    /// word an atomic load, anything else the plain load followed by atomic.fence, so no load of it is reused or hoisted
+    /// out of a loop that waits for another thread's store.</summary>
+    void VolatileLoad(TypeDesc t, int offset)
+    {
+        if (IsWord(t)) { E.Load(WOp.I32AtomicLoad, offset); return; }
+        Load(t, offset); E.Emit(WOp.AtomicFence);
+    }
+
+    /// <summary>A volatile. store (the value and its address on the stack): .NET's release, a word an atomic store,
+    /// anything else atomic.fence then the plain store.</summary>
+    internal bool VolatileStore(Node site, TypeDesc t, int offset)
+    {
+        if (!site.Volatile || !IlCompiler.ThreadBuild) return false;
+        if (IsWord(t)) { E.Store(WOp.I32AtomicStore, offset); return true; }
+        int v = E.AddLocal(ValOf(Kinds.Of(t) == VK.Struct ? VK.I32 : Kinds.Of(t)));
+        E.Set(v); E.Emit(WOp.AtomicFence); E.Get(v); Store(t, offset);
+        return true;
+    }
+
+    static bool IsWord(TypeDesc t) => Kinds.Of(t) is VK.I32 or VK.Ref or VK.Ptr && Kinds.SizeOf(t) == 4;
 
     /// <summary>A plain store of a reference whose old value goes (StoreAt), in the threaded build: the new value
     /// exchanged for the old under the place's lock, the old one released.</summary>

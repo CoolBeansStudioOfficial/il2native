@@ -1083,7 +1083,7 @@ sealed partial class FunctionLowering
             E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Store(WOp.I32Store, offset);
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
         }
-        else { E.Get(addr); Get(v); Store(t, offset); }
+        else { E.Get(addr); Get(v); if (!VolatileStore(site, t, offset)) Store(t, offset); } // (volatile.: FunctionLowering.Threads.cs)
     }
 
     /// <summary>A reference stored into an Inside slot (Link: through the object, Rt.ArenaLink(value, container, slot)
