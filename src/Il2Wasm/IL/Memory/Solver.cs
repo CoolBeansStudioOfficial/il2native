@@ -194,7 +194,7 @@ public sealed class Solver
     public void CheckEncodable()
     {
         if (NeedsAnotherRound)
-            throw new InvalidOperationException("release effects: a dependent handle's setter was imported late in the last round, after its solve left dependents' releases out (raise IL2WASM_IL_ROUNDS)");
+            throw new InvalidOperationException("release effects: the last round imported late what its solve left out (a dependent handle's setter, or a method with references the type sets did not see), and the rounds past the cap did not settle it (raise IL2WASM_IL_ROUNDS)");
     }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2WASM_VERIFY") == "1";
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_LATE_TRACE") == "1";

@@ -137,9 +137,12 @@ public sealed partial class IlCompiler
                 c.SeedNext(next);
                 return next;
             }
-            for (int r = 1; r < rounds; r++)
+            // (the cap's last round can still need another (Solver.NeedsAnotherRound: lowering imported late what its
+            // solve did not cover, which the next round is seeded with): up to ExtraRounds more are made then, each
+            // one encodable; past them it is the error CheckEncodable gives)
+            for (int r = 1; r < rounds || c._solver?.NeedsAnotherRound == true && r < rounds + ExtraRounds; r++)
             {
-                var next = Next(r, !gate || r == rounds - 1);
+                var next = Next(r, !gate || r >= rounds - 1);
                 int lastFunctions = c._functions.Count;
                 // (round 0's lowered module is not needed once round 1 is seeded: it went with the compiler of a later
                 // round, but round 0 is this one, which lives to the end)
@@ -177,6 +180,8 @@ public sealed partial class IlCompiler
     }
 
     int _round;
+    /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
+    const int ExtraRounds = 4;
 
     /// <summary>This round's lowered functions and what finds them, let go once the next round is seeded (the round's
     /// options, natives, facts and warnings stay: the later rounds are made from them).</summary>
