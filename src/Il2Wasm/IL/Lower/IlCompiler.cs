@@ -112,6 +112,8 @@ public sealed partial class IlCompiler
 
     public byte[] Compile(MethodDesc entry)
     {
+        // (plugins: run once, before the compile's first round, PluginHooks.cs)
+        if (Plugins.Count > 0 && _pluginState == null && _round == 0) RunPlugins(entry);
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
@@ -129,7 +131,7 @@ public sealed partial class IlCompiler
             var facts = c.Facts.Close(c.SlotImplementations(), c._constructedOrder);
             IlCompiler Next(int r, bool final)
             {
-                var next = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+                var next = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final, PluginResult = PluginResult };
                 foreach (var p in _nativePaths) next.LoadNatives(p);
                 next.Facts.Previous = facts;
                 next.Facts.Cache = Facts.Cache;
@@ -199,7 +201,7 @@ public sealed partial class IlCompiler
         _solver = null; Solution = null;
         IlCompiler Fresh(int r, bool final)
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final, PluginResult = PluginResult };
             foreach (var p in _nativePaths) x.LoadNatives(p);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
@@ -307,6 +309,7 @@ public sealed partial class IlCompiler
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
         if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
+        RootPluginExports();
         _solver.Reach();
     }
 
@@ -349,6 +352,7 @@ public sealed partial class IlCompiler
         var main = FunctionFor(entry);
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         if (entry.OwningType is MetadataType { Module: EcmaModule em }) RootExports(em);
+        ExportPluginParts();
         for (; ; )
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -381,6 +385,7 @@ public sealed partial class IlCompiler
     byte[] Emit(WasmFunction main)
     {
         GenerateLate();
+        AddPluginSections();
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 } reach) WriteReach(reach);
         Layout();
         Module.TypeIdMap = id => _finalIds[id];
@@ -434,6 +439,7 @@ public sealed partial class IlCompiler
         if (m.GetTypicalMethodDefinition() is EcmaMethod em && em.GetDecodedCustomAttribute("Il2Wasm.Runtime", "ImportAttribute") is { } imp)
         {
             f = Module.AddImport((string)imp.FixedArguments[0].Value!, (string)imp.FixedArguments[1].Value!, m.ToString(), Sig(m));
+            f = SuppressibleImport(m, f); // (a plugin's clone may suppress it: PluginHooks.cs)
             _functions[m] = f;
             return f;
         }

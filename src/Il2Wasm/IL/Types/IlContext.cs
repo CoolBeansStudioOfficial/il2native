@@ -47,6 +47,9 @@ public sealed class IlContext : MetadataTypeSystemContext
         return m;
     }
 
+    /// <summary>The files of every assembly made loadable (the plugins' generated sources compile against them).</summary>
+    public IEnumerable<string> AssemblyPaths => _paths.Values;
+
     /// <summary>The assemblies loaded so far.</summary>
     public IEnumerable<EcmaModule> Modules => _modules.Values;
     /// <summary>The file an assembly was loaded from (by its simple name), or null.</summary>

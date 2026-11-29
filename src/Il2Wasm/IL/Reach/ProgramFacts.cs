@@ -35,6 +35,12 @@ public sealed class ProgramFacts : ISccpOracle
     /// branch or a call, the import again with them. Nothing of this round's facts is written here: the summary
     /// (Memory/Summary.cs) carries what the constant propagation saw, and <see cref="Merge"/> records it when lowering
     /// reaches the method (the reach phase imports before lowering, in an order of its own).</summary>
+    /// <summary>The plugins' hooks (Plugins/Rewrite.cs), applied to every body imported here, before it is summarized;
+    /// null without plugins.</summary>
+    public Func<MethodDesc, Body, Body>? Rewrite;
+
+    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null) => Rewrite is { } r ? r(m, Importer.Import(m, il, facts)) : Importer.Import(m, il, facts);
+
     public Body Import(MethodDesc m, MethodIL il, Il2Wasm.IL.Memory.IReachHost host, out Il2Wasm.IL.Memory.MethodSummary? summary, out ImportFacts? facts)
     {
         summary = null;
@@ -43,9 +49,9 @@ public sealed class ProgramFacts : ISccpOracle
         if (!Off && Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
-            return facts == null ? Importer.Import(m, il) : Importer.Import(m, il, facts);
+            return facts == null ? Imported(m, il) : Imported(m, il, facts);
         }
-        var body = Importer.Import(m, il);
+        var body = Imported(m, il);
         if (Off) { summary = Il2Wasm.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
         var log = Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         if (log != null) Previous!.Log = log;
@@ -55,7 +61,7 @@ public sealed class ProgramFacts : ISccpOracle
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
-        var final = facts == null ? body : Importer.Import(m, il, facts);
+        var final = facts == null ? body : Imported(m, il, facts);
         summary.AddEdges(final, host);
         if (log != null) Cache!.Put(m, log, facts, summary);
         return final;
