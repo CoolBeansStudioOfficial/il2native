@@ -23,10 +23,15 @@ public sealed class PureCalls
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_PURE_CALLS") == "1";
     const int MaxDepth = 8, MaxIL = 512;
     readonly Substitutions _subs;
-    readonly Dictionary<MethodDesc, Body?> _bodies = new();
-    readonly Dictionary<(MethodDesc, string), (bool, Val)> _memo = new();
+    Dictionary<MethodDesc, Body?> _bodies = new();
+    Dictionary<(MethodDesc, string), (bool, Val)> _memo = new();
+
+    /// <summary>The bodies and answers of another round's evaluator are this one's too: an answer is a function of the
+    /// call alone (nothing of a round's facts is read), so the rounds of one compilation keep one memo.</summary>
+    public void ShareWith(PureCalls other) { _bodies = other._bodies; _memo = other._memo; }
     /// <summary>The evaluations in progress (a call back into one of them: not pure).</summary>
     readonly HashSet<(MethodDesc, string)> _active = [];
+    public static int MemoHits, LocalHits, Runs, TaintedRuns;
     int _depth;
     /// <summary>The evaluation under way met the depth bound or a call into an evaluation in progress above it: its
     /// result depends on where it was asked from, so it is kept only for the rest of the outermost evaluation
@@ -67,8 +72,9 @@ public sealed class PureCalls
         if (Off) return (false, Val.Bottom);
         if (!valueOnly && !m.Signature.IsStatic) return (false, Val.Bottom);
         var key = (m, string.Join(",", args.Select(a => a.ToString())));
-        if (_memo.TryGetValue(key, out var r)) return r;
-        if (_local.TryGetValue(key, out r)) { _tainted = true; return r; }
+        if (_memo.TryGetValue(key, out var r)) { MemoHits++; return r; }
+        if (_local.TryGetValue(key, out r)) { LocalHits++; _tainted = true; return r; }
+        Runs++;
         // (a recursive call while this one is evaluated, or one too deep: not pure, here)
         if (_depth >= MaxDepth || _active.Contains(key)) { _tainted = true; return (false, Val.Bottom); }
         bool outer = _tainted;
@@ -79,7 +85,7 @@ public sealed class PureCalls
         finally { _depth--; _active.Remove(key); }
         bool mine = _tainted;
         _tainted = outer | mine;
-        if (mine) _local[key] = r;
+        if (mine) { TaintedRuns++; _local[key] = r; }
         else _memo[key] = r;
         if (_depth == 0) { _local.Clear(); _tainted = false; }
         return r;

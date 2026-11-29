@@ -204,6 +204,7 @@ public sealed partial class IlCompiler
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
+        x.Facts.Pure.ShareWith(Facts.Pure);
         return x;
     }
 
@@ -302,6 +303,7 @@ public sealed partial class IlCompiler
             CarryOver(x);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
+            x.Facts.Pure.ShareWith(Facts.Pure);
             x._seedMethods = seedMethods; x._seedTypes = seedTypes;
             return x;
         }
@@ -364,7 +366,7 @@ public sealed partial class IlCompiler
     string CacheText()
     {
         if (Facts.Cache is not { } k) return "";
-        var t = $"; imports kept {k.Hits}, made {k.Misses}";
+        var t = $"; imports kept {k.Hits}, made {k.Misses}; pure calls: memo {Il2Wasm.IL.Reach.PureCalls.MemoHits}, local {Il2Wasm.IL.Reach.PureCalls.LocalHits}, run {Il2Wasm.IL.Reach.PureCalls.Runs} ({Il2Wasm.IL.Reach.PureCalls.TaintedRuns} tainted)"; Il2Wasm.IL.Reach.PureCalls.MemoHits = Il2Wasm.IL.Reach.PureCalls.LocalHits = Il2Wasm.IL.Reach.PureCalls.Runs = Il2Wasm.IL.Reach.PureCalls.TaintedRuns = 0;
         k.Hits = 0; k.Misses = 0;
         return t;
     }
@@ -720,12 +722,14 @@ public sealed partial class IlCompiler
         finally { _compiling = null; }
     }
 
+    static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_WHY") is { Length: > 0 } why0 ? why0 : null;
+
     void CompileMethodCore(MethodDesc m, WasmFunction f)
     {
         _compiling = m;
         PhaseLog.Lowered++;
         // (IL2WASM_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_WHY") is { Length: > 0 } why && m.ToString()!.Contains(why))
+        if (s_why != null && m.ToString()!.Contains(s_why))
             Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
         // (the body the reach phase imported; a method only lowering reaches is imported now: a late import. A variant
         // is imported afresh, as the inliner's callees are: the entry's body is the entry's; its facts are merged
