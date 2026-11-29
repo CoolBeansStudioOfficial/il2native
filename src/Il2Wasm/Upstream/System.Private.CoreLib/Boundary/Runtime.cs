@@ -1375,10 +1375,12 @@ namespace Il2Wasm.Runtime
         /// since 64 MB, and at 3 GB, so a long run shows its heap's make-up as it grows.</summary>
         public static void MsGrow()
         {
-            MsWalk();
+            // (a walk goes through the whole heap: only at the doublings, not at every growth)
             int pages = Mem.Size();
-            if (pages >= s_msNextFull) { MsFull("grow-full"); s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2; }
-            else MsLine("grow");
+            if (pages < s_msNextFull) return;
+            MsWalk();
+            MsFull("grow-full");
+            s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2;
         }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
