@@ -57,11 +57,6 @@ public static class Groups
     public static readonly bool NoParts = NoChainProofs || Flag("IL2WASM_NO_PARTS");
     /// <summary>IL2WASM_PARTS_BREAK=1 takes a pair whose parts stay on a cycle too (the part encoding of counts on an arena member).</summary>
     public static readonly bool PartsBreak = Flag("IL2WASM_PARTS_BREAK");
-    /// <summary>IL2WASM_NO_PART_LISTS=1: no part list (a parent pointer whose children are held in a List stays a group's).</summary>
-    public static readonly bool NoPartLists = NoParts || Flag("IL2WASM_NO_PART_LISTS");
-    /// <summary>IL2WASM_PART_LISTS_BREAK=1 takes a list whose U store is not shown to come before the Add (the leak that
-    /// follows is what GroupChecks and c207 see).</summary>
-    public static readonly bool PartListsBreak = Flag("IL2WASM_PART_LISTS_BREAK");
     public static readonly bool NoReversal = NoChainProofs || Flag("IL2WASM_NO_REVERSAL");
     /// <summary>IL2WASM_REVERSAL_BREAK=1 takes every store of a loop-carried value into a loop-carried container as a reversal.</summary>
     public static readonly bool ReversalBreak = Flag("IL2WASM_REVERSAL_BREAK");
@@ -108,9 +103,6 @@ public enum StoreReason : byte
     Fallback,
 }
 
-/// <summary>The List&lt;T&gt; methods whose calls a part list wraps (they add or remove an element where the owner is known).</summary>
-internal static class PartListNames { public static readonly HashSet<string> Wrapped = ["Add", "Insert", "set_Item", "RemoveAt", "Remove", "Clear"]; }
-
 /// <summary>The groups' result: per type its component, per store site its kind (5.3).</summary>
 public sealed class GroupFacts
 {
@@ -130,10 +122,6 @@ public sealed class GroupFacts
     internal readonly Dictionary<FieldDesc, FieldDesc> PartUp = new();
     internal readonly Dictionary<FieldDesc, FieldDesc> UpPart = new();
     internal readonly List<(TypeDesc Type, FieldDesc Up)> PartTypes = [];
-    /// <summary>The part lists: the owner's slot field to its Up field and list type; the Up fields; the list types.</summary>
-    internal readonly Dictionary<FieldDesc, (FieldDesc Up, TypeDesc ListType)> PartLists = new();
-    internal readonly HashSet<FieldDesc> ListUps = new();
-    internal readonly HashSet<TypeDesc> PartListTypes = new();
     /// <summary>Kind queries for a method the analysis did not see (a late import): answered conservatively.</summary>
     public int Late;
     public long Ms;
@@ -460,8 +448,6 @@ public sealed partial class ProgramSolution
             /// part and up-reference proofs pair (5.2 a, b).</summary>
             public Node? Base, Value;
             public bool ValueFresh;
-            /// <summary>The container (the object whose field is stored) was fresh at the store.</summary>
-            public bool BaseFresh;
         }
 
         readonly List<Site> _sites = [];
@@ -1029,12 +1015,6 @@ public sealed partial class ProgramSolution
             void Call(Node n, MethodDesc cm)
             {
                 if (cm.OwningType is not MetadataType ot) return;
-                // (the calls the part lists' proofs read: to a List<T>'s methods, and through the collection interfaces)
-                if (ot.GetNamespace() == "System.Collections.Generic")
-                {
-                    if (ot.GetName() == "List`1") G._listCalls.Add((M, n, cm));
-                    else if (ot.IsInterface && ot.GetName() is "ICollection`1" or "IList`1" && ot.Instantiation.Length == 1 && PartListNames.Wrapped.Contains(cm.GetName())) G._ifaceListElems.Add(ot.Instantiation[0]);
-                }
                 string ns = ot.GetNamespace(), name = ot.GetName(), mn = cm.GetName();
                 // (the reference-slot APIs: a store of a reference through the address)
                 if (ns == "System.Threading" && (name == "Interlocked" && mn is "Exchange" or "CompareExchange" || name == "Volatile" && mn == "Write")
@@ -1095,7 +1075,6 @@ public sealed partial class ProgramSolution
                 {
                     s.Base = bo; s.Value = v;
                     s.ValueFresh = v != null && atSite != null && atSite.TryGetValue((s.N, v), out var vff) && vff.Fresh;
-                    s.BaseFresh = bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var bff) && bff.Fresh;
                     s.Reason = StoreReason.Fallback;
                     if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
                     if (s.Unknown) continue;
@@ -1787,118 +1766,6 @@ public sealed partial class ProgramSolution
             }
         }
 
-        // ---- part lists (5.2 b, the exclusive-part list): the part slot is a field of the owner holding a List<P> (P the
-        // part's class), the Up field is the part's back reference to the owner. Static side, what makes the protocol
-        // (Runtime.cs PartListAttach and its kin) sound and leak free:
-        //  - the owner's field is the only slot of the program that holds a List<P>, and is stored only a new List<P> or null;
-        //  - every call that adds or removes an element (Add, Insert, set_Item, RemoveAt, Remove, Clear) has the load of that
-        //    field for its receiver (the owner is then at hand to wrap the call), and none goes through the collection
-        //    interfaces; the methods that remove without a wrapper (RemoveAll, RemoveRange, InsertRange, AddRange) are not reached;
-        //  - every store of a part's Up field of a part not new in its method is followed by the Add of that part to the same
-        //    owner's list, in the same block with nothing in between that could change either (so the Up field is set first
-        //    and the Add attaches: the other order would leave the part counted, a cycle that leaks);
-        //  - the parts have no finalizer; and, with the Up edge out, the owner, the list, its array and the parts are on no
-        //    cycle-capable component.
-        // The run time takes care of the rest: a list held from outside when its owner dies (an enumerator) keeps the owner.
-        internal static HashSet<string> WrappedListMethods => PartListNames.Wrapped;
-        static readonly HashSet<string> UnwrappedListMutators = ["RemoveAll", "RemoveRange", "InsertRange", "AddRange"];
-        internal readonly List<(MethodDesc M, Node N, MethodDesc Callee)> _listCalls = [];
-        internal readonly HashSet<TypeDesc> _ifaceListElems = new();
-        internal readonly Dictionary<FieldDesc, (FieldDesc Up, TypeDesc ListType)> PartLists = new();
-
-        void DetectPartLists()
-        {
-            if (Groups.NoPartLists || _reflectionSets) return;
-            var tried = new HashSet<Hub>();
-            foreach (var u in _hubs.ToList())
-            {
-                if (u.Kind != HubKind.Field || u.Field == null || u.Struct || u.AddressEscaped || !IsClassField(u.Field) || !HubCapable(u) || !tried.Add(u)) continue;
-                if (u.Field.OwningType is not DefType { IsValueType: false, IsInterface: false } pt || PartUp.ContainsValue(u.Field)) continue;
-                var tu = TargetTypes(u, 64);
-                if (tu is not { Count: > 0 }) continue;
-                // the slot: the one field over the Up field's targets that holds a List<P>
-                FieldDesc? slot = null; bool ok = true;
-                foreach (int ti in tu)
-                {
-                    if (_all[ti] is not DefType { IsValueType: false } ct) { ok = false; break; }
-                    for (var b = ct; b != null && ok; b = b.BaseType)
-                        foreach (var f in InstanceFields(b))
-                            if (f.FieldType is MetadataType { IsInterface: false } lt && lt.GetName() == "List`1" && lt.GetNamespace() == "System.Collections.Generic" && lt.Instantiation.Length == 1 && lt.Instantiation[0] == pt)
-                            { if (slot == null) slot = f; else if (slot != f) { ok = false; break; } }
-                }
-                if (!ok || slot == null || PartLists.ContainsKey(slot) || !_fieldHubs.TryGetValue(slot, out var d) || d.AddressEscaped || d.Struct) continue;
-                var listType = (MetadataType)slot.FieldType;
-                int lti = Array.IndexOf(_all, listType);
-                if (lti < 0) { Why("the list type is not constructed"); continue; }
-                // the slot is stored only a new list or null
-                bool listsOk = true;
-                foreach (var s in _sites)
-                    if (s.Hubs.Contains(d) && s.Reason != StoreReason.Null && !(s.Value is { Op: Opc.NewObj, X: MethodDesc lc } && lc.OwningType == listType)) { listsOk = false; break; }
-                if (!listsOk) { Why("the slot is stored something else"); continue; }
-                // the methods that remove without a wrapper are not reached
-                if (S.Methods.Items.Any(m => m.OwningType == listType && UnwrappedListMutators.Contains(m.GetName()))) { Why("RemoveAll/RemoveRange/InsertRange/AddRange reached"); continue; }
-                if (_ifaceListElems.Contains(pt)) { Why("a collection interface's mutator is called"); continue; }
-                // every wrapped call has the owner's load of the slot for its receiver
-                bool callsOk = true;
-                foreach (var (_, n, cm) in _listCalls)
-                    if (cm.OwningType == listType && WrappedListMethods.Contains(cm.GetName()) && !(n.A.Length > 0 && n.A[0].Op == Opc.LdFld && n.A[0].X == slot)) { callsOk = false; break; }
-                if (!callsOk) { Why("a wrapped call whose receiver is not the load of the slot"); continue; }
-                // the Up field's stores: set first
-                bool firstOk = true;
-                foreach (var s in _sites)
-                {
-                    if (!s.Hubs.Contains(u) || s.Reason == StoreReason.Null || Groups.PartListsBreak) continue;
-                    if (s.BaseFresh) continue;
-                    if (!AddFollows(s, slot, listType)) { firstOk = false; break; }
-                }
-                if (!firstOk) { Why("an Up store not followed by the Add"); continue; }
-                var parts = Enumerable.Range(0, N).Where(i => _all[i] is DefType { IsValueType: false } x && x.CanCastTo(pt)).ToList();
-                if (parts.Any(i => Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(_all[i]) != null)) { Why("a part has a finalizer"); continue; }
-                // (what if: the Up edge out; the owners, the list, its array and the parts must be on no cycle-capable component)
-                var owners = tu.Select(t => t).ToList();
-                var arrNode = Array.FindIndex(_all, t => t is ArrayType at && at.IsSzArray && at.ElementType == pt);
-                var must = new List<int>(parts); must.AddRange(owners); must.Add(lti); if (arrNode >= 0) must.Add(arrNode);
-                var savedAdj = _adj[u.Node].ToList();
-                var comp0 = _comp; var members0 = _members.ToList(); var capable0 = _capable.ToList();
-                _adj[u.Node].Clear();
-                _members.Clear(); _capable.Clear();
-                Components();
-                bool free = Groups.PartListsBreak || must.All(i => _comp[i] < 0 || !_capable[_comp[i]]);
-                if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part list trial {StableKey.Of(slot)} <- {StableKey.Of(u.Field)}: {(free ? "taken" : "no: " + string.Join(",", must.Where(i => _comp[i] >= 0 && _capable[_comp[i]]).Select(i => StableKey.Of(_all[i]))))}");
-                if (!free)
-                {
-                    _adj[u.Node].AddRange(savedAdj);
-                    _comp = comp0; _members.Clear(); _members.AddRange(members0); _capable.Clear(); _capable.AddRange(capable0);
-                    continue;
-                }
-                PartLists[slot] = (u.Field, listType);
-                foreach (int i in parts) PartTypes.Add((_all[i], u.Field));
-            }
-        }
-
-        static void Why(string why) { if (Groups.Trace == "2") Console.Error.WriteLine("groups: part list rejected: " + why); }
-
-        /// <summary>The store of an Up field (container the part p, value the owner q) is followed in its block by the Add of p to
-        /// q's list: the call with the load of the slot from q for its receiver and p for its argument, with no call or heap
-        /// write in between.</summary>
-        bool AddFollows(Site s, FieldDesc slot, TypeDesc listType)
-        {
-            if (s.Base == null || s.Value == null) return false;
-            foreach (var (m, n, cm) in _listCalls)
-            {
-                if (m != s.M || n.Block != s.N.Block || cm.OwningType != listType || cm.GetName() != "Add" || n.A.Length < 2) continue;
-                if (n.A[0].Op != Opc.LdFld || n.A[0].X != slot || n.A[0].A.Length == 0 || n.A[0].A[0] != s.Value || n.A[1] != s.Base) continue;
-                var code = s.N.Block.Code;
-                int i = code.IndexOf(s.N), j = code.IndexOf(n);
-                if (i < 0 || j <= i) continue;
-                bool clean = true;
-                for (int k = i + 1; k < j; k++)
-                    if (code[k].Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.Throw or Opc.Intrinsic or Opc.StFld or Opc.StElem or Opc.StInd) { clean = false; break; }
-                if (clean) return true;
-            }
-            return false;
-        }
-
         /// <summary>The proofs, and what removing the up edges they prove would do to the components and the sites.</summary>
         void MeasureUp()
         {
@@ -1986,7 +1853,6 @@ public sealed partial class ProgramSolution
             Components();
             UnsealCapable();
             DetectParts();
-            DetectPartLists();
             if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
@@ -2026,7 +1892,6 @@ public sealed partial class ProgramSolution
             }
             foreach (var (sl, up) in PartUp) { facts.PartUp[sl] = up; facts.UpPart[up] = sl; }
             facts.PartTypes.AddRange(PartTypes);
-            foreach (var (sl, (up, lt)) in PartLists) { facts.PartLists[sl] = (up, lt); facts.ListUps.Add(up); facts.PartListTypes.Add(lt); }
             foreach (var m in S_Analyzed) facts.Analyzed.Add(m);
             foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
             if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs) + $"groups: {PartUp.Count} part pairs ({string.Join(", ", PartUp.Select(kv => StableKey.Of(kv.Key) + " <- " + StableKey.Of(kv.Value)))})\n";
@@ -2144,13 +2009,10 @@ public sealed class GroupFactsAdapter : IGroupFacts
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
 
     public bool Any => _cycleTypes.Count > 0;
-    public bool AnyParts => _g.PartUp.Count > 0 || _g.PartLists.Count > 0;
+    public bool AnyParts => _g.PartUp.Count > 0;
     public FieldDesc? UpOfSlot(FieldDesc slot) => _g.PartUp.GetValueOrDefault(slot);
     public FieldDesc? SlotOfUp(FieldDesc up) => _g.UpPart.GetValueOrDefault(up);
     public IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes => _g.PartTypes;
-    public (FieldDesc Up, TypeDesc ListType)? PartListOfSlot(FieldDesc slot) => _g.PartLists.TryGetValue(slot, out var r) ? r : null;
-    public bool IsListUp(FieldDesc up) => _g.ListUps.Contains(up);
-    public bool IsPartListMethod(MethodDesc m) => _g.PartListTypes.Contains(m.OwningType) && PartListNames.Wrapped.Contains(m.GetName());
     public bool AnyArray { get; }
     public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
     public int SccOf(TypeDesc t) => IsMemberType(t) ? _g.SccOf(t) : 0;

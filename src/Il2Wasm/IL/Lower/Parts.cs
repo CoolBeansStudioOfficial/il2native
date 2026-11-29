@@ -32,7 +32,7 @@ public sealed partial class IlCompiler
     internal bool Parts => Groups.AnyParts;
 
     internal WasmFunction PartUOffFn => LateFn(ref _partUOffFn, "rt.part_uoff", s_i_i);
-    internal WasmFunction PartRt(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", name));
+    WasmFunction PartRt(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", name));
     internal WasmFunction PartAttachFn => PartRt("PartAttach");
     internal WasmFunction PartDetachFn => PartRt("PartDetach");
     internal WasmFunction UpStoreFn => PartRt("UpStore");
@@ -49,28 +49,6 @@ public sealed partial class IlCompiler
             return;
         }
         obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release);
-    }
-
-    /// <summary>In a destroy function (the object in local 0): a part list of the object held from outside keeps the owner
-    /// (Rt.PartListEscape: its attached elements go detached, counting the owner), and the destruction is left.</summary>
-    void EmitPartListEscape(Emitter e, TypeDesc x)
-    {
-        if (!Groups.AnyParts) return;
-        bool any = false;
-        for (TypeDesc? t = x; t != null && !t.IsValueType; t = t.BaseType)
-            foreach (var fd in t.GetFields())
-            {
-                if (fd.IsStatic || Groups.PartListOfSlot(fd) is not { } info) continue;
-                var lt = (MetadataType)info.ListType;
-                int itemsOff = IlContext.FieldOffset(lt.GetFields().Single(y => !y.IsStatic && y.GetName() == "_items"));
-                int sizeOff = IlContext.FieldOffset(lt.GetFields().Single(y => !y.IsStatic && y.GetName() == "_size"));
-                int dataOff = ArrayDataOffset((ArrayType)lt.Instantiation[0].MakeArrayType());
-                e.Get(0); e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd));
-                e.I32(IlContext.FieldOffset(info.Up)); e.I32(itemsOff); e.I32(sizeOff); e.I32(dataOff);
-                e.Call(PartRt("PartListEscape"));
-                any = true;
-            }
-        if (any) { e.Get(0); e.Load(WOp.I32Load); e.If(); EmitDestroyLeave(e); e.End(); }
     }
 
     /// <summary>Rt.PartUOff's table (by final type id): the Up field's offset of each part type.</summary>
