@@ -594,8 +594,26 @@ public sealed partial class IlCompiler
         pre.If();
         pre.Get(0); pre.Get(1); pre.Call(ArenaRt("AllocObjectArena")); pre.Op(WOp.Return);
         pre.End();
+        // (where the allocating code names the type, which of the two it is is known here: its call goes straight to
+        // the one, AllocObjectArena or a copy of AllocObject without the question, as the operation-tree front end did.
+        // Not in a counting build, whose counters are AllocObject's own; IL2WASM_NO_ALLOC_REDIRECT=1: the question at
+        // every allocation)
+        if (CountObjects || RcStats != null || s_noAllocRedirect) { alloc.Body.InsertRange(0, tmp.Body); return; }
+        var plain = Module.AddFunction(alloc.Name + " [plain]", alloc.Type);
+        plain.Body = [.. alloc.Body]; plain.Locals = [.. alloc.Locals]; plain.IsObjectAlloc = alloc.IsObjectAlloc;
         alloc.Body.InsertRange(0, tmp.Body);
+        var arena = ArenaRt("AllocObjectArena");
+        var g = Groups;
+        foreach (var f in Module.Functions)
+        {
+            if (f.IsImport || f == alloc || f == plain) continue;
+            var body = f.Body;
+            for (int i = 1; i < body.Count; i++)
+                if (body[i].Op == WOp.Call && ReferenceEquals(body[i].Ref, alloc) && body[i - 1].Op == WOp.I32Const && body[i - 1].Ref is TypeIdRef t && t.Id < _types.Count)
+                    body[i] = body[i] with { Ref = g.SccOf(_types[t.Id]) != 0 ? arena : plain };
+        }
     }
+    static readonly bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2WASM_NO_ALLOC_REDIRECT") == "1";
 
     readonly Dictionary<MethodDesc, WasmFunction> _countInner = new();
 }
