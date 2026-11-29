@@ -15,12 +15,24 @@ public static class Constants
     public static bool CheckedBuild;
     /// <summary>The module counts its objects (IlCompiler.CountObjects, the tests' leak check).</summary>
     public static bool ObjectsCounted;
+    /// <summary>The threaded build (Lower/Threads.cs): the program can start a thread, so the runtime's thread code is
+    /// compiled in (Rt.ThreadMode 1, Rt.SingleThreaded 0) and whether the runtime lock is held is asked at run time.
+    /// Set by IlCompiler.Compile's restart once a round's reach finds Threads.SpawnCore.</summary>
+    public static bool Threads;
 
     public static long? OfIntrinsic(MethodDesc m)
     {
         if (m.Signature.Length != 0 || m.OwningType is not MetadataType ot || ot.GetName() != "Rt" || ot.GetNamespace() != "Il2Wasm.Runtime") return null;
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em || !em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")) return null;
         var name = m.GetName();
+        if (Threads)
+            switch (name)
+            {
+                case "ThreadMode": return 1;
+                case "SingleThreaded": return 0;
+                // (asked of the lock at run time: Lower/Threads.cs)
+                case "RuntimeLockHeld": return null;
+            }
         switch (name)
         {
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)

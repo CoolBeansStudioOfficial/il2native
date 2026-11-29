@@ -638,7 +638,7 @@ public static class Inline
                 nmap[n] = new Node
                 {
                     Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Ovf = n.Ovf,
-                    Unsigned = n.Unsigned, Small = n.Small, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset, Inl = n.Inl,
+                    Unsigned = n.Unsigned, Small = n.Small, Volatile = n.Volatile, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset, Inl = n.Inl,
                 };
         foreach (var x in src.Blocks)
         {

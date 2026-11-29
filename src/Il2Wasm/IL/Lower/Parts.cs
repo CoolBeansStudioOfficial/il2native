@@ -48,7 +48,7 @@ public sealed partial class IlCompiler
             obj(); obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.I32(IlContext.FieldOffset(up)); e.Call(PartDetachFn);
             return;
         }
-        obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release);
+        obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeld(Solution?.FieldHolds(fd), fd.FieldType));
     }
 
     /// <summary>Rt.PartUOff's table (by final type id): the Up field's offset of each part type.</summary>

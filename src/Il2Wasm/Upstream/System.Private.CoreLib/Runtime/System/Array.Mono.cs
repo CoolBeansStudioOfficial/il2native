@@ -360,10 +360,8 @@ namespace System
             if (GetType().GetElementType()!.IsPointer)
                 throw new NotSupportedException(SR.NotSupported_Type);
 
-            Array self = this;
-            object? res = null;
-            GetValueImpl(ObjectHandleOnStack.Create(ref self), ObjectHandleOnStack.Create(ref res), (int)index);
-            return res;
+            // (il2wasm: the array and the value as values, not through handles, so that the type sets follow them)
+            return GetValueImpl(this, (int)index);
         }
 
         internal void InternalSetValue(object? value, nint index)
@@ -371,8 +369,7 @@ namespace System
             if (GetType().GetElementType()!.IsPointer)
                 throw new NotSupportedException(SR.NotSupported_Type);
 
-            Array self = this;
-            SetValueImpl(ObjectHandleOnStack.Create(ref self), ObjectHandleOnStack.Create(ref value), (int)index);
+            SetValueImpl(this, value, (int)index);
         }
 
         public void Initialize()
@@ -523,11 +520,7 @@ namespace System
         }
 
         // CAUTION! No bounds checking!
-        private static void GetValueImpl(ObjectHandleOnStack arr, ObjectHandleOnStack res, int pos)
-        {
-            Array a = Il2Wasm.Runtime.Il2WasmArrays.Handle<Array>(arr);
-            Il2Wasm.Runtime.TypeInfo.Set(res, Il2Wasm.Runtime.Il2WasmArrays.GetBoxed(a, pos));
-        }
+        private static object? GetValueImpl(Array a, int pos) => Il2Wasm.Runtime.Il2WasmArrays.GetBoxed(a, pos);
 
         // CAUTION! No bounds checking!
         private static unsafe void SetGenericValue_icall<T>(ObjectHandleOnStack arr, int pos, ref T value)
@@ -551,10 +544,9 @@ namespace System
         }
 
         // CAUTION! No bounds checking!
-        private static void SetValueImpl(ObjectHandleOnStack arr, ObjectHandleOnStack value, int pos)
+        private static void SetValueImpl(Array a, object? value, int pos)
         {
-            Array a = Il2Wasm.Runtime.Il2WasmArrays.Handle<Array>(arr);
-            Il2Wasm.Runtime.Il2WasmArrays.SetBoxed(a, pos, WidenedForStore(a, Il2Wasm.Runtime.Il2WasmArrays.Handle<object>(value)));
+            Il2Wasm.Runtime.Il2WasmArrays.SetBoxed(a, pos, WidenedForStore(a, value));
         }
 
         // il2wasm: a primitive stored into an array of another primitive type is converted when the CLR widens it (int
@@ -613,10 +605,9 @@ namespace System
         }
 
         // CAUTION! No bounds checking!
-        private static void SetValueRelaxedImpl(ObjectHandleOnStack arr, ObjectHandleOnStack value, int pos)
+        private static void SetValueRelaxedImpl(Array a, object? value, int pos)
         {
-            Array a = Il2Wasm.Runtime.Il2WasmArrays.Handle<Array>(arr);
-            Il2Wasm.Runtime.Il2WasmArrays.SetBoxed(a, pos, Il2Wasm.Runtime.Il2WasmArrays.Handle<object>(value));
+            Il2Wasm.Runtime.Il2WasmArrays.SetBoxed(a, pos, value);
         }
 
 #pragma warning disable CA1822
