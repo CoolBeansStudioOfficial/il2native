@@ -76,6 +76,11 @@ public sealed partial class IlCompiler
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
+    /// <summary>The last round's thread escape (the tests ask which types may be shared); null when unsolved.</summary>
+    public Il2Wasm.IL.Memory.ThreadEscape? FinalEscape { get; private set; }
+    /// <summary>Keep the last round's thread escape for FinalEscape (it holds the round's solution until the compiler goes).</summary>
+    public bool KeepEscape;
+    Il2Wasm.IL.Memory.ThreadEscape? _escape;
 
     Dictionary<int, TypeDesc> FinalTypeMap()
     {
@@ -127,7 +132,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the whole program
 
-    public byte[] Compile(MethodDesc? entry)
+    byte[] CompileOnce(MethodDesc? entry)
     {
         PhaseLog.Watch();
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
@@ -166,7 +171,9 @@ public sealed partial class IlCompiler
         }
         var only = Reach(entry);
         _solver?.CheckEncodable();
-        return Emit(only);
+        var one = Emit(only);
+        FinalTypes = FinalTypeMap(); FinalEscape = _escape;
+        return one;
     }
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
@@ -179,7 +186,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
@@ -245,6 +252,7 @@ public sealed partial class IlCompiler
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
         Warnings.AddRange(c.Warnings);
+        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape;
         return bytes;
     }
 
@@ -276,7 +284,7 @@ public sealed partial class IlCompiler
         _solver = null; Solution = null;
         IlCompiler Fresh(int r, bool final)
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
             CarryOver(x);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
@@ -331,6 +339,7 @@ public sealed partial class IlCompiler
         var bytes = last.Emit(main!);
         Warnings.AddRange(last.Warnings);
         FinalTypes = last.FinalTypeMap();
+        FinalEscape = last._escape;
         return bytes;
     }
 
@@ -407,6 +416,7 @@ public sealed partial class IlCompiler
     void SolvePhase()
     {
         Solution = _solver!.Solve();
+        CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         PhaseLog.Track("s" + _round, Solution);
         // (IL2WASM_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
         if (Il2Wasm.IL.Memory.Pipeline.Planned || Il2Wasm.IL.Memory.Borrows.Stats) { Il2Wasm.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
@@ -468,6 +478,8 @@ public sealed partial class IlCompiler
         Layout();
         PhaseLog.Mark($"r{_round} layout");
         // (lowering is done: the round's summaries and solution are not read by encoding, which is the heaviest step)
+        // (the thread escape the tests ask about, kept only when they say so: it holds the solution)
+        if (KeepEscape && Solution != null) _escape = Solution.ThreadEscape;
         _solver = null; Solution = null; Facts.Cache = null;
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");
@@ -512,10 +524,12 @@ public sealed partial class IlCompiler
         return new FuncType(ps.ToArray(), r.IsVoid ? [] : [FunctionLowering.ValOf(Kinds.Of(r))]);
     }
 
+    static readonly string? s_fnTrace = Environment.GetEnvironmentVariable("IL2WASM_FN_TRACE") is { Length: > 0 } ft ? ft : null;
     internal WasmFunction FunctionFor(MethodDesc m)
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
         if (_functions.TryGetValue(m, out var f)) return f;
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
@@ -1082,6 +1096,8 @@ public sealed partial class IlCompiler
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
         if (TryGroupIntrinsic(e, key)) { fl.SetResult(n); return true; }
+        // (the threaded build's thread intrinsics: Lower/Threads.cs)
+        if (TryThreadIntrinsic(e, key)) { fl.SetResult(n); return true; }
         switch (key)
         {
             // (x is raised to max(x, -inf), the same value: a square root whose input is a value of its own is not made to wait for the register's last writer, which the engine's sqrtsd merges into, a chain from one iteration of a loop to the next: nbody 2.8 ms to 1.8; IL2WASM_NO_SQRT_BREAK=1: plain)
@@ -1278,6 +1294,12 @@ public sealed partial class IlCompiler
                 else { e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); }
                 break;
             // (the shared memory's atomic instructions: right with one thread, and with more)
+            // (a location no other thread can reach, Memory/Threads.cs, 6.6: the plain operation; lock elision is this)
+            case "Atomic.Load32" when fl.UnsharedLocation(n): e.Load(WOp.I32Load); break;
+            case "Atomic.Store32" when fl.UnsharedLocation(n): e.Store(WOp.I32Store); break;
+            case "Atomic.Add32" when fl.UnsharedLocation(n): e.Call(Rt.PlainRmw(false)); break;
+            case "Atomic.Exchange32" when fl.UnsharedLocation(n): e.Call(Rt.PlainXchg()); break;
+            case "Atomic.CompareExchange32" when fl.UnsharedLocation(n): e.Call(Rt.PlainRmw(true)); break;
             case "Atomic.Load32": e.Load(WOp.I32AtomicLoad); break;
             case "Atomic.Store32": e.Store(WOp.I32AtomicStore); break;
             case "Atomic.Add32": case "Atomic.CountAdd32": e.Load(WOp.I32AtomicRmwAdd); break;
@@ -1380,6 +1402,7 @@ public sealed partial class IlCompiler
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
         _ = Rt.NonNull;
         _ = ThrowHook; _ = OnCatchFn; // il-runtime: throws the generated parts make (Filters.cs, DebugInfo.cs)
+        EmitThreadEntry(); // (the threaded build: __thread_entry, Threads.cs)
         // (the names, for TypeNameById: made in GenerateLate, once the reflectable types are known)
     }
 
@@ -1468,7 +1491,7 @@ public sealed partial class IlCompiler
                         e.Get(0); e.Load(WOp.I32Load, 12); e.Set(n); e.I32(0); e.Set(i);
                         var brk = e.Block(); var loop = e.Loop();
                         e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(brk);
-                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(Rt.Release);
+                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeld(Solution?.ElementsHold(at.ElementType), at.ElementType));
                         e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
                         e.End(); e.End();
                     }
@@ -1485,7 +1508,7 @@ public sealed partial class IlCompiler
                         foreach (var fd in c.GetFields())
                         {
                             if (fd.IsStatic) continue;
-                            if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release); }
+                            if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeld(Solution?.FieldHolds(fd), fd.FieldType)); }
                             else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
                         }
                     if (Kinds.Of(x) == VK.Struct && Kinds.Counted(x)) { e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(x)); }
@@ -1542,6 +1565,7 @@ public sealed partial class IlCompiler
         EmitArrayFns(Final);
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
+        EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
@@ -1571,6 +1595,7 @@ public sealed partial class IlCompiler
     /// free lists, then the heap.</summary>
     void Layout()
     {
+        PrepareThreadLayout(); // (the main thread's thread statics, Threads.cs)
         var data = new List<byte>();
         const int dataBase = 16;
         int stringId = 1;
@@ -1629,6 +1654,7 @@ public sealed partial class IlCompiler
         init.Exports.Add("init");
         var e = new Emitter(init);
         e.I32(stackTop); e.GSet(StackPointer);
+        EmitThreadInit(e);
         if (packed != null)
         {
             // the packed bytes to the heap's start, which nothing uses yet, expanded into place, and that memory zeroed
@@ -1906,6 +1932,15 @@ public sealed partial class IlCompiler
                 e.Get(0); e.Get(old); e.Get(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
                 e.Get(old);
             });
+
+        /// <summary>(location, value) -> old, location = value.</summary>
+        public WasmFunction PlainXchg() => Cached("rt.plain_xchg", FT([I, I], [I]), e =>
+        {
+            int old = e.AddLocal(I);
+            e.Get(0); e.Load(WOp.I32Load); e.Set(old);
+            e.Get(0); e.Get(1); e.Store(WOp.I32Store);
+            e.Get(old);
+        });
 
         /// <summary>(address of a struct): each reference in it retained or released, nested structs too.</summary>
         public WasmFunction RetainStruct(TypeDesc t) => StructCounts(t, true);

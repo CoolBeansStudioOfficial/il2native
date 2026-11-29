@@ -72,6 +72,56 @@ public sealed partial class ProgramSolution
     /// <summary>The same for an array's elements (the key Elem of the element type).</summary>
     internal IEnumerable<TypeDesc>? ElementsHold(TypeDesc elementType) => Holds(MemKey.Elem(elementType));
 
+    /// <summary>What the elements of an array object whose exact type is e[] can be: its own key, and the views of it as an array of
+    /// a wider element type (an object[] store into a string[]), kept to what e admits; not the elements of arrays of
+    /// narrower types that a read of the wider type may also see (ElementsHold). IL2WASM_NO_EXACT_ELEMENTS=1: ElementsHold.</summary>
+    /// <summary>A key that may alias the elements of an array whose exact element type is e matters for them: the element or
+    /// ref-slot key of a wider type (a view of the array as one of those), or a reinterpretation; any other kind of key does.</summary>
+    bool ViewOfExactElements(TypeDesc e, MemKey own, MemKey k)
+    {
+        if (k.Kind is not (KeyKind.Elem or KeyKind.Slot)) return true;
+        if (e.CanCastTo((TypeDesc)k.Target!)) return true;
+        return !s_noAliasPairs && ReinterpretAliases(own, k) || s_noAliasPairs;
+    }
+
+    /// <summary>A read of the elements of arrays whose exact element type is e (the type sets' value of an element read of such
+    /// an array), registering the reading method: ReadKey without the aliases that are other arrays' elements.</summary>
+    IdSet? ReadElemsExact(State st, TypeDesc e, MethodDesc reader)
+    {
+        if (s_noExactElements) return ReadKey(st, MemKey.Elem(e), e, reader);
+        var own = MemKey.Elem(e);
+        int id = VarId(st, new Var(VarKind.Key, null, 0, own));
+        st.Readers[id].Add(ReaderState(reader));
+        NoteRead(id);
+        if (st.ReadKeys.Add(id)) st.ReadKeyList.Add(id);
+        IdSet? acc = st.Sets[id];
+        foreach (int a in AliasesOf(st, id))
+        {
+            if (acc == null) break;
+            if (!ViewOfExactElements(e, own, st.Vars[a].Key)) continue;
+            acc = Join(acc, st.Sets[a]);
+        }
+        return Filter(acc, e);
+    }
+
+    internal IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e)
+    {
+        if (s_noExactElements || e.IsValueType || e.IsPointer || e.IsByRef) return ElementsHold(e);
+        if (!TypeSetsSolved || _ts is not { } st) return null;
+        var own = MemKey.Elem(e);
+        int id = VarId(st, new Var(VarKind.Key, null, 0, own));
+        IdSet? acc = st.Sets[id];
+        foreach (int a in AliasesOf(st, id))
+        {
+            if (acc == null) break;
+            var k = st.Vars[a].Key;
+            if (!ViewOfExactElements(e, own, k)) continue;
+            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
+        }
+        return acc is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+    }
+    static readonly bool s_noExactElements = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_ELEMENTS") == "1";
+
     IEnumerable<TypeDesc>? Holds(MemKey k)
     {
         if (!TypeSetsSolved || _ts is not { } st) return null;
@@ -307,12 +357,14 @@ public sealed partial class ProgramSolution
         if (old == null) return;
         var nw = Join(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
+        if (nw == null && s_whyTop != null && v.Key.ToString() is { } kn && kn.Contains(s_whyTop)) Console.Error.WriteLine($"typesets: {v.Kind} {kn} became unknown in {_curMethod} at {_curNode?.Op} {_curNode?.X} ({(add == null ? "the value is unknown" : add.Value.Count + " types joined to " + ((IdSet)old).Count)})");
         st.Sets[id] = nw;
         Notify(st, id, enqueue);
         if (v.Kind == VarKind.Key && (v.Key.Kind is KeyKind.Slot or KeyKind.Elem || st.Escaped.Contains(id)))
             foreach (int rk in ReadersOfWrite(st, id)) Notify(st, rk, enqueue);
     }
 
+    static readonly string? s_whyTop = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_WHYTOP") is { Length: > 0 } w ? w : null;
     static readonly bool s_noFieldEscapes = Environment.GetEnvironmentVariable("IL2WASM_NO_FIELD_ESCAPES") == "1";
     static readonly bool s_noParamFilter = Environment.GetEnvironmentVariable("IL2WASM_NO_PARAM_FILTER") == "1";
 
@@ -404,6 +456,46 @@ public sealed partial class ProgramSolution
         return _aliasById[k] = KeysMayAlias(r, w);
     }
 
+    static readonly bool s_noAliasPairs = Environment.GetEnvironmentVariable("IL2WASM_NO_ALIAS_PAIRS") == "1";
+    static readonly bool s_noArrayModel = Environment.GetEnvironmentVariable("IL2WASM_NO_ARRAY_MODEL") == "1";
+    List<(TypeDesc From, TypeDesc To)>? _reinterpretations;
+
+    List<(TypeDesc From, TypeDesc To)> Reinterpretations()
+    {
+        if (_reinterpretations != null) return _reinterpretations;
+        var list = new List<(TypeDesc, TypeDesc)>();
+        var seen = new HashSet<(TypeDesc, TypeDesc)>();
+        var constructed = Constructed;
+        foreach (var m in Methods.Items)
+            if (Summary(m) is { } su)
+                foreach (var (from, to) in su.AliasedPairs)
+                {
+                    if (from.IsValueType || to.IsValueType || from.IsPointer || to.IsPointer || from.IsByRef || to.IsByRef) continue;
+                    if (!seen.Add((from, to))) continue;
+                    bool related = from.CanCastTo(to) || to.CanCastTo(from);
+                    if (!related || !constructed.Any(c => c.CanCastTo(to))) list.Add((from, to));
+                }
+        return _reinterpretations = list;
+    }
+
+    static TypeDesc? ContainerOf(MemKey k) => k.Kind switch
+    {
+        KeyKind.Field or KeyKind.Static => ((FieldDesc)k.Target!).OwningType,
+        KeyKind.Elem => ((TypeDesc)k.Target!).Context.GetArrayType((TypeDesc)k.Target!),
+        _ => null,
+    };
+
+    bool ReinterpretAliases(MemKey r, MemKey w)
+    {
+        var list = Reinterpretations();
+        if (list.Count == 0) return false;
+        var cr = ContainerOf(r); var cw = ContainerOf(w);
+        static bool Rel(TypeDesc? a, TypeDesc b) => a == null || a.CanCastTo(b) || b.CanCastTo(a);
+        foreach (var (from, to) in list)
+            if (Rel(cr, from) && Rel(cw, to) || Rel(cr, to) && Rel(cw, from)) return true;
+        return false;
+    }
+
     bool KeysMayAlias0(MemKey r, MemKey w)
     {
         if (r == w) return true;
@@ -416,7 +508,11 @@ public sealed partial class ProgramSolution
         if (rt == wt) return true;
         if (rt.IsValueType || wt.IsValueType || rt.IsPointer || wt.IsPointer || rt.IsByRef || wt.IsByRef) return false;
         _anyUnsafeAs ??= Methods.Items.Any(m => Summary(m) is { } su && su.Aliased.Count > 0);
-        if (_anyUnsafeAs == true) return true;
+        // (Unsafe.As: before, every reference key aliased every other once the program had one. Now only the keys of
+        // the objects a reinterpretation joins: a view of an object as a class that no object has or no object of the
+        // operand's type is, Array as RawData. A downcast to a type with instances is a cast the code trusts, as the
+        // sets' flow through Unsafe.As does. IL2WASM_NO_ALIAS_PAIRS=1: the old rule)
+        if (_anyUnsafeAs == true && (s_noAliasPairs || ReinterpretAliases(r, w))) return true;
         if (rt.IsInterface || wt.IsInterface || rt.IsObject || wt.IsObject || rt.IsGenericParameter || wt.IsGenericParameter) return true;
         return rt.CanCastTo(wt) || wt.CanCastTo(rt);
     }
@@ -630,7 +726,7 @@ public sealed partial class ProgramSolution
         // handed, which the type sets read as unknown already; "elements", an array's element. IL2WASM_NO_RAW_STORES=1:
         // no contract, every such store into the slots of its type)
         var into = s_noRawStores ? null : RawStoresOf(m);
-        if (into == "frame") return;
+        if (into is "frame" or "modeled") return;
         if (s_slotsTrace && addr.Type is ByRefType sb && of(value) == null) Console.Error.WriteLine($"typesets: unknown into {(into == "elements" ? "Elem" : "Slot")} {sb.ParameterType} from {m} (address {addr.Op} {addr.X})");
         if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); st.WrittenThrough.Add(VarId(st, wk)); }
         // (a raw pointer: RawRefStore made every slot unknown)
@@ -645,7 +741,7 @@ public sealed partial class ProgramSolution
     {
         if (_rawStores.TryGetValue(m, out var r)) return r;
         r = m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em && Internal.TypeSystem.Ecma.MetadataExtensions.GetDecodedCustomAttribute(em, "Il2Wasm.Runtime", "RawStoresAttribute") is { } a
-            && a.FixedArguments.Length == 1 && a.FixedArguments[0].Value is string into && into is "elements" or "frame" ? into : null;
+            && a.FixedArguments.Length == 1 && a.FixedArguments[0].Value is string into && into is "elements" or "frame" or "modeled" ? into : null;
         // (dotnet/runtime's MethodBaseInvoker.CheckArguments, not a file of this repository: its span copyOfParameters is
         // over a local, a stack-allocated struct or stackalloc memory in every caller, never a field)
         if (r == null && m.GetName() == "CheckArguments" && m.OwningType is MetadataType mbi && mbi.GetName() == "MethodBaseInvoker" && mbi.GetNamespace() == "System.Reflection") r = "elements";
@@ -925,6 +1021,7 @@ public sealed partial class ProgramSolution
                 // (Interlocked.Exchange/CompareExchange and Volatile.Read of a reference, whatever their IL does with
                 // addresses: the slot's value)
                 if (RefSlotApi(cm) is "exchange" or "read" && n.A.Length > 0 && IsRef(n.A[0])) return ReadThrough(m, n.A[0], n.Type, st, addrs);
+                if (!s_noArrayModel && ArraysApi(cm) == "get" && n.A.Length > 0 && !InCopySlow(m)) return BoxedElements(st, of(n.A[0]), m);
                 var su = Summary(m);
                 if (IsIntrinsic(m, cm))
                 {
@@ -942,6 +1039,127 @@ public sealed partial class ProgramSolution
                 return acc;
             }
             default: return null;
+        }
+    }
+
+    /// <summary>Il2WasmArrays.GetBoxed / SetBoxed (Array.GetValue, SetValue and Array.Copy's slow path), whose element
+    /// accesses are raw: "get", "set" or null. The type sets model them by the array types they are given, element
+    /// key to element key, instead of a store of an unknown value into every reference element (IL2WASM_NO_ARRAY_MODEL=1: the
+    /// old way).</summary>
+    readonly Dictionary<MethodDesc, string?> _arraysApi = new();
+    string? ArraysApi(MethodDesc m)
+    {
+        if (_arraysApi.TryGetValue(m, out var r)) return r;
+        r = m.OwningType is MetadataType t && t.GetName() == "Il2WasmArrays" && t.GetNamespace() == "Il2Wasm.Runtime" && m.Signature.IsStatic
+            ? m.GetName() switch
+            {
+                "GetBoxed" when m.Signature.Length == 2 => "get",
+                "SetBoxed" when m.Signature.Length == 3 => "set",
+                // (the copy of elements between arrays that may be of different reference types: FastCopy, CopySlow)
+                "FastCopy" when m.Signature.Length == 5 && m.Signature[0].ToString()!.Contains("ObjectHandleOnStack") => "copy",
+                _ => null,
+            }
+            : null;
+        return _arraysApi[m] = r;
+    }
+
+    /// <summary>The slow path of Array.Copy, whose GetBoxed and SetBoxed take the arrays of every call of Array.Copy: its
+    /// flows are modeled at those calls instead (ArrayCopyOperands), so that a copy of Nodes to Nodes does not put Nodes
+    /// into an object[] another call copies strings into.</summary>
+    static bool InCopySlow(MethodDesc m) => m.GetName() == "CopySlow" && m.OwningType is MetadataType t && t.GetName() == "Array" && t.GetNamespace() == "System";
+
+    /// <summary>The source and destination array operands of a call of Array.Copy, ConstrainedCopy or CopyTo from outside
+    /// System.Array, or null.</summary>
+    (Node Src, Node Dst)? ArrayCopyOperands(MethodDesc caller, MethodDesc cm, Node call)
+    {
+        string name = cm.GetName();
+        static bool IsArrayType(TypeDesc x) => x is MetadataType pt && pt.GetName() == "Array" && pt.GetNamespace() == "System";
+        (Node, Node)? ops = null;
+        if (name is "Copy" or "ConstrainedCopy" && cm.Signature.IsStatic && cm.OwningType is MetadataType t && IsArrayType(t))
+        {
+            int first = -1, second = -1;
+            for (int i = 0; i < cm.Signature.Length && i < call.A.Length; i++)
+                if (IsArrayType(cm.Signature[i])) { if (first < 0) first = i; else if (second < 0) second = i; }
+            if (first >= 0 && second >= 0) ops = (call.A[first], call.A[second]);
+        }
+        // (ICollection.CopyTo(Array, int) and Array.CopyTo: the receiver's elements into the argument)
+        else if (name == "CopyTo" && !cm.Signature.IsStatic && cm.Signature.Length == 2 && IsArrayType(cm.Signature[0]) && call.A.Length >= 2) ops = (call.A[0], call.A[1]);
+        // (a public overload that hands its own parameters on: modeled at its callers, whose operands are exact)
+        if (ops is { } o && o.Item1.Op == Opc.Arg && o.Item2.Op == Opc.Arg && caller.OwningType is MetadataType ct && IsArrayType(ct)) return null;
+        return ops;
+    }
+
+    /// <summary>What GetBoxed gives from arrays of these exact types: a reference element's key, a box of a value element's
+    /// type. Unknown arrays: unknown.</summary>
+    IdSet? BoxedElements(State st, IdSet? arrays, MethodDesc reader)
+    {
+        if (arrays is not { } set) return null;
+        IdSet? acc = IdSet.Empty;
+        foreach (int i in set.Items)
+        {
+            if (_all![i] is not ArrayType at) return null;
+            var e = at.ElementType;
+            if (e.IsPointer || e.IsByRef || e.IsFunctionPointer) return null;
+            acc = Join(acc, e.IsValueType ? Exact(e) : ReadElemsExact(st, e, reader));
+            if (acc == null) return null;
+        }
+        return acc;
+    }
+
+    /// <summary>SetBoxed(array, pos, value): the value goes into the element key of each array type the array can be, kept to
+    /// what the element admits (the store is checked at run time).</summary>
+    void ModelSetBoxed(State st, IdSet? arrays, IdSet? value, Action<MethodDesc> enqueue)
+    {
+        void Put(TypeDesc e, IdSet? v)
+        {
+            var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
+            Write(st, k, Filter(v, e), enqueue);
+            st.WrittenThrough.Add(VarId(st, k));
+        }
+        if (arrays is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
+        foreach (int i in set.Items)
+        {
+            if (_all![i] is not ArrayType at) { Put(_all[0].Context.GetWellKnownType(WellKnownType.Object), value); continue; }
+            if (at.ElementType.IsValueType || at.ElementType.IsPointer || at.ElementType.IsByRef) continue;
+            Put(at.ElementType, value);
+        }
+    }
+
+    /// <summary>The memory keys a byref parameter of a method may point at, once the sets are solved (Var(-1): a frame
+    /// variable of some caller). Null: not solved or unknown.</summary>
+    internal IReadOnlyList<MemKey>? AddrParamKeys(MethodDesc m, int index)
+    {
+        if (!TypeSetsSolved || _ts is not { } st) return null;
+        if (_externalParams!.Contains(m)) return null;
+        if (!st.Ids.TryGetValue(new Var(VarKind.AddrParam, m, index, default), out int id)) return [];
+        if (st.Sets[id] is not { } set) return null;
+        return set.Items.ToArray().Select(k => Keys[k]).ToArray();
+    }
+
+    /// <summary>CopyElements(src, si, dst, di, n, size): the elements of the source arrays' types go into the destination arrays' element
+    /// keys (kept to what each admits). Unknown arrays: any element may go into any reference array.</summary>
+    void ModelCopyElements(State st, IdSet? from, IdSet? to, MethodDesc reader, Action<MethodDesc> enqueue)
+    {
+        var obj = _all![0].Context.GetWellKnownType(WellKnownType.Object);
+        void Put(TypeDesc e, IdSet? v)
+        {
+            var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
+            Write(st, k, Filter(v, e), enqueue);
+            st.WrittenThrough.Add(VarId(st, k));
+        }
+        if (from is not { } src || to is not { } dst) { Put(obj, null); return; }
+        foreach (int j in dst.Items)
+        {
+            if (_all[j] is not ArrayType dt) { Put(obj, null); continue; }
+            if (dt.ElementType.IsValueType || dt.ElementType.IsPointer || dt.ElementType.IsByRef) continue;
+            foreach (int i in src.Items)
+            {
+                if (_all[i] is not ArrayType stt) continue;
+                if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
+                // (a value element goes into a reference array as its box)
+                if (stt.ElementType.IsValueType) { Put(dt.ElementType, Exact(stt.ElementType)); continue; }
+                Put(dt.ElementType, ReadElemsExact(st, stt.ElementType, reader));
+            }
         }
     }
 
@@ -1014,6 +1232,12 @@ public sealed partial class ProgramSolution
                 // (Interlocked.Exchange/CompareExchange, Volatile.Write of a reference: the value goes into the slot; the
                 // callee's own IL works on raw addresses, and the slot's readers see the value from here)
                 if (RefSlotApi(cm) is "exchange" or "write" && n.A.Length > 1 && IsRef(n.A[0])) { WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue); break; }
+                if (!s_noArrayModel && ArraysApi(cm) == "set" && n.A.Length > 2 && n.A[2].Kind == VK.Ref && !InCopySlow(m)) ModelSetBoxed(st, of(n.A[0]), of(n.A[2]), enqueue);
+                // (Array.Copy and CopyTo: the elements of the source arrays' types into the destination's, by what this call
+                // is given. Not the calls inside System.Array itself, which pass their own parameters on, the union over all
+                // callers: those the public calls model; CopyElements is raw and models nothing)
+                if (!s_noArrayModel && ArrayCopyOperands(m, cm, n) is { } ops) ModelCopyElements(st, of(ops.Src), of(ops.Dst), m, enqueue);
+                else if (!s_noArrayModel && ArraysApi(cm) == "copy") ModelCopyElements(st, null, null, m, enqueue);
                 var su = Summary(m);
                 if (IsIntrinsic(m, cm))
                 {
