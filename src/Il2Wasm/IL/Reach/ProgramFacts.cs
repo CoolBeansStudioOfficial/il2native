@@ -43,11 +43,18 @@ public sealed class ProgramFacts : ISccpOracle
         if (!Off && Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
+            // (the same answers as when it was kept: the same idiom decision)
+            il = Il2Wasm.IL.Lower.ConsoleIdiom.Replace(m, Previous) ?? il;
             return facts == null ? Importer.Import(m, il) : Importer.Import(m, il, facts);
         }
+        var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
+        // (a body the program's facts replace, the console idiom (Lower/ConsoleIdiom.cs): its reads of the facts are recorded
+        // with the constant propagation's)
+        if (log != null) Previous!.Log = log;
+        try { if (!Off) il = Il2Wasm.IL.Lower.ConsoleIdiom.Replace(m, Previous) ?? il; }
+        finally { if (log != null) Previous!.Log = null; }
         var body = Importer.Import(m, il);
         if (Off) { summary = Il2Wasm.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
-        var log = Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         if (log != null) Previous!.Log = log;
         Sccp s;
         try { s = Sccp.Solve(body, this); }
@@ -172,7 +179,7 @@ public sealed class ProgramFacts : ISccpOracle
                 _indirect.Add(m);
         var classes = new HashSet<TypeDesc>();
         foreach (var t in constructed) for (TypeDesc? b = t; b != null; b = b.BaseType) classes.Add(b);
-        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
+        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, ReachedMethods = [.. _directCallees.Keys], ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
     }
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
