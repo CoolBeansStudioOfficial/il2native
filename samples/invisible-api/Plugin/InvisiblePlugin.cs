@@ -1,27 +1,26 @@
-// The Invisible API's first slice (docs/FINISH.md 9.4) as an il2wasm plugin against interface version 7. It reads a
-// game written in plain C# (../Game/Arena.cs) and turns it into a server's view of it without changing the game:
+// The Invisible API's first slice (docs/FINISH.md 9.4) as an il2wasm plugin against interface version 8 (the IL front
+// end's: docs/PLUGINS.md). It reads a game written in plain C# (../Game/Arena.cs), compiled to IL, and turns it into a
+// server's view of it without changing the game:
 //
 //  1. Classifies each write of the game's state: by the paths of calls that reach it (PathConditions), whether it
 //     runs under a value from a player's input (a condition that depends on an input export's parameters), only
 //     from the tick, or only while the world is set up; a member an unsure site touches (UnsureSites: a `ref`, an
 //     unknown delegate, reflection) or a write no hook can follow is unknown.
-//  2. Sees every input as it arrives (InterceptValue on the reads of the input exports' parameters): the server's
-//     log of inputs, and the place it can replace one with the input it decided on.
+//  2. Sees every input as it arrives (InterceptValue on the input exports' parameters): the server's log of inputs,
+//     and the place it can replace one with the input it decided on.
 //  3. Marks the interactions changed: each write that runs under input (InstrumentWrite) and each entry write under
-//     input with its key, the player's id (InstrumentEntryWrite, version 7), so the server knows what to send after
-//     each input. Deterministic writes (the tick's) are not marked: every client runs them itself.
+//     input with its key, the player's id (InstrumentEntryWrite), so the server knows what to send after each input.
+//     Deterministic writes (the tick's) are not marked: every client runs them itself.
 //  4. Generates one gate (AddSource): whether a player's fire would be accepted now, made from the conditions the
 //     game's own TryFire checks, reading the player's private fields; exported for the server with a view of a
 //     player's private state.
 //  5. Solves the wave timer (Solve, GenerateAdvance): the server advances it n ticks in closed form, exactly.
 //
-// Everything is registered from RunBeforeCompile, so the program is compiled once with its hooks.
+// Everything is registered from Run, before the compile: the program is compiled once, with its hooks.
 using System.Text;
-using Il2Wasm;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Operations;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Plugins;
+using Internal.TypeSystem;
 
 namespace InvisibleApi;
 
@@ -45,15 +44,15 @@ public sealed record WriteInfo(string Member, string Method, int Line, bool Entr
     public override string ToString() => $"{Member}{(Entry ? "[" + (Key ?? "") + "]" : "")} in {Method} (line {Line}): {Class}{(Marked ? ", marked" : "")}; {Why}";
 }
 
-public sealed class InvisiblePlugin : ICompilerPluginBeforeCompile
+public sealed class InvisiblePlugin : IPlugin
 {
     /// <summary>The exports a player's input arrives through, and the tick's.</summary>
     public string[] InputExports { get; init; } = ["join", "input"];
     public string[] TickExports { get; init; } = ["tick"];
-    /// <summary>The game's namespace: the state classified is its types' fields and properties.</summary>
+    /// <summary>The game's namespace: the state classified is its types' fields.</summary>
     public string GameNamespace { get; init; } = "Arena";
 
-    public int InterfaceVersion => 7;
+    public int InterfaceVersion => 8;
     public string Name => "invisible-api";
 
     /// <summary>What the plugin found, for its embedder (the test checks it).</summary>
@@ -64,88 +63,84 @@ public sealed class InvisiblePlugin : ICompilerPluginBeforeCompile
     public string Generated { get; private set; } = "";
     public ClosedForm? Timer { get; private set; }
     public string? Problem { get; private set; }
-    public int RunsBefore { get; private set; }
-    public int RunsAfter { get; private set; }
+    public int Runs { get; private set; }
 
-    public void RunBeforeCompile(PluginContext c)
+    public void Run(PluginContext c)
     {
-        RunsBefore++;
+        Runs++;
         Writes.Clear(); UnknownMembers.Clear(); InputReads.Clear(); Problem = null;
         try { Build(c); }
         catch (Exception ex) { Problem = ex.ToString(); }
     }
 
-    /// <summary>After the compile: nothing is added (it would compile the instrumented code again).</summary>
-    public void Run(PluginContext c) { RunsAfter++; }
+    bool InGame(FieldDesc f) => f.OwningType is MetadataType t && t.GetNamespace() == GameNamespace;
+    bool InGame(MethodDesc m) => m.OwningType is MetadataType t && t.GetNamespace() == GameNamespace;
 
     void Build(PluginContext c)
     {
-        var exports = new Dictionary<string, IMethodSymbol>();
-        foreach (var m in c.ReachableMethods)
-            foreach (var a in m.GetAttributes())
-                if (a.AttributeClass?.Name == "UnmanagedCallersOnlyAttribute" && a.NamedArguments.FirstOrDefault(n => n.Key == "EntryPoint").Value.Value is string name)
-                    exports[name] = m;
-        var inputRoots = InputExports.Select(n => exports.TryGetValue(n, out var m) ? m : throw new InvalidOperationException("no export " + n)).ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        var tickRoots = TickExports.Select(n => exports[n]).ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        bool InGame(ISymbol s) => s.ContainingNamespace?.ToDisplayString() == GameNamespace;
+        var exports = c.Exports;
+        var inputRoots = InputExports.Select(n => exports.TryGetValue(n, out var m) ? m : throw new InvalidOperationException("no export " + n)).ToHashSet();
+        var tickRoots = TickExports.Select(n => exports[n]).ToHashSet();
+        string ExportName(MethodDesc m) => exports.First(e => e.Value == m).Key;
 
         // ---- unknown: what the analyses cannot follow
-        var unsure = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var unsure = new HashSet<FieldDesc>();
         foreach (var u in c.UnsureSites)
-            if (u.Member is { } m && InGame(m)) { unsure.Add(m.OriginalDefinition); UnknownMembers.Add($"{m.ContainingType.Name}.{m.Name}: {u.Kind} in {u.Method.Name}, {u.Reason}"); }
+            if (u.Member is { } m && InGame(m))
+            {
+                unsure.Add(m.GetTypicalFieldDefinition());
+                UnknownMembers.Add($"{TypeOf(m)}.{m.GetName()}: {u.Kind} in {u.Method.GetName()}, {u.Reason}");
+            }
 
-        // ---- the server's code: hooks, the gate, the solved timer
         var memberNames = new List<string>();
-        int Tag(ISymbol m) { var n = m.ContainingType.Name + "." + m.Name; int i = memberNames.IndexOf(n); if (i < 0) { memberNames.Add(n); i = memberNames.Count - 1; } return i; }
+        int Tag(FieldDesc m) { var n = TypeOf(m) + "." + m.GetName(); int i = memberNames.IndexOf(n); if (i < 0) { memberNames.Add(n); i = memberNames.Count - 1; } return i; }
 
-        // the classification
+        // ---- the classification
         var plan = new List<(MemberAccess access, WriteClass cls)>();
         foreach (var a in c.Accesses)
         {
             if (a.Kind == AccessKind.Read || !InGame(a.Member) || !InGame(a.Method)) continue;
-            var paths = c.PathConditions(a.Operation);
+            var paths = c.PathConditions(a.Method, a.Operation);
             WriteClass cls; string why;
             var fromInput = paths.Where(p => p.Start == PathStart.Entry && inputRoots.Contains(p.Root)).ToList();
-            if (unsure.Contains(a.Member.OriginalDefinition)) { cls = WriteClass.Unknown; why = "an unsure site touches the member"; }
+            if (unsure.Contains(a.Member.GetTypicalFieldDefinition())) { cls = WriteClass.Unknown; why = "an unsure site touches the member"; }
             else if (!a.Instrumentable) { cls = WriteClass.Unknown; why = "no hook can run at this write"; }
             else if (fromInput.Count > 0)
             {
-                var gate = fromInput.SelectMany(p => p.Conditions.Where(b => new Taint(c, p, inputRoots).Of(b.Test)).Select(b => b.Test.Syntax.ToString())).Distinct().ToList();
+                var gate = fromInput.SelectMany(p => p.Conditions.Where(b => new Taint(c, p, inputRoots).Of(b.Test)).Select(b => Text(c, b))).Distinct().ToList();
                 cls = gate.Count > 0 ? WriteClass.InputGated : WriteClass.Input;
                 why = "from " + string.Join(", ", fromInput.Select(p => ExportName(p.Root)).Distinct()) + (gate.Count > 0 ? " under " + string.Join(" and ", gate) : "");
             }
             else if (paths.Count > 0 && paths.All(p => p.Start == PathStart.Entry && tickRoots.Contains(p.Root))) { cls = WriteClass.Tick; why = "from tick only"; }
-            else if (paths.Count > 0 && paths.All(p => p.Root.MethodKind == MethodKind.StaticConstructor)) { cls = WriteClass.Setup; why = "while the world is set up"; }
-            else { cls = WriteClass.Unknown; why = "reached from " + string.Join(", ", paths.Select(p => p.Start + " " + p.Root.Name).Distinct()); }
+            else if (paths.Count > 0 && paths.All(p => p.Root.IsStaticConstructor)) { cls = WriteClass.Setup; why = "while the world is set up"; }
+            else { cls = WriteClass.Unknown; why = "reached from " + string.Join(", ", paths.Select(p => p.Start + " " + p.Root.GetName()).Distinct()); }
             plan.Add((a, cls));
-            Writes.Add(new WriteInfo(a.Member.ContainingType.Name + "." + a.Member.Name, a.Method.ContainingType.Name + "." + a.Method.Name,
-                a.Location.GetLineSpan().StartLinePosition.Line + 1, a.IsEntry, a.Key?.Syntax.ToString(), cls, false, why));
+            Writes.Add(new WriteInfo(TypeOf(a.Member) + "." + a.Member.GetName(), TypeOf(a.Method) + "." + a.Method.GetName(),
+                c.PositionOf(a.Method, a.Operation)?.Line ?? 0, a.IsEntry, a.Key is { } k ? c.ExpressionText(a.Method, k) : null, cls, false, why));
         }
-        string ExportName(IMethodSymbol m) => exports.First(e => SymbolEqualityComparer.Default.Equals(e.Value, m)).Key;
 
-        // the gate: the conditions TryFire checks before the write it gates (its _shots++), over the player's private
-        // fields, as C# the server runs against any player
-        var player = c.Compilation.GetTypeByMetadataName(GameNamespace + ".Player")!;
-        var shots = c.AccessesOf(player.GetMembers("_shots").Single()).Single(a => a.Kind != AccessKind.Read && a.Method.Name == "TryFire");
-        var conds = shots.Conditions.Select(b => (b.WhenTrue ? "" : "!") + "(" + SelfCode(c, b.Test) + ")").ToList();
+        // ---- the gate: the conditions TryFire checks before the write it gates (its _shots++), over the player's
+        // private fields, as C# the server runs against any player
+        var player = c.FindType(GameNamespace + ".Player")!;
+        var shots = c.AccessesOf(player.GetFields().Single(f => f.GetName() == "_shots")).Single(a => a.Kind != AccessKind.Read && a.Method.GetName() == "TryFire");
+        var conds = shots.Conditions.Select(b => (b.WhenTrue ? "" : "!") + "(" + c.ExpressionText(shots.Method, b.Test, n => n.Op == Opc.Arg && n.I == 0 ? "self" : null) + ")").ToList();
         Gate = conds.Count == 0 ? "true" : string.Join(" && ", conds);
 
-        // the timer
-        var spawner = c.Compilation.GetTypeByMetadataName(GameNamespace + ".Spawner")!;
-        Timer = c.Solve(spawner.GetMembers("Tick").OfType<IMethodSymbol>().Single());
+        // ---- the timer
+        var spawner = c.FindType(GameNamespace + ".Spawner")!;
+        Timer = c.Solve(spawner.GetMethods().Single(m => m.GetName() == "Tick"));
         if (!Timer.Solved || !Timer.Exact) { Problem = "the timer is not solved exactly: " + Timer.Reason; return; }
 
-        // the marks (their tags name the members) and the input reads
+        // ---- the marks (their tags name the members) and the input reads
         foreach (var (a, cls) in plan)
-            if (cls is WriteClass.Input or WriteClass.InputGated && a.Method.MethodKind != MethodKind.Constructor) Tag(a.Member);
-        var inputReads = new List<IParameterReferenceOperation>();
+            if (cls is WriteClass.Input or WriteClass.InputGated && !a.Method.IsConstructor) Tag(a.Member);
+        var inputReads = new List<(MethodDesc method, Node arg)>();
         foreach (var root in inputRoots)
-        {
-            var syntax = root.DeclaringSyntaxReferences.Single().GetSyntax();
-            var model = c.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            foreach (var id in syntax.DescendantNodes().OfType<IdentifierNameSyntax>())
-                if (model.GetOperation(id) is IParameterReferenceOperation pr) { inputReads.Add(pr); InputReads.Add(ExportName(root) + "." + pr.Parameter.Name); }
-        }
+            foreach (var arg in c.BodyOf(root)!.Blocks.SelectMany(b => b.Code).Where(n => n.Op == Opc.Arg).OrderBy(n => n.I))
+            {
+                inputReads.Add((root, arg));
+                InputReads.Add(ExportName(root) + "." + c.ParameterName(root, (int)arg.I));
+            }
 
         var src = new StringBuilder();
         src.Append("using System;\nusing System.Collections.Generic;\nusing System.Runtime.InteropServices;\nusing " + GameNamespace + ";\n\n");
@@ -212,90 +207,71 @@ public sealed class InvisiblePlugin : ICompilerPluginBeforeCompile
 
             """);
         Generated = src.ToString();
-        var gen = c.AddSource(Generated, "invisible.g.cs");
-        IMethodSymbol H(string n) => gen.GetTypeByMetadataName("InvisibleServer")!.GetMembers(n).OfType<IMethodSymbol>().Single();
+        var gen = c.AddSource(Generated, "invisible.g.cs") ?? throw new InvalidOperationException("the generated server code does not compile");
+        MethodDesc H(string n) => PluginContext.Method(gen, "InvisibleServer", n);
 
         for (int i = 0; i < plan.Count; i++)
         {
             var (a, cls) = plan[i];
             if (cls is not (WriteClass.Input or WriteClass.InputGated)) continue;
             // a constructor's writes are part of the new object: the entry write that stores it is the change
-            if (a.Method.MethodKind == MethodKind.Constructor) { Writes[i] = Writes[i] with { Why = Writes[i].Why + "; part of a new object" }; continue; }
+            if (a.Method.IsConstructor) { Writes[i] = Writes[i] with { Why = Writes[i].Why + "; part of a new object" }; continue; }
             if (a.IsEntry) c.InstrumentEntryWrite(a, H("EntryChanged"), Tag(a.Member));
-            else c.InstrumentWrite(a.Operation.Parent!, H("Changed"), Tag(a.Member));
+            else c.InstrumentWrite(a, H("Changed"), Tag(a.Member));
             Writes[i] = Writes[i] with { Marked = true };
         }
-        foreach (var (pr, i) in inputReads.Select((p, i) => (p, i))) c.InterceptValue(pr, H("SeeInput"), i);
+        foreach (var ((method, arg), i) in inputReads.Select((p, i) => (p, i))) c.InterceptValue(method, arg, H("SeeInput"), i);
     }
 
-    /// <summary>C# for a condition of an instance method with `this` named `self`: the member names it reads
-    /// unqualified become `self.Name` (the generated code names private members as the program does).</summary>
-    static string SelfCode(PluginContext c, IOperation test)
+    static string TypeOf(FieldDesc f) => ((MetadataType)f.OwningType).GetName();
+    static string TypeOf(MethodDesc m) => ((MetadataType)m.OwningType).GetName();
+
+    /// <summary>A condition as C# a reader recognizes: the test, negated when the path takes its false side.</summary>
+    static string Text(PluginContext c, BranchCondition b)
     {
-        var model = c.Compilation.GetSemanticModel(test.Syntax.SyntaxTree);
-        var expr = test.Syntax;
-        var rewritten = expr.ReplaceNodes(expr.DescendantNodesAndSelf().Where(n => n is ThisExpressionSyntax || n is IdentifierNameSyntax id
-                && !(id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id) && model.GetSymbolInfo(id).Symbol is { IsStatic: false } s && s.Kind is SymbolKind.Field or SymbolKind.Property),
-            (orig, _) => (orig is ThisExpressionSyntax ? SyntaxFactory.IdentifierName("self") : SyntaxFactory.ParseExpression("self." + ((IdentifierNameSyntax)orig).Identifier.Text)).WithTriviaFrom(orig));
-        return rewritten.ToString();
+        var t = c.ExpressionText(c.MethodOf(b.Test), b.Test);
+        if (b.WhenTrue) return t;
+        return t.StartsWith('!') && t.Skip(1).All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '.') ? t[1..] : "!(" + t + ")";
     }
 
     /// <summary>Whether a condition on a path depends on a value from input: it reads a parameter of the input export at
-    /// the path's root, or a parameter whose argument on the path does, or a local whose writes do (flow-insensitive:
-    /// any write of the local in its method).</summary>
-    sealed class Taint(PluginContext c, ConditionPath path, HashSet<IMethodSymbol> inputRoots)
+    /// the path's root, or a parameter whose argument at the call on the path does, or a local whose stores (or whose
+    /// address handed to a call along with such a value) do.</summary>
+    sealed class Taint(PluginContext c, ConditionPath path, HashSet<MethodDesc> inputRoots)
     {
-        readonly HashSet<ISymbol> _seen = new(SymbolEqualityComparer.Default);
-        List<IMethodSymbol> Chain => [path.Root, .. path.Calls.Select(s => s.Callee)];
+        readonly HashSet<Node> _seen = [];
+        List<MethodDesc> Chain => [path.Root, .. path.Calls.Select(s => s.Callee)];
 
-        public bool Of(IOperation op) => Of(op.Syntax, Index(op.Syntax));
-
-        int Index(SyntaxNode s)
+        public bool Of(Node test)
         {
-            var enc = c.Compilation.GetSemanticModel(s.SyntaxTree).GetEnclosingSymbol(s.SpanStart);
-            while (enc is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } && enc.ContainingSymbol != null) enc = enc.ContainingSymbol;
+            var m = c.MethodOf(test);
             var chain = Chain;
-            for (int i = chain.Count - 1; i >= 0; i--)
-                if (SymbolEqualityComparer.Default.Equals(chain[i].OriginalDefinition, enc?.OriginalDefinition)) return i;
-            return -1;
+            for (int i = chain.Count - 1; i >= 0; i--) if (chain[i] == m) return Of(test, i);
+            return false;
         }
 
-        bool Of(SyntaxNode syntax, int at)
+        bool Of(Node n, int at)
         {
-            if (at < 0) return false;
-            var model = c.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            foreach (var id in syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+            if (!_seen.Add(n)) return false;
+            var m = Chain[at];
+            switch (n.Op)
             {
-                var sym = model.GetSymbolInfo(id).Symbol;
-                if (sym is IParameterSymbol p)
+                case Opc.Arg:
+                    if (at == 0) return inputRoots.Contains(path.Root);
+                    var call = path.Calls[at - 1].Call;
+                    int index = (int)n.I - (call.Op == Opc.NewObj ? 1 : 0);
+                    return index >= 0 && index < call.A.Length && Of(call.A[index], at - 1);
+                case Opc.VarLd:
                 {
-                    if (at == 0) { if (inputRoots.Contains(path.Root)) return true; continue; }
-                    // the argument the call on the path passed for it
-                    var call = c.Compilation.GetSemanticModel(path.Calls[at - 1].Call.Syntax.SyntaxTree).GetOperation(path.Calls[at - 1].Call.Syntax);
-                    var args = call switch { IInvocationOperation i => i.Arguments, IObjectCreationOperation o => o.Arguments, _ => default };
-                    if (!args.IsDefault && args.FirstOrDefault(x => x.Parameter?.Ordinal == p.Ordinal) is { } arg && Of(arg.Value.Syntax, at - 1)) return true;
+                    var du = c.DefUseOf(m)!;
+                    if (du.StoresOf((int)n.I).Any(s => Of(s.A[0], at))) return true;
+                    foreach (var addr in du.AddressesOf((int)n.I))
+                        foreach (var u in du.UsesOf(addr))
+                            if (u.Op is Opc.Call or Opc.NewObj && u.A.Any(x => x != addr && Of(x, at))) return true;
+                    return false;
                 }
-                else if (sym is ILocalSymbol l && _seen.Add(l))
-                {
-                    var method = l.ContainingSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-                    if (method == null) continue;
-                    foreach (var n in method.DescendantNodes())
-                    {
-                        SyntaxNode? source = n switch
-                        {
-                            VariableDeclaratorSyntax v when v.Identifier.Text == l.Name && v.Initializer != null => v.Initializer.Value,
-                            AssignmentExpressionSyntax asg when model.GetSymbolInfo(asg.Left).Symbol is ILocalSymbol t && SymbolEqualityComparer.Default.Equals(t, l) => asg.Right,
-                            // `out var l`, `out l`: the call that writes it
-                            ArgumentSyntax { RefKindKeyword.Text: "out" } arg when (arg.Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax d } && d.Identifier.Text == l.Name
-                                || arg.Expression is IdentifierNameSyntax ai && ai.Identifier.Text == l.Name) => arg.Parent?.Parent,
-                            ForEachStatementSyntax fe when fe.Identifier.Text == l.Name => fe.Expression,
-                            _ => null,
-                        };
-                        if (source != null && Of(source, at)) return true;
-                    }
-                }
+                default: return n.A.Any(x => Of(x, at));
             }
-            return false;
         }
     }
 }

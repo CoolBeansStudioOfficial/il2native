@@ -2,36 +2,59 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text;
-using Il2Wasm;
+using Il2Wasm.IL.Lower;
+using Il2Wasm.IL.Types;
 using InvisibleApi;
-using Microsoft.CodeAnalysis;
 
-/// <summary>The Invisible API's first slice (docs/FINISH.md 9.4, samples/invisible-api): the game compiled by il2wasm
-/// with the plugin, played from the script by the driver, against .NET playing the same game without the plugin.
+namespace Il2Wasm.IL.Tests;
+
+/// <summary>Plugins (SPEC 11.1, interface version 8, docs/PLUGINS.md): the Invisible API's first slice
+/// (samples/invisible-api, docs/FINISH.md 9.4), the game compiled from IL by il2wasm with the plugin, played from the
+/// script by the driver, against .NET playing the same game without the plugin.
 ///  - the plugin's classification of every write (samples/invisible-api/expected-writes.txt), everything registered
-///    before the compile and nothing compiled twice;
+///    before the compile and the plugin run once;
 ///  - the game's own output (its dumps) equal to .NET's: the plugin changes nothing the game does (the server's
 ///    override aside, which .NET is given as the input it replaced);
 ///  - each gate answer equal to whether the fire happened under .NET; each view equal to the private fields .NET has;
 ///  - each prediction and catch-up of the closed-form timer equal to running its ticks under .NET;
 ///  - after each input, every member or entry whose value changed under .NET marked (but for the members the plugin
 ///    calls unknown), and no tick marking anything;
-///  - the inputs the plugin saw equal to the script's.</summary>
-static class InvisibleCheck
+///  - the inputs the plugin saw equal to the script's.
+/// And the programs' size without a plugin equal to what it was (a plugin that is not loaded costs nothing).</summary>
+static class PluginChecks
 {
-    public static string? Run(string root, string outDir, bool checkedBuild)
+    // (a Main the exports-only game does not have: the entry the compile starts from)
+    const string Stub = "static class EntryStub { static void Main() { } }";
+
+    public static void Run(Checks c)
     {
-        var dir = Path.Combine(root, "samples", "invisible-api");
-        var game = Path.Combine(dir, "Game", "Arena.cs");
-        var comp = Frontend.CreateCompilation("arena", [(game, File.ReadAllText(game))]);
-        var errs = comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-        if (errs.Count > 0) return "C# errors:\n" + string.Join("\n", errs);
+        c.Section("plugins: the Invisible API sample (interface version 8) against .NET");
+        var dir = RuntimePrograms.Dir();
+        if (dir == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
+        var sample = Path.Combine(EndToEnd.RepoRoot, "samples", "invisible-api");
+        var failure = Invisible(dir, sample);
+        c.True("invisible-api slice: plays as .NET does; gate, marks and solved timer agree" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+    }
+
+    static string? Invisible(string fw, string sample)
+    {
+        var game = File.ReadAllText(Path.Combine(sample, "Game", "Arena.cs"));
+        var refs = Directory.GetFiles(fw, "*.dll");
+        var dll = Build.Compile("arena", [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        var ctx = new IlContext();
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var entry = ctx.Load("arena").EntryPoint!;
         var plugin = new InvisiblePlugin();
-        var r = Il2WasmCompiler.Compile(comp, new CompileOptions { Plugins = [plugin], Checked = checkedBuild });
+        var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
+        comp.Plugins.Add(plugin);
+        if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+        byte[] wasm;
+        try { wasm = comp.Compile(entry); }
+        catch (Exception e) { return "il2wasm failed: " + e + (plugin.Problem != null ? "\nplugin: " + plugin.Problem : ""); }
         if (plugin.Problem != null) return "plugin: " + plugin.Problem;
-        if (!r.Success) return "il2wasm failed:\n" + string.Join("\n", r.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
-        if (plugin.RunsBefore != 1 || plugin.RunsAfter != 1) return $"the plugin ran {plugin.RunsBefore} times before the compile and {plugin.RunsAfter} after";
-        if (r.RecompiledFunctions != 0) return $"{r.RecompiledFunctions} functions compiled twice";
+        if (plugin.Runs != 1) return $"the plugin ran {plugin.Runs} times";
+        EndToEnd.Dump("plugin.invisible", wasm);
 
         // the classification
         var report = new StringBuilder();
@@ -40,19 +63,21 @@ static class InvisibleCheck
         report.Append("gate: ").Append(plugin.Gate).Append('\n');
         report.Append("input reads: ").Append(string.Join(", ", plugin.InputReads)).Append('\n');
         report.Append("timer: ").Append(plugin.Timer!.Pieces.Count).Append(" pieces, exact ").Append(plugin.Timer.Exact).Append('\n');
-        var expectedFile = Path.Combine(dir, "expected-writes.txt");
+        var expectedFile = Path.Combine(sample, "expected-writes.txt");
         var expected = File.Exists(expectedFile) ? File.ReadAllText(expectedFile).Replace("\r\n", "\n") : "";
         if (report.ToString() != expected)
         {
-            File.WriteAllText(Path.Combine(outDir, "invisible-writes.txt"), report.ToString());
-            return "the classification differs from expected-writes.txt (written to tests/out/invisible-writes.txt):\n" + Diff(expected, report.ToString());
+            File.WriteAllText(Path.Combine(Build.Dir, "invisible-writes.txt"), report.ToString());
+            if (Environment.GetEnvironmentVariable("IL2WASM_PLUGIN_ACCEPT") == "1") File.WriteAllText(expectedFile, report.ToString());
+            else return "the classification differs from expected-writes.txt (written to " + Path.Combine(Build.Dir, "invisible-writes.txt") + "):\n" + Diff(expected, report.ToString());
         }
 
         // the play
-        var wasm = Path.Combine(outDir, "invisible_arena.wasm");
-        File.WriteAllBytes(wasm, r.Module!);
-        var script = Path.Combine(dir, "script.txt");
-        var psi = new ProcessStartInfo("node", [Path.Combine(dir, "driver.mjs"), wasm, script]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
+        Directory.CreateDirectory(Build.Dir);
+        var file = Path.Combine(Build.Dir, "invisible_arena.wasm");
+        File.WriteAllBytes(file, wasm);
+        var script = Path.Combine(sample, "script.txt");
+        var psi = new ProcessStartInfo("node", [Path.Combine(sample, "driver.mjs"), file, script]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
         string got, err;
         using (var p = Process.Start(psi)!)
         {
@@ -61,10 +86,12 @@ static class InvisibleCheck
             got = o.Result.Replace("\r\n", "\n"); err = e.Result;
             if (p.ExitCode != 0) return $"the driver failed (exit {p.ExitCode}):\n{err}\n{got}";
         }
-        File.WriteAllText(wasm + ".play.txt", got);
+        File.WriteAllText(file + ".play.txt", got);
         var unknown = plugin.Writes.Where(w => w.Class == WriteClass.Unknown).Select(w => w.Member).ToHashSet();
-        var want = Oracle.Play(comp, File.ReadAllLines(script));
-        File.WriteAllText(wasm + ".oracle.txt", string.Join("\n", want) + "\n");
+        var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
+        var netDll = Build.Compile("arena.net", [game, Stub], tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) is "netstandard.dll" or "mscorlib.dll").ToArray());
+        var want = Oracle.Play(netDll, File.ReadAllLines(script));
+        File.WriteAllText(file + ".oracle.txt", string.Join("\n", want) + "\n");
         var lines = got.TrimEnd('\n').Split('\n');
         for (int i = 0; i < Math.Max(lines.Length, want.Count); i++)
         {
@@ -75,7 +102,7 @@ static class InvisibleCheck
                 // what changed under .NET (but for the unknown members) is marked
                 static HashSet<string> Set(string l) => l[9..].Split(", ", StringSplitOptions.RemoveEmptyEntries).ToHashSet();
                 var marked = Set(a);
-                var missing = Set(b).Where(c => !marked.Contains(c) && !unknown.Contains(c.Split(' ', '[')[0])).ToList();
+                var missing = Set(b).Where(x => !marked.Contains(x) && !unknown.Contains(x.Split(' ', '[')[0])).ToList();
                 if (missing.Count > 0) return $"line {i + 1}: changed under .NET and not marked: {string.Join(", ", missing)}\n  marked: {a}\n  {Context(lines, i)}";
                 continue;
             }
@@ -104,18 +131,14 @@ static class InvisibleCheck
     /// input (the changes: every member and entry whose value differs).</summary>
     static class Oracle
     {
-        public static unsafe List<string> Play(Compilation comp, string[] script)
+        public static unsafe List<string> Play(string dll, string[] script)
         {
-            using var ms = new MemoryStream();
-            var emit = comp.Emit(ms);
-            if (!emit.Success) throw new Exception(string.Join("\n", emit.Diagnostics));
-            ms.Position = 0;
             var alc = new AssemblyLoadContext("invisible-oracle", isCollectible: true);
             var oldOut = Console.Out;
             var outText = new StringWriter { NewLine = "\n" };
             try
             {
-                var asm = alc.LoadFromStream(ms);
+                var asm = alc.LoadFromAssemblyPath(dll);
                 const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
                 var gameT = asm.GetType("Arena.Game")!; var worldT = asm.GetType("Arena.World")!; var playerT = asm.GetType("Arena.Player")!; var spawnerT = asm.GetType("Arena.Spawner")!;
                 IntPtr Export(string name) => gameT.GetMethods(All).Single(m => m.GetCustomAttributesData().Any(a => a.NamedArguments.Any(n => (string?)n.TypedValue.Value == name))).MethodHandle.GetFunctionPointer();
