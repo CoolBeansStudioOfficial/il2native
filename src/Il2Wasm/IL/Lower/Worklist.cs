@@ -240,6 +240,9 @@ public sealed partial class IlCompiler
         Il2Wasm.IL.Reach.RoundFacts facts = null!, finalFacts = null!;
         HashSet<MethodDesc>? taken = null, reachedBefore = null;
         int round = 0;
+        IlCompiler? last = null;
+        WasmFunction? main = null;
+        bool accepted = false;
         for (int iter = 0; ; iter++)
         {
             var host = FreshRound(round++, false);
@@ -269,12 +272,13 @@ public sealed partial class IlCompiler
                     Console.Error.WriteLine("args of " + m + ": " + string.Join(", ", Enumerable.Range(0, m.Signature.Length + (m.Signature.IsStatic ? 0 : 1)).Select(i => facts.Arg(m, i).ToString())) + " (first caller " + (wl.Why.TryGetValue(m, out var wc) ? wc : null) + ")");
             if (trace) Console.Error.WriteLine($"worklist {iter}: {wl.Sv.ReachedSet().Count} methods reached, {wl.Imports} imports, {wl.Requeues} requeued; {facts}; at {PhaseLog.Stamp} s");
             if (!gate) break;
-            var w = FreshRound(round++, false);
+            // (IL2WASM_IL_WORKLIST_DIRECT=1: each whole round is a final one; the one whose seeds are the ones it was given is the module's)
+            var w = FreshRound(round++, s_direct);
             // (the seeds that count: those tied to a method the facts' reach does not have are not)
             jSeeds = seeds.Where(m => !s_justified || !seedWhy.TryGetValue(m, out var sw2) || sw2.Any(wl.Sv.IsReached)).ToList();
             jTypes = seedTypes.Where(t => !s_justified || !typeWhy.TryGetValue(t, out var tw2) || tw2.Any(wl.Sv.IsReached)).ToList();
             w.Facts.Previous = facts; w._seedMethods = jSeeds; w._seedTypes = jTypes; w._seedNeeds = seedNeeds;
-            w.Reach(entry);
+            var wmain = w.Reach(entry);
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
             var s2 = Capture(w, wf);
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_WF") == "1") finalFacts = wf;
@@ -294,6 +298,7 @@ public sealed partial class IlCompiler
             bool sameLowered = taken != null && lowered.SetEquals(taken);
             bool settled = SameFacts(wf, facts);
             if (trace) Console.Error.WriteLine($"worklist {iter}: whole round: {w._functions.Count} methods, {wf}{(settled ? " (same facts)" : "")}{(newSeeds ? " (new seeds)" : "")}{(sameLowered ? " (same lowered set)" : "")} at {PhaseLog.Stamp} s");
+            if (s_direct && !newSeeds && w._solver?.NeedsAnotherRound != true) { last = w; main = wmain; accepted = true; break; }
             if (settled && !newSeeds || iter >= ConvergeWholeBound) break;
             if (sameLowered && !newSeeds) { facts = wf; break; }
             seedIndirect.UnionWith(s2.Indirect);
@@ -311,9 +316,7 @@ public sealed partial class IlCompiler
         }
         // (the idioms, applied once from the settled facts, are in the final round's imports: ProgramFacts.NoIdioms is the live one's alone)
         round++;
-        IlCompiler? last = null;
-        WasmFunction? main = null;
-        for (int extra = 0; ; extra++)
+        if (!accepted) for (int extra = 0; ; extra++)
         {
             last = FreshRound(round, true);
             last.Facts.Previous = finalFacts ?? facts; last._seedMethods = gate ? jSeeds : seeds; last._seedTypes = gate ? jTypes : seedTypes; last._seedNeeds = seedNeeds;
@@ -336,6 +339,7 @@ public sealed partial class IlCompiler
     }
 
     const int ConvergeWholeBound = 6;
+    static readonly bool s_direct = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DIRECT") != "0";
 
     /// <summary>What a whole round's lowering added that the IR's summaries do not show: the methods it imported late or
     /// kept from the seeds, and the types it constructed.</summary>
