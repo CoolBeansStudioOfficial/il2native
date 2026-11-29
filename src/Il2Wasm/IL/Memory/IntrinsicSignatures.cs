@@ -94,7 +94,7 @@ public static class IntrinsicSignatures
         (Pure, "Rt.ArrayMoveMode Rt.WideSizes Rt.RipePages Rt.HoldPages Rt.ShareCheck Rt.Checked Rt.NoThreads Rt.NoDropCheck Rt.NoTakeIn "
             + "Rt.NoFreshJoin Rt.NoArrayReplace Rt.NoPinnedSkip Rt.NoStoreWaits Rt.NoEarlyGiveBack Rt.NoSlotWalk Rt.SlotWalkBreak "
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
-            + "Rt.DeadlockDump Rt.MemStatsOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
+            + "Rt.DeadlockDump Rt.GcStress Rt.MemStatsOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
             + "Rt.NoPlainParents Rt.NoPlainParts Rt.PlainPartsBreak Rt.NoNodePath Rt.NodePathBreak Rt.NoDyingUp Rt.NoDyingNote "
             + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk Rt.StateWanted"),
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
@@ -131,7 +131,7 @@ public static class IntrinsicSignatures
         (Pure, "TypeInfo.FullName TypeInfo.Name TypeInfo.Namespace TypeInfo.Flags TypeInfo.Flags2 TypeInfo.BaseId TypeInfo.ElementId "
             + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames "
             + "TypeInfo.ManifestResources TypeInfo.DeclaringId TypeInfo.Rank TypeInfo.Attributes TypeInfo.CorElementType TypeInfo.Size "
-            + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.Interfaces "
+            + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Interfaces "
             + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.Nested TypeInfo.Instances"),
         (Raw, "TypeInfo.ResourceInit TypeInfo.ResourceUnpack"),
         (RunsCode, "TypeInfo.Invoke"),

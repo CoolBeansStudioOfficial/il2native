@@ -119,6 +119,7 @@ sealed class Manifest
 
     static readonly (string Path, string Why)[] Replaced =
     [
+        ("src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/AsyncHelpers.Browser.cs", "an async Main is waited for: the browser file hands its result to the page JavaScript (Boundary/AsyncHelpers.Il2Wasm.cs)"),
         ("src/libraries/System.Private.CoreLib/src/System/Threading/ThreadPool.Browser.Threads.cs", "il2wasm's workers have no JS event loop to yield to"),
         ("src/libraries/System.Private.CoreLib/src/System/TimeZoneInfo.Unix.NonAndroid.cs", "no time zone database: the local zone has the engine clock's offset (Boundary/TimeZoneInfo.Il2Wasm.cs)"),
         ("src/libraries/System.Net.Http/src/System/Net/Http/BrowserHttpHandler/BrowserHttpInterop.cs", "the browser runtime's JavaScript interop: the host's fetch, through imports (Boundary/BrowserHttpInterop.cs)"),
