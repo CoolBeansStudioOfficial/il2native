@@ -71,7 +71,7 @@ public sealed partial class IlCompiler
         !s_noStaticPin && f.IsInitOnly && Kinds.Of(f.FieldType) == VK.Ref && Groups.Any && Groups.AddressStoreMayLink(f.FieldType);
     static readonly bool s_noStaticPin = Environment.GetEnvironmentVariable("IL2WASM_NO_STATIC_PIN") == "1";
 
-    WasmFunction? _linkAt, _unlinkAt, _sccOfFn, _finTypeFn, _slotsFn, _clearDisp, _finDisp, _freeDisp, _visitDisp, _isSlotDisp, _weakAnyFn, _weakDyingFn;
+    WasmFunction? _linkAt, _unlinkAt, _sccOfFn, _localTypeFn, _finTypeFn, _slotsFn, _clearDisp, _finDisp, _freeDisp, _visitDisp, _isSlotDisp, _weakAnyFn, _weakDyingFn;
 
     /// <summary>(value, slot address) -> value: a store through an address, linked when the slot is an Inside slot of a
     /// member (below the heap, a static's or the stack's: no object's).</summary>
@@ -117,6 +117,7 @@ public sealed partial class IlCompiler
             case "Rt.LinkAt": e.Call(LinkAtFn); return true;
             case "Rt.UnlinkAt": e.Call(UnlinkAtFn); return true;
             case "Rt.SccOf": e.Call(LateFn(ref _sccOfFn, "rt.scc_of", s_i_i)); return true;
+            case "Rt.GroupLocalType": e.Call(LateFn(ref _localTypeFn, "rt.group_local_type", s_i_i)); return true;
             case "Rt.ArenaFinType": e.Call(LateFn(ref _finTypeFn, "rt.arena_fin_type", s_i_i)); return true;
             case "Rt.ArenaSlots": e.Call(LateFn(ref _slotsFn, "rt.arena_slots", s_i_i)); return true;
             case "Rt.ArenaClearObject": e.Call(LateFn(ref _clearDisp, "rt.arena_clear", s_i_v)); return true;
@@ -228,6 +229,7 @@ public sealed partial class IlCompiler
         Dispatch(_finDisp, fin);
         Dispatch(_isSlotDisp, isSlot, withOffset: true);
         IdTable(_sccOfFn, idCount, final, cycle, x => g.SccOf(x));
+        if (_localTypeFn != null) { var localOf = LocalGroupComponents(g, cycle); IdTable(_localTypeFn, idCount, final, cycle, x => localOf.Contains(g.SccOf(x)) ? 1 : 0); }
         IdTable(_finTypeFn, idCount, final, cycle, x => fin.ContainsKey(x) ? 1 : 0);
         // (the slots a new object's links are read from as it joins, Rt.JoinFresh: a class whose Inside slots are at
         // most eight, each among the first fifteen words; 0 for an array and any other type, visited by its function)
@@ -245,6 +247,24 @@ public sealed partial class IlCompiler
             }
             return w;
         });
+    }
+
+    static readonly bool s_noLocalGroups = Environment.GetEnvironmentVariable("IL2WASM_NO_LOCAL_GROUPS") == "1";
+
+    /// <summary>The components (Rt.SccOf numbers) of cycle-capable types none of whose types may be reached by two threads (thread escape,
+    /// by the types' site tokens): the arenas of such a component are made of objects one thread alone touches, so their stripe is
+    /// LocalStripe and no lock is taken for them (GroupLocks.cs). The component is all of its types' answer: its arenas are made of
+    /// objects of its types. None in a build without threads (nothing asks).</summary>
+    HashSet<int> LocalGroupComponents(IGroupFacts g, List<TypeDesc> cycle)
+    {
+        var local = new HashSet<int>();
+        if (!ThreadBuild || s_noLocalGroups || Solution is not { } sol) return local;
+        var esc = sol.ThreadEscape;
+        var shared = new HashSet<int>();
+        foreach (var t in cycle) if (g.SccOf(t) is var n and > 0) { local.Add(n); if (esc.MayShare(null, t)) shared.Add(n); }
+        local.ExceptWith(shared);
+        foreach (var t in cycle) esc.NoteGroupLocal(t, local.Contains(g.SccOf(t)));
+        return local;
     }
 
     /// <summary>A table by final type id (out of range: 0) as the function's body.</summary>

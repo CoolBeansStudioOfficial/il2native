@@ -87,7 +87,7 @@ public static class IntrinsicSignatures
             + "Rt.I32Clz Rt.I32Ctz Rt.I32Popcnt Rt.I64Clz Rt.I64Ctz Rt.I64Popcnt Rt.I32Rotl Rt.I32Rotr Rt.I64Rotl Rt.I64Rotr"),
         // addresses, reinterpretation, type ids, layout constants (Rt.Take/Borrow: the address as T; Borrow retains)
         (Pure, "Rt.AddressOf Rt.NullRef Rt.Take Rt.Borrow Rt.TypeId Rt.TypeIdOf Rt.MarkConstructed Rt.HeapBase Rt.TypeName Rt.TypeNameById "
-            + "Rt.IsInstanceOf Rt.SizeOf Rt.IsReference Rt.ContainsReferences Rt.BoxDataOffset Rt.PlaceLockWord Rt.ArenaIsSlot Rt.SccOf "
+            + "Rt.IsInstanceOf Rt.SizeOf Rt.IsReference Rt.ContainsReferences Rt.BoxDataOffset Rt.PlaceLockWord Rt.ArenaIsSlot Rt.SccOf Rt.GroupLocalType "
             + "Rt.ArenaFinType Rt.ArenaSlots Rt.ArrayRankAt Rt.ArrayElementSizeAt Rt.TlsBase Rt.TlsSize Rt.ThreadId Rt.DelegateArity "
             + "Rt.DelegateMethodEntry Rt.FrameMethods Rt.ThrowSites Rt.WeakAny"),
         // compile-time switches and whole-program flags (constants, or generated functions returning one)

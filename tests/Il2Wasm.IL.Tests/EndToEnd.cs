@@ -180,6 +180,16 @@ static class EndToEnd
                         c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
                     }
                 }
+                // ("// groups: local Node" / "// groups: shared Node": the arenas of the class's cycle component are made of objects no two
+                // threads reach (Rt.GroupLocalType, no group lock for them), or not; IL2WASM_NO_LOCAL_GROUPS=1: shared)
+                foreach (var gl in lines.Where(l => l.StartsWith("// groups: ")))
+                {
+                    var words = gl[11..].Split(' ', 2);
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[1].Trim() && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    bool wantLocal = words[0] == "local" && Environment.GetEnvironmentVariable("IL2WASM_NO_LOCAL_GROUPS") != "1";
+                    bool? said = t != null && info.Escape != null ? info.Escape.GroupLocal(t) : null;
+                    c.True($"{name}: the group of {words[1].Trim()} is {(wantLocal ? "local" : "shared")} to threads (lowering says {(said == true ? "local" : "shared")})", t != null && (said == true) == wantLocal);
+                }
                 // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
                 // by the site-token solve: the sites of a type are told apart, MEMORY-IR.md 6.3; IL2WASM_NO_SITE_TOKENS=1: all of them)
                 foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))

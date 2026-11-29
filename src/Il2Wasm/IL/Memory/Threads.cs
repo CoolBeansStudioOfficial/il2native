@@ -81,6 +81,12 @@ public sealed class ThreadEscape
         return false;
     }
 
+    readonly Dictionary<TypeDesc, bool> _groupLocal = new();
+    /// <summary>Lowering's answer for a cycle-capable type: its component's arenas are local to one thread (no lock), for the tests.</summary>
+    public void NoteGroupLocal(TypeDesc t, bool local) => _groupLocal[t] = local;
+    /// <summary>What lowering said of a type's group (null: not asked).</summary>
+    public bool? GroupLocal(TypeDesc t) => _groupLocal.TryGetValue(t, out var l) ? l : null;
+
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
     public bool MayShareNode(MethodDesc m, Node v)
     {

@@ -2542,7 +2542,7 @@ namespace Il2Wasm.Runtime
         static int NewArenaFor(int obj)
         {
             int ar = NewArena();
-            if (ThreadMode()) Mem.StoreI32(ar + 28, HashStripe(obj));
+            if (ThreadMode()) Mem.StoreI32(ar + 28, GroupLocalType(Mem.LoadI32(obj + 4)) != 0 ? LocalStripe : HashStripe(obj));
             return ar;
         }
 
@@ -3795,7 +3795,7 @@ namespace Il2Wasm.Runtime
             // record not merged into another (ArenaOf would follow it), under no top whose number of held members is
             // kept (TopHeld has nothing to do), and its hold settled: with no up-reference below it, or holding its owner
             // already, as one more outside reference wants (UpdateHold has nothing to do))
-            if (!ThreadMode())
+            if (!ThreadMode() || LocalMember(p))
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24);
                 if (Mem.LoadI32(p) == -2 && Mem.LoadI32(ar0 + 16) == 0 && (s_failedTops == 0 || !HeldMarked(PLM(p)))
@@ -3822,7 +3822,7 @@ namespace Il2Wasm.Runtime
             // drop is not for it), under no top whose number of held members is kept (TopHeld), and its hold settled:
             // with no up-reference below it and not holding, or holding while others than its owner still refer to it
             // from inside (UpdateHold))
-            if (!ThreadMode() && !Checked())
+            if ((!ThreadMode() || LocalMember(p)) && !Checked())
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24), total0 = Mem.LoadI32(ar0) - 1, in0 = PL(p, 4);
                 if (Mem.LoadI32(p) == -3 && Mem.LoadI32(ar0 + 16) == 0 && total0 != 0 && (Mem.LoadI32(ar0 + 12) & ArenaBusy) == 0 && in0 != 0
