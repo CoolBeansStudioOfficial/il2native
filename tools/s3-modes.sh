@@ -24,6 +24,7 @@ for m in "$@"; do
     threads-checked) envs="IL2WASM_IL_CHECKED=1"; f=threads;;
     threads-verify) envs="IL2WASM_VERIFY=1"; f=threads;;
     cycles) envs=""; f=cycles;;
+    plugins) envs=""; f=plugins;;
     *) echo "unknown mode $m"; continue;;
   esac
   echo "=== mode $m ($envs) $f"

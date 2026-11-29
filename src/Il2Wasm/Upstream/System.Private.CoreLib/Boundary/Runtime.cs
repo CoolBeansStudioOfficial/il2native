@@ -921,6 +921,24 @@ namespace Il2Wasm.Runtime
             // (and the paths' counts so far: between two drops of a program that builds and drops, one build's)
             DsPrint();
         }
+        static int s_dsEdges, s_dsEdgeN, s_dsEntry;
+        static void DsEdge(int obj, int off, int bits, int child, bool elem)
+        {
+            if (s_dsEdges == 0) s_dsEdges = Alloc(20 * 4096);
+            if (s_dsEdgeN >= 4096) return;
+            int i = s_dsEdgeN++;
+            Mem.StoreI32(s_dsEdges + 20 * i, obj); Mem.StoreI32(s_dsEdges + 20 * i + 4, off); Mem.StoreI32(s_dsEdges + 20 * i + 8, bits | (elem ? 16 : 0)); Mem.StoreI32(s_dsEdges + 20 * i + 12, child); Mem.StoreI32(s_dsEdges + 20 * i + 16, 0);
+        }
+        static void DsEdgesSay(int top)
+        {
+            ChkSay("DEADCHECK top " + TypeName(Borrow<object>(top)) + " members " + s_trN + " topcount " + PL(top, 4));
+            for (int i = 0; i < s_dsEdgeN; i++)
+            {
+                int o = Mem.LoadI32(s_dsEdges + 20 * i), off = Mem.LoadI32(s_dsEdges + 20 * i + 4), b = Mem.LoadI32(s_dsEdges + 20 * i + 8), c = Mem.LoadI32(s_dsEdges + 20 * i + 12);
+                bool ownerEdge = PL(c, 20) == o;
+                ChkSay("DEADEDGE " + TypeName(Borrow<object>(o)) + " +" + off + ((b & 16) != 0 ? " elem" : "") + " bits " + (b & 3) + " -> " + TypeName(Borrow<object>(c)) + (c == top ? " TOP" : "") + (ownerEdge ? " owner" : " notowner"));
+            }
+        }
         static void DsPrint()
         {
             if (s_dsBuf == 0) s_dsBuf = Alloc(4096);
@@ -3660,6 +3678,7 @@ namespace Il2Wasm.Runtime
         /// holds it, the check. True when it was destroyed, with all it owns.</summary>
         static bool Dropped(int x)
         {
+            if (DropStats()) { s_dsEntry++; if ((s_dsEntry & 1023) == 1) ChkSay("DROPSTATS entries " + s_dsEntry + " calls " + s_dsCalls + " destroying " + s_destroying + " trial " + s_trial); }
             if (NoDropCheck() || s_destroying != 0 || s_trial != 0) return false;
             if (Mem.LoadI32(x) != -2 || PL(x, 4) == 0) return false;
             if ((PL(x, 24) & (Owned | Dying)) != 0) return false;
@@ -3670,6 +3689,7 @@ namespace Il2Wasm.Runtime
             if (PLW(x) != 0 && !Under(PLW(x), x)) return false;
             int ar = ArenaOf(x);
             if (Mem.LoadI64(ar + 12) != 0) { if (ArenaReport()) { s_repRefused++; s_repRefusedFlags |= Mem.LoadI32(ar + 12); } return false; }
+            if (DropStats() && s_dsCalls == 0) ChkSay("DROPSTATS first check");
             ClearMark(x);
             s_trial = 1;
             int held, outside; bool inside, dead;
@@ -3698,6 +3718,7 @@ namespace Il2Wasm.Runtime
             while (true)
             {
                 // the counted references among them, off
+                s_dsEdgeN = 0;
                 TrVisit(14);
                 held = 0; outside = 0; inside = true;
                 for (int i = 0; i < s_trN; i++)
@@ -3709,6 +3730,7 @@ namespace Il2Wasm.Runtime
                 }
                 TrVisit(15);
                 dead = inside && held == 0;
+                if (DropStats() && dead) DsEdgesSay(x);
                 if (ArenaReport()) RepEv(1, x, dead ? 1 : inside ? 2 : 3, (s_trExt << 16) | (inside ? held : outside));
                 if (dead || s_trExt <= 1) break;
                 // (failed by members that code holds: all of them are what the top owns, since one under a top taken in
@@ -5505,6 +5527,7 @@ namespace Il2Wasm.Runtime
                 int ti = s_visitElem != 0 ? -1 : SlotIndex(s_visitObj, slot);
                 int tb = ti >= 0 ? SlotBits(s_visitObj, ti) : -1;
                 if (tb == 0 || tb == 2) return;
+                if (DropStats() && s_visitMode == 14) DsEdge(s_visitObj, slot - s_visitObj, tb, child, s_visitElem != 0);
                 PS(child, 4, PL(child, 4) + (s_visitMode == 14 ? -1 : 1));
                 return;
             }
