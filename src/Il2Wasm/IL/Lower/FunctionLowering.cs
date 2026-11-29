@@ -115,6 +115,7 @@ sealed partial class FunctionLowering
         var t = n.Type!;
         int src = E.AddLocal(ValType.I32);
         E.Set(src);
+        if (LoadStructLocked(n, src, t)) return; // (threads: FunctionLowering.Threads.cs)
         Get(n); E.Get(src); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryCopy);
         if (Kinds.Counted(t) && LoadRetains(n)) { Rc(n, LoadCategory(n)); Get(n); StructCounts(t, true); }
     }
@@ -134,6 +135,7 @@ sealed partial class FunctionLowering
             if (moved) { Get(v); StructCounts(t, false); Clear(v); }
             return;
         }
+        if (StoreStructLocked(dst, v, t, moved, site)) return; // (threads: FunctionLowering.Threads.cs)
         if (Kinds.Counted(t) && OldReleased(site)) { Rc(site, RcCategory.StoreOld); E.Get(dst); StructCounts(t, false); }
         E.Get(dst); Get(v); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryCopy);
         if (Kinds.Counted(t)) { if (moved) Clear(v); else { Rc(site, RcCategory.StoreRetain); E.Get(dst); StructCounts(t, true); } }

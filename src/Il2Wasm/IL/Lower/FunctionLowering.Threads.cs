@@ -46,6 +46,26 @@ sealed partial class FunctionLowering
         return true;
     }
 
+    /// <summary>A struct with references copied into memory (StoreStruct), in the threaded build: through
+    /// IlCompiler.StructStoreLockedFn. A frame variable's own copy stays plain.</summary>
+    bool StoreStructLocked(int dst, Node v, TypeDesc t, bool moved, Node site)
+    {
+        if (!LockedRefs || !Kinds.Counted(t) || site.Op == Opc.VarSt || !OldReleased(site)) return false;
+        E.Get(dst); Get(v); E.Call(C.StructStoreLockedFn(t, moved));
+        if (moved) Clear(v);
+        return true;
+    }
+
+    /// <summary>A struct with references read from memory into a value's own copy (LoadStruct), in the threaded build,
+    /// when the copy takes counts.</summary>
+    bool LoadStructLocked(Node n, int src, TypeDesc t)
+    {
+        if (!LockedRefs || !Kinds.Counted(t) || !LoadRetains(n)) return false;
+        Rc(n, LoadCategory(n));
+        Get(n); E.Get(src); E.Call(C.StructLoadLockedFn(t));
+        return true;
+    }
+
     /// <summary>A store into a slot a cycle can close through, in the threaded build (Lower/Groups.cs's StoreLinked):
     /// the link, the exchange and the unlink are one step, the store's region, with the container's group locked and
     /// the slot's place (Rt.StoreLockIf; Rt.RegionExchange inside a region, rt.store_ref outside one). A store into a

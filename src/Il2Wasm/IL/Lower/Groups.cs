@@ -304,6 +304,8 @@ public sealed partial class IlCompiler
         f = Module.AddFunction(name + TypeName(st), copy ? new FuncType([ValType.I32, ValType.I32], []) : new FuncType([ValType.I32], []));
         _linkedStructFns[(st, copy)] = f;
         var e = new Emitter(f);
+        // (threads: each reference in a store's region, Threads.cs)
+        if (ThreadBuild) { EmitLinkedStructThreaded(e, st, copy); return f; }
         int v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32);
         int size = ((DefType)st).InstanceFieldSize.AsInt;
         foreach (var (off, _) in ReferenceLeaves(st))

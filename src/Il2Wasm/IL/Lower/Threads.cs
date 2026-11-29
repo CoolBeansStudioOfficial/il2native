@@ -82,7 +82,17 @@ public sealed partial class IlCompiler
     readonly List<(TypeDesc t, int size, int align)> _tlsBlocks = [];
     readonly HashSet<FieldDesc> _tlsFieldSet = [];
     readonly List<FieldDesc> _tlsFields = [];
+    readonly Dictionary<FieldDesc, int> _tlsIntrinsicAt = new();
+    readonly Dictionary<FieldDesc, bool> _intrinsicStatic = new();
     int[]? _tlsOffsets;
+
+    bool IsIntrinsicStatic(FieldDesc f)
+    {
+        if (_intrinsicStatic.TryGetValue(f, out bool b)) return b;
+        b = f.IsStatic && f.GetTypicalFieldDefinition() is Internal.TypeSystem.Ecma.EcmaField ef && ef.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute");
+        if (b && Kinds.Counted(f.FieldType)) throw new NotSupportedException($"an [Intrinsic] static of a counted type: {f}");
+        return _intrinsicStatic[f] = b;
+    }
     int _tlsSize;
     IAddress? _tlsMain;
 
@@ -90,7 +100,23 @@ public sealed partial class IlCompiler
     /// __tls_base; any other is its place in the statics.</summary>
     internal void EmitStaticAddr(Emitter e, FieldDesc f)
     {
-        if (!ThreadBuild || !f.IsThreadStatic || f.HasRva || f.IsLiteral) { e.I32Addr(StaticAddress(f)); return; }
+        if (!ThreadBuild || f.HasRva || f.IsLiteral) { e.I32Addr(StaticAddress(f)); return; }
+        if (!f.IsThreadStatic)
+        {
+            // (a runtime static marked [Intrinsic]: the arena machinery's scratch state, each thread's own in a program
+            // with threads, Runtime.cs's IntrinsicAttribute; in a block of its own in the thread's block)
+            if (!IsIntrinsicStatic(f)) { e.I32Addr(StaticAddress(f)); return; }
+            if (!_tlsIntrinsicAt.TryGetValue(f, out int at))
+            {
+                if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
+                at = _tlsBlocks.Count;
+                _tlsIntrinsicAt[f] = at;
+                _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
+            }
+            int j = at;
+            e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(WOp.I32Add);
+            return;
+        }
         var owner = f.OwningType;
         int kind = f.HasGCStaticBase ? 3 : 2;
         if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
@@ -379,6 +405,80 @@ public sealed partial class IlCompiler
             e.Get(old);
             return _storeRef;
         }
+    }
+
+    readonly Dictionary<(TypeDesc, int), WasmFunction> _structLocked = new();
+
+    /// <summary>(dst, src): a struct with references stored into memory another thread may read (the threaded build):
+    /// each reference exchanged under its place's lock (rt.store_ref: counted first unless the value is moved in, the
+    /// old one released), the bytes between them copied. A plain copy of the whole struct raced with another thread's
+    /// store into the same place: both released the one old value (FunctionLowering.Threads.cs).</summary>
+    internal WasmFunction StructStoreLockedFn(TypeDesc t, bool moved) => StructLockedFn(t, moved ? 1 : 0);
+    /// <summary>(dst, src): a struct with references read from memory another thread may store into, into a copy of
+    /// its own: the bytes copied, then each reference read again under its place's lock, counted (rt.load_retain).</summary>
+    internal WasmFunction StructLoadLockedFn(TypeDesc t) => StructLockedFn(t, 2);
+
+    WasmFunction StructLockedFn(TypeDesc t, int kind)
+    {
+        if (_structLocked.TryGetValue((t, kind), out var f)) return f;
+        f = Module.AddFunction((kind == 2 ? "rt.load_struct_locked " : kind == 1 ? "rt.store_struct_moved " : "rt.store_struct_locked ") + t, new FuncType([ValType.I32, ValType.I32], []));
+        _structLocked[(t, kind)] = f;
+        var e = new Emitter(f);
+        int size = ((DefType)t).InstanceFieldSize.AsInt;
+        var leaves = ReferenceLeaves(t).Select(l => l.Off).OrderBy(o => o).ToList();
+        if (kind == 2)
+        {
+            e.Get(0); e.Get(1); e.I32(size); e.Emit(WOp.MemoryCopy);
+            foreach (int off in leaves) { e.Get(0); e.Get(1); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } e.Call(LoadRetainFn); e.Store(WOp.I32Store, off); }
+            return f;
+        }
+        int at = 0;
+        void Gap(int to) { if (to > at) { e.Get(0); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.Get(1); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.I32(to - at); e.Emit(WOp.MemoryCopy); } }
+        foreach (int off in leaves)
+        {
+            Gap(off);
+            e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); }
+            e.Get(1); e.Load(WOp.I32Load, off); if (kind == 0) e.Call(Rt.Retain);
+            e.Call(StoreRefFn); e.Call(Rt.Release);
+            at = off + 4;
+        }
+        Gap(size);
+        return f;
+    }
+
+    /// <summary>Groups.cs's rt.copy_assign_linked and rt.clear_linked in the threaded build: each reference stored as a
+    /// store through its address in a store's region (Rt.StoreLockAtIf; the exchange Rt.RegionExchange inside one,
+    /// rt.store_ref outside), then only the bytes between the references copied or zeroed (a copy over a reference
+    /// would undo another thread's store meanwhile).</summary>
+    void EmitLinkedStructThreaded(Emitter e, TypeDesc st, bool copy)
+    {
+        int v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32), took = e.AddLocal(ValType.I32);
+        int size = ((DefType)st).InstanceFieldSize.AsInt;
+        var leaves = ReferenceLeaves(st).Select(l => l.Off).OrderBy(o => o).ToList();
+        int at = 0;
+        void Gap(int to)
+        {
+            if (to <= at) return;
+            e.Get(0); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); }
+            if (copy) { e.Get(1); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.I32(to - at); e.Emit(WOp.MemoryCopy); }
+            else { e.I32(0); e.I32(to - at); e.Emit(WOp.MemoryFill); }
+        }
+        foreach (int off in leaves)
+        {
+            Gap(off);
+            void Slot() { e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } }
+            Slot(); e.Call(CoreFn("Rt", "StoreLockAtIf")); e.Set(took);
+            if (copy) { e.Get(1); e.Load(WOp.I32Load, off); e.Call(Rt.Retain); } else e.I32(0);
+            Slot(); e.Call(LinkAtFn); e.Set(v);
+            e.Get(took); e.I32(1); e.Op(WOp.I32Eq);
+            e.If(ValType.I32); Slot(); e.Get(v); e.Call(CoreFn("Rt", "RegionExchange"));
+            e.Else(); Slot(); e.Get(v); e.Call(StoreRefFn); e.End();
+            e.Set(old);
+            e.Get(old); Slot(); e.Call(UnlinkAtFn);
+            e.Get(took); e.Call(CoreFn("Rt", "StoreUnlockIf"));
+            at = off + 4;
+        }
+        Gap(size);
     }
 
     // ------------------------------------------------------------------ static constructors (Statics.cs)
