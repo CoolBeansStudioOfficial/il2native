@@ -1742,6 +1742,10 @@ public sealed partial class ProgramSolution
                     // every object the slot can hold is a part (has the Up field)
                     var td = TargetTypes(d, 64);
                     if (td is not { Count: > 0 } || td.Any(t => _all[t] is not DefType dt || !dt.CanCastTo(pt))) continue;
+                    // the owner makes its parts: every store of the slot is of null or of a fresh object (the part is held by one
+                    // owner, as an exclusive part is; a slot many owners store the same object into, a list's head the nodes'
+                    // `list`, is the other direction of a pair that is none: LinkedList's, whose nodes all refer to the list)
+                    if (!Groups.PartsBreak && _sites.Any(s => s.Hubs.Contains(d) && s.Reason != StoreReason.Null && !s.ValueFresh)) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part rejected: {StableKey.Of(slot)} is stored a value that is not fresh"); continue; }
                     // the parts have no finalizer (a finalizer would read the Up field while its owner is being freed)
                     var parts = Enumerable.Range(0, N).Where(i => _all[i] is DefType { IsValueType: false } x && x.CanCastTo(pt)).ToList();
                     if (parts.Any(i => Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(_all[i]) != null)) continue;
@@ -1751,7 +1755,7 @@ public sealed partial class ProgramSolution
                     _adj[u.Node].Clear();
                     _members.Clear(); _capable.Clear();
                     Components();
-                    bool free = Groups.PartsBreak || parts.All(i => _comp[i] < 0 || !_capable[_comp[i]]);
+                    bool free = Groups.PartsBreak || parts.All(i => _comp[i] < 0);
                     if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part trial {StableKey.Of(slot)} <- {StableKey.Of(u.Field)}: parts {string.Join(",", parts.Select(i => StableKey.Of(_all[i]) + (_comp[i] < 0 ? "(no comp)" : _capable[_comp[i]] ? "(capable)" : "(not capable)")))}: {(free ? "taken" : "no")}");
                     if (!free)
                     {

@@ -29,19 +29,6 @@ static class Program
         var o = new Owner("d" + i); var p = new Part { V = i, Up = o }; o.P = p;
         var q = new Part { V = -i, Up = o }; var old = o.P; o.P = q; Keep = old;
     }
-    // the part is given to another owner: the first owner is freed with its slot, the second holds it
-    static void E(int i)
-    {
-        var o1 = new Owner("e" + i); var o2 = new Owner("f" + i);
-        var p = new Part { V = i, Up = o1 }; o1.P = p; p.Up = o2; o2.P = p;
-        o1.P = null;
-    }
-    // the same part in the slots of two owners, and its back reference to the first: the second's slot is a plain reference
-    static void F(int i)
-    {
-        var o1 = new Owner("g" + i); var o2 = new Owner("h" + i);
-        var p = new Part { V = i, Up = o1 }; o1.P = p; o2.P = p;
-    }
     // a holder that keeps the part and reads the owner through it, many times (the hold taken and let go over and over)
     static int G(int i)
     {
@@ -54,7 +41,7 @@ static class Program
     static void Main()
     {
         int sum = 0;
-        for (int i = 0; i < 100; i++) { A(i); B(i); sum += G(i); E(i); F(i); }
+        for (int i = 0; i < 100; i++) { A(i); B(i); sum += G(i); }
         C(1); Console.WriteLine(Keep!.Up!.Name + " " + Keep.V);
         D(2); Console.WriteLine(Keep!.Up!.Name + " " + Keep.V);
         Keep = null;

@@ -32,7 +32,7 @@ static class GroupChecks
         public class A3 { public B3 B; }
         public class B3 { public A3 A; }
         // a parent pointer stored by the parent: a part pair (5.2 a, b)
-        public class Parent { public Child First; public void Add(Child c) { c.Up = this; First = c; } }
+        public class Parent { public Child First; public void Make() { First = new Child { Up = this }; } }
         public class Child { public Parent Up; }
         // the same, but each of the two also refers to a peer of its own type and back: real cycles that stay (no pair)
         public class PP { public PQ Q; public PP Peer; public void Add(PQ c) { c.Up = this; Q = c; } }
@@ -103,7 +103,7 @@ static class GroupChecks
                 Tie(new A(), new B());
                 Tie2(new A2());
                 var a3 = new A3(); var b3 = new B3(); a3.B = b3; b3.A = a3;
-                new Parent().Add(new Child());
+                new Parent().Make();
                 var pp = new PP(); var q1 = new PQ(); var q2 = new PQ(); q1.Peer = q2; q2.Peer = q1; pp.Add(q1); var pp2 = new PP(); pp.Peer = pp2; pp2.Peer = pp;
                 var ch = new Chunk(4); ch.Expand(); ch.Expand(); var lp = new Loop(); lp.Expand();
                 Chain(); Hooks(); Selfs();
