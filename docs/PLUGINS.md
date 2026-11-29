@@ -124,3 +124,5 @@ driver and under .NET, and compares: the game's output, each gate answer against
 each prediction against running the ticks, the marks against what changed (but for the members the plugin calls
 unknown), and the inputs seen. Run it: `dotnet run --project tests/Il2Wasm.IL.Tests -- plugins` (with
 `IL2WASM_FRAMEWORK` naming a framework directory, `node tools/build-corelib.mjs`).
+
+`IL2WASM_PLUGIN_DUMP=name` prints the IR a plugin is given of the methods whose name contains it (stderr), to see which nodes `BodyOf` returns and where a hook would go.
