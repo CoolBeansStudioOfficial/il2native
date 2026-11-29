@@ -110,7 +110,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the whole program
 
-    public byte[] Compile(MethodDesc entry)
+    public byte[] Compile(MethodDesc? entry)
     {
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
@@ -130,7 +130,7 @@ public sealed partial class IlCompiler
             IlCompiler Next(int r, bool final)
             {
                 var next = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
-                foreach (var p in _nativePaths) next.LoadNatives(p);
+                CarryOver(next);
                 next.Facts.Previous = facts;
                 next.Facts.Cache = Facts.Cache;
                 c.SeedNext(next);
@@ -185,7 +185,7 @@ public sealed partial class IlCompiler
     /// <summary>The solve-only rounds' safety bound when IL2WASM_IL_ROUNDS is not set.</summary>
     const int SolveRoundsBound = 64;
 
-    byte[] CompileSolveRounds(MethodDesc entry)
+    byte[] CompileSolveRounds(MethodDesc? entry)
     {
         bool trace = Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
         int bound = Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS") is { Length: > 0 } ? Il2Wasm.IL.Reach.RoundFacts.Rounds : SolveRoundsBound;
@@ -200,7 +200,7 @@ public sealed partial class IlCompiler
         IlCompiler Fresh(int r, bool final)
         {
             var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
-            foreach (var p in _nativePaths) x.LoadNatives(p);
+            CarryOver(x);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
             x._seedMethods = seedMethods; x._seedTypes = seedTypes;
@@ -288,7 +288,7 @@ public sealed partial class IlCompiler
     /// <summary>One round over the whole program, in the three phases of docs/MEMORY-IR.md 1.2: reach (every method
     /// reached is imported and summarized, nothing lowered: Memory/Solver.cs), the solve, then lowering from main in
     /// the order lowering reaches methods (each one planned, then lowered with the body the reach phase imported).</summary>
-    WasmFunction Reach(MethodDesc entry)
+    WasmFunction? Reach(MethodDesc? entry)
     {
         ReachPhase(entry);
         SolvePhase();
@@ -298,11 +298,11 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Phase 1: the program reached from its roots (the entry and the exports), each method imported.</summary>
-    void ReachPhase(MethodDesc entry)
+    void ReachPhase(MethodDesc? entry)
     {
         _solver = new Il2Wasm.IL.Memory.Solver(this);
-        _solver.Root(entry);
-        if (entry.OwningType is MetadataType { Module: EcmaModule em }) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
+        if (entry != null) _solver.Root(entry);
+        foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
         if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
@@ -344,11 +344,11 @@ public sealed partial class IlCompiler
     internal Il2Wasm.IL.Memory.ProgramSolution? Solution;
 
     /// <summary>Phase 3: every method reached from main lowered (and the generated parts, and what they reach).</summary>
-    WasmFunction LowerPhase(MethodDesc entry)
+    WasmFunction? LowerPhase(MethodDesc? entry)
     {
-        var main = FunctionFor(entry);
+        var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
-        if (entry.OwningType is MetadataType { Module: EcmaModule em }) RootExports(em);
+        foreach (var em in ExportModulesOf(entry)) RootExports(em);
         for (; ; )
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -365,7 +365,7 @@ public sealed partial class IlCompiler
         }
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
-        _programModule = entry.OwningType is MetadataType emt ? emt.Module as EcmaModule : null;
+        _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
         while (RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMethodRecords())
             for (; ; )
             {
@@ -378,11 +378,12 @@ public sealed partial class IlCompiler
     }
 
 
-    byte[] Emit(WasmFunction main)
+    byte[] Emit(WasmFunction? main)
     {
         GenerateLate();
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 } reach) WriteReach(reach);
         Layout();
+        AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
         Module.TypeIdMap = id => _finalIds[id];
         Module.ValidateAlways = true;
         Module.PosShown = p => p >= 0 && p < _positions.Count; // il-runtime: positions are the program's own (DebugInfo.cs)
@@ -1181,7 +1182,8 @@ public sealed partial class IlCompiler
 
     WasmFunction? _mainExport;
 
-    void Finish(WasmFunction main, MethodDesc entry)
+    /// <summary>The main export: the entry, with an exception that escapes it reported to the host.</summary>
+    void MainExport(WasmFunction main, MethodDesc entry)
     {
         // main: the entry, with an exception that escapes it reported to the host
         // (it returns the exit code, as .NET's process gets it: an int Main's result, otherwise Environment.ExitCode;
@@ -1211,6 +1213,11 @@ public sealed partial class IlCompiler
         if (TryCoreMethod("Il2Wasm.Runtime", "Rt", "ReportUnhandled") is { } report) { e.Get(ex); e.Call(FunctionFor(report)); }
         e.Get(ex); e.Call(Rt.Release);
         e.I32(0); // (the host reports the exception and sets the exit code)
+    }
+
+    void Finish(WasmFunction? main, MethodDesc? entry)
+    {
+        if (main != null && entry != null) MainExport(main, entry);
 
         if (CountObjects)
         {
