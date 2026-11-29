@@ -195,13 +195,3 @@ unsafe partial class Fcntl {
 }
 }
 }
-namespace System.Runtime.CompilerServices {
-unsafe partial class AsyncHelpers {
-    [global::Il2Wasm.Runtime.MissingCapability("platform invoke (QCall!SystemJS_MarkAsyncMain)")]
-    private static partial void SystemJS_MarkAsyncMain() => throw new global::System.PlatformNotSupportedException();
-    [global::Il2Wasm.Runtime.MissingCapability("platform invoke (QCall!SystemJS_RejectMainPromise)")]
-    private static unsafe partial void SystemJS_RejectMainPromise(string @pMessage, int @messageLength, string @pStackTrace, int @stackTraceLength) => throw new global::System.PlatformNotSupportedException();
-    [global::Il2Wasm.Runtime.MissingCapability("platform invoke (QCall!SystemJS_ResolveMainPromise)")]
-    private static partial void SystemJS_ResolveMainPromise(int @exitCode) => throw new global::System.PlatformNotSupportedException();
-}
-}
