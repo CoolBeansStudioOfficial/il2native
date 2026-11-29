@@ -35,7 +35,7 @@ namespace System.Reflection
             throw NotImplemented.ByDesign;
         }
 
-                private MarshalAsAttribute get_marshal_info() => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's get_marshal_info): il2wasm's reflection reads the compiler's metadata");
+                private MarshalAsAttribute get_marshal_info() => null!; // (the compiler keeps no MarshalAs of a field)
 
         internal object[]? GetPseudoCustomAttributes()
         {
