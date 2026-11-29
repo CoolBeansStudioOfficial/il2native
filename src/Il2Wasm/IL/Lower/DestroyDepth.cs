@@ -137,6 +137,8 @@ public sealed partial class IlCompiler
     {
         // (IL2WASM_IL_WATCH: every release of the watched object goes through rt.release)
         if (s_noSealedTail || s_watch != null) return null;
+        // (threads: the next object's count is taken plainly here, so only where no other thread can reach it)
+        if (ThreadBuild && SharesType(x)) return null;
         if (x is not MetadataType { IsValueType: false, IsSealed: true, IsInterface: false } || x.IsArray || x.IsString || FinalizerOf(x) != null) return null;
         FieldDesc? tail = null;
         for (TypeDesc? c = x; c != null; c = c.BaseType)
@@ -150,12 +152,13 @@ public sealed partial class IlCompiler
     {
         int next = e.AddLocal(ValType.I32), c = e.AddLocal(ValType.I32);
         var top = e.Loop();
+        EmitPartListEscape(e, x);
         EmitFinalizeStep(e, x); // (no finalizer: the weak handles only)
         for (TypeDesc? t = x; t != null; t = t.BaseType)
             foreach (var fd in t.GetFields())
             {
                 if (fd.IsStatic || fd == tail) continue;
-                if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release); }
+                if (Kinds.Of(fd.FieldType) == VK.Ref) ReleaseField(e, () => e.Get(0), fd);
                 else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
             }
         e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(tail)); e.Set(next);

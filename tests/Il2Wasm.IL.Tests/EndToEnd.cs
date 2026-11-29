@@ -37,13 +37,14 @@ static class EndToEnd
     }
 
     /// <summary>IL2WASM_IL_CHECKED=1: every program compiled as the checked build (Lower/Checks.cs), as framework mode does.</summary>
-    static readonly bool s_checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1";
+    internal static readonly bool s_checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1";
 
     public static string Run(byte[] wasm, string name, bool live = true)
     {
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
-        var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        // (UTF-8 both ways: the host writes UTF-8, and a program's text beyond ASCII is compared as the oracle has it)
+        var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         if (live) { psi.Environment["IL2WASM_PRINT_LIVE"] = "1"; psi.Environment["IL2WASM_PRINT_LIVE_TYPES"] = "1"; }
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
@@ -100,7 +101,7 @@ static class EndToEnd
     public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false) => CompileOnFramework(dir, name, source, countObjects, out _);
 
     /// <summary>The same, with the module's types by header id and the program's own module (for the leak check).</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program) info)
+    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Wasm.IL.Memory.ThreadEscape? Escape) info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
@@ -109,13 +110,13 @@ static class EndToEnd
         ctx.SetCoreLib();
         var module = ctx.Load(name);
         var entry = module.EntryPoint!;
-        var comp = new IlCompiler(ctx) { Checked = s_checked };
+        var comp = new IlCompiler(ctx) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
         // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
         foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
         var bytes = Dump("fw." + name, comp.Compile(entry));
-        info = (comp.FinalTypes, module);
+        info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
 
@@ -140,7 +141,12 @@ static class EndToEnd
     public static void RunCycles(Checks c) =>
         RunPrograms(c, "CyclePrograms", "cycle groups: CyclePrograms (the old suite's cycle tests) against .NET", all: true, programTypes: true);
 
-    static void RunPrograms(Checks c, string dirName, string section, bool all, bool programTypes = false)
+    /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md S3), run like FrameworkPrograms, by
+    /// the filter "threads" (all) or a program's name.</summary>
+    public static void RunThreads(Checks c, string only) =>
+        RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only);
+
+    static void RunPrograms(Checks c, string dirName, string section, bool all, string only = "", bool programTypes = false)
     {
         c.Section(section);
         var fw = FrameworkDir();
@@ -149,6 +155,8 @@ static class EndToEnd
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (!all && !c.WantsProgram(name)) continue;
+            if (only.Length > 0 && !name.StartsWith(only)) continue;
+            if (all && Environment.GetEnvironmentVariable("IL2WASM_ONLY") is { Length: > 0 } onlyEnv && !onlyEnv.Split(',').Any(o => name.StartsWith(o))) continue;
             var src = File.ReadAllText(file);
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
             // (IL2WASM_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
@@ -156,13 +164,51 @@ static class EndToEnd
             if (lines.Contains("// plan: only") && !Il2Wasm.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2WASM_MEM_NAIVE=1): skipped"); continue; }
             int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
             string expected, actual;
-            try { expected = Build.Oracle(name, src); }
+            // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
+            // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
+            try { expected = lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex ? string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..]))) : Build.Oracle(name, src); }
             catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
             int live = -1;
             try
             {
+                Il2Wasm.IL.Lower.ConsoleIdiom.Reset();
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
+                // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
+                if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
+                    c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
                 actual = Run(wasm, name);
+                // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
+                // classes, by name: shared types may be reached by two threads, local ones by no more than one)
+                foreach (var el in lines.Where(l => l.StartsWith("// escape: ")))
+                {
+                    var words = el[11..].Split(' ', 2);
+                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                        bool may = t != null && info.Escape != null && info.Escape.MayShare(null, t);
+                        c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
+                    }
+                }
+                // ("// groups: local Node" / "// groups: shared Node": the arenas of the class's cycle component are made of objects no two
+                // threads reach (Rt.GroupLocalType, no group lock for them), or not; IL2WASM_NO_LOCAL_GROUPS=1: shared)
+                foreach (var gl in lines.Where(l => l.StartsWith("// groups: ")))
+                {
+                    var words = gl[11..].Split(' ', 2);
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[1].Trim() && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    bool wantLocal = words[0] == "local" && Environment.GetEnvironmentVariable("IL2WASM_NO_LOCAL_GROUPS") != "1";
+                    bool? said = t != null && info.Escape != null ? info.Escape.GroupLocal(t) : null;
+                    c.True($"{name}: the group of {words[1].Trim()} is {(wantLocal ? "local" : "shared")} to threads (lowering says {(said == true ? "local" : "shared")})", t != null && (said == true) == wantLocal);
+                }
+                // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
+                // by the site-token solve: the sites of a type are told apart, MEMORY-IR.md 6.3; IL2WASM_NO_SITE_TOKENS=1: all of them)
+                foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))
+                {
+                    var words = tl[11..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[0] && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    var (sh, tot) = t != null && info.Escape != null ? info.Escape.TokenReport(t) : (-1, -1);
+                    bool off = Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_TOKENS") == "1";
+                    c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
+                }
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
                 if (lt >= 0 && programTypes)
@@ -185,7 +231,7 @@ static class EndToEnd
                 else if (at >= 0) { if (expectLive >= 0) live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..(lt >= 0 ? lt : at)]; }
                 c.Info($"{name}: {wasm.Length} bytes" + (live >= 0 ? $", {live} objects live at the end" : ""));
             }
-            catch (Exception e) { actual = "(compile failed) " + e.Message; }
+            catch (Exception e) { actual = "(compile failed) " + e.Message + (Environment.GetEnvironmentVariable("IL2WASM_TRACE") != null ? e.StackTrace : ""); }
             if (expectLive >= 0) c.Eq(programTypes ? $"{name}: objects of the program's types live at the end (no leak)" : $"{name}: objects live at the end (no leak)", live, expectLive);
             if (actual != expected)
             {

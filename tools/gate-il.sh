@@ -1,0 +1,22 @@
+#!/bin/bash
+# The IL tests in all four modes (default, naive, verify, checked) and the cycles filter, for a branch's gate.
+# Run in a checkout (on the homelab: bash tools/hl-detach.sh <branch> gate bash tools/gate-il.sh).
+# usage: bash tools/gate-il.sh [filter]    ("" = all)
+cd "$(dirname "$0")/.."
+export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$PWD/artifacts/framework"
+dotnet build -c Release tests/Il2Wasm.IL.Tests -v q -nologo 2>&1 | grep -E " error |Warn.*0|Elapsed"
+node tools/build-corelib.mjs 2>&1 | tail -3
+F=$1
+run() { # name, env...
+  local n=$1; shift
+  echo "=== $n $(date +%T)"
+  env "$@" node tools/watch-run.mjs --gb 8 --timeout 5400 -- dotnet run -c Release --no-build --project tests/Il2Wasm.IL.Tests -- $F > "tests/out/gate-$n.txt" 2>&1
+  echo "exit $?"; grep -E "passed|FAIL" "tests/out/gate-$n.txt" | tail -8
+}
+mkdir -p tests/out
+run default X=1
+run naive IL2WASM_MEM_NAIVE=1
+run verify IL2WASM_VERIFY=1
+run checked IL2WASM_IL_CHECKED=1
+F=cycles
+run cycles X=1

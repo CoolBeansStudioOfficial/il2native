@@ -22,15 +22,21 @@ static class GroupChecks
         public class Cons { public Cons Next; public int V; public Cons(int v, Cons next) { V = v; Next = next; } }
         // a list whose links are rewired down the chain only (ChainStores' case)
         public class Link { public Link Next; public int V; }
-        // a real cycle: each stores the other
-        public class A { public B B; }
+        // a real cycle: each stores the other (two fields hold the other type, so it is no part pair)
+        public class A { public B B, B1; }
         public class B { public A A; }
         // a fresh object that holds the container: not isolated (A2 <-> B2)
-        public class A2 { public B2 B; }
+        public class A2 { public B2 B, B1; }
         public class B2 { public A2 A; }
-        // a parent pointer stored by the parent (no proof yet: the up-reference proof, 5.2 b)
-        public class Parent { public Child First; public void Add(Child c) { c.Up = this; First = c; } }
+        // the same pair with one field each: a part pair, whose owner holds the other (a mutual reference of two classes)
+        public class A3 { public B3 B; }
+        public class B3 { public A3 A; }
+        // a parent pointer stored by the parent: a part pair (5.2 a, b)
+        public class Parent { public Child First; public void Make() { First = new Child { Up = this }; } }
         public class Child { public Parent Up; }
+        // the same, but each of the two also refers to a peer of its own type and back: real cycles that stay (no pair)
+        public class PP { public PQ Q; public PP Peer; public void Add(PQ c) { c.Up = this; Q = c; } }
+        public class PQ { public PP Up; public PQ Peer; }
         // owned arrays: a holder fills a new array and keeps it; arrays of the same type elsewhere are written later
         public class Item { public readonly Holder Owner; public Item(Holder h) { Owner = h; } }
         public class Holder { public Item[] Items; public Holder(int n) { var a = new Item[n]; for (int i = 0; i < n; i++) a[i] = new Item(null); Items = a; } }
@@ -55,8 +61,19 @@ static class GroupChecks
             Loop(Loop from) { Prev = from; }
             public void Expand() { Prev = new Loop(this); }
         }
+        // a tree grown after a static reader walked it (the reader keeps its argument in: KeepsArg0 of a static method)
+        public class Tr { public Tr L; public int V; }
+        // a list reversed in place (a reversal loop), and the same loop with the store made conditional: not one
+        public class Rv { public Rv Next; public int V; }
+        public class Rc { public Rc Next; public int V; }
         public static class P
         {
+            static Tr BuildTr(int d) { var t = new Tr { V = d }; if (d > 0) t.L = BuildTr(d - 1); return t; }
+            static int WalkTr(Tr t) => t == null ? 0 : t.V + WalkTr(t.L);
+            static void Grow() { var root = BuildTr(3); Console.WriteLine(WalkTr(root)); root.L = BuildTr(2); }
+            static Rv MakeRv(int n) { Rv h = null; for (int i = 0; i < n; i++) { var x = new Rv(); x.Next = h; h = x; } return h; }
+            static Rv Reverse(Rv head) { Rv prev = null; for (var n = head; n != null;) { var next = n.Next; n.Next = prev; prev = n; n = next; } return prev; }
+            static Rc Skip(Rc head, bool f) { Rc prev = null; for (var n = head; n != null;) { var next = n.Next; if (f) n.Next = prev; prev = n; n = next; } return prev; }
             static Tree Insert(Tree root, int v)
             {
                 if (root == null) return new Tree(v);
@@ -76,8 +93,8 @@ static class GroupChecks
             static void Self(W2 p, W2 q) { p.Next = q; }
             static void Selfs() { var o = new W2(); Self(o, o); }
             static void Hooks() { var v = new W(); v.Next = new W(); Hook(new W(), v); Hook(new W(), v); }
-            static void Tie(A a, B b) { a.B = b; b.A = a; }
-            static void Tie2(A2 a) { var b = new B2(); b.A = a; a.B = b; }
+            static void Tie(A a, B b) { a.B = b; a.B1 = b; b.A = a; }
+            static void Tie2(A2 a) { var b = new B2(); b.A = a; a.B = b; a.B1 = b; }
             public static void Main()
             {
                 Tree r = null; foreach (var v in new[] { 5, 3, 8, 1 }) r = Insert(r, v);
@@ -85,9 +102,12 @@ static class GroupChecks
                 var l = MakeLinks(4); RemoveNext(l);
                 Tie(new A(), new B());
                 Tie2(new A2());
-                new Parent().Add(new Child());
+                var a3 = new A3(); var b3 = new B3(); a3.B = b3; b3.A = a3;
+                new Parent().Make();
+                var pp = new PP(); var q1 = new PQ(); var q2 = new PQ(); q1.Peer = q2; q2.Peer = q1; pp.Add(q1); var pp2 = new PP(); pp.Peer = pp2; pp2.Peer = pp;
                 var ch = new Chunk(4); ch.Expand(); ch.Expand(); var lp = new Loop(); lp.Expand();
                 Chain(); Hooks(); Selfs();
+                Grow(); Console.WriteLine(Reverse(MakeRv(3)).V); Console.WriteLine(Skip(new Rc(), true) != null);
                 var hold = new Holder(2); var bag = new Bag(); bag.Put(new Item(hold)); bag.Put(hold.Items[0]);
                 Console.WriteLine(r.V + c.V + l.V);
             }
@@ -133,7 +153,9 @@ static class GroupChecks
         c.True("their stores are Link", Stores("Tie", "B").SequenceEqual([StoreKind.Link]) && Stores("Tie", "A").SequenceEqual([StoreKind.Link]));
         c.True("a new object that holds the container is not isolated: A2 and B2 cycle-capable (IL2WASM_ISO_BREAK breaks this)", !Acyclic("A2"));
         c.True("the store into the new object is Fresh, the store of it into the container Link", Stores("Tie2", "A").SequenceEqual([StoreKind.Fresh]) && Stores("Tie2", "B").SequenceEqual([StoreKind.Link]));
-        c.True("a parent pointer stored by the parent: cycle-capable (no up-reference proof yet)", !Acyclic("Parent") && !Acyclic("Child"));
+        c.True("a parent pointer stored by the parent: a part pair, neither type cycle-capable (IL2WASM_NO_PARTS makes them capable)", Acyclic("Parent") && Acyclic("Child") && g.PartPairs >= 1);
+        c.True("two classes that refer to each other by one field each: a part pair (IL2WASM_NO_PARTS makes them capable)", Acyclic("A3") && Acyclic("B3"));
+        c.True("the same with a real cycle in each class: cycle-capable, no pair (IL2WASM_PARTS_BREAK breaks this)", !Acyclic("PP") && !Acyclic("PQ"));
         c.True("an array field filled while fresh and never written again (owned arrays): Holder and Item acyclic though Item[] elements are written elsewhere (IL2WASM_NO_OWNED_ARRAYS makes them capable)", Acyclic("Holder") && Acyclic("Item"));
         c.True("a store into the object a fresh-returning method gave: acyclic (IL2WASM_NO_FRESH_RETURNS makes it capable)", Acyclic("Q"));
         c.True("a store into a parameter every caller passes a new object for: acyclic (IL2WASM_NO_FRESH_PARAMS makes it capable)", Acyclic("W"));
@@ -155,6 +177,9 @@ static class GroupChecks
             c.True("the lowering facts: the real cycle's types are members", lf.Any && lf.SccOf(T("A")) > 0 && lf.SccOf(T("Tree")) == 0);
         }
         c.True("one new object passed for two parameters, stored into itself: cycle-capable (a parameter passed twice is no fresh one)", !Acyclic("W2"));
+        c.True("a tree grown after a static method walked it: acyclic (IL2WASM_NO_STATIC_KEEPS makes it capable)", Acyclic("Tr"));
+        c.True("a list reversed in place, prev starting null: acyclic (IL2WASM_NO_REVERSAL makes it capable)", Acyclic("Rv"));
+        c.True("the same loop with the store conditional: cycle-capable (IL2WASM_REVERSAL_BREAK breaks this)", !Acyclic("Rc"));
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }

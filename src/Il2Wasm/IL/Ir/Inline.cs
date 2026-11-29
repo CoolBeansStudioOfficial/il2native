@@ -347,6 +347,8 @@ public static class Inline
         if (em.IsNoInlining || em.IsSynchronized || em.IsPInvoke || em.IsInternalCall || em.IsRuntimeImplemented || em.IsAbstract) return null;
         if (TriggersCctor(m)) return null;
         if (sol.Summary(m) is not { } sum || sum.ObservesLifetime) return null;
+        // (a part list's methods that add or remove an element: their calls are wrapped, where the owner is known)
+        if (sol.GroupFacts is { } gfacts && gfacts.PartListTypes.Contains(m.OwningType) && PartListNames.Wrapped.Contains(m.GetName())) return null;
         int limit = em.IsAggressiveInlining ? 2 * s_budget : s_budget;
         // (a body whose IL is far longer than the budget is not imported to be measured: compile time. An IL
         // instruction makes at most one node, and the shortest take one byte, but most take more; ILBytesPerNode
@@ -448,8 +450,13 @@ public static class Inline
     /// <summary>A call of it runs a .cctor check (Statics.CctorCheckForCall).</summary>
     static bool TriggersCctor(MethodDesc m) =>
         !m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType)
-        && m.OwningType is MetadataType { IsBeforeFieldInit: false } t && t.GetStaticConstructor() != null
+        && m.OwningType is MetadataType { IsBeforeFieldInit: false } t && t.GetStaticConstructor() != null && !Preinited(t)
         || m.IsStaticConstructor;
+
+    /// <summary>The type's static constructor ran at compile time (Lower/Preinit): no check at its accesses, nothing to throw.
+    /// Set by the compiler around the inliner (IL2WASM_NO_PREINIT_INLINE=1: not).</summary>
+    [ThreadStatic] public static Func<TypeDesc, bool>? PreinitedType;
+    static bool Preinited(TypeDesc t) => PreinitedType?.Invoke(t) ?? false;
 
     /// <summary>A frame no trace shows (DebugInfo.IsHiddenFrame).</summary>
     static bool IsHiddenFrame(MethodDesc m)
@@ -488,7 +495,7 @@ public static class Inline
                 if (n.A[0].Kind != VK.Ref) return Effect.None;
                 return n.A[0] == thisArg ? Effect.DerefThis : Effect.MayThrow;
             case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA:
-                return n.X is FieldDesc f && f.OwningType.GetStaticConstructor() == null ? Effect.None : Effect.MayThrow;
+                return n.X is FieldDesc f && (f.OwningType.GetStaticConstructor() == null || Preinited(f.OwningType)) ? Effect.None : Effect.MayThrow;
             case Opc.NewObj when n.Kind == VK.Struct && n.X is MethodDesc ctor && !s_noStructs:
                 // (a struct made by its constructor: a direct call on the new value's address)
                 return TriggersCctor(ctor) || sol.Summary(ctor) is not { MayThrow: false, ObservesLifetime: false } ? Effect.MayThrow : Effect.None;
@@ -638,7 +645,7 @@ public static class Inline
                 nmap[n] = new Node
                 {
                     Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Ovf = n.Ovf,
-                    Unsigned = n.Unsigned, Small = n.Small, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset, Inl = n.Inl,
+                    Unsigned = n.Unsigned, Small = n.Small, Volatile = n.Volatile, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset, Inl = n.Inl,
                 };
         foreach (var x in src.Blocks)
         {

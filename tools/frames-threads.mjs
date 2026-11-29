@@ -15,17 +15,17 @@
 // --aot-threads to try the build again (tools/frames-threads-naot-wasm, -p:Threads=true).
 // Per scene: median, p99, p99.9 and worst frame, the wall time of the measured part and peak memory, each the lowest
 // over the runs.
-//   node tools/frames-threads.mjs [--runs N] [--no-build] [--no-aot] [--rebuild-aot] [--aot-threads] [--js-young MB] [--json file] [group...]
+//   node tools/frames-threads.mjs [--runs N] [--no-build] [--no-aot] [--rebuild-aot] [--aot-threads] [--js-young MB] [--json file] [--fw dir] [group...]
 // groups: idle private shared parts (default: all). A compiler switch in the environment reaches il2wasm's builds.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, statSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
-const valued = new Set(['--runs', '--json', '--js-young']);
+const valued = new Set(['--runs', '--json', '--js-young', '--fw']);
 const runs = +opt('--runs', 3);
 const young = opt('--js-young', '32');
 const nodeFlags = [`--min-semi-space-size=${+young}`, `--max-semi-space-size=${+young}`];
@@ -63,12 +63,31 @@ if (!noAot && args.includes('--aot-threads')) {
   else aotThreads = true;
 }
 
-// il2wasm's two programs
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
-if (!args.includes('--no-build')) execFileSync('dotnet', ['build', join(root, 'src', 'Il2Wasm.Cli'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
-const single = join(out, 'single.wasm'), threads = join(out, 'threads.wasm');
-execFileSync(cli, [frames, join(src, 'Work.cs'), join(src, 'WasmMainSingle.cs'), '-o', single], { stdio: ['ignore', 'ignore', 'ignore'] });
-execFileSync(cli, [frames, join(src, 'Work.cs'), join(src, 'Threaded.cs'), join(src, 'WasmMainThreads.cs'), '-o', threads], { stdio: ['ignore', 'ignore', 'ignore'] });
+// il2wasm's two programs, by the IL front end (the IL tests' framework mode, as tools/il-build.mjs: the sources as one
+// .cs, their using directives first, with an empty Main; the scenes are the exports of [UnmanagedCallersOnly]);
+// --fw <dir> or $IL2WASM_FRAMEWORK, else artifacts/framework (node tools/build-corelib.mjs)
+const ilTests = join(root, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll');
+if (!args.includes('--no-build')) execFileSync('dotnet', ['build', join(root, 'tests', 'Il2Wasm.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
+const framework = opt('--fw', process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework'));
+function ilBuild(sources, wasm, env) {
+  const usings = [], body = [];
+  for (const f of sources)
+    for (const line of readFileSync(f, 'utf8').replace(/^﻿/, '').split(/\r?\n/))
+      if (/^using [A-Za-z0-9_.= ]+;\s*$/.test(line)) { if (!usings.includes(line.trim())) usings.push(line.trim()); } else body.push(line);
+  const cs = wasm.replace(/\.wasm$/, '.cs');
+  writeFileSync(cs, [...usings, ...body, 'static class IlMain { static void Main() { } }', ''].join('\n'));
+  const t0 = Date.now();
+  execFileSync('dotnet', [ilTests, 'framework', framework, cs, wasm], { stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, ...env } });
+  return Date.now() - t0;
+}
+const single = join(out, 'single.wasm'), threads = join(out, 'threads.wasm'), plain = join(out, 'plain.wasm');
+const msSingle = ilBuild([frames, join(src, 'Work.cs'), join(src, 'WasmMainSingle.cs')], single);
+const msThreads = ilBuild([frames, join(src, 'Work.cs'), join(src, 'Threaded.cs'), join(src, 'WasmMainThreads.cs')], threads);
+console.log(`built: without threads ${statSync(single).size} B in ${msSingle} ms, with threads ${statSync(threads).size} B in ${msThreads} ms`);
+// --plain: the same threaded program built with IL2WASM_EXPERIMENT_PLAIN_CORELIB=1 (every CoreLib type unshared: unsound, an
+// upper bound of what finer sharing can give): the threaded build's own overhead beside the sharing the analysis cannot split
+const withPlain = args.includes('--plain');
+if (withPlain) ilBuild([frames, join(src, 'Work.cs'), join(src, 'Threaded.cs'), join(src, 'WasmMainThreads.cs')], plain, { IL2WASM_EXPERIMENT_PLAIN_CORELIB: '1' });
 
 const peakJs = join(root, 'tools', 'bench-naot-wasm', 'peak.cjs');
 function stats(text, memory) {
@@ -108,6 +127,7 @@ for (let i = 0; i < runs; i++)
     const e = res[r.scene] ??= { row: r };
     const t = runWasm(threads, r.scene);
     e.threads = low(e.threads, stats(t.text, t.memory));
+    if (withPlain) { const p = runWasm(plain, r.scene); e.plain = low(e.plain, stats(p.text, p.memory)); }
     if (aotThreads) { const a = runAot(aotThreadsJs, aotThreadsDir, r.scene); e.aotThreads = low(e.aotThreads, stats(a.text, a.memory)); }
     // (the programs without threads: once a round for each scene, whichever rows share it)
     if (baseDone[r.base + ':' + i]) continue;
@@ -133,6 +153,7 @@ for (const r of rows) {
     lastBase = r.base;
   }
   line(r.scene, 'il2wasm, threads', e.threads, b.aot ?? b.single);
+  if (e.plain) line('', 'threads, CoreLib plain', e.plain, b.aot ?? b.single);
   if (e.aotThreads) line('', 'NativeAOT, threads', e.aotThreads, b.aot);
   // (one world's checksum is the base's; N private worlds differ by their seeds: compared with NativeAOT's when it ran)
   if (r.group !== 'private' || r.n === 1) { if (e.threads.check !== b.single.check) { bad++; console.log(`  CHECKSUM DIFFERS from the program without threads: ${e.threads.check} vs ${b.single.check}`); } }

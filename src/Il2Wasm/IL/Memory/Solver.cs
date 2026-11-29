@@ -171,6 +171,7 @@ public sealed class Solver
     {
         LateImports++; LateMethods.Add(u.Method); _late.Add(u.Method);
         if (s_lateTrace) Console.Error.WriteLine("mem: late import " + u.Method);
+        if (s_lateTrace && Environment.GetEnvironmentVariable("IL2WASM_LATE_STACK") is { Length: > 0 } ls && u.Method.ToString()!.Contains(ls)) Console.Error.WriteLine(Environment.StackTrace);
         // (the type sets did not see its stores and calls: another round must be made; not for one with no reference
         // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
         // object, imported late in the last round. A method it calls that is new is imported late itself)
@@ -250,7 +251,7 @@ public sealed class Solver
         Il2Wasm.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); sol.SolveSiteTokens(_externalRoots); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
         sol.SolveGroups();
         Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
         _typeSets = sol.TypeSetsSolved;
@@ -826,7 +827,10 @@ public sealed partial class ProgramSolution
 
     /// <summary>The program can start a thread: Rt.SpawnCore is reached (6.1, 6.2). Without it every abstract object is
     /// Local and no atomic is emitted.</summary>
-    public bool Threaded => _threaded ??= _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime");
+    /// (Threads.SpawnCore in the runtime; IL2WASM_NO_THREADS=1, a module for an engine without threads, starts none:
+    /// SpawnCore throws there, Rt.NoThreads)
+    public bool Threaded => _threaded ??= !Il2Wasm.IL.Lower.IlCompiler.NoThreads
+        && _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Threads" && t.GetNamespace() == "Il2Wasm.Runtime");
     bool? _threaded;
 
     /// <summary>The method's facts come from the solve (it was reached by the reach phase).</summary>

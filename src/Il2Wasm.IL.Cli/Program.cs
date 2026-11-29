@@ -23,6 +23,8 @@
 //   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
 //                          reflection can find, with its attributes (repeatable; the project's Il2WasmKeepMetadata property, a
 //                          semicolon-separated list, says the same)
+//   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
+//   --state-exports        export the program's state (docs/SNAPSHOT.md)
 using System.Diagnostics;
 using System.Reflection.Metadata;
 using Il2Wasm.IL.Lower;
@@ -33,11 +35,12 @@ using Internal.TypeSystem.Ecma;
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
 string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK"), configuration = "Release";
-bool isChecked = false, noBuild = false;
+bool isChecked = false, noBuild = false, stateExports = false;
 int maxPages = 0;
 var properties = new List<string>();
 var extra = new List<string>();
 var keepMetadata = new List<string>();
+var plugins = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -46,6 +49,8 @@ for (int i = 0; i < args.Length; i++)
         case "--checked": isChecked = true; break;
         case "--max-pages": maxPages = int.Parse(args[++i]); break;
         case "--framework": framework = args[++i]; break;
+        case "--plugin": plugins.Add(args[++i]); break;   // (docs/PLUGINS.md: a .NET library, loaded in-process)
+        case "--state-exports": stateExports = true; break;   // (docs/SNAPSHOT.md)
         case "-c": configuration = args[++i]; break;
         case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
         case "--no-build": noBuild = true; break;
@@ -60,7 +65,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-il <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build]");
+    Console.Error.WriteLine("usage: il2wasm-il <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports]");
     return 2;
 }
 framework ??= FindFramework();
@@ -93,6 +98,8 @@ try
     c.KeepMetadata.AddRange(keepMetadata.Distinct());
     c.ProgramModule = main;
     foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
+    if (stateExports) c.StateExports = true;
+    foreach (var p in plugins) c.Plugins.AddRange(Il2Wasm.IL.Plugins.PluginLoader.Load(p));
     var natives = Path.Combine(framework, "il2wasm.natives.txt");
     if (File.Exists(natives)) c.LoadNatives(natives);
     c.FindNativeLibraries(appFiles.Append(assembly).Select(Path.GetDirectoryName).Distinct()!);

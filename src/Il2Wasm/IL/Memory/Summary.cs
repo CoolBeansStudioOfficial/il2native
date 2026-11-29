@@ -94,6 +94,8 @@ public sealed class MethodSummary
     /// <summary>Type flow (SPEC 6.6): where Type values go, and the reflection calls that ask of them (Reach/TypeFlow.cs).</summary>
     public Il2Wasm.IL.Reach.FlowFacts? Flow;
     public readonly List<TypeDesc> Aliased = [];
+    /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
+    public readonly List<(TypeDesc From, TypeDesc To)> AliasedPairs = [];
 
     // ---- reach edges (from the body lowering lowers)
     /// <summary>Direct calls, constructors and function pointers lowering makes a function for.</summary>
@@ -122,6 +124,17 @@ public sealed class MethodSummary
     /// field, static or element: the keys they write are in <see cref="Stores"/>, not any slot of the type.</summary>
     public readonly HashSet<MethodDesc> IntrinsicsByAddress = [];
     public bool MayThrow, MayReturn, ObservesLifetime;
+
+    // ---- threads (Memory/Threads.cs, docs/MEMORY-IR.md 6.2)
+    /// <summary>The statics the body reads, stores or takes the address of (a thread's worker statics).</summary>
+    public readonly List<FieldDesc> StaticsRead = [];
+    /// <summary>Each delegate made here (newobj of a delegate type over ldftn): its type, the method it calls and its
+    /// target's node (the target's type sets, ProgramSolution.ExactTypes by id).</summary>
+    public readonly List<(TypeDesc Delegate, MethodDesc Target, int Node, int TargetNode, TypeDesc? TargetType)> Delegates = [];
+    /// <summary>The delegate types whose Invoke the body calls.</summary>
+    public readonly List<TypeDesc> DelegateInvokes = [];
+    /// <summary>The body calls through a function pointer (calli).</summary>
+    public bool CallsIndirect;
 
     /// <summary>Builds the summary of a method. <paramref name="first"/> and <paramref name="sccp"/> are the first
     /// import and its constant propagation (null when it is off: no constant facts); <paramref name="body"/> is the
@@ -201,6 +214,7 @@ public sealed class MethodSummary
     void ConstantFacts(Body body, Sccp s)
     {
         var ret = Val.Top;
+        var derefCache = new Dictionary<Node, HashSet<Block>>();
         foreach (var b in s.ExecutableBlocks)
             foreach (var n in b.Code)
             {
@@ -214,7 +228,12 @@ public sealed class MethodSummary
                         FieldStores.Add((af, Val.Bottom, true));
                         break;
                     case Opc.Ret when n.A.Length > 0:
-                        ret = Val.Meet(ret, s.Operand(n, 0));
+                    {
+                        // (a parameter dereferenced on every path to this return is not null here: Reach/NonNullReturns.cs)
+                        var rv = s.Operand(n, 0);
+                        if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, derefCache)) rv = Val.NonNull;
+                        ret = Val.Meet(ret, rv);
+                    }
                         break;
                     case Opc.StSFld: case Opc.LdSFldA:
                         if (n.X is FieldDesc f) StaticsWritten.Add(f);
@@ -237,6 +256,12 @@ public sealed class MethodSummary
                         ArgMeets.Add((cm, n.A.Select((_, i) => s.Operand(n, i)).ToArray()));
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe")
                             for (int k = 0; k < cm.Instantiation.Length; k++) Aliased.Add(cm.Instantiation[k]);
+                        if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut2 && ut2.GetName() == "Unsafe")
+                        {
+                            var from = n.A.Length > 0 ? n.A[0].Type : null; if (from is ByRefType fb) from = fb.ParameterType;
+                            var to = cm.Instantiation[^1];
+                            AliasedPairs.Add((cm.Instantiation.Length == 2 ? cm.Instantiation[0] : from ?? to, to));
+                        }
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
                         Direct.Add(ctor);
@@ -270,7 +295,7 @@ public sealed class MethodSummary
                             break;
                         }
                         MayThrow = true;
-                        if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; break; }
+                        if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; DelegateInvokes.Add(m.OwningType); break; }
                         if ((CallKind)n.Sub == CallKind.Direct)
                         {
                             Calls.Add(m);
@@ -280,14 +305,19 @@ public sealed class MethodSummary
                         if (m.OwningType is MetadataType gc && gc.GetName() == "GC" && gc.GetNamespace() == "System" && m.GetName() == "KeepAlive") ObservesLifetime = true;
                         break;
                     case Opc.CallI:
-                        CallsUnknown = true; MayThrow = true;
+                        CallsUnknown = true; MayThrow = true; CallsIndirect = true;
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
                     {
                         MayThrow = true;
                         if (ctor.OwningType is ArrayType) { Constructs.Add(ctor.OwningType); break; }
                         var t = ctor.OwningType;
-                        if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn) { Constructs.Add(t); break; }
+                        if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn)
+                        {
+                            Constructs.Add(t);
+                            if (n.A[1].X is MethodDesc dm) Delegates.Add((t, dm, n.Id, n.A[0].Id, n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
+                            break;
+                        }
                         if (!t.IsValueType) Constructs.Add(t);
                         var target = host.ConstructorTarget(ctor);
                         Calls.Add(target);
@@ -308,9 +338,11 @@ public sealed class MethodSummary
                         break;
                     case Opc.LdSFld or Opc.LdSFldA when n.X is FieldDesc sf:
                         if (sf.OwningType != owner) Initializes.Add(sf.OwningType);
+                        StaticsRead.Add(sf);
                         break;
                     case Opc.StSFld when n.X is FieldDesc sf:
                         Stores.Add(MemKey.Static(sf));
+                        StaticsRead.Add(sf);
                         if (sf.OwningType != owner) Initializes.Add(sf.OwningType);
                         break;
                     case Opc.StFld when n.X is FieldDesc f:

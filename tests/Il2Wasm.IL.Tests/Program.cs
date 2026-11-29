@@ -30,6 +30,17 @@ if (args.Length == 4 && args[0] == "framework")
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);
     return 0;
 }
+if (args.Length == 2 && args[0] == "preinit-scan")
+{
+    // (every static constructor of the framework's CoreLib and libraries interpreted, no module made: the outcome of each)
+    var fdir = args[1];
+    var frefs = Directory.GetFiles(fdir, "*.dll");
+    var fctx = new Il2Wasm.IL.Types.IlContext();
+    fctx.AddAssemblies(frefs);
+    fctx.SetCoreLib();
+    foreach (var line in Il2Wasm.IL.Lower.IlCompiler.PreinitScan(fctx, (Internal.TypeSystem.Ecma.EcmaModule)fctx.SystemModule)) Console.WriteLine(line);
+    return 0;
+}
 var filter = args.Length > 0 ? args[0] : "";
 var c = new Checks(filter);
 try
@@ -42,7 +53,10 @@ try
     if (c.Wants("groups")) GroupChecks.Run(c);
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
+    if (c.Wants("plugins")) { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }
     if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name: the cycle tests fail until cycles are freed)
+    // (only by name, "threads" or a program's "tNNN", until they all pass: docs/MEMORY-IR.md S3)
+    if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);
     if (RuntimePrograms.Wants(filter)) RuntimePrograms.Run(c, filter);
 }
 finally { try { Directory.Delete(Build.Dir, true); } catch { } }

@@ -6,8 +6,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Il2Wasm/IL/Il2Wasm.IL.csproj" />
+    <!-- the Invisible API sample's plugin (samples/invisible-api; PluginChecks.cs) -->
+    <Compile Include="../../samples/invisible-api/Plugin/*.cs" />
     <!-- the stub CoreLib and the test programs are compiled by the tests (Roslyn), not into them -->
-    <Compile Remove="CoreLibStub/**;Programs/**;FrameworkPrograms/**;RuntimePrograms/**;CyclePrograms/**" />
-    <None Include="CoreLibStub/**;Programs/**;FrameworkPrograms/**;RuntimePrograms/**;CyclePrograms/**" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Remove="CoreLibStub/**;Programs/**;FrameworkPrograms/**;RuntimePrograms/**;CyclePrograms/**;ThreadPrograms/**" />
+    <None Include="CoreLibStub/**;Programs/**;FrameworkPrograms/**;RuntimePrograms/**;CyclePrograms/**;ThreadPrograms/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -377,7 +377,7 @@ public readonly record struct CycleFact(int Scc)
 /// arrival equals saturating on the final size, because sets only grow (3.1).</summary>
 public readonly record struct TypeSet(IdSet Types, int Cone)
 {
-    public const int Cap = 16;
+    public const int Cap = 64;
     public static readonly TypeSet Empty = new(IdSet.Empty, -1);
     public static TypeSet ConeOf(int declaredType) => new(IdSet.Empty, declaredType);
     public bool IsEmpty => Cone < 0 && Types.IsEmpty;

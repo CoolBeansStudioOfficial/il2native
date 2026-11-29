@@ -740,6 +740,14 @@ namespace Il2Wasm.Runtime
         /// <summary>IL2WASM_NO_TAKE_IN=1 (a diagnosis, at compile time): the check at the drop tries what the top owns
         /// alone, as before 2026-11-21 (Dropped).</summary>
         [Intrinsic] static extern bool NoTakeIn();
+        /// <summary>The module has state exports (docs/SNAPSHOT.md): a worker counts itself in and out and parks at safe points.</summary>
+        [Intrinsic] internal static extern bool StateWanted();
+        [Intrinsic] internal static extern void StateWorkerEnter();
+        [Intrinsic] internal static extern void StateWorkerExit();
+        [Intrinsic] internal static extern void StateSafePoint();
+        /// <summary>A safe point of a worker for a snapshot (SNAPSHOT.md): parks while the host has asked for it, at a place
+        /// where the thread holds neither the runtime lock nor the heap lock. Nothing in a build without state exports.</summary>
+        internal static void ParkHere() { if (StateWanted() && ThreadId() != 1 && !RuntimeLockHeld()) StateSafePoint(); }
         /// <summary>IL2WASM_NO_FRESH_JOIN=1 (at compile time): an object that joins an arena for the store that links it is
         /// asked whether it is above its container, as any member is (LinkMembers, TakeOwnership).</summary>
         [Intrinsic] static extern bool NoFreshJoin();
@@ -1240,6 +1248,7 @@ namespace Il2Wasm.Runtime
         /// is one; else a new page of the thread's own, its current one (AllocLocal takes from it).</summary>
         static void Refill(int slot, int size, int kind)
         {
+            ParkHere();
             HeapLock();
             if (s_top == 0) InitHeap();
             int shared = Lists(kind) + (size >> 2) * 4;
@@ -1367,13 +1376,22 @@ namespace Il2Wasm.Runtime
         [Intrinsic] static extern bool MemStatsOn();
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsGrow; else nothing (not even the call's code: a branch on a
         /// constant still made the module bigger).</summary>
-        [Intrinsic] static extern void MemStatsGrow();
+        static void MemStatsGrow() { if (MemStatsOn()) MsGrow(); }
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsRecord with the argument; else nothing.</summary>
-        [Intrinsic] static extern void MemStatsRecord(int delta);
-        public static void MsGrow() { MsWalk(); MsLine("grow"); }
+        static void MemStatsRecord(int delta) { if (MemStatsOn()) MsRecord(delta); }
+        static int s_msNextFull = 1024;
+        /// <summary>The state at each growth, one line; in full (by class and by type) each time the memory has doubled
+        /// since 64 MB, and at 3 GB, so a long run shows its heap's make-up as it grows.</summary>
+        public static void MsGrow()
+        {
+            MsWalk();
+            int pages = Mem.Size();
+            if (pages >= s_msNextFull) { MsFull("grow-full"); s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2; }
+            else MsLine("grow");
+        }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
-        [Intrinsic] static extern void MemStatsHash(int first);
+        static void MemStatsHash(int first) { if (MemStatsOn()) MsHash(first); }
         static long s_msHashCalls, s_msHashFirst;
         public static void MsHash(int first) { s_msHashCalls++; s_msHashFirst += first; }
         const int MsCls = 6, MsTypes = 16384;
@@ -2524,7 +2542,7 @@ namespace Il2Wasm.Runtime
         static int NewArenaFor(int obj)
         {
             int ar = NewArena();
-            if (ThreadMode()) Mem.StoreI32(ar + 28, HashStripe(obj));
+            if (ThreadMode()) Mem.StoreI32(ar + 28, GroupLocalType(Mem.LoadI32(obj + 4)) != 0 ? LocalStripe : HashStripe(obj));
             return ar;
         }
 
@@ -2898,6 +2916,7 @@ namespace Il2Wasm.Runtime
                 if ((fl & Owned) == 0) { PS(v, 20, 0); Adopt(v); }
                 int n = PL(w, 4) - 1;
                 PS(w, 4, n);
+                ChkOwner(n >= 0, "UpdateHold: a hold given back below zero", w);
                 if (n == 0 && Mem.LoadI32(w) == -2) { Kill(w); return; }
                 v = w;
             }
@@ -2920,10 +2939,21 @@ namespace Il2Wasm.Runtime
             return !want && (fl & Owned) != 0 && StickyHolds() && (Mem.LoadI32(Mem.LoadI32(v - 20) - 24) & Dying) == 0;
         }
 
+        /// <summary>The checked build's assert of the owner bookkeeping (IL2WASM_IL_CHECKED=1): the first wrong step traps,
+        /// with what it saw. (docs/MEMORY-IR.md 5.4: the hold counts never go below zero; a member is killed or destroyed only
+        /// with no reference of either kind; the u of a member never goes below zero.)</summary>
+        static void ChkOwner(bool ok, string what, int m)
+        {
+            if (ok || !Checked() || !SingleThreaded()) return;
+            ChkSay("checked: " + what + ": type " + Mem.LoadI32(m + 4) + " @" + m + ", count " + Mem.LoadI32(m) + " inside " + PL(m, 4) + " flags " + PL(m, 24).ToString("x") + " owner " + PL(m, 20));
+            Mem.StoreI32(-4, 0);
+        }
+
         /// <summary>A member no reference of either kind refers to, found while another change is under way: destroyed
         /// when that change is done (DrainKills, before the operation returns), or with the others of a destruction.</summary>
         static void Kill(int w)
         {
+            ChkOwner(PL(w, 4) == 0 && Mem.LoadI32(w) == -2, "kill of a member with references", w);
             int fl = PL(w, 24);
             if ((fl & (Dying | Queued)) != 0) return;
             if (s_destroying != 0)
@@ -2999,7 +3029,7 @@ namespace Il2Wasm.Runtime
             // (odd: a top's note, Dropped; and nothing adopts a member that is dying)
             if (p == 0 || (p & 1) != 0 || (PL(v, 24) & Dying) != 0) return;
             PSW(v, 0);
-            if (Mem.LoadI32(p) >= -1) return;
+            if (Mem.LoadI32(p) >= -1 || (PL(p, 24) & Dying) != 0) return;
             // (as the first container to hold it would have: the ownership turns round where the member owns
             // what is above the container, a parent it referred to before it was in the parent's list)
             TakeOwnership(v, p);
@@ -3765,7 +3795,7 @@ namespace Il2Wasm.Runtime
             // record not merged into another (ArenaOf would follow it), under no top whose number of held members is
             // kept (TopHeld has nothing to do), and its hold settled: with no up-reference below it, or holding its owner
             // already, as one more outside reference wants (UpdateHold has nothing to do))
-            if (!ThreadMode())
+            if (!ThreadMode() || LocalMember(p))
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24);
                 if (Mem.LoadI32(p) == -2 && Mem.LoadI32(ar0 + 16) == 0 && (s_failedTops == 0 || !HeldMarked(PLM(p)))
@@ -3792,7 +3822,7 @@ namespace Il2Wasm.Runtime
             // drop is not for it), under no top whose number of held members is kept (TopHeld), and its hold settled:
             // with no up-reference below it and not holding, or holding while others than its owner still refer to it
             // from inside (UpdateHold))
-            if (!ThreadMode() && !Checked())
+            if ((!ThreadMode() || LocalMember(p)) && !Checked())
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24), total0 = Mem.LoadI32(ar0) - 1, in0 = PL(p, 4);
                 if (Mem.LoadI32(p) == -3 && Mem.LoadI32(ar0 + 16) == 0 && total0 != 0 && (Mem.LoadI32(ar0 + 12) & ArenaBusy) == 0 && in0 != 0
@@ -5038,116 +5068,178 @@ namespace Il2Wasm.Runtime
             return val;
         }
 
-        // ------------------------------------------------------------------ parts (docs/MEMORY-IR.md 5.2)
-        // The part protocol: the run-time half of the owner-chain proofs (Memory/Groups.cs). A part p is held by one
-        // owning slot of its owner (a Down slot of an exclusive-part edge), and its back reference U (an Up(k) field, the
-        // owner or an ancestor) is not counted while p is attached and nothing outside holds p. Two bits of p's hash
-        // word say where it is: PartAttachedBit (in an owning slot) and UpCountedBit (its U holds a count). The rule
-        // every call keeps, in O(1) with no walk and nothing deferred:
-        //   p holds exactly one count on the object in its U slot when K(p) = UpCounted || (Attached && outside > 0),
-        //   and none otherwise; outside = p's count - 1 while attached (the owning slot's count), its count otherwise.
-        // So while an outside holder of an attached part exists, the part keeps its owner alive (the hold), as .NET's
-        // child keeps its parent through U; a detached part with holders keeps a counted U; and a part whose last count
-        // goes has K = UpCounted, which is what its destruction releases (UpCountedAtDeath). Destroying an owner
-        // releases its part slots first (children first), so an uncounted U is never read after the owner is freed.
-        // The calls take addresses (the compiler's i32s); `uOff` is the U field's offset in p. A part is a plain object
-        // (a count above 0): a member of a group, or an immortal one, is counted as any (the fallback's own counts).
-        // Without threads (S4 brings the atomic forms).
+        /// <summary>The elements of a static readonly array, as ArenaPin pins the array: the objects it holds when it is
+        /// stored (filled by its maker, a static constructor's helper) live as long as the program too (MEMORY-IR 2.5's
+        /// Persistent), so they join no group: a store into one is a plain counted reference, and what is linked into
+        /// it is not merged with the queue's other holders (TimerQueue.Instances: its Timers' garbage never reached a
+        /// total of 0 when a queue joined it). One level; `dataOffset` is the array's first element.</summary>
+        public static int ArenaPinElements(int arr, int dataOffset)
+        {
+            if (arr == 0 || Mem.LoadI32(arr) <= 0) return arr;
+            int n = Mem.LoadI32(arr + 12);
+            for (int i = 0; i < n; i++)
+            {
+                int e = Mem.LoadI32(arr + dataOffset + 4 * i);
+                if (e != 0 && Mem.LoadI32(e) > 0) Mem.StoreI32(e + 8, Mem.LoadI32(e + 8) | int.MinValue);
+            }
+            return arr;
+        }
 
-        /// <summary>Bit 28 of the hash word: the part is in its owner's owning slot.</summary>
-        public const int PartAttachedBit = 0x10000000;
-        /// <summary>Bit 27 of the hash word: the part's U holds a count (it was detached with outside holders, or
-        /// stored while detached).</summary>
-        public const int UpCountedBit = 0x08000000;
-        /// <summary>The identity hash's bits (HashOf): what the flags above leave.</summary>
+        // ------------------------------------------------------------------ parts (docs/MEMORY-IR.md 5.2)
+        // The part protocol: the run-time half of the part pairs (Memory/Groups.cs DetectParts). A part p is held by one
+        // owning slot D of its owner c (a field), and its back reference U is the owner. The state is in p's count word:
+        //   detached: the count is positive and counts every reference including the owning slot's; U is counted;
+        //   attached: the count is -(k + 2), k the references from outside (the slot's is not counted) and U is c (it
+        //   is checked at each attach); U is counted exactly when k > 0 (the hold: an outside holder of the part keeps
+        //   its owner alive, as under .NET), and uncounted when k == 0, so the pair closes no cycle in the counts.
+        // The generic rt.retain and rt.release do the arithmetic for k > 1 and call PartRetainSlow (k 0 to 1) and
+        // PartReleaseSlow (k 1 to 0) for the hold. The calls below are made by the stores of the slot and of U, and by
+        // the owner's destruction, which are known by field (Lower/Parts.cs); nothing in them walks. Without threads.
+        // A part with a finalizer is no part (DetectParts), so no code reads U while its owner is freed: the owner's
+        // destruction detaches the part first (children first), and a part that dies attached has U cleared.
+
+        /// <summary>The identity hash's bits (HashOf).</summary>
         const int HashMask = 0x07FFFFFF;
 
-        static int PartFlags(int p) => Mem.LoadI32(p + 8) & (PartAttachedBit | UpCountedBit);
-        static void SetPartFlags(int p, int flags) => Mem.StoreI32(p + 8, (Mem.LoadI32(p + 8) & ~(PartAttachedBit | UpCountedBit)) | flags);
+        /// <summary>The Up field's offset of a part type (by type id): 0 for any other type.</summary>
+        [Intrinsic] static extern int PartUOff(int typeId);
 
-        /// <summary>K(p): p holds a count on its U's object.</summary>
-        static bool PartHoldsUp(int p)
+        /// <summary>The first outside reference of an attached part (count -2 to -3): it holds its owner.</summary>
+        public static void PartRetainSlow(int p)
         {
-            int f = PartFlags(p);
-            return (f & UpCountedBit) != 0 || (f & PartAttachedBit) != 0 && Mem.LoadI32(p) > 1;
+            Mem.StoreI32(p, -3);
+            int u = PartUOff(Mem.LoadI32(p + 4));
+            if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Retain(Borrow<object>(o)); }
         }
 
-        /// <summary>A counted reference to p from outside its owner (a store into a non-part slot, an owned local, a
-        /// flip): its count goes up, and an attached part's first outside holder makes it hold its owner (U's object).</summary>
-        public static void PartRetain(int p, int uOff)
+        /// <summary>The last outside reference of an attached part goes (count -3 to -2): the hold on its owner is let
+        /// go (which may destroy the owner, and with it this part: its slot's release comes through PartDetach). A
+        /// release at -2 has no outside reference to be: a release too many (the owner's slot goes through PartDetach).</summary>
+        public static void PartReleaseSlow(int p)
         {
-            if (p == 0) return;
-            int n = Mem.LoadI32(p);
-            if (n <= 0) { Retain(Borrow<object>(p)); return; }
-            Mem.StoreI32(p, n + 1);
-            if (n == 1 && PartFlags(p) == PartAttachedBit) { int u = Mem.LoadI32(p + uOff); if (u != 0) Retain(Borrow<object>(u)); }
+            int w = Mem.LoadI32(p);
+            int u = PartUOff(Mem.LoadI32(p + 4));
+            if (w == -3)
+            {
+                Mem.StoreI32(p, -2);
+                if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Release(Borrow<object>(o)); }
+                return;
+            }
+            // (-2: no outside reference to let go, so the release is the slot's: the array of a list that holds the part
+            // dying, or the part's last slot cleared. The part goes, with its U uncounted cleared first)
+            if (w == -2) { if (u != 0) Mem.StoreI32(p + u, 0); Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
         }
 
-        /// <summary>The reverse of PartRetain: an attached part's last outside holder lets the owner go (which may
-        /// destroy it, inline: its owning slot then releases p, children first).</summary>
-        public static void PartRelease(int p, int uOff)
-        {
-            if (p == 0) return;
-            int n = Mem.LoadI32(p);
-            if (n <= 1) { Release(Borrow<object>(p)); return; }
-            bool unhold = n == 2 && PartFlags(p) == PartAttachedBit;
-            int u = unhold ? Mem.LoadI32(p + uOff) : 0;
-            Mem.StoreI32(p, n - 1);
-            if (u != 0) Release(Borrow<object>(u));
-        }
-
-        /// <summary>The owning store `c.D = p` was made (as the plain counted store: p's count includes the slot's):
-        /// p is attached; with outside holders it holds its U's object. The checked build stops at a part attached
-        /// twice (two owning slots: the proof's obligation broken).</summary>
+        /// <summary>The owning store `c.D = p` was made (as a plain counted store: p's count includes the slot's): p is
+        /// attached when it is detached and its U is c; else the slot is a plain counted reference (U names another
+        /// owner, or p is attached to one). The count becomes -(outside + 2); with no outside holder U, which counted
+        /// c, is let go (c is held by the caller).</summary>
         public static void PartAttach(int c, int p, int uOff)
         {
             if (p == 0) return;
             int n = Mem.LoadI32(p);
-            if (n <= 0) return;
-            int f = PartFlags(p);
-            if ((f & PartAttachedBit) != 0)
-            {
-                if (Checked()) { ChkSay("il2wasm checked: a " + TypeName(Borrow<object>(p)) + " attached to a second owner (" + TypeName(Borrow<object>(c)) + ")"); Unreachable(); }
-                return;
-            }
-            SetPartFlags(p, f | PartAttachedBit);
-            if ((f & UpCountedBit) == 0 && n > 1) { int u = Mem.LoadI32(p + uOff); if (u != 0) Retain(Borrow<object>(u)); }
+            if (n <= 0 || Mem.LoadI32(p + uOff) != c) return;
+            int k = n - 1;
+            Mem.StoreI32(p, -(k + 2));
+            if (k == 0) Release(Borrow<object>(c));
         }
 
-        /// <summary>The store that takes p out of c's owning slot was made (the slot holds something else now; p's
-        /// count still has the slot's): p is detached, and the slot's count released. A part that lives on with outside
-        /// holders keeps its owner by a counted U from here on (the hold becomes U's count: UpCountedBit).</summary>
+        /// <summary>The store that takes p out of c's owning slot (or c's destruction) was made: p's reference from the
+        /// slot is let go. An attached part of c (U is c) goes with no outside reference, or is detached with its
+        /// holders, whose hold on c becomes the counted U; any other part's slot was a plain counted reference.</summary>
         public static void PartDetach(int c, int p, int uOff)
         {
             if (p == 0) return;
             int n = Mem.LoadI32(p);
-            if (n <= 0) { Release(Borrow<object>(p)); return; }
-            int f = PartFlags(p);
-            if ((f & PartAttachedBit) != 0)
-                SetPartFlags(p, (f & ~PartAttachedBit) | (n > 1 && (f & UpCountedBit) == 0 ? UpCountedBit : f & UpCountedBit));
+            if (n <= -2 && Mem.LoadI32(p + uOff) == c)
+            {
+                int k = -n - 2;
+                if (k == 0) { Mem.StoreI32(p + uOff, 0); Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
+                else Mem.StoreI32(p, k);
+                return;
+            }
             Release(Borrow<object>(p));
         }
 
-        /// <summary>The U store `p.U = q` (q lent by the caller): counted unless p is attached with no outside holder;
-        /// the old value released if it was counted.</summary>
-        public static void UpStore(int p, int uOff, int q)
+        /// <summary>The U store `p.U = q` (q counted by the caller; dOff: the owner's slot): a detached part counts it
+        /// as any store; an attached one whose U changes is detached (the owning slot's count is counted from here, U
+        /// counted); and a detached part that sits in q's slot is attached to q (the slot was stored first).</summary>
+        public static void UpStore(int p, int uOff, int q, int dOff)
         {
-            if (p == 0) return;
             int slot = p + uOff;
             int old = Mem.LoadI32(slot);
-            bool oldCounted = PartHoldsUp(p);
-            int f = PartFlags(p);
-            bool attached = (f & PartAttachedBit) != 0;
-            // (attached: K is the hold's alone, UpCounted goes; detached: U is an ordinary counted reference)
-            SetPartFlags(p, attached ? PartAttachedBit : UpCountedBit);
-            bool newCounted = PartHoldsUp(p);
-            if (newCounted && q != 0) Retain(Borrow<object>(q));
+            int w = Mem.LoadI32(p);
+            if (w <= -2)
+            {
+                if (old == q) { if (q != 0) Release(Borrow<object>(q)); return; }
+                int k = -w - 2;
+                Mem.StoreI32(p, k + 1);
+                Mem.StoreI32(slot, q);
+                if (k > 0 && old != 0) Release(Borrow<object>(old));
+                return;
+            }
             Mem.StoreI32(slot, q);
-            if (oldCounted && old != 0) Release(Borrow<object>(old));
+            if (old != 0) Release(Borrow<object>(old));
+            if (q != 0 && w > 0 && dOff >= 0 && Mem.LoadI32(q + dOff) == p) PartAttach(q, p, uOff);
         }
 
-        /// <summary>A part's destruction (its count gone): whether its U holds a count to release.</summary>
-        public static bool UpCountedAtDeath(int p) => (Mem.LoadI32(p + 8) & UpCountedBit) != 0;
+        // ---- parts held by a List<P> (the owner's field F: Memory/Groups.cs DetectPartLists). The list's own code stores
+        // the elements, knowing no owner, so the calls that add or remove one are wrapped where the owner is known (the
+        // receiver is the load of F from it): an element added is attached when its U is the owner (PartAttach), and
+        // one about to be removed goes detached first (its slot's count counted again), so that the list's own release
+        // of the slot is the plain one. Moves of elements inside the list (growing, shifting) count as outside
+        // references that come and go: balanced, as the generic code does them.
+
+        /// <summary>p, attached to c, becomes detached: its slot's reference counted (the count is the outside ones and
+        /// the slot's), U counted. `dying`: c is being destroyed (its count 0): U's count is added without a retain.</summary>
+        static void PartToDetached(int c, int p, int uOff, bool dying)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n > -2 || Mem.LoadI32(p + uOff) != c) return;
+            int k = -n - 2;
+            Mem.StoreI32(p, k + 1);
+            if (k == 0) { if (dying) Mem.StoreI32(c, Mem.LoadI32(c) + 1); else Retain(Borrow<object>(c)); }
+        }
+
+        static int ListElement(int list, int idx, int itemsOff, int dataOff) => Mem.LoadI32(Mem.LoadI32(list + itemsOff) + dataOff + 4 * idx);
+
+        /// <summary>After c.F.Add(p) (idx: the last element) or Insert(idx, p) or F[idx] = p: the element at idx is attached.</summary>
+        public static void PartListAttach(int c, int list, int idx, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0) return;
+            if (idx < 0) idx = Mem.LoadI32(list + sizeOff) - 1;
+            if (idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
+            PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+        }
+
+        /// <summary>Before c.F.RemoveAt(idx) or F[idx] = other: the element at idx goes detached.</summary>
+        public static void PartListDetachAt(int c, int list, int idx, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0 || idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
+            PartToDetached(c, ListElement(list, idx, itemsOff, dataOff), uOff, false);
+        }
+
+        /// <summary>Before c.F.Clear(): every element goes detached.</summary>
+        public static void PartListDetachAll(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list + sizeOff);
+            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, false);
+        }
+
+        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached.</summary>
+        public static void PartListDetachItem(int c, int p, int uOff) => PartToDetached(c, p, uOff, false);
+
+        /// <summary>The owner c is being destroyed (count 0) and its list is held from outside (an enumerator, a copy of
+        /// the reference): the list outlives it, with elements whose U would dangle. Each attached element goes detached,
+        /// U counted, and c is counted by each: it lives on (the destroy leaves when its count is no longer 0).</summary>
+        public static void PartListEscape(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0 || Mem.LoadI32(list) <= 1) return;
+            int n = Mem.LoadI32(list + sizeOff);
+            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, true);
+        }
 
         // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
         // A dependent handle's dependent (a ConditionalWeakTable's value) is a key-to-value edge: the handle's slot
@@ -5941,6 +6033,7 @@ namespace Il2Wasm.Runtime
                     PS(m, 24, fl & ~Held);
                     int n = PL(w, 4) - 1;
                     PS(w, 4, n);
+                    ChkOwner(n >= 0, "ArenaDestroyFrom: a hold given back below zero", w);
                     if (n == 0 && Mem.LoadI32(w) == -2) Kill(w); else UpdateHold(w);
                 }
                 ArenaVisitObject(m);
@@ -6687,8 +6780,11 @@ namespace Il2Wasm.Runtime
             Rt.Retain(t); // the worker's reference, taken back in Run
             Atomic.Store32(ref s_spawned, 1);
             Atomic.Add32(ref s_live, 1);
+            // (a worker is counted from here, so a host that parks the workers waits for one still starting)
+            if (Rt.StateWanted()) Rt.StateWorkerEnter();
             if (Engine.ThreadSpawn(stack + StackSize, tls, t.ManagedThreadId, Rt.AddressOf(t), t.IsBackground ? 1 : 0) != 0)
             {
+                if (Rt.StateWanted()) Rt.StateWorkerExit();
                 Rt.Release(t);
                 throw new System.OutOfMemoryException("Thread failed to start.");
             }
@@ -6697,11 +6793,13 @@ namespace Il2Wasm.Runtime
         /// <summary>The worker side: runs the delegate, then marks the thread finished and wakes joiners.</summary>
         public static void Run(int threadAddr)
         {
+            Rt.ParkHere(); // (a thread that starts while a snapshot's park is requested waits for the release)
             var t = Rt.Take<System.Threading.Thread>(threadAddr);
             System.Threading.Thread.SetCurrent(t);
             try { t.StartCallback(); }
             finally
             {
+                Rt.ParkHere();
                 Atomic.Add32(ref s_live, -1);
                 System.Threading.Thread.OnThreadExiting(t);
                 System.Threading.Thread.SetCurrent(null);
@@ -6732,6 +6830,7 @@ namespace Il2Wasm.Runtime
 
         internal static void SafePoint()
         {
+            Rt.ParkHere();
             if (Atomic.Load32(ref s_parkRequested) == 0 || Rt.ThreadId() == 1) return;
             Atomic.Add32(ref s_parked, 1);
             while (Atomic.Load32(ref s_parkRequested) != 0) Atomic.Wait32(ref s_parkRequested, 1, -1);
@@ -6756,6 +6855,7 @@ namespace Il2Wasm.Runtime
 
         internal static void ParkPoint()
         {
+            Rt.ParkHere();
             if (Atomic.Load32(ref s_parkRequested) == 0 || Rt.ThreadId() == 1) return;
             Atomic.Add32(ref s_parked, 1);
             while (Atomic.Load32(ref s_parkRequested) != 0) Atomic.Wait32(ref s_parkRequested, 1, -1);

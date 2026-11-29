@@ -813,6 +813,31 @@ free. A part with outside holders would have held the owner, so the owner cannot
 explicit worklist, as `rt.destroy`'s `DestroyPending` queue does today (`RuntimeGen.cs:1771`, `MaxNesting` 48), and
 runs inside the releasing statement, so nothing is deferred.
 
+**Applied (S2, direct-field parts).** What runs today is the protocol above for a part held by a *field* (a part slot D
+of its owner, and the part's Up field U); a part held by a `List<T>` element slot is not done (below). The state is in
+the part's count word, so rt.retain and rt.release need no check on their hot paths:
+
+| Part | Count word | U |
+|---|---|---|
+| detached | n > 0, every reference counted (the slot's too) | counted |
+| attached (in the slot of the object U names) | -(k + 2), k the references from outside, the slot's not counted | uncounted while k = 0; counted (the hold) while k > 0 |
+
+- `PartAttach(c, p)` after the counted store into D: p attaches when its U is c; else the slot stays a plain counted
+  reference. `UpStore(p, q)` adopts a detached p that already sits in q's slot, and detaches an attached p whose U
+  changes. So the order of the two stores is free, and **no pairing of stores is proven**: the run time checks that U is
+  the owner at each attach, and a mismatch costs a counted U (a cycle that leaks), never a dangling one.
+- The owner's destruction, and a store over D, call `PartDetach`, not a release: an attached part with k = 0 goes with
+  U cleared (never read after its owner's free: children first), one with holders keeps its owner through the counted U.
+- rt.retain/rt.release take the encoding from the arena members' (below -2 and -3 inline, the hold at -2 and -3 in
+  `PartRetainSlow`/`PartReleaseSlow`, told from a member by `Rt.PartUOff(type)`).
+- Static side (`Memory/Groups.cs` DetectParts): a field U of class P whose targets all have exactly one field D that can
+  hold P, every object D holds a P, no address of either taken, no finalizer on any P. The U edge is taken out of the
+  graph only when P is then on no cycle-capable component. Switches: IL2WASM_NO_PARTS, IL2WASM_PARTS_BREAK (takes a pair
+  whose parts stay on a cycle; GroupChecks and c204 fail under it).
+- Not done: a part held by an array element (a `List<P>` of children). The element store happens in List's own code,
+  which does not know the owner, so attaching needs the owner from the call site, and the list must then not escape.
+  A tree held by a `List<T>` stays in the arena fallback.
+
 **(c) Store down a structure.** `x.F = v` with v `Below(x, d)` for d ≥ 1 cannot close a cycle. This is
 `ChainStores`' ordering proof (`ChainStores.cs:8-28`), on SSA def chains. The old exclusions for `try`, async and
 lambdas disappear, because IL has lowered them to ordinary bodies and fields. `ref`/`out` parameters keep the old
@@ -1341,6 +1366,23 @@ suites green and a merge to main. The bars apply to each slice in addition to th
   - the old suite's thread tests (021, 127, 131, 139, 187) ported, 200 loaded runs with no difference;
   - frames-threads.mjs idle-worker scenes **≤ 1.00x the no-threads build**;
   - the NetWasm suite's async and task cases.
+- **Status, round 3 (2026-11-29, `claude/s3-threads-3`)**:
+  - **Allocation-site tokens (6.3), a second solve of the type sets** in a threaded build (`Memory/SiteTokens.cs`,
+    `IL2WASM_NO_SITE_TOKENS=1`, `IL2WASM_SITE_TOKEN_MAX`, `IL2WASM_SITE_TOKEN_CAP`, `IL2WASM_SITE_TOKENS_TRACE=1`). The sets hold a
+    constructed type's own index (the objects of that type the IR makes no site of) and a token per `newobj`, `newarr`, `box` and per
+    distinct string literal; Top reads as the cone of the static type, tokens included; the closure of `ThreadEscape` runs over
+    tokens (`SolveTokens`) and the lowering asks per node (`MayShareNode`), per field and per element key. The solve costs
+    +45 to +100 ms on the frames program; t283 and t284 assert a type's shared sites (`// tokens: Counter 1/3`).
+    **What it does not separate**: a field is one key for every object of its type, so a shared object's field shares what any
+    object of the type put there; a helper's allocation (`new T[]` in `List.Grow`, `FastAllocateString`) is one token for every caller
+    (the 1-level call-site context of 6.3 needs a freshness fact per method that the solve has not got: a token shared through one
+    context and read through another, for an object a method also keeps, would be a plain count on a shared object); and a Top
+    source (an external parameter, an intrinsic) makes the value the cone, which holds every shared token of the type. On the
+    frames program the answer changes about 4 % of the atomic count sites (3873 to 3700 retains).
+  - **Groups local to one thread (`GroupLocks.cs`)**: a cycle component none of whose types may be shared (`Rt.GroupLocalType`, a table by
+    type id made in `Lower/Groups.cs`) has the sentinel stripe `LocalStripe`: its arenas take no stripe lock, and a member's first and
+    last outside reference take the fast paths a program without threads has (`ArenaRetain`, `ArenaRelease`). `IL2WASM_NO_LOCAL_GROUPS=1`:
+    every component locked. t285, t286. idle tree on the desk machine 2.48x to 2.02x the no-threads build.
 
 ### S4. Parallel work
 

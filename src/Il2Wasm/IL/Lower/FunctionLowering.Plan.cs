@@ -112,7 +112,7 @@ sealed partial class FunctionLowering
             var a = n.A[i];
             if (a.Kind != VK.Ref) { if (a.Kind == VK.Struct && Conv(n, i) != ArgConv.Lend) throw new PlanVerifyException($"{_body.Method}: a struct argument of the intrinsic {m} is not lent"); continue; }
             if (ArgMoves(n, i)) Clear(a);
-            else if (Conv(n, i) == ArgConv.KeepAlive) { Rc(n, RcCategory.OwnedConvention); Get(a); E.Call(C.Rt.Retain); E.Op(WOp.Drop); }
+            else if (Conv(n, i) == ArgConv.KeepAlive) { Rc(n, RcCategory.OwnedConvention); Get(a); E.Call(RetainFn(a)); E.Op(WOp.Drop); }
         }
         return true;
     }
@@ -211,7 +211,7 @@ sealed partial class FunctionLowering
                 foreach (var fd in c.GetFields())
                 {
                     if (fd.IsStatic) continue;
-                    if (Kinds.Of(fd.FieldType) == VK.Ref) { FrameAddr(off); E.Load(WOp.I32Load, IlContext.FieldOffset(fd)); E.Call(C.Rt.Release); }
+                    if (Kinds.Of(fd.FieldType) == VK.Ref) C.ReleaseField(E, () => FrameAddr(off), fd);
                     else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { FrameAddr(off + IlContext.FieldOffset(fd)); E.Call(C.Rt.ReleaseStruct(fd.FieldType)); }
                 }
         FrameAddr(off); E.I32(0); E.I32(size); E.Emit(WOp.MemoryFill);

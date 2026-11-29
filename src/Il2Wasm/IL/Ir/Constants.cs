@@ -15,16 +15,31 @@ public static class Constants
     public static bool CheckedBuild;
     /// <summary>The module counts its objects (IlCompiler.CountObjects, the tests' leak check).</summary>
     public static bool ObjectsCounted;
+    /// <summary>The threaded build (Lower/Threads.cs): the program can start a thread, so the runtime's thread code is
+    /// compiled in (Rt.ThreadMode 1, Rt.SingleThreaded 0) and whether the runtime lock is held is asked at run time.
+    /// Set by IlCompiler.Compile's restart once a round's reach finds Threads.SpawnCore.</summary>
+    public static bool Threads;
+    /// <summary>IL2WASM_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
+    public static readonly bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1";
 
     public static long? OfIntrinsic(MethodDesc m)
     {
         if (m.Signature.Length != 0 || m.OwningType is not MetadataType ot || ot.GetName() != "Rt" || ot.GetNamespace() != "Il2Wasm.Runtime") return null;
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em || !em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")) return null;
         var name = m.GetName();
+        if (Threads)
+            switch (name)
+            {
+                case "ThreadMode": return 1;
+                case "SingleThreaded": return 0;
+                // (asked of the lock at run time: Lower/Threads.cs)
+                case "RuntimeLockHeld": return null;
+            }
         switch (name)
         {
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
-            case "ThreadMode": case "ShareCheck": case "MemStatsOn": case "WideSizes": case "RuntimeLockHeld":
+            case "MemStatsOn": return MemStats ? 1 : 0; // (IL2WASM_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
+            case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
             case "FirstChanceWanted": case "FramesWanted": case "DeadlockDump": case "ArrayMoveMode":
             // (S2, Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
             // handle's target is the marks' answer, Rt.WeakAny, lowered)
@@ -66,18 +81,20 @@ public static class Constants
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2WASM_" + s);
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
-        // (the owner's ruling on the group fallback, docs/MEMORY-IR.md 5.4, Q1-Q2: no run-time owner-chain walk and no
-        // drop check in the IL front end; IL2WASM_OWNED_CHAIN=1 and IL2WASM_DROP_CHECK=1 turn them on, to measure)
-        if (name == "NoOwnedChain") return Env("OWNED_CHAIN") == "1" ? 0 : 1;
-        // (no walk up the owner chain at all: no up-references, Rt.OnChain; nor AddNode's walk, Rt.NoNodePath)
-        if (name == "ChainWalk") return Env("CHAIN_WALK") == "1" ? 1 : 0;
-        if (name == "NoNodePath") return Env("NODE_PATH") == "1" ? 0 : 1;
+        // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 13, Q1-Q3: the drop check stays, the run-time
+        // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
+        // cuts it. All on; IL2WASM_NO_DROP_CHECK=1, IL2WASM_NO_OWNED_CHAIN=1, IL2WASM_NO_CHAIN_WALK=1 and IL2WASM_NO_NODE_PATH=1
+        // turn each off, to measure)
+        if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" ? 1 : 0;
+        // (the walk up the owner chain for up-references, Rt.OnChain)
+        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" ? 0 : 1;
+        if (name == "NoNodePath") return Env("NO_NODE_PATH") == "1" ? 1 : 0;
         // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
         // up-references it left an arena an outside count it never gave back, c017; IL2WASM_ARRAY_REPLACE=1 turns it on)
         if (name == "NoArrayReplace") return Env("ARRAY_REPLACE") == "1" ? 0 : 1;
         // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
         if (name == "NoFreeList" && ObjectsCounted) return 1;
-        if (name == "NoDropCheck") return Env("DROP_CHECK") == "1" ? 0 : 1;
+        if (name == "NoDropCheck") return Env("NO_DROP_CHECK") == "1" ? 1 : 0;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
             return Env(Snake(name)) == "1" ? 1 : 0;

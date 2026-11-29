@@ -48,6 +48,23 @@ public interface IGroupFacts
     /// <summary>A cycle-capable type whose objects can be a dependent handle's target (a ConditionalWeakTable's key)
     /// with a dependent of its own component (5.5's pseudo-hub): its visit goes through its dependents' slots too.</summary>
     bool VisitsDependents(TypeDesc t);
+    /// <summary>Some class has a part pair (5.2 a, b): a field that holds its part and the part's back reference to it. The
+    /// back reference is not counted while the part is attached to its owner and nothing else holds the part, so the pair
+    /// closes no cycle and neither type is cycle-capable on its account (Lower/Parts.cs, Rt.PartAttach and its kin).</summary>
+    bool AnyParts { get; }
+    /// <summary>The back reference (the Up field) of a part slot (the Down field that holds the part), or null for any other field.</summary>
+    FieldDesc? UpOfSlot(FieldDesc slot);
+    /// <summary>The part slot an Up field is the back reference of, or null.</summary>
+    FieldDesc? SlotOfUp(FieldDesc up);
+    /// <summary>The constructed classes that are parts (the types that have an Up field), for the table of their offsets.</summary>
+    IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes { get; }
+    /// <summary>The field is a part list: the owner's field holding a List&lt;P&gt; of its parts (P's Up field is the back reference).
+    /// Calls that add or remove an element through it are wrapped (Lower/Parts.cs), and the list's methods that do so are not inlined.</summary>
+    (FieldDesc Up, TypeDesc ListType)? PartListOfSlot(FieldDesc slot);
+    /// <summary>The field is the Up field of a part list's parts.</summary>
+    bool IsListUp(FieldDesc up);
+    /// <summary>The method adds or removes an element of a part list (its calls are wrapped, so it is never inlined).</summary>
+    bool IsPartListMethod(MethodDesc m);
 }
 
 /// <summary>The store kinds' entry point: the facts for a round (made once from its solution), the hook Groups.cs sets,
@@ -86,6 +103,13 @@ sealed class NoGroups : IGroupFacts
     public StoreKind KindOf(MethodDesc m, Node store) => StoreKind.Plain;
     public bool AddressStoreMayLink(TypeDesc valueType) => false;
     public bool VisitsDependents(TypeDesc t) => false;
+    public bool AnyParts => false;
+    public FieldDesc? UpOfSlot(FieldDesc slot) => null;
+    public FieldDesc? SlotOfUp(FieldDesc up) => null;
+    public IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes => [];
+    public (FieldDesc Up, TypeDesc ListType)? PartListOfSlot(FieldDesc slot) => null;
+    public bool IsListUp(FieldDesc up) => false;
+    public bool IsPartListMethod(MethodDesc m) => false;
 }
 
 /// <summary>The conservative default (5.1 with no edge removed): the nodes are the constructed reference types (classes
@@ -104,6 +128,13 @@ sealed class SimpleGroups : IGroupFacts
     readonly HashSet<TypeDesc> _visitsDependents = new();
     static readonly bool s_noDependentEdges = Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_EDGES") == "1";
     public bool VisitsDependents(TypeDesc t) => _visitsDependents.Contains(t);
+    public bool AnyParts => false;
+    public FieldDesc? UpOfSlot(FieldDesc slot) => null;
+    public FieldDesc? SlotOfUp(FieldDesc up) => null;
+    public IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes => [];
+    public (FieldDesc Up, TypeDesc ListType)? PartListOfSlot(FieldDesc slot) => null;
+    public bool IsListUp(FieldDesc up) => false;
+    public bool IsPartListMethod(MethodDesc m) => false;
     public bool Any => _cycleTypes.Count > 0;
     public bool AnyArray { get; private set; }
     public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
