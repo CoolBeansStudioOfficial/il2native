@@ -1,5 +1,4 @@
-// live: 81
-// (what its statics and its lambdas' cache keep: the rest is freed)
+// (no live count: what the statics keep is the nodes the workers' racing updates of the head did not lose, a number no run fixes)
 // Ported from tests/Conformance/035_shared_counts.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
 using System;
 using System.Collections.Generic;
