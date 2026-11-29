@@ -823,7 +823,7 @@ public sealed partial class IlCompiler
         IEnumerable<TypeDesc>? holds = site.Op switch
         {
             Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.FieldHolds(f),
-            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ElementsHold(at.ElementType),
+            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ElementsHoldExact(at.ElementType),
             _ => null,
         };
         return sol.ThreadEscape.MayShare(holds, t);
