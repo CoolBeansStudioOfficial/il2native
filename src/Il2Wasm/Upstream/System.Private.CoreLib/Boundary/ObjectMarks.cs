@@ -249,8 +249,21 @@ namespace Il2Wasm.Runtime
             int d = Mem.LoadI32(slot + 4);
             Mem.StoreI32(slot + 4, 0);
             Rt.RuntimeUnlock();
-            // (a dependent that is its own target is not counted: DependentHandle)
-            if (d != 0 && d != a) Rt.Release(Rt.Borrow<object>(d));
+            // (a dependent that is its own target is not counted: DependentHandle; one linked into its target is
+            // unlinked from it, Runtime.cs's dependents)
+            if (d != 0 && d != a) Rt.UnlinkDependent(d, a, slot + 4);
+        }
+
+        /// <summary>A key's dependents' slots, each visited as a slot of the key (the generated arena.visit of a type that
+        /// can be a ConditionalWeakTable's key, for a marked object): the groups' fallback sees the key-to-value edges.</summary>
+        public static void VisitDependents(int addr)
+        {
+            if (s_byAddr == 0 || !IntMap.TryGet(s_byAddr, addr, out int head)) return;
+            for (int n = head; n != 0; n = Mem.LoadI32(n + 4))
+            {
+                int s = Mem.LoadI32(n);
+                if ((s & 1) != 0 && Mem.LoadI32((s & ~3) + 4) != 0) Rt.ArenaVisit((s & ~3) + 4);
+            }
         }
 
         /// <summary>The dependent handle's slot takes another dependent (an address the caller counted, or 0) if its

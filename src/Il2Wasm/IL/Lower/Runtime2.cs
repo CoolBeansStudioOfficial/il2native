@@ -363,6 +363,7 @@ public sealed partial class IlCompiler
             return true;
         }
         if (name is "NodePathBreak" or "PlainPartsBreak") { value = int.TryParse(Env(Snake(name)), out var v) ? v : 0; return true; }
+        if (name is "NoOwnedChain" or "NoDropCheck" or "ChainWalk" or "NoNodePath" or "NoFreeList" or "NoArrayReplace") { value = (int)Ir.Constants.Switch(name)!.Value; return true; }
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
         {
             value = Env(Snake(name)) == "1" ? 1 : 0;
@@ -671,6 +672,23 @@ public sealed partial class IlCompiler
                     case "rank": e.I32(a.Rank); e.Op(WOp.Return); break;
                     case "elem_size": e.I32(es); e.Op(WOp.Return); break;
                     case "counted": e.I32(Kinds.Counted(et) ? 1 : 0); e.Op(WOp.Return); break;
+                    case "copy" when _groups is { } g3 && g3.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
+                        // (an array of structs whose references are Inside: element by element, each a struct's copy)
+                        Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4);
+                        e.Call(MoveStructsFn(et)); e.Op(WOp.Drop); e.Op(WOp.Return);
+                        break;
+                    case "clear" when _groups is { } g4 && g4.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
+                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(2); e.Call(ClearStructsFn(et)); e.Op(WOp.Return);
+                        break;
+                    case "copy" when _groups is { } g1 && g1.IsInsideElements(a):
+                        // (an array whose elements can close a cycle: element by element, as stores, Lower/Groups.cs)
+                        for (int k = 0; k < 5; k++) e.Get(k);
+                        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "ArenaArrayCopy"))); e.Op(WOp.Return);
+                        break;
+                    case "clear" when _groups is { } g2 && g2.IsInsideElements(a):
+                        for (int k = 0; k < 3; k++) e.Get(k);
+                        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "ArenaArrayClear"))); e.Op(WOp.Return);
+                        break;
                     case "copy":
                         // (src, si, dst, di, length, size): the source's elements counted, the destination's old ones
                         // released, then the bytes moved (overlapping ranges are fine)

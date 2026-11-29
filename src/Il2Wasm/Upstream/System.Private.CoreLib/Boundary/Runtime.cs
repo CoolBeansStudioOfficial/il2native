@@ -1409,12 +1409,12 @@ namespace Il2Wasm.Runtime
             int w = Mem.LoadI32(b);
             if (w == 0) return 0;
             int o = w <= PrefixMark ? b + ArenaPrefix : b;
-            MsType(Mem.LoadI32(o + 4), bytes, w <= PrefixMark ? 1 : 0, (Mem.LoadI32(o + 8) & 0x1FFFFFFF) != 0 ? 1 : 0);
+            MsType(Mem.LoadI32(o + 4), bytes, w <= PrefixMark ? 1 : 0, (Mem.LoadI32(o + 8) & HashMask) != 0 ? 1 : 0);
             MsAdd(MsTotAt(TObjects), 1);
             {
                 // (the header's third word: an identity hash made, pinned, marked, finalized)
                 int hw = Mem.LoadI32(o + 8);
-                if ((hw & 0x1FFFFFFF) != 0) MsAdd(MsTotAt(THashed), 1);
+                if ((hw & HashMask) != 0) MsAdd(MsTotAt(THashed), 1);
                 if (hw < 0) MsAdd(MsTotAt(THashed + 1), 1);
                 if ((hw & 0x40000000) != 0) MsAdd(MsTotAt(THashed + 2), 1);
                 if ((hw & 0x20000000) != 0) MsAdd(MsTotAt(THashed + 3), 1);
@@ -2091,9 +2091,10 @@ namespace Il2Wasm.Runtime
         public static int HashOf(object o)
         {
             int a = AddressOf(o);
-            // (bits 31 to 29 of the word are flags: pinned by a static, marked: ObjectMarks, finalized; with the share
+            // (bits 31 to 27 of the word are flags: pinned by a static, marked: ObjectMarks, finalized, a part attached
+            // and its U counted (the part protocol); with the share
             // check, bits 24 to 28 are the thread that made the object)
-            int mask = ShareCheck() ? 0xFFFFFF : 0x1FFFFFFF;
+            int mask = ShareCheck() ? 0xFFFFFF : HashMask;
             int v = Mem.LoadI32(a + 8);
             MemStatsHash((v & mask) == 0 ? 1 : 0);
             if ((v & mask) == 0)
@@ -2788,6 +2789,13 @@ namespace Il2Wasm.Runtime
             PS(container, 28, (w & ~(3 << (2 * i))) | (b << (2 * i)));
         }
 
+        /// <summary>The owner's ruling on the fallback (docs/MEMORY-IR.md 5.4, Q1): no up-reference is made at run time
+        /// (a store's value found on the container's owner chain, OnChainOwned, or a slot of a member that got an owner,
+        /// ReevaluateSlot), so every inside reference is counted and a group goes when its last outside reference does;
+        /// the owner bookkeeping stays as it is. 1 with IL2WASM_CHAIN_WALK=1 at compile time (the operation-tree front
+        /// end's up-references, to measure); the IL front end's default is 0 (Ir/Constants.cs).</summary>
+        [Intrinsic] static extern bool ChainWalk();
+
         /// <summary>The target is the member itself or one of its owners (ChainMax steps up).</summary>
         static bool OnChain(int from, int target)
         {
@@ -3042,7 +3050,7 @@ namespace Il2Wasm.Runtime
         static void ReevaluateSlot(int obj, int i, int child)
         {
             // a counted reference of the member's own to a member on its chain: an up-reference from now on
-            if (child == 0 || Mem.LoadI32(child) >= -1) return;
+            if (child == 0 || Mem.LoadI32(child) >= -1 || !ChainWalk()) return;
             if (SlotBits(obj, i) != 1 || PL(child, 20) == obj || !OnChain(obj, child)) return;
             if (PL(child, 4) + (-Mem.LoadI32(child) - 2) <= 1) return;
             PS(child, 4, PL(child, 4) - 1);
@@ -4752,7 +4760,7 @@ namespace Il2Wasm.Runtime
             // ownership turns nothing round. The walks up the chain that asked, three for a tree's leaf with its list,
             // each to the top of the reach, were a fifth of the links' time in the scene tree of tools/frames.mjs.)
             bool fresh = joined && !NoFreshJoin();
-            if (i >= 0 && !fresh && OnChainOwned(container, val))
+            if (i >= 0 && !fresh && ChainWalk() && OnChainOwned(container, val))
             {
                 // an up-reference: not counted (the chain from the container to the value keeps the value)
                 OpStat(23);
@@ -5030,6 +5038,150 @@ namespace Il2Wasm.Runtime
             return val;
         }
 
+        // ------------------------------------------------------------------ parts (docs/MEMORY-IR.md 5.2)
+        // The part protocol: the run-time half of the owner-chain proofs (Memory/Groups.cs). A part p is held by one
+        // owning slot of its owner (a Down slot of an exclusive-part edge), and its back reference U (an Up(k) field, the
+        // owner or an ancestor) is not counted while p is attached and nothing outside holds p. Two bits of p's hash
+        // word say where it is: PartAttachedBit (in an owning slot) and UpCountedBit (its U holds a count). The rule
+        // every call keeps, in O(1) with no walk and nothing deferred:
+        //   p holds exactly one count on the object in its U slot when K(p) = UpCounted || (Attached && outside > 0),
+        //   and none otherwise; outside = p's count - 1 while attached (the owning slot's count), its count otherwise.
+        // So while an outside holder of an attached part exists, the part keeps its owner alive (the hold), as .NET's
+        // child keeps its parent through U; a detached part with holders keeps a counted U; and a part whose last count
+        // goes has K = UpCounted, which is what its destruction releases (UpCountedAtDeath). Destroying an owner
+        // releases its part slots first (children first), so an uncounted U is never read after the owner is freed.
+        // The calls take addresses (the compiler's i32s); `uOff` is the U field's offset in p. A part is a plain object
+        // (a count above 0): a member of a group, or an immortal one, is counted as any (the fallback's own counts).
+        // Without threads (S4 brings the atomic forms).
+
+        /// <summary>Bit 28 of the hash word: the part is in its owner's owning slot.</summary>
+        public const int PartAttachedBit = 0x10000000;
+        /// <summary>Bit 27 of the hash word: the part's U holds a count (it was detached with outside holders, or
+        /// stored while detached).</summary>
+        public const int UpCountedBit = 0x08000000;
+        /// <summary>The identity hash's bits (HashOf): what the flags above leave.</summary>
+        const int HashMask = 0x07FFFFFF;
+
+        static int PartFlags(int p) => Mem.LoadI32(p + 8) & (PartAttachedBit | UpCountedBit);
+        static void SetPartFlags(int p, int flags) => Mem.StoreI32(p + 8, (Mem.LoadI32(p + 8) & ~(PartAttachedBit | UpCountedBit)) | flags);
+
+        /// <summary>K(p): p holds a count on its U's object.</summary>
+        static bool PartHoldsUp(int p)
+        {
+            int f = PartFlags(p);
+            return (f & UpCountedBit) != 0 || (f & PartAttachedBit) != 0 && Mem.LoadI32(p) > 1;
+        }
+
+        /// <summary>A counted reference to p from outside its owner (a store into a non-part slot, an owned local, a
+        /// flip): its count goes up, and an attached part's first outside holder makes it hold its owner (U's object).</summary>
+        public static void PartRetain(int p, int uOff)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n <= 0) { Retain(Borrow<object>(p)); return; }
+            Mem.StoreI32(p, n + 1);
+            if (n == 1 && PartFlags(p) == PartAttachedBit) { int u = Mem.LoadI32(p + uOff); if (u != 0) Retain(Borrow<object>(u)); }
+        }
+
+        /// <summary>The reverse of PartRetain: an attached part's last outside holder lets the owner go (which may
+        /// destroy it, inline: its owning slot then releases p, children first).</summary>
+        public static void PartRelease(int p, int uOff)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n <= 1) { Release(Borrow<object>(p)); return; }
+            bool unhold = n == 2 && PartFlags(p) == PartAttachedBit;
+            int u = unhold ? Mem.LoadI32(p + uOff) : 0;
+            Mem.StoreI32(p, n - 1);
+            if (u != 0) Release(Borrow<object>(u));
+        }
+
+        /// <summary>The owning store `c.D = p` was made (as the plain counted store: p's count includes the slot's):
+        /// p is attached; with outside holders it holds its U's object. The checked build stops at a part attached
+        /// twice (two owning slots: the proof's obligation broken).</summary>
+        public static void PartAttach(int c, int p, int uOff)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n <= 0) return;
+            int f = PartFlags(p);
+            if ((f & PartAttachedBit) != 0)
+            {
+                if (Checked()) { ChkSay("il2wasm checked: a " + TypeName(Borrow<object>(p)) + " attached to a second owner (" + TypeName(Borrow<object>(c)) + ")"); Unreachable(); }
+                return;
+            }
+            SetPartFlags(p, f | PartAttachedBit);
+            if ((f & UpCountedBit) == 0 && n > 1) { int u = Mem.LoadI32(p + uOff); if (u != 0) Retain(Borrow<object>(u)); }
+        }
+
+        /// <summary>The store that takes p out of c's owning slot was made (the slot holds something else now; p's
+        /// count still has the slot's): p is detached, and the slot's count released. A part that lives on with outside
+        /// holders keeps its owner by a counted U from here on (the hold becomes U's count: UpCountedBit).</summary>
+        public static void PartDetach(int c, int p, int uOff)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n <= 0) { Release(Borrow<object>(p)); return; }
+            int f = PartFlags(p);
+            if ((f & PartAttachedBit) != 0)
+                SetPartFlags(p, (f & ~PartAttachedBit) | (n > 1 && (f & UpCountedBit) == 0 ? UpCountedBit : f & UpCountedBit));
+            Release(Borrow<object>(p));
+        }
+
+        /// <summary>The U store `p.U = q` (q lent by the caller): counted unless p is attached with no outside holder;
+        /// the old value released if it was counted.</summary>
+        public static void UpStore(int p, int uOff, int q)
+        {
+            if (p == 0) return;
+            int slot = p + uOff;
+            int old = Mem.LoadI32(slot);
+            bool oldCounted = PartHoldsUp(p);
+            int f = PartFlags(p);
+            bool attached = (f & PartAttachedBit) != 0;
+            // (attached: K is the hold's alone, UpCounted goes; detached: U is an ordinary counted reference)
+            SetPartFlags(p, attached ? PartAttachedBit : UpCountedBit);
+            bool newCounted = PartHoldsUp(p);
+            if (newCounted && q != 0) Retain(Borrow<object>(q));
+            Mem.StoreI32(slot, q);
+            if (oldCounted && old != 0) Release(Borrow<object>(old));
+        }
+
+        /// <summary>A part's destruction (its count gone): whether its U holds a count to release.</summary>
+        public static bool UpCountedAtDeath(int p) => (Mem.LoadI32(p + 8) & UpCountedBit) != 0;
+
+        // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
+        // A dependent handle's dependent (a ConditionalWeakTable's value) is a key-to-value edge: the handle's slot
+        // [target, dependent] is a slot of the target (the key) for the groups. Where the key and the value can be on a
+        // cycle (their types of one group), the store of the dependent is linked with the key as its container, so a
+        // value's references back to its key are inside references and the value never keeps its own key alive; the
+        // key's visit goes through its dependents' slots too (WeakSlots.VisitDependents, from arena.visit). Elsewhere,
+        // and in a program with no groups, the dependent is a plain counted reference, let go when the key goes
+        // (ObjectMarks.OnDestroy). The two calls are intrinsics: plain counting while no type is cycle-capable.
+
+        /// <summary>A dependent (counted by the caller) about to be stored in a handle's slot `slot` (its dependent
+        /// word) for the target: linked as a store into the target. Returns the value to store. Follow it with
+        /// UnlinkDependent of the slot's old value (0 for none).</summary>
+        [Intrinsic] public static extern int LinkDependent(int dependent, int target, int slot);
+
+        /// <summary>A dependent's count let go (an old value of the slot, or the slot's own going), as the unlink of a
+        /// store into the target.</summary>
+        [Intrinsic] public static extern void UnlinkDependent(int old, int target, int slot);
+
+        /// <summary>LinkDependent with groups: ArenaLink with the target as the container (the slot lies outside it).</summary>
+        public static int ArenaLinkDependent(int dependent, int target, int slot)
+        {
+            if (dependent == 0 || target == 0 || dependent == target) { t_prevSlot = 0; return dependent; }
+            return ArenaLink(dependent, target, slot);
+        }
+
+        /// <summary>UnlinkDependent with groups: ArenaUnlink with the target as the container (a target that is gone:
+        /// a plain release).</summary>
+        public static void ArenaUnlinkDependent(int old, int target, int slot)
+        {
+            if (target == 0 || old == target) { if (old != 0 && old != target) Release(Borrow<object>(old)); if (t_prevSlot == slot) t_prevSlot = 0; return; }
+            ArenaUnlink(old, target, slot);
+        }
+
         // ------------------------------------------------------------------
         // A store that has only the slot's address: through a `ref`, a span, a pointer, a struct's own method, an
         // exchange. Which object the slot is in is the allocator's to say (ObjectOf), and whether the slot is one a
@@ -5041,6 +5193,9 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int LinkAt(int val, int slot);
         [Intrinsic] public static extern void UnlinkAt(int old, int slot);
         [Intrinsic] public static extern bool MoveRefs(int dst, int src, int count);
+        /// <summary>A block of structs whose references may land in slots a cycle can close through, moved one by one
+        /// as struct copies (the compiler's rt.move_structs, Lower/Groups.cs); false, nothing done, for any other T.</summary>
+        [Intrinsic] public static extern bool MoveStructs<T>(int dst, int src, int count);
         [System.ThreadStatic] static int t_atSlot, t_atOwner;
 
         /// <summary>Threads: a store into a slot of the container that can close a cycle is one step (link, exchange,

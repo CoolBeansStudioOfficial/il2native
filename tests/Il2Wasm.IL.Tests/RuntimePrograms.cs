@@ -91,7 +91,11 @@ static class RuntimePrograms
             if (!Wants(filter, name)) continue;
             var src = File.ReadAllText(file);
             string expected;
-            try { expected = Build.Oracle(name, src); }
+            // ("// oracle: none": a unit test of the runtime's own calls, which .NET does not have; its "// out: "
+            // lines are the expected output)
+            var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+            if (lines.Contains("// oracle: none")) expected = string.Concat(lines.Where(l => l.StartsWith("// out: ")).Select(l => l[8..] + "\n"));
+            else try { expected = Build.Oracle(name, src); }
             catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
             string dll;
             try { dll = Assembly(dir, name, src); }

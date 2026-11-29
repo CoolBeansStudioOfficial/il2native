@@ -126,6 +126,14 @@ sealed partial class FunctionLowering
         int dst = E.AddLocal(ValType.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
         E.Set(dst);
+        if (C.LinksLeaves(t))
+        {
+            // (a struct whose references may land in Inside slots: each stored through its address, Lower/Groups.cs;
+            // the copy counts its own, so a moved value's counts go)
+            E.Get(dst); Get(v); E.Call(C.CopyAssignFn(t));
+            if (moved) { Get(v); StructCounts(t, false); Clear(v); }
+            return;
+        }
         if (Kinds.Counted(t) && OldReleased(site)) { Rc(site, RcCategory.StoreOld); E.Get(dst); StructCounts(t, false); }
         E.Get(dst); Get(v); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryCopy);
         if (Kinds.Counted(t)) { if (moved) Clear(v); else { Rc(site, RcCategory.StoreRetain); E.Get(dst); StructCounts(t, true); } }
@@ -869,6 +877,9 @@ sealed partial class FunctionLowering
                 var f = (FieldDesc)n.X!;
                 C.CctorCheck(E, f.OwningType);
                 int addr = Temp(ValType.I32);
+                // (a static readonly field's object stays out of groups: it lasts as long as the program, and what
+                // many structures share from such fields does not make one group of them all, Rt.ArenaPin)
+                if (C.PinsStatic(f)) { Get(n.A[0]); E.Call(C.ArenaPinFn); E.Op(WOp.Drop); }
                 E.I32Addr(C.StaticAddress(f)); E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);
@@ -888,10 +899,19 @@ sealed partial class FunctionLowering
                 var t = (TypeDesc)n.X!;
                 int a = E.AddLocal(ValType.I32);
                 Get(n.A[0]); E.Set(a);
-                if (Kinds.Of(t) == VK.Struct)
+                if (Kinds.Of(t) == VK.Struct && C.LinksLeaves(t)) { E.Get(a); E.Call(C.ClearLinkedFn(t)); }
+                else if (Kinds.Of(t) == VK.Struct)
                 {
                     if (Kinds.Counted(t)) { E.Get(a); StructCounts(t, false); }
                     E.Get(a); E.I32(0); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryFill);
+                }
+                else if (Kinds.Of(t) == VK.Ref && C.Groups.AddressStoreMayLink(t))
+                {
+                    // (null stored through an address that can be an Inside slot: as any such store, Lower/Groups.cs)
+                    int old = E.AddLocal(ValType.I32);
+                    E.I32(0); E.Get(a); E.Call(C.LinkAtFn); E.Op(WOp.Drop);
+                    E.Get(a); E.Load(WOp.I32Load); E.Set(old); E.Get(a); E.I32(0); E.Store(WOp.I32Store);
+                    E.Get(old); E.Get(a); E.Call(C.UnlinkAtFn);
                 }
                 else if (Kinds.Of(t) == VK.Ref) { int old = E.AddLocal(ValType.I32); E.Get(a); E.Load(WOp.I32Load); E.Set(old); E.Get(a); E.I32(0); E.Store(WOp.I32Store); E.Get(old); E.Call(C.Rt.Release); }
                 else { E.Get(a); ZeroOf(t); Store(t, 0); }
@@ -1053,6 +1073,9 @@ sealed partial class FunctionLowering
         if (v.Kind == VK.Struct) { StoreStruct(addr, offset, v, t, moved, site); return; }
         if (v.Kind == VK.Ref)
         {
+            // (a store into a slot a cycle can close through: the group fallback, Lower/Groups.cs)
+            var gk = C.Groups.Any ? C.Groups.KindOf(_body.Method, site) : StoreKind.Plain;
+            if (gk is StoreKind.Link or StoreKind.LinkAt or StoreKind.Fresh) { StoreLinked(addr, offset, v, moved, site, gk); return; }
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
@@ -1061,6 +1084,31 @@ sealed partial class FunctionLowering
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
         }
         else { E.Get(addr); Get(v); Store(t, offset); }
+    }
+
+    /// <summary>A reference stored into an Inside slot (Link: through the object, Rt.ArenaLink(value, container, slot)
+    /// then Rt.ArenaUnlink(old, container, slot), slot 0 for an array's element), or through an address that can land
+    /// in one (LinkAt: "arena.link at"/"arena.unlink at"). The value is counted first (or moved in), as a plain store's;
+    /// every link is followed by its unlink, with the old value (0 for an initializing store, whose old value is null).</summary>
+    void StoreLinked(int addr, int offset, Node v, bool moved, Node site, StoreKind gk)
+    {
+        bool element = site.Op == Opc.StElem;
+        int val = E.AddLocal(ValType.I32), old = E.AddLocal(ValType.I32);
+        void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
+        void Container() => Get(site.A[0]);
+        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        E.Get(val);
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaLinkFreshFn : C.ArenaLinkFn); }
+        else { Slot(); E.Call(C.LinkAtFn); }
+        E.Set(val);
+        bool oldGoes = OldReleased(site);
+        if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
+        E.Set(old);
+        E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
+        if (oldGoes) Rc(site, RcCategory.StoreOld);
+        E.Get(old);
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaUnlinkFreshFn : C.ArenaUnlinkFn); }
+        else { Slot(); E.Call(C.UnlinkAtFn); }
     }
 
     void Binary(Node n)

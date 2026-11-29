@@ -25,6 +25,8 @@ namespace System
                 int dst = (int)Unsafe.AsPointer(ref destination), src = (int)Unsafe.AsPointer(ref source);
                 // (references into slots a cycle can close through: one by one, as stores: Rt.ArenaMove)
                 if (Il2Wasm.Runtime.Rt.IsReference<T>() && Il2Wasm.Runtime.Rt.MoveRefs(dst, src, (int)elementCount)) return;
+                // (structs whose references may land in such slots: one by one, as struct copies: Rt.MoveStructs)
+                if (!Il2Wasm.Runtime.Rt.IsReference<T>() && Il2Wasm.Runtime.Rt.MoveStructs<T>(dst, src, (int)elementCount)) return;
                 if (!Il2Wasm.Runtime.Rt.SingleThreaded())
                 {
                     // threads: counted and exchanged with no store able to come in between; the old references, set

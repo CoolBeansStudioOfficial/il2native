@@ -96,14 +96,14 @@ public static class IntrinsicSignatures
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
             + "Rt.DeadlockDump Rt.MemStatsOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
             + "Rt.NoPlainParents Rt.NoPlainParts Rt.PlainPartsBreak Rt.NoNodePath Rt.NodePathBreak Rt.NoDyingUp Rt.NoDyingNote "
-            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld"),
+            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk"),
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock Rt.MemStatsGrow Rt.MemStatsRecord Rt.MemStatsHash "
-            + "Rt.ArenaVisitObject Rt.LinkAt Rt.ObjectArrayDelegate"),
+            + "Rt.ArenaVisitObject Rt.LinkAt Rt.LinkDependent Rt.ObjectArrayDelegate"),
         (NoReturn, "Rt.Unreachable Rt.Rethrow"),
         // releases: a destroy may run (the release effects of 3.6)
-        (Release, "Rt.Release Rt.ReleaseElements Rt.UnlinkAt"),
+        (Release, "Rt.Release Rt.ReleaseElements Rt.UnlinkAt Rt.UnlinkDependent"),
         // the group fallback's and the thread statics' entry points, lowered as no-ops while no type is cycle-capable
         // and there are no threads (S1, IlCompiler.cs's intrinsic cases: drops, a 0): nothing to write or release. When
         // S2/S3 lower them for real they go back to RawRelease (old values cleared or moved) and RunsCode (a
@@ -118,7 +118,7 @@ public static class IntrinsicSignatures
         (Waits, "Atomic.Wait32"),
         // ---- Il2WasmArrays (6): copies and clears release the old elements of an array of any element type
         (Pure, "Il2WasmArrays.RankOf Il2WasmArrays.ElementSize Il2WasmArrays.HasCountedElements Il2WasmArrays.BoxesElements"),
-        (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements"),
+        (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements Rt.MoveStructs"),
         // ---- Generics (6): folded by the instantiation. New allocates and runs the default constructor of a type
         // named by a literal: the constructor is a call edge of the caller's summary (Summary.cs), so the allocation
         // itself writes nothing

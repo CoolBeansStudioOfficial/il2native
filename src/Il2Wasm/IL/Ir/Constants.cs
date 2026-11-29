@@ -13,6 +13,8 @@ public static class Constants
 {
     /// <summary>il-runtime: the module is the checked build (Rt.Checked is 1: Lower/Checks.cs).</summary>
     public static bool CheckedBuild;
+    /// <summary>The module counts its objects (IlCompiler.CountObjects, the tests' leak check).</summary>
+    public static bool ObjectsCounted;
 
     public static long? OfIntrinsic(MethodDesc m)
     {
@@ -23,9 +25,12 @@ public static class Constants
         {
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "ThreadMode": case "ShareCheck": case "MemStatsOn": case "WideSizes": case "RuntimeLockHeld":
-            case "FirstChanceWanted": case "FramesWanted": case "WeakAny": case "DeadlockDump": case "ArrayMoveMode":
+            case "FirstChanceWanted": case "FramesWanted": case "DeadlockDump": case "ArrayMoveMode":
+            // (S2, Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
+            // handle's target is the marks' answer, Rt.WeakAny, lowered)
+            case "FusedDrop":
                 return 0;
-            case "SingleThreaded": case "RipePages": case "HoldPages": case "FusedDrop":
+            case "SingleThreaded": case "RipePages": case "HoldPages":
                 return 1;
         }
         return Switch(name);
@@ -61,6 +66,18 @@ public static class Constants
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2WASM_" + s);
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
+        // (the owner's ruling on the group fallback, docs/MEMORY-IR.md 5.4, Q1-Q2: no run-time owner-chain walk and no
+        // drop check in the IL front end; IL2WASM_OWNED_CHAIN=1 and IL2WASM_DROP_CHECK=1 turn them on, to measure)
+        if (name == "NoOwnedChain") return Env("OWNED_CHAIN") == "1" ? 0 : 1;
+        // (no walk up the owner chain at all: no up-references, Rt.OnChain; nor AddNode's walk, Rt.NoNodePath)
+        if (name == "ChainWalk") return Env("CHAIN_WALK") == "1" ? 1 : 0;
+        if (name == "NoNodePath") return Env("NODE_PATH") == "1" ? 0 : 1;
+        // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
+        // up-references it left an arena an outside count it never gave back, c017; IL2WASM_ARRAY_REPLACE=1 turns it on)
+        if (name == "NoArrayReplace") return Env("ARRAY_REPLACE") == "1" ? 0 : 1;
+        // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
+        if (name == "NoFreeList" && ObjectsCounted) return 1;
+        if (name == "NoDropCheck") return Env("DROP_CHECK") == "1" ? 0 : 1;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
             return Env(Snake(name)) == "1" ? 1 : 0;

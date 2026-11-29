@@ -47,6 +47,8 @@ public sealed partial class IlCompiler
             _onDestroy = CoreMethod("Il2Wasm.Runtime", "ObjectMarks", "OnDestroy");
             _onFinalize = CoreMethod("Il2Wasm.Runtime", "ObjectMarks", "OnFinalize");
             FunctionFor(_onDestroy); FunctionFor(_onFinalize);
+            // (a group that goes clears the weak handles to all its members first: Rt.WeakDyingAll, Lower/Groups.cs)
+            if (Groups.Any) { FunctionFor(CoreMethod("Il2Wasm.Runtime", "ObjectMarks", "Any")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "ObjectMarks", "WeakDying")); }
             any = true;
         }
         return any;
