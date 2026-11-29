@@ -273,6 +273,13 @@ sealed class FlowBuilder
 
     /// <summary>The elements of an array made in place (new Type[n] and its stores of constant indexes): a flow each; null when it is made
     /// otherwise (a parameter, a field, Type.EmptyTypes) or an element is not stored here.</summary>
+    /// <summary>The node a local read stands for when the local is stored once.</summary>
+    Node Origin(Node n)
+    {
+        for (int i = 0; i < 8 && n.Op == Opc.VarLd && VarStores().TryGetValue(n.I, out var st) && st.Count == 1; i++) n = st[0];
+        return n;
+    }
+
     FlowExpr[]? ArrayElems(Node arr)
     {
         if (arr.Op == Opc.LdNull) return [];
@@ -281,7 +288,7 @@ sealed class FlowBuilder
         var r = new FlowExpr?[(int)arr.A[0].I];
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.StElem && n.A.Length == 3 && n.A[0] == arr)
+                if (n.Op == Opc.StElem && n.A.Length == 3 && Origin(n.A[0]) == arr)
                 {
                     if (n.A[1].Op != Opc.Const || n.A[1].I < 0 || n.A[1].I >= r.Length) return null;
                     var e = Eval(n.A[2]);
@@ -398,6 +405,8 @@ sealed class FlowBuilder
                 if (!ev.Unknown) Facts.Edges.Add((new FlowLoc(c, j + off), ev, _m));
             }
         }
+        // (Type.MakeGenericType: made whether or not its result is looked at)
+        if (c.GetName() == "MakeGenericType" && !sig.IsStatic && n.A.Length == 2 && IsTypeType(c.OwningType)) MakeOf(n, c);
         // (MethodInfo.MakeGenericMethod: the instantiations of the method it is called on that the arguments name)
         if (c.GetName() == "MakeGenericMethod" && !sig.IsStatic && n.A.Length == 2 && c.OwningType is MetadataType { Name: var _ } mo && mo.GetNamespace() == "System.Reflection" && mo.GetName() is "MethodInfo" or "RuntimeMethodInfo")
             Facts.Makes.Add(new FlowMake(null, EvalMethod(n.A[0]), ArrayElems(n.A[1]), Site(n, c), Lib));
