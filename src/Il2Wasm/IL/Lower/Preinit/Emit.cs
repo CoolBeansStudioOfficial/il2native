@@ -29,6 +29,7 @@ public sealed partial class IlCompiler
         }
     }
 
+    static readonly bool s_noPreinitInline = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_INLINE") == "1";
     static readonly bool s_noPreinitFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_FACTS") == "1";
     static readonly bool s_preinitStats = Environment.GetEnvironmentVariable("IL2WASM_PREINIT_STATS") == "1";
 

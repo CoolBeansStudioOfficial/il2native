@@ -107,6 +107,7 @@ public sealed partial class IlCompiler : IReachHost
         plan.Entry = entry;
         if (Pipeline.Inline && ctx.FinalRound)
         {
+            Inline.PreinitedType = s_noPreinitInline ? null : t => Preinit(t) != null;
             for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
             {
                 Canon.Run(ctx, plan, site);
