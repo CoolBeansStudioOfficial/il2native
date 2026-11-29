@@ -260,6 +260,12 @@ public sealed class ProgramFacts : ISccpOracle
     public Val Call(Node call, Val[] args, out bool removable)
     {
         var v = Pure.CallValue(call, args, out removable);
+        // (the live view: a pure static call's value under constant arguments is read only once the callee's own return is known. A
+        // call whose arguments are constant now and not later reads the callee's return then, which is Top while the callee is not
+        // reached: the value would rise, 0 to Top. So the call stays, its edge reaches the callee, and its value is Top until then.)
+        if (Previous is { Optimistic: true } live && (v.State != Val.S.Bottom || removable) && call.X is MethodDesc pm && pm.Signature.IsStatic && !Opaque(pm)
+            && !(pm.OwningType is MetadataType po && po.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal)) && Substitutions.Method(pm) is not { HasValue: true } && !live.HasReturn(pm))
+        { removable = false; return Val.Top; }
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         if ((CallKind)call.Sub == CallKind.Direct)

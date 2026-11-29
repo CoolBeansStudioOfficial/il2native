@@ -281,6 +281,9 @@ public sealed class RoundFacts
     TypeDesc[] ConstructedCore(TypeDesc b) => Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
 
     /// <summary>Whether the round reached a method (by any way: a call, a dispatch, a function pointer, reflection).</summary>
+    /// <summary>The method has a return fact (it was imported and returns a value).</summary>
+    public bool HasReturn(MethodDesc m) => Returns.ContainsKey(m);
+
     public bool Reached(MethodDesc m)
     {
         bool v = ReachedCore(m);
