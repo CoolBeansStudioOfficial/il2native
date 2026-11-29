@@ -108,10 +108,13 @@ public sealed partial class IlCompiler
         MethodDesc? _cur;
         readonly Dictionary<MethodDesc, List<(MethodDesc? M, TypeDesc? T, bool Direct)>> _deferred = new();
         /// <summary>A seed tied to the method lowering made it for: it is rooted (a type constructed) once that method is reached.</summary>
-        public void Defer(MethodDesc why, MethodDesc? m, TypeDesc? t, bool direct)
+        public void Defer(MethodDesc[] why, MethodDesc? m, TypeDesc? t, bool direct)
         {
-            if (!_deferred.TryGetValue(why, out var l)) _deferred[why] = l = [];
-            l.Add((m, t, direct));
+            foreach (var w in why)
+            {
+                if (!_deferred.TryGetValue(w, out var l)) _deferred[w] = l = [];
+                l.Add((m, t, direct));
+            }
         }
         static void Why2(TypeDesc t, string why) { if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_INIT") is { Length: > 0 } wi && t.ToString()!.Contains(wi)) Console.Error.WriteLine($"no preinit of {t}: {why}"); }
         readonly HashSet<TypeDesc> _inited = [];
@@ -229,8 +232,8 @@ public sealed partial class IlCompiler
         List<TypeDesc> seedTypes = [];
         List<MethodDesc> jSeeds = [];
         List<TypeDesc> jTypes = [];
-        Dictionary<MethodDesc, MethodDesc?> seedWhy = new();
-        Dictionary<TypeDesc, MethodDesc?> typeWhy = new();
+        Dictionary<MethodDesc, MethodDesc[]> seedWhy = new();
+        Dictionary<TypeDesc, MethodDesc[]> typeWhy = new();
         HashSet<MethodDesc> seedIndirect = [];
         Il2Wasm.IL.Reach.RoundFacts facts = null!, finalFacts = null!;
         HashSet<MethodDesc>? taken = null, reachedBefore = null;
@@ -246,9 +249,9 @@ public sealed partial class IlCompiler
             foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
             host.RootPluginExports();
             host.RootStateExports();
-            foreach (var m in seeds) if (s_justified && seedWhy.TryGetValue(m, out var sw) && sw != null) wl.Defer(sw, m, null, !seedIndirect.Contains(m)); else wl.Sv.Root(m, !seedIndirect.Contains(m));
-            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") { foreach (var t in seedTypes) Console.Error.WriteLine("seed type " + t + " why " + (typeWhy.TryGetValue(t, out var tyw) ? tyw : "-")); foreach (var m in seeds) Console.Error.WriteLine("seed method " + m); }
-            foreach (var t in seedTypes) if (s_justified && typeWhy.TryGetValue(t, out var tw) && tw != null) wl.Defer(tw, null, t, true); else wl.Sv.SeedConstructed(t);
+            foreach (var m in seeds) if (s_justified && seedWhy.TryGetValue(m, out var sw)) wl.Defer(sw, m, null, !seedIndirect.Contains(m)); else wl.Sv.Root(m, !seedIndirect.Contains(m));
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") { foreach (var t in seedTypes) Console.Error.WriteLine("seed type " + t + " why " + (typeWhy.TryGetValue(t, out var tyw) ? string.Join(",", tyw.Select(x => x.ToString())) : "-")); foreach (var m in seeds) Console.Error.WriteLine("seed method " + m); }
+            foreach (var t in seedTypes) if (s_justified && typeWhy.TryGetValue(t, out var tw)) wl.Defer(tw, null, t, true); else wl.Sv.SeedConstructed(t);
             wl.Sv.Reach();
             facts = wl.P.Close(LiveImplementationsOf(wl), wl.Sv.ConstructedList);
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FIELD") is { Length: > 0 } wf0)
@@ -266,8 +269,8 @@ public sealed partial class IlCompiler
             if (!gate) break;
             var w = FreshRound(round++, false);
             // (the seeds that count: those tied to a method the facts' reach does not have are not)
-            jSeeds = seeds.Where(m => !s_justified || !seedWhy.TryGetValue(m, out var sw2) || sw2 == null || wl.Sv.IsReached(sw2)).ToList();
-            jTypes = seedTypes.Where(t => !s_justified || !typeWhy.TryGetValue(t, out var tw2) || tw2 == null || wl.Sv.IsReached(tw2)).ToList();
+            jSeeds = seeds.Where(m => !s_justified || !seedWhy.TryGetValue(m, out var sw2) || sw2.Any(wl.Sv.IsReached)).ToList();
+            jTypes = seedTypes.Where(t => !s_justified || !typeWhy.TryGetValue(t, out var tw2) || tw2.Any(wl.Sv.IsReached)).ToList();
             w.Facts.Previous = facts; w._seedMethods = jSeeds; w._seedTypes = jTypes;
             w.Reach(entry);
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
@@ -332,7 +335,7 @@ public sealed partial class IlCompiler
 
     /// <summary>What a whole round's lowering added that the IR's summaries do not show: the methods it imported late or
     /// kept from the seeds, and the types it constructed.</summary>
-    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; public Dictionary<MethodDesc, MethodDesc?> SeedWhy = new(); public Dictionary<TypeDesc, MethodDesc?> TypeWhy = new(); public HashSet<MethodDesc> Indirect = []; }
+    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; public Dictionary<MethodDesc, MethodDesc[]> SeedWhy = new(); public Dictionary<TypeDesc, MethodDesc[]> TypeWhy = new(); public HashSet<MethodDesc> Indirect = []; }
 
     static readonly bool s_seedIndirectAll = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDINDIRECT") == "1";
 
@@ -349,10 +352,10 @@ public sealed partial class IlCompiler
             SeedTypes = c._constructedOrder.Where(t => !sv.IsConstructed(t)).ToList(),
         };
         // (a seed lowering made while it lowered a method of the reach is tied to that method: it counts as long as the method is reached)
-        foreach (var m in st.Seeds) if (c._lateWhy.TryGetValue(m, out var wm) && wm != null && sv.IsReached(wm)) st.SeedWhy[m] = wm;
+        foreach (var m in st.Seeds) if (c.Needs.MethodRequesters(m) is { } wm && wm.All(sv.IsReached)) st.SeedWhy[m] = wm;
         // (a seed its lowering reached from code the IR does not call it from is a root of unknown callers: its arguments are not known)
         foreach (var m in st.Seeds) if (!s_seedIndirectAll && !c.Facts.IsIndirect(m)) { } else st.Indirect.Add(m);
-        foreach (var t in st.SeedTypes) if (c.WhyConstructed(t) is { } wt && sv.IsReached(wt)) st.TypeWhy[t] = wt;
+        foreach (var t in st.SeedTypes) if (c.Needs.TypeRequesters(t) is { } wt && wt.All(sv.IsReached)) st.TypeWhy[t] = wt;
         return st;
     }
 

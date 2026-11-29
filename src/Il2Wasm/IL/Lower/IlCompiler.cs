@@ -745,6 +745,7 @@ public sealed partial class IlCompiler
             u = ImportMethod(m);
             _solver?.Late(u);
             _lateWhy[m] = _compiling;
+            Needs.Method(m, _compiling);
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }
         if (u.ErrorBeforeImport) u.Error!.Throw();
@@ -806,6 +807,7 @@ public sealed partial class IlCompiler
     internal void Constructed(TypeDesc t)
     {
         TypeId(t);
+        Needs.Type(t, _compiling);
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
@@ -815,6 +817,8 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, MethodDesc?> _whyConstructed = new();
     /// <summary>The method being lowered when lowering imported a method late (the worklist ties the seed to it).</summary>
     internal readonly Dictionary<MethodDesc, MethodDesc?> _lateWhy = new();
+    /// <summary>Every request of lowering that the IR's summaries do not show, with its requesters (Lower/Need.cs).</summary>
+    internal readonly NeedLog Needs = new();
     internal MethodDesc? WhyConstructed(TypeDesc t) => _whyConstructed.GetValueOrDefault(t);
 
     // ------------------------------------------------------------------ dispatch
