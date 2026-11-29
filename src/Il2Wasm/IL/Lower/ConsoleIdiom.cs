@@ -1,38 +1,36 @@
 #nullable enable
 using System;
 using System.Linq;
+using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Reach;
-using Internal.IL;
-using Internal.IL.Stubs;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
 namespace Il2Wasm.IL.Lower;
 
-/// <summary>The UTF-8 stream writer idiom (docs/SIZE-HELLO.md section 8): a pattern rule over the shape
-/// "every StreamWriter in the program encodes with the stock UTF-8 encoding and its replacement fallback". Console.Out
-/// and Console.Error are StreamWriters of that shape, and the stock libraries' IL stays as it is (SPEC 9): what changes is
-/// how the compiler lowers one private method, StreamWriter.Flush(bool, bool), when the whole program's facts prove the
-/// shape.
+/// <summary>The UTF-8 encoder idiom (docs/SIZE-HELLO.md section 8, docs/IDIOMS.md): a pattern rule over the shape "a
+/// buffer of chars is turned into UTF-8 bytes by an encoder whose encoding is proven to be the stock UTF-8 with its
+/// replacement fallback". Console.Out and Console.Error are writers of that shape (StreamWriter's flush encodes its
+/// buffer with its encoder, and writes the bytes to its stream); so is any writer, of any language, that encodes with
+/// the same <c>Encoder.GetBytes(ReadOnlySpan&lt;char&gt;, Span&lt;byte&gt;, bool)</c>. The stock libraries' IL stays as it is
+/// (SPEC 9); the rule rewrites, in a body as the program is reached, a call of that signature on an encoder.
 ///
-/// <para>The shape, from the round before's facts (RoundFacts), all of them monotone (each only removes code):</para>
+/// <para>The shape, from the round before's facts (RoundFacts), each only removing code as the rounds go on:</para>
 /// <list type="bullet">
-/// <item>every StreamWriter's <c>_encoding</c> is of one exact type: <c>UTF8Encoding.UTF8EncodingSealed</c> (the
-/// <c>Encoding.UTF8</c> and the no-BOM one: the encodings a program cannot make otherwise, and whose encoder fallback is
-/// the replacement "�" fixed by their constructor), or the console's <c>ConsoleEncoding</c> wrapping one (whose
-/// encoder is the wrapped one's), and its <c>_encoder</c> is an <c>EncoderNLS</c>;</item>
-/// <item>nothing the program reaches sets an Encoding's EncoderFallback (<c>Encoding.set_EncoderFallback</c> is not
-/// reached: it is the only way to change a read-only encoding's fallback, on a Clone). That is the program's way to a
-/// UTF-8 encoder that throws or replaces with another string. A program that changes Console.OutputEncoding, or makes its
-/// own StreamWriter over another encoding, has a field of another type, and takes the stock path.</item>
+/// <item>the only encoder class the program constructs is <c>EncoderNLS</c> (no other encoder, no program's own subclass);</item>
+/// <item>every <c>EncoderNLS</c>'s encoding is of one exact type, <c>UTF8Encoding.UTF8EncodingSealed</c>: the type of
+/// <c>Encoding.UTF8</c> and of the no-BOM one, which a program cannot construct otherwise and whose constructor gives it the
+/// replacement "�" fallback. A program that gives any encoder another encoding (Console.OutputEncoding, a writer over
+/// UTF-16, Latin-1 or a throwing UTF-8) has a field of another type: the stock path;</item>
+/// <item>nothing the program reaches sets an EncoderFallback: neither <c>Encoding.set_EncoderFallback</c> (the only way to
+/// change a read-only encoding's fallback, on a Clone) nor <c>Encoder.set_Fallback</c>.</item>
 /// </list>
 ///
-/// <para>What it does: the stub body of Flush(bool, bool) is one call, to <c>Il2Wasm.Runtime.Utf8StreamWriter.Flush</c>,
-/// which does what the stock body does (the preamble, the buffer, the stream's Write and Flush, the dangling high
-/// surrogate in the encoder's own state) with the UTF-8 transcoding done in place. The stock body's encoder, with its
-/// fallback buffers, its overflow and recursion errors and their messages, is not reached. The output bytes are the
-/// same: the stock encoder with a replacement fallback writes one U+FFFD (EF BF BD) for each lone surrogate, as the
-/// helper does. Any other path to the encoder (WriteAsync, FlushAsync) keeps the stock code, with the same state field.
+/// <para>What it does: the call becomes a call of <c>Il2Wasm.Runtime.Utf8Encoder.GetBytes</c>, which writes the same bytes: one
+/// U+FFFD (EF BF BD) for each lone surrogate, a high surrogate at the end of the chars (flush false) kept in the encoder's own
+/// state, <c>EncoderNLS._charLeftOver</c>, as the stock one keeps it, and the stock's ArgumentException when the destination is
+/// too small. The stock encoder, its fallback buffers, their error paths and messages are not reached by it. The
+/// destination of the bytes (the stream, the native write) is untouched: the stock IL still writes them.
 /// IL2WASM_NO_CONSOLE_IDIOM=1 turns it off.</para></summary>
 public static class ConsoleIdiom
 {
@@ -43,61 +41,65 @@ public static class ConsoleIdiom
     public static bool Applied { get; private set; }
     public static void Reset() => Applied = false;
 
-    /// <summary>The stub IL for m when m is StreamWriter.Flush(bool, bool) and the facts prove the shape, else null (the
-    /// stock IL). Every fact is read through RoundFacts' accessors, so the import cache records them.</summary>
-    public static MethodIL? Replace(MethodDesc m, RoundFacts? facts)
+    /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
+    public static void Apply(Body body, RoundFacts? facts)
     {
-        if (Off || facts == null || m.Signature.IsStatic || m.Signature.Length != 2 || m.GetName() != "Flush") return null;
-        if (m.OwningType is not EcmaType { Name: var _ } sw || sw.GetName() != "StreamWriter" || sw.GetNamespace() != "System.IO") return null;
-        if (m.Signature[0].Category != TypeFlags.Boolean || m.Signature[1].Category != TypeFlags.Boolean || !m.Signature.ReturnType.IsVoid) return null;
-        var ctx = m.Context;
-        if (ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "Utf8StreamWriter"u8, throwIfNotFound: false) is not MetadataType helperType) return null;
-        var helper = helperType.GetMethods().FirstOrDefault(x => x.GetName() == "Flush" && x.Signature.IsStatic && x.Signature.Length == 3);
-        if (helper == null || sw.Module != ctx.SystemModule) return null;
-
-        // (the shape)
-        var encoding = sw.GetField("_encoding"u8);
-        var encoder = sw.GetField("_encoder"u8);
-        if (encoding == null || encoder == null) return Skip(m, "StreamWriter's fields are not as expected");
-        if (Exact(facts.Field(encoder), ctx, "System.Text", "EncoderNLS") == null) return Skip(m, "_encoder is not one exact EncoderNLS: " + facts.Field(encoder));
-        var et = Exact(facts.Field(encoding), null, null, null);
-        if (et is not MetadataType emt) return Skip(m, "_encoding is not of one exact type: " + facts.Field(encoding));
-        if (!IsSealedUtf8(emt))
+        if (Off || facts == null) return;
+        Node[]? calls = null;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.Call && n.X is MethodDesc m && IsGetBytes(m)) calls = [.. calls ?? [], n];
+        if (calls == null) return;
+        var helper = Helper(body.Method.Context);
+        if (helper == null || !Proven(body.Method.Context, facts)) return;
+        foreach (var n in calls)
         {
-            if (emt.GetName() != "ConsoleEncoding" || emt.GetNamespace() != "System.Text" || emt.GetField("_encoding"u8) is not { } inner
-                || Exact(facts.Field(inner), null, null, null) is not MetadataType it || !IsSealedUtf8(it))
-                return Skip(m, "_encoding is " + emt + ", not UTF-8 or the console's wrapper of it");
+            n.X = helper;
+            n.Sub = (byte)CallKind.Direct;
+            n.Ovf = false;
         }
-        if (ctx.SystemModule.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encodingType) return null;
-        foreach (var x in encodingType.GetMethods())
-            if (x.GetName() == "set_EncoderFallback" && facts.Reached(x)) return Skip(m, "a program that sets an EncoderFallback");
-
-        var e = new ILEmitter();
-        var c = e.NewCodeStream();
-        c.EmitLdArg(0); c.EmitLdArg(1); c.EmitLdArg(2);
-        c.Emit(ILOpcode.call, e.NewToken(helper));
-        c.Emit(ILOpcode.ret);
         Applied = true;
-        if (s_log) Console.Error.WriteLine("console idiom: StreamWriter.Flush -> " + helper + " (" + emt + ")");
-        return e.Link(m);
     }
 
-    static MethodIL? Skip(MethodDesc m, string why)
+    /// <summary>Encoder.GetBytes(ReadOnlySpan&lt;char&gt;, Span&lt;byte&gt;, bool), or EncoderNLS's override of it.</summary>
+    static bool IsGetBytes(MethodDesc m)
+    {
+        var sig = m.Signature;
+        if (sig.IsStatic || sig.Length != 3 || m.GetName() != "GetBytes" || sig.ReturnType.Category != TypeFlags.Int32 || sig[2].Category != TypeFlags.Boolean) return false;
+        if (m.OwningType is not MetadataType { Module: EcmaModule } ot || ot.GetNamespace() != "System.Text" || ot.GetName() is not ("Encoder" or "EncoderNLS")) return false;
+        return IsSpanOf(sig[0], "ReadOnlySpan`1", TypeFlags.Char) && IsSpanOf(sig[1], "Span`1", TypeFlags.Byte);
+    }
+
+    static bool IsSpanOf(TypeDesc t, string name, TypeFlags element) =>
+        t is MetadataType { HasInstantiation: true } mt && mt.GetNamespace() == "System" && mt.GetName() == name && mt.Instantiation[0].Category == element;
+
+    static MethodDesc? Helper(TypeSystemContext ctx) =>
+        ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "Utf8Encoder"u8, throwIfNotFound: false) is MetadataType t
+            ? t.GetMethods().FirstOrDefault(x => x.GetName() == "GetBytes" && x.Signature.IsStatic && x.Signature.Length == 4) : null;
+
+    /// <summary>The shape's facts (each read goes through RoundFacts, so the import cache records it).</summary>
+    static bool Proven(TypeSystemContext ctx, RoundFacts facts)
+    {
+        var sys = ctx.SystemModule;
+        if (sys.GetType("System.Text"u8, "Encoder"u8, throwIfNotFound: false) is not MetadataType encoder
+            || sys.GetType("System.Text"u8, "EncoderNLS"u8, throwIfNotFound: false) is not MetadataType nls
+            || sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("the types are not as expected");
+        var made = facts.ConstructedOf(encoder);
+        if (made.Length != 1 || made[0] != nls) return Skip("encoders constructed: " + string.Join(", ", made.Select(t => t.ToString())));
+        if (nls.GetField("_encoding"u8) is not { } field) return Skip("EncoderNLS has no _encoding");
+        var v = facts.Field(field);
+        if (v.State is not (Val.S.NonNull or Val.S.Typed) || v.Type is not MetadataType et || et.GetName() != "UTF8EncodingSealed"
+            || et.ContainingType is not MetadataType { } outer || outer.GetName() != "UTF8Encoding" || outer.GetNamespace() != "System.Text")
+            return Skip("the encoders' encoding is " + v);
+        foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.Reached(x)) return Skip("an encoding's EncoderFallback is set");
+        foreach (var x in encoder.GetMethods()) if (x.GetName() == "set_Fallback" && facts.Reached(x)) return Skip("an encoder's Fallback is set");
+        if (s_log) Console.Error.WriteLine("console idiom: applied (encoders: EncoderNLS over UTF8EncodingSealed)");
+        return true;
+    }
+
+    static bool Skip(string why)
     {
         if (s_log) Console.Error.WriteLine("console idiom: not applied: " + why);
-        return null;
-    }
-
-    /// <summary>UTF8Encoding.UTF8EncodingSealed: the nested class of Encoding.UTF8 and the no-BOM encoding.</summary>
-    static bool IsSealedUtf8(MetadataType t) =>
-        t.GetName() == "UTF8EncodingSealed" && t.ContainingType is MetadataType { } o && o.GetName() == "UTF8Encoding" && o.GetNamespace() == "System.Text";
-
-    /// <summary>The one exact type a field's value has (null or an object of exactly it), when it has one; with a name,
-    /// only that type.</summary>
-    static TypeDesc? Exact(Val v, TypeSystemContext? ctx, string? ns, string? name)
-    {
-        if (v.State is not (Val.S.NonNull or Val.S.Typed) || v.Type == null) return null;
-        if (name != null && (v.Type is not MetadataType mt || mt.GetName() != name || mt.GetNamespace() != ns)) return null;
-        return v.Type;
+        return false;
     }
 }

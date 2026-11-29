@@ -66,6 +66,7 @@ public sealed class RoundFacts
         'f' => FieldCore((FieldDesc)key).ToString(),
         'w' => WrittenCore((FieldDesc)key) ? "1" : "0",
         'x' => ReachedCore((MethodDesc)key) ? "1" : "0",
+        'c' => string.Join(";", ConstructedCore((TypeDesc)key).Select(t => t.ToString())),
         'i' => ImplsText(ImplsCore((MethodDesc)key)),
         _ => throw new InvalidOperationException("read " + kind),
     };
@@ -190,6 +191,16 @@ public sealed class RoundFacts
     /// <summary>The methods the round reached (each one lowered, or inlined into one that was): a method of this round
     /// is a subset of it, so a method not in it is not reached by any later round. Idioms (Lower/ConsoleIdiom.cs) read it.</summary>
     public HashSet<MethodDesc> ReachedMethods = [];
+
+    /// <summary>The types the round constructed that are of a class or derive from it (itself included), in a fixed order.</summary>
+    public TypeDesc[] ConstructedOf(TypeDesc b)
+    {
+        var v = ConstructedCore(b);
+        Log?.Add(('c', b, 0, string.Join(";", v.Select(t => t.ToString()))));
+        return v;
+    }
+
+    TypeDesc[] ConstructedCore(TypeDesc b) => Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
 
     /// <summary>Whether the round reached a method (by any way: a call, a dispatch, a function pointer, reflection).</summary>
     public bool Reached(MethodDesc m)

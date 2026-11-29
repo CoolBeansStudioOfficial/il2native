@@ -43,17 +43,18 @@ public sealed class ProgramFacts : ISccpOracle
         if (!Off && Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
-            // (the same answers as when it was kept: the same idiom decision)
-            il = Il2Wasm.IL.Lower.ConsoleIdiom.Replace(m, Previous) ?? il;
-            return facts == null ? Importer.Import(m, il) : Importer.Import(m, il, facts);
+            // (the same answers as when it was kept: the same idiom decisions)
+            var kept = facts == null ? Importer.Import(m, il) : Importer.Import(m, il, facts);
+            Il2Wasm.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
+            return kept;
         }
         var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
-        // (a body the program's facts replace, the console idiom (Lower/ConsoleIdiom.cs): its reads of the facts are recorded
-        // with the constant propagation's)
-        if (log != null) Previous!.Log = log;
-        try { if (!Off) il = Il2Wasm.IL.Lower.ConsoleIdiom.Replace(m, Previous) ?? il; }
-        finally { if (log != null) Previous!.Log = null; }
         var body = Importer.Import(m, il);
+        // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
+        // facts are recorded with the constant propagation's)
+        if (log != null) Previous!.Log = log;
+        try { if (!Off) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
+        finally { if (log != null) Previous!.Log = null; }
         if (Off) { summary = Il2Wasm.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
         if (log != null) Previous!.Log = log;
         Sccp s;
@@ -62,7 +63,14 @@ public sealed class ProgramFacts : ISccpOracle
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
-        var final = facts == null ? body : Importer.Import(m, il, facts);
+        var final = body;
+        if (facts != null)
+        {
+            final = Importer.Import(m, il, facts);
+            if (log != null) Previous!.Log = log;
+            try { Il2Wasm.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
+            finally { if (log != null) Previous!.Log = null; }
+        }
         summary.AddEdges(final, host);
         if (log != null) Cache!.Put(m, log, facts, summary);
         return final;
