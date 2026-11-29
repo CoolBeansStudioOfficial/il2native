@@ -1411,10 +1411,12 @@ namespace Il2Wasm.Runtime
         /// since 64 MB, and at 3 GB, so a long run shows its heap's make-up as it grows.</summary>
         public static void MsGrow()
         {
-            MsWalk();
+            // (a walk goes through the whole heap: only at the doublings, not at every growth)
             int pages = Mem.Size();
-            if (pages >= s_msNextFull) { MsFull("grow-full"); s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2; }
-            else MsLine("grow");
+            if (pages < s_msNextFull) return;
+            MsWalk();
+            MsFull("grow-full");
+            s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2;
         }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
@@ -5985,26 +5987,63 @@ namespace Il2Wasm.Runtime
         // destruction once the members are taken out (the finalizers, the clears, the frees) waits in a list of the
         // thread's own and runs when its outermost RuntimeUnlock gives the lock back; the cut references go with it.
         [System.ThreadStatic] static int t_defQ, t_defN, t_defCap, t_defRunning;
-        const int DefEntry = 24;
+        const int DefEntry = 28;
+
+        // (the checked build's ring of the last deferrals and runs: kind (1 push, 2 pop), first, link, thread, the queue's length after)
+        static int s_defLog, s_defLogN;
+        static void DefNote(int kind, int first, int link, int left, int at2 = 0)
+        {
+            if (!Checked()) return;
+            if (s_defLog == 0) s_defLog = Alloc(32 * 20);
+            int at = s_defLog + 20 * (s_defLogN++ & 31);
+            Mem.StoreI32(at, kind); Mem.StoreI32(at + 4, first); Mem.StoreI32(at + 8, link); Mem.StoreI32(at + 12, at2); Mem.StoreI32(at + 16, left);
+        }
+        static string DefLogText()
+        {
+            string t = "";
+            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : Mem.LoadI32(at) == 2 ? "pop" : "grow") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " entry @" + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
+            return t;
+        }
+
+        /// <summary>The checked build's walk of a deferred destruction's member list (through the word `link`): its length, or -1 - the step
+        /// at which a member is no block of the heap.</summary>
+        static int DefWalk(int first, int link)
+        {
+            int n = 0;
+            int end = link == 12 ? first : 0;
+            for (int m = first; m != 0; m = FinNext(m, end, link), n++)
+                if ((m & 3) != 0 || (uint)m < (uint)s_runLo || (uint)m >= (uint)s_top || n > 100000000) return -1 - n;
+            return n;
+        }
 
         static void Defer(int first, int link, int ar, bool fin, int cutBase)
         {
             int n = s_cutN - cutBase, cuts = 0;
             if (n > 0) { cuts = Alloc(n * 8); Mem.Copy(cuts, s_cutQ + 8 * cutBase, n * 8); }
             s_cutN = cutBase;
+            // (the references the finalizers see, put back now, while the lock is held. Before the queue is looked at: putting a
+            // reference back counts it, which can end another destruction, and that one is deferred here, taking the slot this
+            // one would have had: an entry written over, a queue grown under the pointer held; seen as a spin and a corrupt list
+            // in the self-hosted compiler)
+            if (fin) FinPrepare(first, link, cuts, 0, n);
             if (t_defN == t_defCap)
             {
                 int cap = t_defCap == 0 ? 8 : t_defCap * 2;
                 int nq = Alloc(cap * DefEntry);
                 if (t_defQ != 0) { Mem.Copy(nq, t_defQ, t_defN * DefEntry); Free(t_defQ, t_defCap * DefEntry); }
                 t_defQ = nq; t_defCap = cap;
+                DefNote(3, nq, cap, t_defN);
             }
+            if (Checked() && t_defN >= t_defCap) { ChkSay("checked: the queue of deferred destructions is full: left " + t_defN + " cap " + t_defCap + " queue @" + t_defQ + " thread " + ThreadId() + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
             int e = t_defQ + DefEntry * t_defN;
-            // (the references the finalizers see, put back now, while the lock is held)
-            if (fin) FinPrepare(first, link, cuts, 0, n);
             Mem.StoreI32(e, first); Mem.StoreI32(e + 4, link); Mem.StoreI32(e + 8, ar); Mem.StoreI32(e + 12, fin ? 1 : 0);
             Mem.StoreI32(e + 16, cuts); Mem.StoreI32(e + 20, n);
+            int walked = Checked() ? DefWalk(first, link) : 0;
+            if (walked < 0) { ChkSay("checked: a destruction deferred with a member that is no block of the heap: first @" + first + " link " + link + " step " + (-1 - walked)); Mem.StoreI32(-4, 0); }
+            Mem.StoreI32(e + 24, walked);
             t_defN++;
+            DefNote(1, first, link, t_defN, e);
+            if (Checked() && (Mem.LoadI32(e) != first || t_defQ + DefEntry * (t_defN - 1) != e)) { ChkSay("checked: a deferral's entry is not where it was written: e @" + e + " queue @" + t_defQ + " left " + t_defN + " first " + first + " read back " + Mem.LoadI32(e) + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
         }
 
         /// <summary>Called by the outermost RuntimeUnlock (threads): the destructions this thread left for then.</summary>
@@ -6019,6 +6058,16 @@ namespace Il2Wasm.Runtime
                 int first = Mem.LoadI32(e), link = Mem.LoadI32(e + 4), ar = Mem.LoadI32(e + 8), cuts = Mem.LoadI32(e + 16), n = Mem.LoadI32(e + 20);
                 bool fin = Mem.LoadI32(e + 12) != 0;
                 int end = link == 12 ? first : 0;
+                DefNote(2, first, link, t_defN, e);
+                if (Checked())
+                {
+                    int was = Mem.LoadI32(e + 24), now = DefWalk(first, link);
+                    if (was != now)
+                    {
+                        ChkSay("checked: a deferred destruction's members changed between the deferral and its run: first @" + first + " link " + link + " fin " + fin + " length then " + was + " now " + now + " (negative: the step - 1 at which a member is no block); queue @" + t_defQ + " cap " + t_defCap + " left " + t_defN + " entry @" + e + " thread " + ThreadId() + " words " + Mem.LoadI32(e) + " " + Mem.LoadI32(e + 4) + " " + Mem.LoadI32(e + 8) + " " + Mem.LoadI32(e + 12) + " " + Mem.LoadI32(e + 16) + " " + Mem.LoadI32(e + 20) + " " + Mem.LoadI32(e + 24) + " log" + DefLogText());
+                        Mem.StoreI32(-4, 0);
+                    }
+                }
                 bool back = fin && FinPhaseCuts(first, link, cuts, 0, n, true, prepared: true);
                 if (cuts != 0) Free(cuts, n * 8);
                 if (!back)

@@ -159,16 +159,18 @@ namespace System
             return Il2Wasm.Runtime.Mem.LoadI32(addr) ^ Il2Wasm.Runtime.Mem.LoadI32(addr + 4);
         }
 
-        /// <summary>A struct field of type `e` (`size` bytes) at addr, as a box of its own. A struct with references is not
-        /// supported yet (the box would need to count them).</summary>
+        /// <summary>A struct field of type `e` (`size` bytes) at addr, as a box of its own. A struct with references is counted (as MemberwiseClone does).</summary>
         private static object BoxField(int e, int addr, int size)
         {
-            if ((Il2Wasm.Runtime.TypeInfo.Flags2(e) & 1) != 0)
-                throw new NotSupportedException("il2wasm: comparing a struct field with references is not supported yet");
             int off = Il2Wasm.Runtime.TypeInfo.BoxOffset(e);
             int box = Il2Wasm.Runtime.Rt.AllocObject(off + size, e);
+            // (as MemberwiseClone: the bytes copied and the references they hold counted, with no store able to come in between)
+            Il2Wasm.Runtime.Rt.BulkEnter();
             Il2Wasm.Runtime.Mem.Copy(box + off, addr, size);
-            return Il2Wasm.Runtime.Rt.Take<object>(box);
+            var boxed = Il2Wasm.Runtime.Rt.Take<object>(box);
+            if ((Il2Wasm.Runtime.TypeInfo.Flags2(e) & 1) != 0) Il2Wasm.Runtime.Rt.RetainContents(boxed);
+            Il2Wasm.Runtime.Rt.BulkExit();
+            return boxed;
         }
 
         /// <summary>A Nullable of argument `e` at addr, as its boxed value: null when it has no value.</summary>
