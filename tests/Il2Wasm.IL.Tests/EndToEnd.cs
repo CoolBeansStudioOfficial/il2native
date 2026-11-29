@@ -100,7 +100,7 @@ static class EndToEnd
     public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false) => CompileOnFramework(dir, name, source, countObjects, out _);
 
     /// <summary>The same, with the module's types by header id and the program's own module (for the leak check).</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program) info)
+    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Wasm.IL.Memory.ThreadEscape? Escape) info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
@@ -113,7 +113,7 @@ static class EndToEnd
         if (countObjects) comp.CountObjects = true;
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
         var bytes = Dump("fw." + name, comp.Compile(entry));
-        info = (comp.FinalTypes, module);
+        info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
 
@@ -168,6 +168,18 @@ static class EndToEnd
             {
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
                 actual = Run(wasm, name);
+                // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
+                // classes, by name: shared types may be reached by two threads, local ones by no more than one)
+                foreach (var el in lines.Where(l => l.StartsWith("// escape: ")))
+                {
+                    var words = el[11..].Split(' ', 2);
+                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                        bool may = t != null && info.Escape != null && info.Escape.MayShare(null, t);
+                        c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
+                    }
+                }
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
                 if (lt >= 0 && programTypes)

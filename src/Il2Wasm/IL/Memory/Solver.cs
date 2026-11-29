@@ -169,6 +169,7 @@ public sealed class Solver
     {
         LateImports++; LateMethods.Add(u.Method); _late.Add(u.Method);
         if (s_lateTrace) Console.Error.WriteLine("mem: late import " + u.Method);
+        if (s_lateTrace && Environment.GetEnvironmentVariable("IL2WASM_LATE_STACK") is { Length: > 0 } ls && u.Method.ToString()!.Contains(ls)) Console.Error.WriteLine(Environment.StackTrace);
         // (the type sets did not see its stores and calls: another round must be made; not for one with no reference
         // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
         // object, imported late in the last round. A method it calls that is new is imported late itself)

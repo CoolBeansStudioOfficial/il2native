@@ -40,6 +40,8 @@ public sealed partial class IlCompiler
 
     public byte[] Compile(MethodDesc entry)
     {
+        // (a measurement: the threaded build's code and runtime for a program that starts no thread, which then shares nothing)
+        if (Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_FORCE_THREAD_BUILD") == "1" && !_restarted) { Ir.Constants.Threads = true; try { return CompileOnce(entry); } finally { Ir.Constants.Threads = false; } }
         if (_round != 0 || _restarted) return CompileOnce(entry);
         Ir.Constants.Threads = false;
         try { return CompileOnce(entry); }
@@ -53,6 +55,7 @@ public sealed partial class IlCompiler
                 foreach (var p in _nativePaths) again.LoadNatives(p);
                 var bytes = again.Compile(entry);
                 Warnings.AddRange(again.Warnings);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
                 return bytes;
             }
             finally { Ir.Constants.Threads = false; }
@@ -650,8 +653,28 @@ public sealed partial class IlCompiler
         EmitRelease(Rt.Release, true, releaseSlow);
         // (the same for objects no other thread can reach, Memory/Threads.cs: the word read and written plainly; a group's
         // member's first and last outside references still under its group's lock, which other members' threads share)
-        if (_retainPlain != null) EmitRetain(_retainPlain, false, retainSlow);
-        if (_releasePlain != null) EmitRelease(_releasePlain, false, releaseSlow);
+        // (a body with no loop, as the unthreaded build's rt.retain and rt.release are, so that V8 inlines it into the caller;
+        // what is not a plain count goes to the loops, as before. IL2WASM_NO_STRAIGHT_PLAIN=1: the loop bodies)
+        if (_retainPlain != null)
+        {
+            if (s_noStraightPlain) EmitRetain(_retainPlain, false, retainSlow);
+            else
+            {
+                var slow = Module.AddFunction("rt.retain_plain_slow", new FuncType([ValType.I32], [ValType.I32]));
+                EmitRetain(slow, false, retainSlow);
+                EmitRetainPlain(_retainPlain, slow);
+            }
+        }
+        if (_releasePlain != null)
+        {
+            if (s_noStraightPlain) EmitRelease(_releasePlain, false, releaseSlow);
+            else
+            {
+                var slow = Module.AddFunction("rt.release_plain_slow", new FuncType([ValType.I32], []));
+                EmitRelease(slow, false, releaseSlow);
+                EmitReleasePlain(_releasePlain, slow);
+            }
+        }
     }
 
     /// <summary>The count word exchanged for value (on the stack after the word's address and the old value r): a
@@ -660,6 +683,60 @@ public sealed partial class IlCompiler
     {
         if (atomic) { e.Get(0); e.Get(r); value(); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done); }
         else { e.Get(0); value(); e.Store(WOp.I32Store); e.Br(done); }
+    }
+
+    static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2WASM_NO_STRAIGHT_PLAIN") == "1";
+
+    /// <summary>rt.retain_plain without a loop: a plain object's count plus one, a member's outside count one more, anything
+    /// else (a member with no outside reference: the group's lock) by the loop's function.</summary>
+    void EmitRetainPlain(WasmFunction f, WasmFunction slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 1);
+        CheckedCount(e, false);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Else();
+        e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.Else();
+        e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(slow); e.Op(WOp.Drop); e.End();
+        e.End();
+        e.End();
+        e.End();
+        e.Get(0);
+    }
+
+    /// <summary>rt.release_plain without a loop (see EmitRetainPlain).</summary>
+    void EmitReleasePlain(WasmFunction f, WasmFunction slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 2);
+        CheckedCount(e, true);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
+        e.Else();
+        e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
+        e.If();
+        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Else();
+        e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
+        e.If(); e.Get(0); e.Call(slow); e.End();
+        e.End();
+        e.End();
+        e.End();
     }
 
     void EmitRetain(WasmFunction f, bool atomic, WasmFunction? slow)

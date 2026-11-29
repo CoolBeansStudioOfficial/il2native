@@ -71,6 +71,8 @@ public sealed partial class IlCompiler
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
+    /// <summary>The last round's thread escape (the tests ask which types may be shared); null when unsolved.</summary>
+    public Il2Wasm.IL.Memory.ThreadEscape? FinalEscape { get; private set; }
 
     Dictionary<int, TypeDesc> FinalTypeMap()
     {
@@ -175,8 +177,8 @@ public sealed partial class IlCompiler
                 }
             }
             c._solver?.CheckEncodable();
-            if (c != this) { var bytes = c.Emit(main0); Warnings.AddRange(c.Warnings); return bytes; }
-            return Emit(main0);
+            if (c != this) { var bytes = c.Emit(main0); Warnings.AddRange(c.Warnings); FinalTypes = c.FinalTypeMap(); FinalEscape = c.Solution?.ThreadEscape; return bytes; }
+            { var last = Emit(main0); FinalTypes = FinalTypeMap(); FinalEscape = Solution?.ThreadEscape; return last; }
         }
         var only = Reach(entry);
         _solver?.CheckEncodable();
@@ -266,6 +268,7 @@ public sealed partial class IlCompiler
         var bytes = last.Emit(main!);
         Warnings.AddRange(last.Warnings);
         FinalTypes = last.FinalTypeMap();
+        FinalEscape = last.Solution?.ThreadEscape;
         return bytes;
     }
 
@@ -436,10 +439,12 @@ public sealed partial class IlCompiler
         return new FuncType(ps.ToArray(), r.IsVoid ? [] : [FunctionLowering.ValOf(Kinds.Of(r))]);
     }
 
+    static readonly string? s_fnTrace = Environment.GetEnvironmentVariable("IL2WASM_FN_TRACE") is { Length: > 0 } ft ? ft : null;
     internal WasmFunction FunctionFor(MethodDesc m)
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
         if (_functions.TryGetValue(m, out var f)) return f;
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
@@ -1169,6 +1174,12 @@ public sealed partial class IlCompiler
                 else { e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); }
                 break;
             // (the shared memory's atomic instructions: right with one thread, and with more)
+            // (a location no other thread can reach, Memory/Threads.cs, 6.6: the plain operation; lock elision is this)
+            case "Atomic.Load32" when fl.UnsharedLocation(n): e.Load(WOp.I32Load); break;
+            case "Atomic.Store32" when fl.UnsharedLocation(n): e.Store(WOp.I32Store); break;
+            case "Atomic.Add32" when fl.UnsharedLocation(n): e.Call(Rt.PlainRmw(false)); break;
+            case "Atomic.Exchange32" when fl.UnsharedLocation(n): e.Call(Rt.PlainXchg()); break;
+            case "Atomic.CompareExchange32" when fl.UnsharedLocation(n): e.Call(Rt.PlainRmw(true)); break;
             case "Atomic.Load32": e.Load(WOp.I32AtomicLoad); break;
             case "Atomic.Store32": e.Store(WOp.I32AtomicStore); break;
             case "Atomic.Add32": case "Atomic.CountAdd32": e.Load(WOp.I32AtomicRmwAdd); break;
@@ -1792,6 +1803,15 @@ public sealed partial class IlCompiler
                 e.Get(0); e.Get(old); e.Get(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
                 e.Get(old);
             });
+
+        /// <summary>(location, value) -> old, location = value.</summary>
+        public WasmFunction PlainXchg() => Cached("rt.plain_xchg", FT([I, I], [I]), e =>
+        {
+            int old = e.AddLocal(I);
+            e.Get(0); e.Load(WOp.I32Load); e.Set(old);
+            e.Get(0); e.Get(1); e.Store(WOp.I32Store);
+            e.Get(old);
+        });
 
         /// <summary>(address of a struct): each reference in it retained or released, nested structs too.</summary>
         public WasmFunction RetainStruct(TypeDesc t) => StructCounts(t, true);

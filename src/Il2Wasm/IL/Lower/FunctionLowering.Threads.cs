@@ -18,6 +18,8 @@ sealed partial class FunctionLowering
 {
     static readonly bool s_noLockedRefs = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LOCKED_REFS") == "1";
     static readonly bool s_traceLoads = System.Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_LOADS") == "1";
+    static readonly bool s_noArgAddresses = System.Environment.GetEnvironmentVariable("IL2WASM_NO_ARG_ADDRESSES") == "1";
+    static readonly bool s_noPlainRegions = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_REGIONS") == "1";
     static bool LockedRefs => IlCompiler.ThreadBuild && !s_noLockedRefs;
 
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
@@ -27,14 +29,15 @@ sealed partial class FunctionLowering
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
-    WasmFunction RetainFn(Node v) => CountFn(v, "retain", C.RetainPlain, C.Rt.Retain);
-    WasmFunction ReleaseFn(Node v) => CountFn(v, "release", C.ReleasePlain, C.Rt.Release);
-    WasmFunction CountFn(Node v, string what, WasmFunction plain, WasmFunction atomic)
+    WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
+    WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
+    WasmFunction CountFn(Node v, string what, bool retain)
     {
-        if (!IlCompiler.ThreadBuild) return atomic;
-        if (!Shares(v)) return plain;
+        // (the functions are asked for only when used: asking makes them)
+        if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
+        if (!Shares(v)) return retain ? C.RetainPlain : C.ReleasePlain;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " (exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
-        return atomic;
+        return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
     WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && !C.SharesType(_body.Vars[i].Type) ? C.ReleasePlain : C.Rt.Release;
@@ -56,6 +59,15 @@ sealed partial class FunctionLowering
         }
     }
 
+    /// <summary>An Atomic.* intrinsic's location (its first argument) is one no other thread can reach: its operation may be
+    /// the plain one (Interlocked, Volatile and the Lock's state words on an object that stays on one thread).
+    /// IL2WASM_NO_PLAIN_ATOMICS=1: always the atomic instruction.</summary>
+    internal bool UnsharedLocation(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
+
+    // (a raw pointer made from an integer is no address the analysis knows; only addresses of fields, elements and frame variables count)
+    bool LocationIsKnown(Node a) => a.Op is Opc.LdFldA or Opc.LdElemA or Opc.LdSFldA or Opc.LocA or Opc.Arg;
+    static readonly bool s_noPlainAtomics = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_ATOMICS") == "1";
+
     /// <summary>A container: an object (its value's sharing) or an address.</summary>
     bool Place(Node c) => c.Kind == VK.Ref ? Shares(c) : AddressShared(c);
 
@@ -68,6 +80,9 @@ sealed partial class FunctionLowering
             case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
             case Opc.LocA: return false;
             case Opc.Unbox: return Shares(a.A[0]);
+            // (a byref parameter: the places the callers' addresses name; a struct's `this` in a frame variable is no one else's)
+            case Opc.Arg when a.Type is ByRefType && C.Solution is { } sol && !s_noArgAddresses:
+                return sol.AddrParamKeys(_body.Method, (int)a.I) is not { } keys || keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));
             default: return true;
         }
     }
@@ -115,6 +130,7 @@ sealed partial class FunctionLowering
     bool StoreRefLocked(int addr, int offset, Node v, bool moved, Node site)
     {
         if (!LockedRefs || !SlotShared(site)) return false;
+        if (s_traceLoads) System.Console.Error.WriteLine("threads: locked store in " + _body.Method + " at " + site.Op + " " + site.X + " (container " + (site.A.Length > 0 ? site.A[0].Op + " " + site.A[0].Type : "-") + ")");
         int old = E.AddLocal(ValType.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
         Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); }
@@ -150,6 +166,9 @@ sealed partial class FunctionLowering
     internal int StoreRegionEnter(int addr, int offset, Node site, StoreKind gk)
     {
         if (!IlCompiler.ThreadBuild || gk == StoreKind.Fresh) return -1;
+        // (a slot no other thread can reach: the exchange is plain; the link and the unlink take the group's own locks as before)
+        if (!s_noPlainRegions && !SlotShared(site)) return -2;
+        if (s_traceLoads) System.Console.Error.WriteLine("threads: group store region in " + _body.Method + " at " + site.Op + " " + site.X + " " + gk);
         int took = E.AddLocal(ValType.I32);
         if (gk == StoreKind.Link)
         {
@@ -165,6 +184,7 @@ sealed partial class FunctionLowering
     /// <summary>The exchange of a linked store (the value on the stack: the old one left there).</summary>
     internal void StoreRegionExchange(int addr, int offset, int val, int took)
     {
+        if (took == -2) { E.Get(addr); E.Load(WOp.I32Load, offset); int o2 = E.AddLocal(ValType.I32); E.Set(o2); E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset); E.Get(o2); return; }
         if (took < 0)
         {
             if (!LockedRefs) { E.Get(addr); E.Load(WOp.I32Load, offset); int o = E.AddLocal(ValType.I32); E.Set(o); E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset); E.Get(o); return; }
