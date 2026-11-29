@@ -31,6 +31,8 @@ public sealed partial class IlCompiler
     internal readonly WasmGlobal StackPointer = new("__stack_pointer", ValType.I32, true, 0) { Export = "__stack_pointer" };
     /// <summary>The shadow stack's size (the operation-tree front end's default).</summary>
     public int StackSize = 1 << 20;
+    /// <summary>The module's largest memory in pages (0: the default, 1 GiB); a compiler that compiles large programs asks for up to 65536 (4 GiB).</summary>
+    public int MaxPages;
     readonly Dictionary<MethodDesc, WasmFunction> _functions = new();
     readonly Queue<(MethodDesc, WasmFunction)> _queue = new();
     readonly Dictionary<TypeDesc, int> _typeIds = new();
@@ -130,7 +132,7 @@ public sealed partial class IlCompiler
             var facts = c.Facts.Close(c.SlotImplementations(), c._constructedOrder);
             IlCompiler Next(int r, bool final)
             {
-                var next = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+                var next = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
                 foreach (var p in _nativePaths) next.LoadNatives(p);
                 next.Facts.Previous = facts;
                 next.Facts.Cache = Facts.Cache;
@@ -219,7 +221,7 @@ public sealed partial class IlCompiler
         _solver = null; Solution = null;
         IlCompiler Fresh(int r, bool final)
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
             foreach (var p in _nativePaths) x.LoadNatives(p);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
@@ -405,6 +407,7 @@ public sealed partial class IlCompiler
         Layout();
         Module.TypeIdMap = id => _finalIds[id];
         Module.ValidateAlways = true;
+        if (MaxPages > 0) Module.MemoryMaxPages = MaxPages;
         Module.PosShown = p => p >= 0 && p < _positions.Count; // il-runtime: positions are the program's own (DebugInfo.cs)
         // (IL2WASM_IL_BODY=name: the WASM bodies of the functions whose name contains it, before the back end's passes)
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_BODY") is { Length: > 0 } wb)

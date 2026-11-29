@@ -1,4 +1,4 @@
-// il2wasm-il <main assembly> -o <module.wasm> [--checked] [--framework <dir>]
+// il2wasm-il <main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>]
 //
 // Compiles a `dotnet build` output with the IL front end: the main assembly, the assemblies next to it (project and
 // package references), and the framework: the IL CoreLib and the stock libraries above it, with the runtime's binding
@@ -12,12 +12,14 @@ if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
 string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK");
 bool isChecked = false;
+int maxPages = 0;
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
         case "-o": output = args[++i]; break;
         case "--checked": isChecked = true; break;
+        case "--max-pages": maxPages = int.Parse(args[++i]); break;
         case "--framework": framework = args[++i]; break;
         default:
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-il: unknown option {args[i]}"); return 2; }
@@ -27,7 +29,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-il <main assembly> -o <module.wasm> [--checked] [--framework <dir>]");
+    Console.Error.WriteLine("usage: il2wasm-il <main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>]");
     return 2;
 }
 framework ??= FindFramework();
@@ -49,7 +51,7 @@ try
     var entry = main.EntryPoint ?? throw new InvalidOperationException($"{input} has no entry point");
     // (the project's feature switches: its runtimeconfig.json's configProperties)
     Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(Path.GetFullPath(input), ".runtimeconfig.json"));
-    var c = new IlCompiler(ctx) { Checked = isChecked };
+    var c = new IlCompiler(ctx) { Checked = isChecked, MaxPages = maxPages };
     var natives = Path.Combine(framework, "il2wasm.natives.txt");
     if (File.Exists(natives)) c.LoadNatives(natives);
     var bytes = c.Compile(entry);
