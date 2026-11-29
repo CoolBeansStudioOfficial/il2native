@@ -36,6 +36,10 @@ public sealed partial class IlCompiler
         next.ExportModules.AddRange(ExportModules);
         next.ProgramModule = ProgramModule;
         CarryOverLibraries(next);
+        // (the plugins: what they registered, the state exports, Facts.Rewrite: PluginHooks.cs)
+        next.StateExports = StateExports;
+        next.Plugins.AddRange(Plugins);
+        next.PluginResult = PluginResult;
     }
 
     /// <summary>Whether the program has any export (a library with none has no roots).</summary>

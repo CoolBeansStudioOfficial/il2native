@@ -135,6 +135,8 @@ public sealed partial class IlCompiler
     byte[] CompileOnce(MethodDesc? entry)
     {
         PhaseLog.Watch();
+        // (plugins: run once, before the compile's first round, PluginHooks.cs)
+        if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
@@ -394,6 +396,8 @@ public sealed partial class IlCompiler
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
         if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
+        RootPluginExports();
+        RootStateExports();
         _solver.Reach();
         PhaseLog.Mark($"r{_round} reach");
     }
@@ -440,6 +444,8 @@ public sealed partial class IlCompiler
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var em in ExportModulesOf(entry)) RootExports(em);
+        ExportPluginParts();
+        ExportStateParts();
         for (; ; )
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -473,6 +479,7 @@ public sealed partial class IlCompiler
     byte[] Emit(WasmFunction? main)
     {
         GenerateLate();
+        AddPluginSections();
         PhaseLog.Mark($"r{_round} generate late");
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 } reach) WriteReach(reach);
         Layout();
@@ -538,6 +545,7 @@ public sealed partial class IlCompiler
         if (m.GetTypicalMethodDefinition() is EcmaMethod em && em.GetDecodedCustomAttribute("Il2Wasm.Runtime", "ImportAttribute") is { } imp)
         {
             f = Module.AddImport((string)imp.FixedArguments[0].Value!, (string)imp.FixedArguments[1].Value!, m.ToString(), Sig(m));
+            f = SuppressibleImport(m, f); // (a plugin's clone may suppress it: PluginHooks.cs)
             _functions[m] = f;
             return f;
         }
