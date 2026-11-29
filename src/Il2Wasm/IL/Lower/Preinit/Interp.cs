@@ -81,7 +81,7 @@ internal sealed class Interp
             case TypeFlags.UInt16: case TypeFlags.Char: return v is int us ? (int)(ushort)us : v;
             case TypeFlags.Single: return v switch { double d => (float)d, int i => (float)i, _ => v };
             case TypeFlags.Double: return v switch { float f => (double)f, int i => (double)i, _ => v };
-            case TypeFlags.Int64: case TypeFlags.UInt64: return v is int l ? (long)l : v;
+            case TypeFlags.Int64: case TypeFlags.UInt64: return v is int l ? (long)l : v is long or null ? v : throw Fail("a " + v.GetType().Name + " stored as " + t);
             case TypeFlags.Enum: return Norm(t.UnderlyingType, v);
             default: return v;
         }

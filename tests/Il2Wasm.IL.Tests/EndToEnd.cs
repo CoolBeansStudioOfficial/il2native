@@ -209,7 +209,7 @@ static class EndToEnd
                 else if (at >= 0) { if (expectLive >= 0) live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..(lt >= 0 ? lt : at)]; }
                 c.Info($"{name}: {wasm.Length} bytes" + (live >= 0 ? $", {live} objects live at the end" : ""));
             }
-            catch (Exception e) { actual = "(compile failed) " + e.Message; }
+            catch (Exception e) { actual = "(compile failed) " + e.Message + (Environment.GetEnvironmentVariable("IL2WASM_TRACE") != null ? e.StackTrace : ""); }
             if (expectLive >= 0) c.Eq(programTypes ? $"{name}: objects of the program's types live at the end (no leak)" : $"{name}: objects live at the end (no leak)", live, expectLive);
             if (actual != expected)
             {
