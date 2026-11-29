@@ -20,6 +20,7 @@ sealed partial class FunctionLowering
     static readonly bool s_traceLoads = System.Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_LOADS") == "1";
     static readonly bool s_noArgAddresses = System.Environment.GetEnvironmentVariable("IL2WASM_NO_ARG_ADDRESSES") == "1";
     static readonly bool s_noPlainRegions = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_REGIONS") == "1";
+    readonly System.Collections.Generic.HashSet<Node> _addrPhis = new();
     static bool LockedRefs => IlCompiler.ThreadBuild && !s_noLockedRefs;
 
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
@@ -80,6 +81,16 @@ sealed partial class FunctionLowering
             case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
             case Opc.LocA: return false;
             case Opc.Unbox: return Shares(a.A[0]);
+            // (a byref a direct call returns: the keys its result may name; a phi of addresses: any of them)
+            case Opc.Call when a.X is MethodDesc rm && (CallKind)a.Sub == CallKind.Direct && C.Solution is { } rsol && !s_noArgAddresses:
+                return rsol.AddrRetKeys(rm) is not { } rkeys || rkeys.Any(k => rsol.ThreadEscape.KeyMayBeShared(k));
+            case Opc.Phi when !s_noArgAddresses && a.A.Length > 0:
+            {
+                if (!_addrPhis.Add(a)) return false; // (a cycle through the phi: what its other inputs say)
+                bool any = a.A.Any(x => AddressShared(x));
+                _addrPhis.Remove(a);
+                return any;
+            }
             // (a byref parameter: the places the callers' addresses name; a struct's `this` in a frame variable is no one else's)
             case Opc.Arg when a.Type is ByRefType && C.Solution is { } sol && !s_noArgAddresses:
                 return sol.AddrParamKeys(_body.Method, (int)a.I) is not { } keys || keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));
