@@ -5898,7 +5898,7 @@ namespace Il2Wasm.Runtime
         static string DefLogText()
         {
             string t = "";
-            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : "pop") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " thread " + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
+            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : Mem.LoadI32(at) == 2 ? "pop" : "grow") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " thread " + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
             return t;
         }
 
@@ -5924,7 +5924,9 @@ namespace Il2Wasm.Runtime
                 int nq = Alloc(cap * DefEntry);
                 if (t_defQ != 0) { Mem.Copy(nq, t_defQ, t_defN * DefEntry); Free(t_defQ, t_defCap * DefEntry); }
                 t_defQ = nq; t_defCap = cap;
+                DefNote(3, nq, cap, t_defN);
             }
+            if (Checked() && t_defN >= t_defCap) { ChkSay("checked: the queue of deferred destructions is full: left " + t_defN + " cap " + t_defCap + " queue @" + t_defQ + " thread " + ThreadId() + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
             int e = t_defQ + DefEntry * t_defN;
             // (the references the finalizers see, put back now, while the lock is held)
             if (fin) FinPrepare(first, link, cuts, 0, n);
