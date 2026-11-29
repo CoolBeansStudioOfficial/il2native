@@ -20,6 +20,6 @@ for sw in "${switches[@]}"; do
   t0=$(date +%s%N)
   env ${sw:+$sw} IL2WASM_CONSOLE_IDIOM_LOG=1 bash tools/guarded.sh dotnet tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.dll framework artifacts/framework "$prog" "$out" 2>&1 | grep -E "console idiom|error" | sort | uniq -c | head -8
   t1=$(date +%s%N)
-  printf '%s: %s bytes, compile %.1f s\n' "${sw:-as it is}" "$(stat -c %s "$out")" "$(echo "$t1 - $t0" | bc)"
+  echo "${sw:-as it is}: $(stat -c %s "$out") bytes, compile $(( (t1 - t0) / 1000000 )) ms"
   node host/run.mjs "$out" | head -3
 done

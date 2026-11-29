@@ -90,7 +90,7 @@ public static class ConsoleIdiom
         var v = facts.Field(field);
         if (v.State is not (Val.S.NonNull or Val.S.Typed) || v.Type is not MetadataType et || et.GetName() != "UTF8EncodingSealed"
             || et.ContainingType is not MetadataType { } outer || outer.GetName() != "UTF8Encoding" || outer.GetNamespace() != "System.Text")
-            return Skip("the encoders' encoding is " + v);
+            return Skip("the encoders' encoding is " + v + "; encodings constructed: " + string.Join(", ", facts.ConstructedOf(encoding).Select(t => t.ToString())));
         foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.Reached(x)) return Skip("an encoding's EncoderFallback is set");
         foreach (var x in encoder.GetMethods()) if (x.GetName() == "set_Fallback" && facts.Reached(x)) return Skip("an encoder's Fallback is set");
         if (s_log) Console.Error.WriteLine("console idiom: applied (encoders: EncoderNLS over UTF8EncodingSealed)");
