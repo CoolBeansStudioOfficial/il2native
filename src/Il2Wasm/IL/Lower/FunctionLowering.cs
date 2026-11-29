@@ -1125,7 +1125,7 @@ sealed partial class FunctionLowering
         bool oldGoes = OldReleased(site);
         int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
         if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
-        E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Store(WOp.I32Store, offset);
+        E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
         E.Get(addr); E.Get(addr); E.Load(WOp.I32Load, offset); E.I32(upOff); E.Call(C.PartAttachFn);
         if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.I32(upOff); E.Call(C.PartDetachFn); }
     }
@@ -1135,7 +1135,7 @@ sealed partial class FunctionLowering
     void StoreUpField(int addr, int offset, Node v, bool moved, Node site, int slotOff)
     {
         int val = E.AddLocal(ValType.I32);
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Set(val);
         if (OldReleased(site)) Rc(site, RcCategory.StoreOld);
         E.Get(addr); E.I32(offset); E.Get(val); E.I32(slotOff); E.Call(C.UpStoreFn);
     }
@@ -1150,7 +1150,7 @@ sealed partial class FunctionLowering
         int val = E.AddLocal(ValType.I32), old = E.AddLocal(ValType.I32);
         void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
         void Container() => Get(site.A[0]);
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Set(val);
         bool oldGoes = OldReleased(site);
         // The store's own first question, without a call (IL2WASM_NO_INLINE_LINKS=1: always the call):
         // - Fresh (the container proven fresh here): while the container is a plain object (a count above 0) and the
@@ -1444,7 +1444,7 @@ sealed partial class FunctionLowering
             EntryOnly(n);
             // (the target is stored: its count moves in at its last use, else it is counted again)
             bool tMoves = target.Kind == VK.Ref && ArgMoves(n, 0);
-            E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Store(WOp.I32Store, tOff);
+            E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(StoreRetainFn(target)); } E.Store(WOp.I32Store, tOff);
             if (tMoves) Clear(target);
             var fm = (MethodDesc)n.A[1].X!;
             E.Get(L(n)); E.I32Fn(C.Module, C.DelegateTargetFn(fm, n.A[1].Op == Opc.LdVirtFtn, t)); E.Store(WOp.I32Store, fOff);

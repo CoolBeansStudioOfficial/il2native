@@ -261,8 +261,15 @@ public sealed partial class IlCompiler
         if (!ThreadBuild || s_noLocalGroups || Solution is not { } sol) return local;
         var esc = sol.ThreadEscape;
         var shared = new HashSet<int>();
-        foreach (var t in cycle) if (g.SccOf(t) is var n and > 0) { local.Add(n); if (esc.MayShare(null, t)) shared.Add(n); }
+        bool trace = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_TRACE") == "1";
+        foreach (var t in cycle)
+            if (g.SccOf(t) is var n and > 0)
+            {
+                local.Add(n);
+                if (esc.MayShare(null, t)) { shared.Add(n); if (trace) Console.Error.WriteLine($"threads: the group {n} is shared: {t}"); }
+            }
         local.ExceptWith(shared);
+        if (trace) Console.Error.WriteLine($"threads: {local.Count} of {local.Count + shared.Count} cycle components local to one thread: " + string.Join(", ", cycle.Where(t => local.Contains(g.SccOf(t))).Take(20)));
         foreach (var t in cycle) esc.NoteGroupLocal(t, local.Contains(g.SccOf(t)));
         return local;
     }
@@ -331,6 +338,30 @@ public sealed partial class IlCompiler
     /// <summary>(dst): a struct's references let go as stores of null through their addresses, then its bytes zeroed.</summary>
     internal WasmFunction ClearLinkedFn(TypeDesc st) => LinkedStructFn("rt.clear_linked ", st, false);
 
+    static readonly bool s_noLocalStructLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_LOCAL_STRUCT_LINKS") == "1";
+
+    /// <summary>Every reference a struct holds (and its nested structs') is of a kind no other thread can reach (thread escape, by the field's
+    /// key), and the struct sits in no slot another thread can reach: a copy of it into a linked place needs no place lock nor store region,
+    /// the unthreaded copy is right. IL2WASM_NO_LOCAL_STRUCT_LINKS=1: never.</summary>
+    bool LeavesLocal(TypeDesc st)
+    {
+        if (!ThreadBuild || s_noLocalStructLinks || Solution is not { } sol) return false;
+        var esc = sol.ThreadEscape;
+        if (esc.StructMayBeShared(st)) return false;
+        bool ok = true;
+        void Walk(TypeDesc t)
+        {
+            foreach (var f in t.GetFields())
+            {
+                if (f.IsStatic || !ok) continue;
+                if (Kinds.Of(f.FieldType) == VK.Ref) { if (esc.MayShareField(f, f.FieldType)) ok = false; }
+                else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) { if (esc.StructMayBeShared(f.FieldType)) ok = false; else Walk(f.FieldType); }
+            }
+        }
+        Walk(st);
+        return ok;
+    }
+
     readonly Dictionary<(TypeDesc, bool), WasmFunction> _linkedStructFns = new();
     WasmFunction LinkedStructFn(string name, TypeDesc st, bool copy)
     {
@@ -339,13 +370,13 @@ public sealed partial class IlCompiler
         _linkedStructFns[(st, copy)] = f;
         var e = new Emitter(f);
         // (threads: each reference in a store's region, Threads.cs)
-        if (ThreadBuild) { EmitLinkedStructThreaded(e, st, copy); return f; }
+        if (ThreadBuild && !LeavesLocal(st)) { EmitLinkedStructThreaded(e, st, copy); return f; }
         int v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32);
         int size = ((DefType)st).InstanceFieldSize.AsInt;
         foreach (var (off, _) in ReferenceLeaves(st))
         {
             void Slot() { e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } }
-            if (copy) { e.Get(1); e.Load(WOp.I32Load, off); e.Call(Rt.Retain); } else e.I32(0);
+            if (copy) { e.Get(1); e.Load(WOp.I32Load, off); e.Call(ThreadBuild ? RetainPlain : Rt.Retain); } else e.I32(0);
             Slot(); e.Call(LinkAtFn); e.Set(v);
             e.Get(0); e.Load(WOp.I32Load, off); e.Set(old);
             e.Get(0); e.Get(v); e.Store(WOp.I32Store, off);

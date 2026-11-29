@@ -99,7 +99,8 @@ public sealed class ThreadEscape
     /// <summary>For a trace: the shared tokens of a node's set.</summary>
     public string DescribeShared(MethodDesc m, Node v)
     {
-        if (_sharedTokens == null || !_sol.TryTokensOfNode(m, v.Id, out var set)) return "(no tokens)";
+        if (_sharedTokens == null) return "(no tokens: the closure was not made)";
+        if (!_sol.TryTokensOfNode(m, v.Id, out var set)) return "(no tokens: no set for the node)";
         if (set is not { } ids) return "(Top: the cone of " + v.Type + ")";
         return ids.Count + " tokens, shared: " + string.Join("; ", ids.Items.ToArray().Where(i => _sharedTokens.Contains(i)).Take(6).Select(i => _sol.TokenName(i)));
     }
@@ -126,6 +127,15 @@ public sealed class ThreadEscape
         if (All) return true;
         if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t);
         return MayShare(exact ? _sol.ElementsHoldExact(elementType) : _sol.ElementsHold(elementType), t);
+    }
+
+    /// <summary>A struct (by definition) sits in a slot of a shared container or a worker's static, or is boxed as a shared object.</summary>
+    public bool StructMayBeShared(TypeDesc st)
+    {
+        if (!_sol.Threaded) return false;
+        if (All) return true;
+        var def = st.GetTypeDefinition();
+        return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def);
     }
 
     /// <summary>A memory location (the key a byref parameter may point at) may be in memory another thread can reach: a frame

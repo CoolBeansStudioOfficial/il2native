@@ -1931,7 +1931,7 @@ public sealed partial class IlCompiler
             var brk = e.Block(); var loop = e.Loop();
             e.Get(i); e.Get(1); e.Op(WOp.I32GeU); e.BrIf(brk);
             e.Get(0); e.Get(i); e.I32(size); e.Op(WOp.I32Mul); e.Op(WOp.I32Add);
-            if (Kinds.Of(t) == VK.Ref) { e.Load(WOp.I32Load); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+            if (Kinds.Of(t) == VK.Ref) { bool plain = PlainElements(t); e.Load(WOp.I32Load); if (retain) { e.Call(plain ? c.RetainPlain : Retain); e.Op(WOp.Drop); } else e.Call(plain ? c.ReleasePlain : Release); }
             else e.Call(StructCounts(t, retain));
             e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
             e.End(); e.End();
@@ -1969,6 +1969,13 @@ public sealed partial class IlCompiler
         public WasmFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
         static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_ARRAY_COUNTS") == "1";
+        static readonly bool s_noPlainStructCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_STRUCT_COUNTS") == "1";
+
+        /// <summary>What a struct's reference field holds, or the elements of a reference array, can be reached by no other thread
+        /// (thread escape, by the field's or the elements' key): the count of such a reference is the plain one in the threaded build.
+        /// IL2WASM_NO_PLAIN_STRUCT_COUNTS=1: always the atomic one.</summary>
+        bool PlainField(FieldDesc f) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType);
+        bool PlainElements(TypeDesc e) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareElements(e, false, e);
         WasmFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
             // (an inline array: its one field is the element, repeated InlineArrayLength times at the element's size)
@@ -1982,7 +1989,7 @@ public sealed partial class IlCompiler
                 for (int i = 0; i < repeat; i++)
                 {
                     int off = IlContext.FieldOffset(f) + i * stride;
-                    if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+                    if (k == VK.Ref) { bool plain = PlainField(f); e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(plain ? c.RetainPlain : Retain); e.Op(WOp.Drop); } else e.Call(plain ? c.ReleasePlain : Release); }
                     else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
                 }
             }

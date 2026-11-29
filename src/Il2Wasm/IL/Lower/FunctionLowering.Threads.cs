@@ -30,6 +30,10 @@ sealed partial class FunctionLowering
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
+    static readonly bool s_noPlainLinkedStores = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_LINKED_STORES") == "1";
+    /// <summary>The count of a value stored into a linked (cycle-capable), part or delegate slot: the plain one where the value's objects
+    /// can be reached by no other thread, as every other store's. IL2WASM_NO_PLAIN_LINKED_STORES=1: always the atomic one.</summary>
+    WasmFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
     WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
     WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
     WasmFunction CountFn(Node v, string what, bool retain)
