@@ -53,8 +53,13 @@ public static class Groups
     public static readonly bool NoOwnedArrays = Flag("IL2WASM_NO_OWNED_ARRAYS");
     public static readonly bool NoTypeSetHubs = Flag("IL2WASM_NO_TYPESET_HUBS");
     public static readonly bool NoPersistent = Flag("IL2WASM_NO_PERSISTENT");
+    public static readonly bool NoReversal = NoChainProofs || Flag("IL2WASM_NO_REVERSAL");
+    /// <summary>IL2WASM_REVERSAL_BREAK=1 takes every store of a loop-carried value into a loop-carried container as a reversal.</summary>
+    public static readonly bool ReversalBreak = Flag("IL2WASM_REVERSAL_BREAK");
     public static readonly bool NoFreshReturns = Flag("IL2WASM_NO_FRESH_RETURNS");
     public static readonly bool NoFreshParams = Flag("IL2WASM_NO_FRESH_PARAMS");
+    /// <summary>IL2WASM_NO_STATIC_KEEPS=1: a static method's first argument is let out by any call (KeepsArg0 only for instance methods).</summary>
+    public static readonly bool NoStaticKeeps = Flag("IL2WASM_NO_STATIC_KEEPS");
     public static readonly bool DownBreak = Flag("IL2WASM_DOWN_BREAK");
     public static readonly bool FreshBreak = Flag("IL2WASM_FRESH_BREAK");
     public static readonly bool IsoBreak = Flag("IL2WASM_ISO_BREAK");
@@ -84,6 +89,8 @@ public enum StoreReason : byte
     Down,
     /// <summary>(c) the value is fresh and holds only what was read out of the container.</summary>
     FreshBelow,
+    /// <summary>(c) a list reversed in place: `next = n.F; n.F = prev; prev = n; n = next` over the nodes of one chain.</summary>
+    Reversal,
     /// <summary>A store of null: it closes no cycle.</summary>
     Null,
     /// <summary>The value is a persistent static's object (2.5): a cycle through it frees nothing .NET would free.</summary>
@@ -784,7 +791,7 @@ public sealed partial class ProgramSolution
             if (_keepsArg0.TryGetValue(m, out bool r)) return r;
             _keepsArg0[m] = false;
             r = false;
-            if (m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
+            if ((m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic || !Groups.NoStaticKeeps && m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
             {
                 r = true;
                 foreach (var b in body.Blocks)
@@ -1058,6 +1065,7 @@ public sealed partial class ProgramSolution
                     if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && (vf.Empty || Groups.IsoBreak) && !Groups.NoIso)
                     { s.Reason = StoreReason.Iso; continue; }
                     if (!Groups.NoPersistent && PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
+                    if (bo != null && s.N.Op == Opc.StFld && v.Kind == VK.Ref && !Groups.NoReversal && IsReversal(s, bo, v)) { s.Reason = StoreReason.Reversal; continue; }
                     if (bo != null && !Groups.NoDown && v.Kind == VK.Ref)
                     {
                         int budget = 64;
@@ -1067,6 +1075,34 @@ public sealed partial class ProgramSolution
                         if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var bf) && bf.Fresh && HoldsOnlyBelow(v, bo)) { s.Reason = StoreReason.FreshBelow; continue; }
                     }
                 }
+            }
+
+            /// <summary>(c) A list reversed in place, `for (n = head; n != null;) { next = n.F; n.F = prev; prev = n; n = next; }` with
+            /// prev starting as null: the store n.F = prev closes no cycle. The nodes visited so far point to earlier visited
+            /// nodes or null, so what prev leads to is visited nodes only; the node n was not visited (it would repeat in the
+            /// chain the loop follows, a cycle already). So the loop is exactly this shape: header phis for n and prev, one body
+            /// block that is the header's only successor besides the exit and goes back to it, with nothing else in the loop that
+            /// writes the heap or calls, and no other slot of the program holds objects of the field's type.</summary>
+            bool IsReversal(Site s, Node n, Node prev)
+            {
+                var st = s.N;
+                if (Groups.ReversalBreak && n.Op == Opc.Phi && prev.Op == Opc.Phi) return true;
+                if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return false;
+                var h = n.Block; var blk = st.Block;
+                if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return false;
+                if (blk == h || blk.Preds.Count != 1 || blk.Preds[0] != h || blk.Succs.Count != 1 || blk.Succs[0] != h) return false;
+                int kb = h.Preds.IndexOf(blk), ke = 1 - kb;
+                if (kb < 0) return false;
+                var nx = n.A[kb];
+                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.A.Length == 0 || nx.A[0] != n || nx.Block != blk) return false;
+                if (blk.Code.IndexOf(nx) > blk.Code.IndexOf(st)) return false;
+                if (prev.A[kb] != n || prev.A[ke].Op != Opc.LdNull) return false;
+                foreach (var b in new[] { h, blk })
+                    foreach (var x in b.Code)
+                        if (x != st && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Intrinsic or Opc.StSFld) return false;
+                // (no other slot holds the field's objects: a path from prev to n goes through this field only)
+                int t = Array.IndexOf(G._all, f.OwningType);
+                return t >= 0 && G.HoldersOf(t).All(o => o == s.Hubs[0]);
             }
 
             /// <summary>The values fresh at the body's entry: <c>this</c> of a constructor entered fresh, and the parameters
