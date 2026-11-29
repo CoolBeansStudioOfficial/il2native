@@ -1142,7 +1142,14 @@ sealed partial class FunctionLowering
         int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
         if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
         E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
-        E.Get(addr); E.Get(addr); E.Load(WOp.I32Load, offset); E.Call(C.PartListSlotAttachFn);
+        // (a list nobody else holds, count 1: attached, the slot's reference not counted, inline; any other, the call)
+        int nl = E.AddLocal(ValType.I32);
+        E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(nl);
+        E.Get(nl); E.If();
+        E.Get(nl); E.Load(WOp.I32Load); E.I32(1); E.Op(WOp.I32Eq);
+        E.If(); E.Get(nl); E.I32(-2); E.Store(WOp.I32Store);
+        E.Else(); E.Get(addr); E.Get(nl); E.Call(C.PartListSlotAttachFn); E.End();
+        E.End();
         if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.Call(C.PartListSlotDetachFn); }
     }
 

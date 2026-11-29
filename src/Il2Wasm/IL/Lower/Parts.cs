@@ -50,7 +50,14 @@ public sealed partial class IlCompiler
     {
         if (Groups.AnyParts && Groups.PartListOfSlot(fd) != null)
         {
-            obj(); obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(PartListSlotDetachFn);
+            // (an attached list nobody holds, count -2: let go as any, inline; any other, the call)
+            int l = e.AddLocal(ValType.I32);
+            obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Set(l);
+            e.Get(l); e.If();
+            e.Get(l); e.Load(WOp.I32Load); e.I32(-2); e.Op(WOp.I32Eq);
+            e.If(); e.Get(l); e.I32(1); e.Store(WOp.I32Store); e.Get(l); e.Call(ReleaseOfHeldField(fd));
+            e.Else(); obj(); e.Get(l); e.Call(PartListSlotDetachFn); e.End();
+            e.End();
             return;
         }
         if (Groups.AnyParts && Groups.UpOfSlot(fd) is { } up)

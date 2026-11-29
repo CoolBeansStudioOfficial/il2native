@@ -5268,7 +5268,7 @@ namespace Il2Wasm.Runtime
         // ---- the list's hold on its owner (docs/MEMORY-IR.md 5.2, parts held by a List<P>). The list, held by its owner's
         // slot, is a part of the owner as any: its count is -(k + 2), k the references from outside (the slot's is not
         // counted). While k > 0 and the list has an element, it holds the owner (a counted reference, recorded in a table
-        // keyed by the list), so that an owner never dies under a list somebody holds, whose elements' U it is. The hold
+        // keyed by the list, the thread's own: the objects of a part pair are no other thread's), so that an owner never dies under a list somebody holds, whose elements' U it is. The hold
         // goes with the last outside reference, or when the list's last element goes; it is taken with the first one, or
         // when the first element comes. So no state is left behind when the holder lets go: owner, list and elements are
         // what they were, and what nothing refers to goes at once. A list nobody holds costs nothing but the slot's
@@ -5278,21 +5278,18 @@ namespace Il2Wasm.Runtime
         /// below 256); 0 for a type that is no part list.</summary>
         [Intrinsic] static extern int PartListInfo(int typeId);
 
-        static int s_phTab, s_phCap, s_phLive, s_phUsed;
+        [System.ThreadStatic] static int t_phTab, t_phCap, t_phLive, t_phUsed;
 
-        /// <summary>(the heap lock, reentrant, taken last of all: nothing is counted or destroyed under it; a lock of the table's own, a spin on a word, let two threads in)</summary>
-        static void PhLock() { HeapLock(); }
-        static void PhUnlock() { HeapUnlock(); }
 
         /// <summary>The table's slot of the key (its index), or the complement of where it goes.</summary>
         static int PhSlot(int key)
         {
-            int m = s_phCap - 1;
+            int m = t_phCap - 1;
             int i = (int)(((uint)key * 2654435761u) >> 4) & m;
             int tomb = -1;
             while (true)
             {
-                int k = Mem.LoadI32(s_phTab + 8 * i);
+                int k = Mem.LoadI32(t_phTab + 8 * i);
                 if (k == key) return i;
                 if (k == 0) return tomb >= 0 ? ~tomb : ~i;
                 if (k == -1 && tomb < 0) tomb = i;
@@ -5302,12 +5299,12 @@ namespace Il2Wasm.Runtime
 
         static void PhGrow()
         {
-            int oldTab = s_phTab, oldCap = s_phCap;
-            int want = s_phLive * 4;
+            int oldTab = t_phTab, oldCap = t_phCap;
+            int want = t_phLive * 4;
             int c = 64;
             while (c < want) c <<= 1;
-            s_phTab = Alloc(8 * c); s_phCap = c; s_phUsed = 0; s_phLive = 0;
-            for (int i = 0; i < c; i++) { Mem.StoreI32(s_phTab + 8 * i, 0); Mem.StoreI32(s_phTab + 8 * i + 4, 0); }
+            t_phTab = Alloc(8 * c); t_phCap = c; t_phUsed = 0; t_phLive = 0;
+            for (int i = 0; i < c; i++) { Mem.StoreI32(t_phTab + 8 * i, 0); Mem.StoreI32(t_phTab + 8 * i + 4, 0); }
             for (int i = 0; i < oldCap; i++)
             {
                 int k = Mem.LoadI32(oldTab + 8 * i);
@@ -5317,32 +5314,32 @@ namespace Il2Wasm.Runtime
 
         static void PhPut(int key, int owner)
         {
-            if (s_phCap == 0 || (s_phUsed + 1) * 2 > s_phCap) PhGrow();
+            if (t_phCap == 0 || (t_phUsed + 1) * 2 > t_phCap) PhGrow();
             int i = PhSlot(key);
-            if (i >= 0) { Mem.StoreI32(s_phTab + 8 * i + 4, owner); return; }
+            if (i >= 0) { Mem.StoreI32(t_phTab + 8 * i + 4, owner); return; }
             i = ~i;
-            if (Mem.LoadI32(s_phTab + 8 * i) == 0) s_phUsed++;
-            Mem.StoreI32(s_phTab + 8 * i, key); Mem.StoreI32(s_phTab + 8 * i + 4, owner);
-            s_phLive++;
+            if (Mem.LoadI32(t_phTab + 8 * i) == 0) t_phUsed++;
+            Mem.StoreI32(t_phTab + 8 * i, key); Mem.StoreI32(t_phTab + 8 * i + 4, owner);
+            t_phLive++;
         }
 
         /// <summary>The owner a list holds (0 for none), taken out of the table.</summary>
         static int PhTake(int key)
         {
-            if (s_phCap == 0) return 0;
+            if (t_phCap == 0) return 0;
             int i = PhSlot(key);
             if (i < 0) return 0;
-            int o = Mem.LoadI32(s_phTab + 8 * i + 4);
-            Mem.StoreI32(s_phTab + 8 * i, -1); Mem.StoreI32(s_phTab + 8 * i + 4, 0);
-            s_phLive--;
+            int o = Mem.LoadI32(t_phTab + 8 * i + 4);
+            Mem.StoreI32(t_phTab + 8 * i, -1); Mem.StoreI32(t_phTab + 8 * i + 4, 0);
+            t_phLive--;
             return o;
         }
 
         static int PhHas(int key)
         {
-            if (s_phCap == 0) return 0;
+            if (t_phCap == 0) return 0;
             int i = PhSlot(key);
-            return i < 0 ? 0 : Mem.LoadI32(s_phTab + 8 * i + 4);
+            return i < 0 ? 0 : Mem.LoadI32(t_phTab + 8 * i + 4);
         }
 
         /// <summary>The owner of the list's first element (its U), 0 for an empty list.</summary>
@@ -5358,14 +5355,14 @@ namespace Il2Wasm.Runtime
         {
             int o = PartListFirst(list, info, uOff);
             if (o == 0) return;
-            PhLock(); PhPut(list, o); PhUnlock();
+            PhPut(list, o);
             Retain(Borrow<object>(o));
         }
 
         /// <summary>The list lost its last outside reference: the hold goes.</summary>
         static void PartListUnhold(int list)
         {
-            PhLock(); int o = PhTake(list); PhUnlock();
+            int o = PhTake(list);
             if (o != 0) Release(Borrow<object>(o));
         }
 
@@ -5377,11 +5374,9 @@ namespace Il2Wasm.Runtime
             int info = PartListInfo(Mem.LoadI32(list + 4));
             if (info == 0) return;
             bool want = Mem.LoadI32(list + ((info >> 8) & 0xFF)) > 0;
-            PhLock();
             int have = PhHas(list);
             if (want && have == 0) PhPut(list, c);
             else if (!want && have != 0) PhTake(list);
-            PhUnlock();
             if (want && have == 0) Retain(Borrow<object>(c));
             else if (!want && have != 0) Release(Borrow<object>(have));
         }
@@ -5409,7 +5404,7 @@ namespace Il2Wasm.Runtime
                 int k = -n - 2;
                 if (k == 0) { Mem.StoreI32(list, 1); Release(Borrow<object>(list)); return; }
                 Mem.StoreI32(list, k);
-                PhLock(); int o = PhTake(list); PhUnlock();
+                int o = PhTake(list);
                 if (o != 0) Release(Borrow<object>(o));
                 return;
             }
