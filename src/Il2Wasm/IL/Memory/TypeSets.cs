@@ -75,6 +75,35 @@ public sealed partial class ProgramSolution
     /// <summary>What the elements of an array object whose exact type is e[] can be: its own key, and the views of it as an array of
     /// a wider element type (an object[] store into a string[]), kept to what e admits; not the elements of arrays of
     /// narrower types that a read of the wider type may also see (ElementsHold). IL2WASM_NO_EXACT_ELEMENTS=1: ElementsHold.</summary>
+    /// <summary>A key that may alias the elements of an array whose exact element type is e matters for them: the element or
+    /// ref-slot key of a wider type (a view of the array as one of those), or a reinterpretation; any other kind of key does.</summary>
+    bool ViewOfExactElements(TypeDesc e, MemKey own, MemKey k)
+    {
+        if (k.Kind is not (KeyKind.Elem or KeyKind.Slot)) return true;
+        if (e.CanCastTo((TypeDesc)k.Target!)) return true;
+        return !s_noAliasPairs && ReinterpretAliases(own, k) || s_noAliasPairs;
+    }
+
+    /// <summary>A read of the elements of arrays whose exact element type is e (the type sets' value of an element read of such
+    /// an array), registering the reading method: ReadKey without the aliases that are other arrays' elements.</summary>
+    IdSet? ReadElemsExact(State st, TypeDesc e, MethodDesc reader)
+    {
+        if (s_noExactElements) return ReadKey(st, MemKey.Elem(e), e, reader);
+        var own = MemKey.Elem(e);
+        int id = VarId(st, new Var(VarKind.Key, null, 0, own));
+        st.Readers[id].Add(ReaderState(reader));
+        NoteRead(id);
+        if (st.ReadKeys.Add(id)) st.ReadKeyList.Add(id);
+        IdSet? acc = st.Sets[id];
+        foreach (int a in AliasesOf(st, id))
+        {
+            if (acc == null) break;
+            if (!ViewOfExactElements(e, own, st.Vars[a].Key)) continue;
+            acc = Join(acc, st.Sets[a]);
+        }
+        return Filter(acc, e);
+    }
+
     internal IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e)
     {
         if (s_noExactElements || e.IsValueType || e.IsPointer || e.IsByRef) return ElementsHold(e);
@@ -86,14 +115,8 @@ public sealed partial class ProgramSolution
         {
             if (acc == null) break;
             var k = st.Vars[a].Key;
-            if (k.Kind is KeyKind.Elem or KeyKind.Slot)
-            {
-                var wider = (TypeDesc)k.Target!;
-                bool view = e.CanCastTo(wider);
-                if (!view && !(!s_noAliasPairs && ReinterpretAliases(own, k)) && s_noAliasPairs == false) continue;
-                acc = Join(acc, Filter(st.Sets[a], e));
-            }
-            else acc = Join(acc, st.Sets[a]);
+            if (!ViewOfExactElements(e, own, k)) continue;
+            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
         }
         return acc is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
     }
@@ -1077,7 +1100,7 @@ public sealed partial class ProgramSolution
             if (_all![i] is not ArrayType at) return null;
             var e = at.ElementType;
             if (e.IsPointer || e.IsByRef || e.IsFunctionPointer) return null;
-            acc = Join(acc, e.IsValueType ? Exact(e) : ReadKey(st, MemKey.Elem(e), e, reader));
+            acc = Join(acc, e.IsValueType ? Exact(e) : ReadElemsExact(st, e, reader));
             if (acc == null) return null;
         }
         return acc;
@@ -1135,7 +1158,7 @@ public sealed partial class ProgramSolution
                 if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
                 // (a value element goes into a reference array as its box)
                 if (stt.ElementType.IsValueType) { Put(dt.ElementType, Exact(stt.ElementType)); continue; }
-                Put(dt.ElementType, ReadKey(st, MemKey.Elem(stt.ElementType), stt.ElementType, reader));
+                Put(dt.ElementType, ReadElemsExact(st, stt.ElementType, reader));
             }
         }
     }
