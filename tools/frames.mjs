@@ -4,7 +4,7 @@
 // after them), then 6,000 frames each timed with Stopwatch inside the module. Per scene: median, p99, p99.9 and worst
 // frame, and peak memory (the module's linear memory at exit; it never shrinks). Each statistic is the lowest over the
 // runs (a spike the program makes comes back every run; a pause of the machine does not).
-//   node tools/frames.mjs [--runs N] [--rebuild-aot] [--no-build] [--no-aot] [--worst N] [--json file] [--js-young MB] [scene...]
+//   node tools/frames.mjs [--runs N] [--rebuild-aot] [--aot-dir dir] [--fw framework] [--no-build] [--no-aot] [--worst N] [--json file] [--js-young MB] [scene...]
 // --no-aot: il2wasm's side alone (a machine without the Emscripten SDK: two builds of this side against each other,
 // by a compiler switch in the environment); nothing is compared, exit 0.
 // --js-young MB: both sides' Node processes with a young generation of that size (V8's semi-space). il2wasm's host
@@ -18,12 +18,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ilBuild } from './il-build.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
 const runs = +opt('--runs', 3);
-const valued = new Set(['--runs', '--json', '--worst', '--js-young']);
+const valued = new Set(['--runs', '--json', '--worst', '--js-young', '--aot-dir', '--fw']);
 const young = opt('--js-young', null);
 const nodeFlags = young ? [`--min-semi-space-size=${+young}`, `--max-semi-space-size=${+young}`] : [];
 const worstN = +opt('--worst', 0);
@@ -35,9 +36,9 @@ mkdirSync(out, { recursive: true });
 const src = join(root, 'tools', 'frames');
 const newest = Math.max(...readdirSync(src).filter((f) => f.endsWith('.cs')).map((f) => statSync(join(src, f)).mtimeMs));
 
-const aotDir = join(out, 'naot-wasm'), aotJs = join(aotDir, 'frames-naot.js');
+const aotDir = opt('--aot-dir', null) ?? join(out, 'naot-wasm'), aotJs = join(aotDir, 'frames-naot.js');
 const noAot = args.includes('--no-aot');
-if (!noAot && (args.includes('--rebuild-aot') || !existsSync(aotJs) || statSync(aotJs).mtimeMs < newest)) {
+if (!noAot && !opt('--aot-dir', null) && (args.includes('--rebuild-aot') || !existsSync(aotJs) || statSync(aotJs).mtimeMs < newest)) {
   const emsdk = process.env.EMSDK ?? (existsSync('C:/tools/emsdk') ? 'C:/tools/emsdk' : null);
   if (!emsdk) throw new Error('NativeAOT for WebAssembly links with Emscripten 3.1.56: set EMSDK to its directory');
   console.error('publishing the NativeAOT build for WebAssembly...');
@@ -48,10 +49,9 @@ if (!noAot && (args.includes('--rebuild-aot') || !existsSync(aotJs) || statSync(
   if (nd) env.EMSDK_NODE = join(nd, process.platform === 'win32' ? 'node.exe' : 'bin/node');
   execFileSync('dotnet', ['publish', join(root, 'tools', 'frames-naot-wasm', 'frames-naot-wasm.csproj'), '-c', 'Release', '-o', aotDir, '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'], env });
 }
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
-if (!args.includes('--no-build')) execFileSync('dotnet', ['build', join(root, 'src', 'Il2Wasm.Cli'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
+// il2wasm: the IL front end (tools/il-build.mjs), one module for every scene (the scene is the program's argument)
 const wasm = join(out, 'frames.wasm');
-execFileSync(cli, [join(src, 'Frames.cs'), join(src, 'WasmMain.cs'), '-o', wasm], { stdio: ['ignore', 'ignore', 'inherit'] });
+if (!args.includes('--no-build')) ilBuild(root, { sources: [join(src, 'Frames.cs')], main: 'static class IlMain { static void Main(string[] args) => Frames.Run(args[0]); }', out: wasm, fw: opt('--fw', undefined) });
 
 const peakJs = join(root, 'tools', 'bench-naot-wasm', 'peak.cjs');
 function stats(text, scene) {
@@ -75,7 +75,7 @@ for (const scene of scenes) {
       sa.peak = +(/peak_bytes=(\d+)/.exec(a.stdout)?.[1] ?? 0);
       aot = low(aot, sa);
     }
-    const w = spawnSync(process.execPath, [...nodeFlags, join(root, 'host', 'run.mjs'), wasm, scene], { encoding: 'utf8', env: { ...process.env, IL2WASM_PRINT_MEMORY: '1' }, maxBuffer: 1 << 26 });
+    const w = spawnSync(process.execPath, [...nodeFlags, join(root, 'host', 'run.mjs'), wasm, '--', scene], { encoding: 'utf8', env: { ...process.env, IL2WASM_PRINT_MEMORY: '1' }, maxBuffer: 1 << 26 });
     const sw = w.status === 0 && stats(w.stdout, scene);
     if (!sw) { console.error(w.stdout.slice(-2000), w.stderr); throw new Error(`il2wasm's module failed on ${scene}`); }
     sw.peak = +(/memory: (\d+) pages/.exec(w.stderr)?.[1] ?? 0) * 65536;

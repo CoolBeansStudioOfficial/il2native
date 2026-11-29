@@ -153,4 +153,11 @@ if (instance.exports.il2wasm_memstats) { try { instance.exports.il2wasm_memstats
 if (r !== undefined && process.env.IL2WASM_PRINT_RESULT) console.log(`=> ${r}`);
 if (process.env.IL2WASM_PRINT_MEMORY) console.error(`memory: ${memory.buffer.byteLength / 65536} pages`);
 // (IL2WASM_PRINT_LIVE=1, a module with the il2wasm_live export: the blocks its allocator still holds, a leak check)
+// (IL2WASM_PRINT_LIVE_TYPES=1 too: the objects left per type id, "live-types: id:n,...", before the total)
+if (process.env.IL2WASM_PRINT_LIVE_TYPES && instance.exports.il2wasm_live_types) {
+  const n = instance.exports.il2wasm_live_types_n(), t = new Int32Array(memory.buffer, instance.exports.il2wasm_live_types(), n);
+  const parts = [];
+  for (let i = 0; i < n; i++) if (t[i] !== 0) parts.push(`${i}:${t[i]}`);
+  console.error(`live-types: ${parts.join(',')}`);
+}
 if (process.env.IL2WASM_PRINT_LIVE && instance.exports.il2wasm_live) console.error(`live: ${instance.exports.il2wasm_live()}`);

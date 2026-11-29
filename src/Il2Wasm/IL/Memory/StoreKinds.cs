@@ -36,7 +36,7 @@ public interface IGroupFacts
     /// inside it (its leaves, Lower/Groups.cs's ReferenceLeaves).</summary>
     bool IsInsideField(FieldDesc f);
     /// <summary>The elements of a cycle-capable array type are Inside slots, every reference inside them for an array of
-    /// structs (true exactly for the cycle-capable arrays).</summary>
+    /// structs (true exactly for the cycle-capable arrays); for a boxed struct type, every reference inside the box.</summary>
     bool IsInsideElements(TypeDesc arrayType);
     /// <summary>The lowering of a store site (StFld, StElem, StInd, StSFld, or a struct store) of method m.</summary>
     StoreKind KindOf(MethodDesc m, Node store);
@@ -109,7 +109,7 @@ sealed class SimpleGroups : IGroupFacts
     public IReadOnlyList<TypeDesc> CycleTypes => _cycleTypes;
     public int SccOf(TypeDesc t) => _scc.GetValueOrDefault(t);
     public bool IsInsideField(FieldDesc f) => _insideFields.Contains(f);
-    public bool IsInsideElements(TypeDesc arrayType) => arrayType is ArrayType && _scc.ContainsKey(arrayType);
+    public bool IsInsideElements(TypeDesc arrayType) => (arrayType is ArrayType || arrayType.IsValueType) && _scc.ContainsKey(arrayType);
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_TRACE") == "1";
 
     public StoreKind KindOf(MethodDesc m, Node n)
@@ -180,6 +180,7 @@ sealed class SimpleGroups : IGroupFacts
                 l.Add((null, Kinds.Of(at.ElementType) == VK.Ref ? Targets(sol?.ElementsHold(at.ElementType), at.ElementType) : LeafTargets(at.ElementType)));
                 continue;
             }
+            if (t.IsValueType) { l.Add((null, LeafTargets(t))); continue; }
             foreach (var f in RefFields(t)) l.Add((f, Kinds.Of(f.FieldType) == VK.Ref ? Targets(sol?.FieldHolds(f), f.FieldType) : LeafTargets(f.FieldType)));
         }
         // (5.5: a ConditionalWeakTable<K, V>'s entries are key-to-value edges, a pseudo-hub on each type a K can be,
@@ -278,7 +279,10 @@ sealed class SimpleGroups : IGroupFacts
     /// single-dimension array of references.</summary>
     static bool IsNode(TypeDesc t) =>
         t is ArrayType at ? at.IsSzArray && Kinds.Counted(at.ElementType)
+        // (a box of a struct with references: its contents are its slots; IL2WASM_NO_BOX_SLOTS=1: no node)
+        : t is DefType { IsValueType: true } && !t.IsNullable && !t.IsGenericDefinition && Kinds.Counted(t) ? !s_noBoxSlots
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString && !t.IsGenericDefinition;
+    internal static readonly bool s_noBoxSlots = Environment.GetEnvironmentVariable("IL2WASM_NO_BOX_SLOTS") == "1";
 
     /// <summary>The instance fields of a class that hold references (reference fields and structs with references),
     /// its bases' too.</summary>
