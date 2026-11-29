@@ -43,8 +43,19 @@ public sealed record InlineFrame(Internal.TypeSystem.MethodDesc Method, int Call
 
 /// <summary>An IR operation and the SSA value it defines (if any). Operands are other nodes; terminators are the last
 /// node of a block.</summary>
+/// <summary>Hash codes for the IR's objects: a counter of the thread's own, in place of the runtime's identity hash,
+/// whose first call on an object is slow (the sets and dictionaries keyed by nodes and blocks hash each one). Only the
+/// hash changes: equality stays the reference's, and no order depends on a hash.</summary>
+static class HashSeq
+{
+    [System.ThreadStatic] static int t_next;
+    public static int Next() => unchecked(++t_next * -1640531535);
+}
+
 public sealed class Node
 {
+    readonly int _hash = HashSeq.Next();
+    public override int GetHashCode() => _hash;
     public Opc Op;
     public VK Kind;
     public StackType SType;
@@ -117,6 +128,8 @@ public sealed class Region
 
 public sealed class Block
 {
+    readonly int _hash = HashSeq.Next();
+    public override int GetHashCode() => _hash;
     public int Id;
     public int ILStart;
     public Region Region = null!;
