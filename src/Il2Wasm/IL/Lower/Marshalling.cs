@@ -169,6 +169,8 @@ public sealed partial class IlCompiler
             pack = cl.PackingSize;
             sizeAttr = cl.Size;
         }
+        // (a class of the automatic layout is not marshalable: no record, so SizeOf and the rest say so (ArgumentException))
+        if (!d.IsValueType && layout == 0) return null;
         // (a class of a sequential or explicit layout on a base of the automatic one cannot be laid out: TypeLoadException)
         int present = 1;
         if (!d.IsValueType && layout != 0 && BaseOf(t) is { } autoBase && autoBase.GetTypeDefinition() is EcmaType bet && ((int)bet.Attributes & 0x18) == 0) present = 2;
