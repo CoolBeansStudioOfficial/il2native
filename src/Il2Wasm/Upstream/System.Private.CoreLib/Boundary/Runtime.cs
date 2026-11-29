@@ -740,6 +740,14 @@ namespace Il2Wasm.Runtime
         /// <summary>IL2WASM_NO_TAKE_IN=1 (a diagnosis, at compile time): the check at the drop tries what the top owns
         /// alone, as before 2026-11-21 (Dropped).</summary>
         [Intrinsic] static extern bool NoTakeIn();
+        /// <summary>The module has state exports (docs/SNAPSHOT.md): a worker counts itself in and out and parks at safe points.</summary>
+        [Intrinsic] internal static extern bool StateWanted();
+        [Intrinsic] internal static extern void StateWorkerEnter();
+        [Intrinsic] internal static extern void StateWorkerExit();
+        [Intrinsic] internal static extern void StateSafePoint();
+        /// <summary>A safe point of a worker for a snapshot (SNAPSHOT.md): parks while the host has asked for it, at a place
+        /// where the thread holds neither the runtime lock nor the heap lock. Nothing in a build without state exports.</summary>
+        internal static void ParkHere() { if (StateWanted() && ThreadId() != 1 && !RuntimeLockHeld()) StateSafePoint(); }
         /// <summary>IL2WASM_NO_FRESH_JOIN=1 (at compile time): an object that joins an arena for the store that links it is
         /// asked whether it is above its container, as any member is (LinkMembers, TakeOwnership).</summary>
         [Intrinsic] static extern bool NoFreshJoin();
@@ -1240,6 +1248,7 @@ namespace Il2Wasm.Runtime
         /// is one; else a new page of the thread's own, its current one (AllocLocal takes from it).</summary>
         static void Refill(int slot, int size, int kind)
         {
+            ParkHere();
             HeapLock();
             if (s_top == 0) InitHeap();
             int shared = Lists(kind) + (size >> 2) * 4;
@@ -2533,7 +2542,7 @@ namespace Il2Wasm.Runtime
         static int NewArenaFor(int obj)
         {
             int ar = NewArena();
-            if (ThreadMode()) Mem.StoreI32(ar + 28, HashStripe(obj));
+            if (ThreadMode()) Mem.StoreI32(ar + 28, GroupLocalType(Mem.LoadI32(obj + 4)) != 0 ? LocalStripe : HashStripe(obj));
             return ar;
         }
 
@@ -3786,7 +3795,7 @@ namespace Il2Wasm.Runtime
             // record not merged into another (ArenaOf would follow it), under no top whose number of held members is
             // kept (TopHeld has nothing to do), and its hold settled: with no up-reference below it, or holding its owner
             // already, as one more outside reference wants (UpdateHold has nothing to do))
-            if (!ThreadMode())
+            if (!ThreadMode() || LocalMember(p))
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24);
                 if (Mem.LoadI32(p) == -2 && Mem.LoadI32(ar0 + 16) == 0 && (s_failedTops == 0 || !HeldMarked(PLM(p)))
@@ -3813,7 +3822,7 @@ namespace Il2Wasm.Runtime
             // drop is not for it), under no top whose number of held members is kept (TopHeld), and its hold settled:
             // with no up-reference below it and not holding, or holding while others than its owner still refer to it
             // from inside (UpdateHold))
-            if (!ThreadMode() && !Checked())
+            if ((!ThreadMode() || LocalMember(p)) && !Checked())
             {
                 int ar0 = PL(p, 16), fl0 = PL(p, 24), total0 = Mem.LoadI32(ar0) - 1, in0 = PL(p, 4);
                 if (Mem.LoadI32(p) == -3 && Mem.LoadI32(ar0 + 16) == 0 && total0 != 0 && (Mem.LoadI32(ar0 + 12) & ArenaBusy) == 0 && in0 != 0
@@ -6771,8 +6780,11 @@ namespace Il2Wasm.Runtime
             Rt.Retain(t); // the worker's reference, taken back in Run
             Atomic.Store32(ref s_spawned, 1);
             Atomic.Add32(ref s_live, 1);
+            // (a worker is counted from here, so a host that parks the workers waits for one still starting)
+            if (Rt.StateWanted()) Rt.StateWorkerEnter();
             if (Engine.ThreadSpawn(stack + StackSize, tls, t.ManagedThreadId, Rt.AddressOf(t), t.IsBackground ? 1 : 0) != 0)
             {
+                if (Rt.StateWanted()) Rt.StateWorkerExit();
                 Rt.Release(t);
                 throw new System.OutOfMemoryException("Thread failed to start.");
             }
@@ -6781,11 +6793,13 @@ namespace Il2Wasm.Runtime
         /// <summary>The worker side: runs the delegate, then marks the thread finished and wakes joiners.</summary>
         public static void Run(int threadAddr)
         {
+            Rt.ParkHere(); // (a thread that starts while a snapshot's park is requested waits for the release)
             var t = Rt.Take<System.Threading.Thread>(threadAddr);
             System.Threading.Thread.SetCurrent(t);
             try { t.StartCallback(); }
             finally
             {
+                Rt.ParkHere();
                 Atomic.Add32(ref s_live, -1);
                 System.Threading.Thread.OnThreadExiting(t);
                 System.Threading.Thread.SetCurrent(null);
@@ -6816,6 +6830,7 @@ namespace Il2Wasm.Runtime
 
         internal static void SafePoint()
         {
+            Rt.ParkHere();
             if (Atomic.Load32(ref s_parkRequested) == 0 || Rt.ThreadId() == 1) return;
             Atomic.Add32(ref s_parked, 1);
             while (Atomic.Load32(ref s_parkRequested) != 0) Atomic.Wait32(ref s_parkRequested, 1, -1);
@@ -6840,6 +6855,7 @@ namespace Il2Wasm.Runtime
 
         internal static void ParkPoint()
         {
+            Rt.ParkHere();
             if (Atomic.Load32(ref s_parkRequested) == 0 || Rt.ThreadId() == 1) return;
             Atomic.Add32(ref s_parked, 1);
             while (Atomic.Load32(ref s_parkRequested) != 0) Atomic.Wait32(ref s_parkRequested, 1, -1);

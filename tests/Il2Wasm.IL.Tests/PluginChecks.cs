@@ -36,28 +36,35 @@ static class PluginChecks
         c.True("invisible-api slice: plays as .NET does; gate, marks and solved timer agree" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         failure = State(dir, sample);
         c.True("snapshot, restore and partial runs (SPEC 11.2): the Arena game with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_STATE") != "1")
+        {
+            failure = State(dir, Path.Combine(EndToEnd.RepoRoot, "tests", "Il2Wasm.IL.Tests", "StateCheck", "ThreadGame.cs"), "thread_game", "state-check-threads.mjs");
+            c.True("snapshot, restore and parking with a worker thread (docs/SNAPSHOT.md): a threaded module with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+        }
     }
 
     /// <summary>SPEC 11.2: the game built with the state exports, kept and restored by host/state.mjs (the memory in use and
     /// the mutable globals), re-run from a restored state on the same instance and on a fresh one.</summary>
-    static string? State(string fw, string sample)
+    static string? State(string fw, string sample) => State(fw, Path.Combine(sample, "Game", "Arena.cs"), "arena_state", "state-check.mjs");
+
+    static string? State(string fw, string gameFile, string name, string script)
     {
-        var game = File.ReadAllText(Path.Combine(sample, "Game", "Arena.cs"));
+        var game = File.ReadAllText(gameFile);
         var refs = Directory.GetFiles(fw, "*.dll");
-        var dll = Build.Compile("arena_state", [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        var dll = Build.Compile(name, [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
-        var entry = ctx.Load("arena_state").EntryPoint!;
+        var entry = ctx.Load(name).EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked, StateExports = true };
         if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
         byte[] wasm;
         try { wasm = comp.Compile(entry); }
         catch (Exception e) { return "il2wasm failed: " + e; }
         Directory.CreateDirectory(Build.Dir);
-        var file = Path.Combine(Build.Dir, "state_arena.wasm");
+        var file = Path.Combine(Build.Dir, "state_" + name + ".wasm");
         File.WriteAllBytes(file, wasm);
-        var psi = new ProcessStartInfo("node", [Path.Combine(EndToEnd.RepoRoot, "tests", "Il2Wasm.IL.Tests", "StateCheck", "state-check.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
+        var psi = new ProcessStartInfo("node", [Path.Combine(EndToEnd.RepoRoot, "tests", "Il2Wasm.IL.Tests", "StateCheck", script), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
         using var p = Process.Start(psi)!;
         var o = p.StandardOutput.ReadToEndAsync(); var er = p.StandardError.ReadToEndAsync();
         if (!p.WaitForExit(60000)) { p.Kill(); return "the state check timed out"; }

@@ -48,7 +48,7 @@ public sealed partial class IlCompiler
             obj(); obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.I32(IlContext.FieldOffset(up)); e.Call(PartDetachFn);
             return;
         }
-        obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeld(Solution?.FieldHolds(fd), fd.FieldType));
+        obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeldField(fd));
     }
 
     /// <summary>In a destroy function (the object in local 0): a part list of the object held from outside keeps the owner

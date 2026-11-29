@@ -22,7 +22,11 @@ namespace Il2Wasm.Runtime
         // Nothing of the program runs while a stripe is held: a destruction waits in the thread's lists, run when
         // its last stripe goes (AfterLocks), as with the runtime lock.
         // ------------------------------------------------------------------
-        const int Stripes = 256, StripeBytes = 64, LockWord = 36;
+        // (LocalStripe: the stripe of a group no other thread can reach, by the thread escape analysis, which names the types of such groups
+        // (GroupLocalType: a table by type id, whole components of the cycle-capable types): no word to take, so a thread "holds" it
+        // for the count of what it holds and nothing else; every operation that takes stripes treats it as always its own.
+        // IL2WASM_NO_LOCAL_GROUPS=1: no type is local)
+        const int Stripes = 256, StripeBytes = 64, LockWord = 36, LocalStripe = Stripes;
         // (the table: made before the first thread starts, Threads.SpawnCore; until then one thread runs and no
         // stripe is taken, though the thread's count of what it holds is kept)
         static int s_stripes;
@@ -30,6 +34,7 @@ namespace Il2Wasm.Runtime
         // releases that wait for its locks to go; the store whose container is locked from its link to its unlink
         [ThreadStatic] static int t_lkQ, t_lkN, t_lkCap, t_relQ, t_relN, t_relCap, t_regionC, t_regionSlot, t_regionMk, t_regionP, t_after;
         [Intrinsic] static extern int PlaceLockWord(int addr);
+        [Intrinsic] static extern int GroupLocalType(int typeId);
         // (LinkLock: the objects found, their number and room; the stripes that a try did not get)
         [ThreadStatic] static int t_walkQ, t_walkN, t_walkCap, t_missQ, t_missN;
 
@@ -52,12 +57,15 @@ namespace Il2Wasm.Runtime
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static int KeyStripe(int x)
         {
-            if (Atomic.Load32(ref Mem.RefI32(x)) < -1)
+            int c = Atomic.Load32(ref Mem.RefI32(x));
+            if (c < -1)
             {
                 // (the lock word is in the member's block, before its header: 0 until it joins a group)
                 int s = Mem.LoadI32(x - LockWord) - 1;
-                if (s >= 0) return s & (Stripes - 1);
+                if (s >= 0) return s == LocalStripe ? LocalStripe : s & (Stripes - 1);
             }
+            // (a plain object of a type whose group is local: its own stripe, the arena's it will join)
+            else if (c > 0 && GroupLocalType(Mem.LoadI32(x + 4)) != 0) return LocalStripe;
             return HashStripe(x);
         }
 
@@ -65,10 +73,15 @@ namespace Il2Wasm.Runtime
         static bool StripeMine(int s)
         {
             int t = s_stripes;
-            // (no other thread yet: every object is this thread's to read, as without threads)
-            if (t == 0) return true;
+            // (no other thread yet: every object is this thread's to read, as without threads; nor in a local group)
+            if (t == 0 || s >= Stripes) return true;
             return Atomic.Load32(ref Mem.RefI32(t + s * StripeBytes)) == ThreadId();
         }
+
+        /// <summary>The member is in a group no other thread can reach: what a program without threads does with it is right (its
+        /// fast paths), and no lock is needed.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static bool LocalMember(int p) => Mem.LoadI32(p - LockWord) - 1 == LocalStripe;
 
         /// <summary>The object (a member) is in a group whose lock this thread holds.</summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -77,7 +90,7 @@ namespace Il2Wasm.Runtime
         static int MaxHeld()
         {
             int m = -1;
-            for (int i = 0; i < t_lkN; i++) { int s = Mem.LoadI32(t_lkQ + 4 * i); if (s > m) m = s; }
+            for (int i = 0; i < t_lkN; i++) { int s = Mem.LoadI32(t_lkQ + 4 * i); if (s > m && s < Stripes) m = s; }
             return m;
         }
 
@@ -99,7 +112,7 @@ namespace Il2Wasm.Runtime
         static bool StripeLock(int s, bool mayWait)
         {
             int t = s_stripes;
-            if (t != 0)
+            if (t != 0 && s < Stripes)
             {
                 int w = t + s * StripeBytes, me = ThreadId();
                 if (Atomic.Load32(ref Mem.RefI32(w)) == me) Mem.StoreI32(w + 4, Mem.LoadI32(w + 4) + 1);
@@ -160,7 +173,7 @@ namespace Il2Wasm.Runtime
         static void StripeUnlock(int s)
         {
             int t = s_stripes;
-            if (t == 0) return;
+            if (t == 0 || s >= Stripes) return;
             int w = t + s * StripeBytes;
             int d = Mem.LoadI32(w + 4) - 1;
             Mem.StoreI32(w + 4, d);
