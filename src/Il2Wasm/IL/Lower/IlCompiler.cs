@@ -142,6 +142,8 @@ public sealed partial class IlCompiler
                     break;
                 }
             }
+            // (the imports kept across the rounds are not read again: the encoded round's go before it is encoded)
+            Facts.Cache = null;
             return EmitRound(h);
         }
         var only = Reach(entry);
@@ -439,8 +441,12 @@ public sealed partial class IlCompiler
     byte[] Emit(WasmFunction? main)
     {
         GenerateLate();
+        PhaseLog.Mark($"r{_round} generate late");
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 } reach) WriteReach(reach);
         Layout();
+        PhaseLog.Mark($"r{_round} layout");
+        // (lowering is done: the round's summaries and solution are not read by encoding, which is the heaviest step)
+        _solver = null; Solution = null; Facts.Cache = null;
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIdMap = id => _finalIds[id];
