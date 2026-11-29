@@ -152,6 +152,7 @@ public sealed partial class IlCompiler
     {
         int next = e.AddLocal(ValType.I32), c = e.AddLocal(ValType.I32);
         var top = e.Loop();
+        EmitPartListEscape(e, x);
         EmitFinalizeStep(e, x); // (no finalizer: the weak handles only)
         for (TypeDesc? t = x; t != null; t = t.BaseType)
             foreach (var fd in t.GetFields())

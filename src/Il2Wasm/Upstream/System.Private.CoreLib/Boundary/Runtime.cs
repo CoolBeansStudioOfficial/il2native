@@ -5107,7 +5107,9 @@ namespace Il2Wasm.Runtime
                 if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Release(Borrow<object>(o)); }
                 return;
             }
-            if (Checked()) { ChkSay("il2wasm checked: a " + TypeName(Borrow<object>(p)) + ", an attached part with no outside reference, released"); Unreachable(); }
+            // (-2: no outside reference to let go, so the release is the slot's: the array of a list that holds the part
+            // dying, or the part's last slot cleared. The part goes, with its U uncounted cleared first)
+            if (w == -2) { if (u != 0) Mem.StoreI32(p + u, 0); Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
         }
 
         /// <summary>The owning store `c.D = p` was made (as a plain counted store: p's count includes the slot's): p is
@@ -5160,7 +5162,65 @@ namespace Il2Wasm.Runtime
             }
             Mem.StoreI32(slot, q);
             if (old != 0) Release(Borrow<object>(old));
-            if (q != 0 && w > 0 && Mem.LoadI32(q + dOff) == p) PartAttach(q, p, uOff);
+            if (q != 0 && w > 0 && dOff >= 0 && Mem.LoadI32(q + dOff) == p) PartAttach(q, p, uOff);
+        }
+
+        // ---- parts held by a List<P> (the owner's field F: Memory/Groups.cs DetectPartLists). The list's own code stores
+        // the elements, knowing no owner, so the calls that add or remove one are wrapped where the owner is known (the
+        // receiver is the load of F from it): an element added is attached when its U is the owner (PartAttach), and
+        // one about to be removed goes detached first (its slot's count counted again), so that the list's own release
+        // of the slot is the plain one. Moves of elements inside the list (growing, shifting) count as outside
+        // references that come and go: balanced, as the generic code does them.
+
+        /// <summary>p, attached to c, becomes detached: its slot's reference counted (the count is the outside ones and
+        /// the slot's), U counted. `dying`: c is being destroyed (its count 0): U's count is added without a retain.</summary>
+        static void PartToDetached(int c, int p, int uOff, bool dying)
+        {
+            if (p == 0) return;
+            int n = Mem.LoadI32(p);
+            if (n > -2 || Mem.LoadI32(p + uOff) != c) return;
+            int k = -n - 2;
+            Mem.StoreI32(p, k + 1);
+            if (k == 0) { if (dying) Mem.StoreI32(c, Mem.LoadI32(c) + 1); else Retain(Borrow<object>(c)); }
+        }
+
+        static int ListElement(int list, int idx, int itemsOff, int dataOff) => Mem.LoadI32(Mem.LoadI32(list + itemsOff) + dataOff + 4 * idx);
+
+        /// <summary>After c.F.Add(p) (idx: the last element) or Insert(idx, p) or F[idx] = p: the element at idx is attached.</summary>
+        public static void PartListAttach(int c, int list, int idx, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0) return;
+            if (idx < 0) idx = Mem.LoadI32(list + sizeOff) - 1;
+            if (idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
+            PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+        }
+
+        /// <summary>Before c.F.RemoveAt(idx) or F[idx] = other: the element at idx goes detached.</summary>
+        public static void PartListDetachAt(int c, int list, int idx, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0 || idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
+            PartToDetached(c, ListElement(list, idx, itemsOff, dataOff), uOff, false);
+        }
+
+        /// <summary>Before c.F.Clear(): every element goes detached.</summary>
+        public static void PartListDetachAll(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list + sizeOff);
+            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, false);
+        }
+
+        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached.</summary>
+        public static void PartListDetachItem(int c, int p, int uOff) => PartToDetached(c, p, uOff, false);
+
+        /// <summary>The owner c is being destroyed (count 0) and its list is held from outside (an enumerator, a copy of
+        /// the reference): the list outlives it, with elements whose U would dangle. Each attached element goes detached,
+        /// U counted, and c is counted by each: it lives on (the destroy leaves when its count is no longer 0).</summary>
+        public static void PartListEscape(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            if (list == 0 || Mem.LoadI32(list) <= 1) return;
+            int n = Mem.LoadI32(list + sizeOff);
+            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, true);
         }
 
         // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
