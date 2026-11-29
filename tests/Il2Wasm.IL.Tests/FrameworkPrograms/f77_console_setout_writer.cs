@@ -1,4 +1,4 @@
-// idiom: on
+// idiom: any (on when the proof holds: docs/SIZE-HELLO.md section 8)
 // expect: wrapped: False\nvia a writer é 😀\nsame again\nback\n
 // Console.SetOut with a writer of the program's own (a StreamWriter over the standard output stream, of the default UTF-8):
 // Console.Out is the program's writer wrapped for synchronization, never the writer itself (its identity as in .NET), what

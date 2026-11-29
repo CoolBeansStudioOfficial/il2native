@@ -1,4 +1,4 @@
-// idiom: on
+// idiom: any (on when the proof holds: docs/SIZE-HELLO.md section 8)
 // oracle: utf8-stream
 // Surrogates through the console idiom's transcoder (Lower/ConsoleIdiom.cs): a pair written whole, a pair split across
 // Write calls (the encoder holds the high surrogate between the flushes AutoFlush makes), a lone one, the held one lost

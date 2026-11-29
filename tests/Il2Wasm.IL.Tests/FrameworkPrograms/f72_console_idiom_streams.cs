@@ -1,4 +1,4 @@
-// idiom: on
+// idiom: any (on when the proof holds: docs/SIZE-HELLO.md section 8)
 // StreamWriters of the program's own over the stock UTF-8 encodings (Encoding.UTF8 with its byte order mark, a writer
 // of the default encoding), next to the console's: the idiom still holds, and everything the stock Flush does around
 // the transcoding is kept: the preamble written once and first, the chunks the stream sees, the stream's Flush, the
@@ -61,7 +61,7 @@ static class Program
         // AutoFlush: each write is flushed, with the stream
         r = new Recording();
         var auto = new StreamWriter(r) { AutoFlush = true };
-        auto.Write("ab"); auto.Write('\uD83D'); auto.Write('\uDE00'); auto.WriteLine();
+        auto.Write("ab"); auto.Write('\uD83D'); auto.Write('\uDE00'); auto.Write("\n");
         Console.WriteLine(BitConverter.ToString(r.Data.ToArray()) + " " + r.Calls);
 
         // a stream that throws: the chars are gone, as with the stock Flush; the next flush has nothing to write

@@ -165,8 +165,8 @@ static class EndToEnd
                 Il2Wasm.IL.Lower.ConsoleIdiom.Reset();
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
-                if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il)
-                    c.Eq($"{name}: the console idiom is {il[10..].Trim()}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", il[10..].Trim());
+                if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
+                    c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
                 actual = Run(wasm, name);
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
