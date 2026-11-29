@@ -168,3 +168,12 @@ frames (median ratio, p99.9 and worst against NativeAOT's): churn 2.35x to 1.99x
   scene median 1.74x to 1.36x.
 - **An inline-array struct's references** are all counted (IL2WASM_NO_INLINE_ARRAY_COUNTS, f74), from round 2's audit.
 - Not built: the Dictionary probe loop's lazy comparer read (FindValue is cache-miss bound), a load CSE (V8 does it).
+
+## Round 4
+
+- Inline frames are on by default (IL2WASM_NO_INLINE_SCOPES=1 turns them off): a callee that may throw is inlined with a frame of its own, so traces keep the callee's name. A callee that cannot throw by itself gets no frame. Not inlined: callees that touch runtime raw addresses (Rt.AddressOf), and callees of Il2Wasm.Runtime.* or System.Array that may throw.
+- ForeachList (Ir/ForeachList.cs, IL2WASM_NO_FOREACH_LIST=1, f93): a foreach over a List<T> whose enumerator is used only for MoveNext/Current becomes an index loop with the version check; tree frames 449 us median without it, 67 us with it.
+- Root extend (IL2WASM_NO_ROOT_EXTEND=1, f91): a field read of an owned value is borrowed while the plan keeps the root alive; only for a root type on no cycle of references, one block, no phi members.
+- No inlining into type initializers (IL2WASM_INLINE_CCTOR=1 restores): TimerQueue..cctor with CreateTimerQueues inlined left c127/t187's objects live; the group-runtime cause is open (cycle agent).
+- Gate on 09f39d4a (merged with main 4bef5239): IL default 291/0, naive 260/0, verify 291/0, checked 290/1 (f25, as on main), cycles 32/2 (c208 only), threads 20/0.
+- Open: tree frames 67 us median and 6 ms worst against NativeAOT's 29 us and 3.2 ms after the merge with main (44 us before); not caused by inline frames, root extend or ForeachList.
