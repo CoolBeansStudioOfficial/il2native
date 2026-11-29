@@ -26,6 +26,12 @@ sealed partial class FunctionLowering
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
 
     /// <summary>The value's objects may be reached by another thread (the threaded build; always false without).</summary>
+    /// <summary>The counts in the part protocol's own runtime code (Rt.PartAttach and its kin, Rt.UpStore) are of owners, lists and
+    /// parts, which a threaded build takes only where no other thread can reach them (Memory/Groups.cs PartsThreadLocal): the
+    /// plain counts. False without threads (rt.retain is plain there).</summary>
+    internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
+        && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
+
     bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
