@@ -1873,6 +1873,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
     }
 
     static bool IsMemberType(TypeDesc t) => t is ArrayType at ? at.IsSzArray && Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)
+        : t is DefType { IsValueType: true } && !t.IsNullable && Il2Wasm.IL.Ir.Kinds.Counted(t) ? !SimpleGroups.s_noBoxSlots
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
 
     public bool Any => _cycleTypes.Count > 0;
@@ -1881,7 +1882,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
     public int SccOf(TypeDesc t) => IsMemberType(t) ? _g.SccOf(t) : 0;
     // (a struct-typed field's hub stands for the references inside it: its leaves are Inside slots, Lower/Groups.cs)
     public bool IsInsideField(FieldDesc f) => Any && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType) && !f.OwningType.IsValueType && _g.CyclicField(f);
-    public bool IsInsideElements(TypeDesc arrayType) => arrayType is ArrayType at && IsMemberType(at) && _g.SccOf(at) > 0;
+    public bool IsInsideElements(TypeDesc arrayType) => (arrayType is ArrayType || arrayType.IsValueType) && IsMemberType(arrayType) && _g.SccOf(arrayType) > 0;
 
     public StoreKind KindOf(MethodDesc m, Node n)
     {

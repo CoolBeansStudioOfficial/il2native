@@ -256,8 +256,10 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The offsets of a class's Inside slots, in field order.</summary>
-    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) =>
-        SimpleGroupsFields(x).Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
+    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) => x.IsValueType
+        // (a box: its struct's references, after the header)
+        ? (g.IsInsideElements(x) ? ReferenceLeaves(x).Select(l => IlContext.ObjectHeader + l.Off) : [])
+        : SimpleGroupsFields(x).Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
             ? [IlContext.FieldOffset(f)] : ReferenceLeaves(f.FieldType).Select(l => IlContext.FieldOffset(f) + l.Off));
 
     /// <summary>The references inside a struct (nested structs' too): their offsets from the struct's start, and types.</summary>
@@ -386,6 +388,11 @@ public sealed partial class IlCompiler
         // (the checked build: a reference to a member that dies with this one, its count zero already, is let go as
         // the shipped build's rt.release lets it go, with nothing done, not as a release too many)
         if (Checked) { EmitArenaClearChecked(e, x); return; }
+        if (x.IsValueType)
+        {
+            if (Kinds.Counted(x)) { e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(x)); }
+            return;
+        }
         if (x is ArrayType at)
         {
             if (Kinds.Of(at.ElementType) == VK.Ref || Kinds.Counted(at.ElementType))
@@ -439,6 +446,7 @@ public sealed partial class IlCompiler
             e.End(); e.End();
             return;
         }
+        if (x.IsValueType) { Leaves(x, IlContext.ObjectHeader, 0); return; }
         for (TypeDesc? c = x; c != null; c = c.BaseType)
             foreach (var fd in c.GetFields())
             {
