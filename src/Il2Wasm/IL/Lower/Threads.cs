@@ -728,6 +728,19 @@ public sealed partial class IlCompiler
     static readonly string? s_straightAtomic = System.Environment.GetEnvironmentVariable("IL2WASM_STRAIGHT_ATOMIC");
     static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2WASM_NO_STRAIGHT_PLAIN") == "1";
 
+    /// <summary>The part-or-member branch of the plain counts' slow case as a function of its own: the plain bodies stay as small as the
+    /// unthreaded rt.retain and rt.release, which the engine puts into its callers (a program with a part pair somewhere paid the
+    /// dispatch's code in every count: churn 0.131 against 0.118 ms with no parts).</summary>
+    WasmFunction PartDispatch(string name, WasmFunction part, WasmFunction slow, bool retain)
+    {
+        if (_partDispatch.TryGetValue(name, out var f)) return f;
+        f = Module.AddFunction(name, new FuncType([ValType.I32], []));
+        var e = new Emitter(f);
+        IfPart(e, 0, () => { e.Get(0); e.Call(part); }, () => { e.Get(0); e.Call(slow); if (retain) e.Op(WOp.Drop); });
+        return _partDispatch[name] = f;
+    }
+    readonly Dictionary<string, WasmFunction> _partDispatch = new();
+
     /// <summary>rt.retain_plain without a loop: a plain object's count plus one, a member's outside count one more, anything
     /// else (a member with no outside reference: the group's lock) by the loop's function.</summary>
     void EmitRetainPlain(WasmFunction f, WasmFunction slow)
@@ -748,7 +761,7 @@ public sealed partial class IlCompiler
         e.Else();
         e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
         e.If();
-        if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartRetainSlowFn); }, () => { e.Get(0); e.Call(slow); e.Op(WOp.Drop); });
+        if (Parts) { e.Get(0); e.Call(PartDispatch("rt.retain_dispatch", PartRetainSlowFn, slow, true)); }
         else { e.Get(0); e.Call(slow); e.Op(WOp.Drop); }
         e.End();
         e.End();
@@ -778,7 +791,7 @@ public sealed partial class IlCompiler
         e.Else();
         e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
         e.If();
-        if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartReleaseSlowFn); }, () => { e.Get(0); e.Call(slow); });
+        if (Parts) { e.Get(0); e.Call(PartDispatch("rt.release_dispatch", PartReleaseSlowFn, slow, false)); }
         else { e.Get(0); e.Call(slow); }
         e.End();
         e.End();
