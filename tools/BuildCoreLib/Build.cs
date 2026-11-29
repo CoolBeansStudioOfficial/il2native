@@ -145,10 +145,12 @@ static class Build
         using var pe = new PEReader(File.OpenRead(Program.PackCoreLib));
         var md = pe.GetMetadataReader();
         var v = md.GetAssemblyDefinition().Version;
+        // (the stock pack's own file and informational versions, so what a program reads from CoreLib, and Roslyn writes into a PDB, equal a stock runtime's)
+        var fvi = System.Diagnostics.FileVersionInfo.GetVersionInfo(Program.PackCoreLib);
         return $$"""
             [assembly: System.Reflection.AssemblyVersion("{{v}}")]
-            [assembly: System.Reflection.AssemblyFileVersion("{{v}}")]
-            [assembly: System.Reflection.AssemblyInformationalVersion("11.0.0+deae2e32bf0e018e09d64597b7c59b62b73bb3ce; il2wasm")]
+            [assembly: System.Reflection.AssemblyFileVersion("{{fvi.FileVersion ?? v.ToString()}}")]
+            [assembly: System.Reflection.AssemblyInformationalVersion("{{fvi.ProductVersion}}")]
             [assembly: System.Reflection.AssemblyCompany("Microsoft Corporation")]
             [assembly: System.Reflection.AssemblyProduct("Microsoft® .NET")]
             [assembly: System.Reflection.AssemblyCopyright("© Microsoft Corporation. All rights reserved.")]
