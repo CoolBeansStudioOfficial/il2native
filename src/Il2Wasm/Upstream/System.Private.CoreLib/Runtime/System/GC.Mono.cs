@@ -72,6 +72,8 @@ namespace System
         /// <summary>The collections allocation has made (generation 0, none in a no GC region until it is exceeded).</summary>
         private static int AllocationCollections()
         {
+            // (collection stress: each allocation is a collection)
+            if (Il2Wasm.Runtime.Rt.GcStress()) return (int)Il2Wasm.Runtime.Rt.AllocationCount();
             long a = Il2Wasm.Runtime.Rt.AllocatedBytesTotal(), d = a - CollectionCounts.Skipped;
             if (CollectionCounts.RegionOn != 0)
             {

@@ -115,7 +115,13 @@ static class EndToEnd
         // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
         foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
-        var bytes = Dump("fw." + name, comp.Compile(entry));
+        // ("// gc-stress": the build counts each allocation as a collection, as --gc-stress does)
+        bool stress = source.Contains("// gc-stress", StringComparison.Ordinal);
+        var oldStress = Environment.GetEnvironmentVariable("IL2WASM_GC_STRESS");
+        if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1");
+        byte[] bytes;
+        try { bytes = Dump("fw." + name, comp.Compile(entry)); }
+        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); }
         info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
