@@ -354,6 +354,16 @@ public sealed partial class ProgramSolution
             return n;
         }
 
+        /// <summary>Objects of the type hold no reference of their own (a string, an array of values, a class with none).</summary>
+        internal bool RefersToNothing(TypeDesc t)
+        {
+            if (t.IsString) return true;
+            if (t is ArrayType at) return !Counted(at.ElementType);
+            if (t is not DefType { IsValueType: false }) return false;
+            for (var b = t; b != null; b = b.BaseType) foreach (var f in InstanceFields(b)) if (Counted(f.FieldType)) return false;
+            return true;
+        }
+
         static IEnumerable<FieldDesc> InstanceFields(TypeDesc t)
         {
             foreach (var f in t.GetFields())
@@ -1093,26 +1103,34 @@ public sealed partial class ProgramSolution
             /// chain the loop follows, a cycle already). So the loop is exactly this shape: header phis for n and prev, one body
             /// block that is the header's only successor besides the exit and goes back to it, with nothing else in the loop that
             /// writes the heap or calls, and no other slot of the program holds objects of the field's type.</summary>
+            bool Why(int i) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: reversal check of a store in {StableKey.Of(M)} fails at {i}"); return false; }
             bool IsReversal(Site s, Node n, Node prev)
             {
                 var st = s.N;
                 if (Groups.ReversalBreak && n.Op == Opc.Phi && prev.Op == Opc.Phi) return true;
-                if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return false;
+                if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return Why(1);
                 var h = n.Block; var blk = st.Block;
-                if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return false;
-                if (blk == h || blk.Preds.Count != 1 || blk.Preds[0] != h || blk.Succs.Count != 1 || blk.Succs[0] != h) return false;
+                if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return Why(2);
+                if (blk == h || blk.Preds.Count != 1 || blk.Preds[0] != h || blk.Succs.Count != 1 || blk.Succs[0] != h) return Why(3);
                 int kb = h.Preds.IndexOf(blk), ke = 1 - kb;
-                if (kb < 0) return false;
+                if (kb < 0) return Why(4);
                 var nx = n.A[kb];
-                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.A.Length == 0 || nx.A[0] != n || nx.Block != blk) return false;
-                if (blk.Code.IndexOf(nx) > blk.Code.IndexOf(st)) return false;
-                if (prev.A[kb] != n || prev.A[ke].Op != Opc.LdNull) return false;
+                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.A.Length == 0 || nx.A[0] != n || nx.Block != blk) return Why(5);
+                if (blk.Code.IndexOf(nx) > blk.Code.IndexOf(st)) return Why(6);
+                if (prev.A[kb] != n || prev.A[ke].Op != Opc.LdNull) return Why(7);
                 foreach (var b in new[] { h, blk })
                     foreach (var x in b.Code)
-                        if (x != st && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Intrinsic or Opc.StSFld) return false;
-                // (no other slot holds the field's objects: a path from prev to n goes through this field only)
-                int t = Array.IndexOf(G._all, f.OwningType);
-                return t >= 0 && G.HoldersOf(t).All(o => o == s.Hubs[0]);
+                        if (x != st && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Intrinsic or Opc.StSFld) return Why(8);
+                // (a path from prev to n goes along the out-edges of the objects of the class: through this field only, when every
+                // other reference field of the class holds objects that refer to nothing, strings and the like)
+                for (var b = f.OwningType; b != null; b = b.BaseType)
+                    foreach (var g in GroupBuilder.InstanceFields(b))
+                    {
+                        if (g == f || !Counted(g.FieldType)) continue;
+                        if (Il2Wasm.IL.Ir.Kinds.IsStruct(g.FieldType) || !G._fieldHubs.TryGetValue(g, out var hg) || hg.AddressEscaped) return Why(9);
+                        if (G.TargetTypes(hg, 64) is not { } ts || ts.Any(t => !G.RefersToNothing(G._all[t]))) return Why(10);
+                    }
+                return true;
             }
 
             /// <summary>The values fresh at the body's entry: <c>this</c> of a constructor entered fresh, and the parameters
