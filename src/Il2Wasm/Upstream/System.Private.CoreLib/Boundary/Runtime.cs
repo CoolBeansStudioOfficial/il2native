@@ -5884,7 +5884,18 @@ namespace Il2Wasm.Runtime
         // destruction once the members are taken out (the finalizers, the clears, the frees) waits in a list of the
         // thread's own and runs when its outermost RuntimeUnlock gives the lock back; the cut references go with it.
         [System.ThreadStatic] static int t_defQ, t_defN, t_defCap, t_defRunning;
-        const int DefEntry = 24;
+        const int DefEntry = 28;
+
+        /// <summary>The checked build's walk of a deferred destruction's member list (through the word `link`): its length, or -1 - the step
+        /// at which a member is no block of the heap.</summary>
+        static int DefWalk(int first, int link)
+        {
+            int n = 0;
+            int end = link == 12 ? first : 0;
+            for (int m = first; m != 0; m = FinNext(m, end, link), n++)
+                if ((m & 3) != 0 || (uint)m < (uint)s_runLo || (uint)m >= (uint)s_top || n > 100000000) return -1 - n;
+            return n;
+        }
 
         static void Defer(int first, int link, int ar, bool fin, int cutBase)
         {
@@ -5903,6 +5914,9 @@ namespace Il2Wasm.Runtime
             if (fin) FinPrepare(first, link, cuts, 0, n);
             Mem.StoreI32(e, first); Mem.StoreI32(e + 4, link); Mem.StoreI32(e + 8, ar); Mem.StoreI32(e + 12, fin ? 1 : 0);
             Mem.StoreI32(e + 16, cuts); Mem.StoreI32(e + 20, n);
+            int walked = Checked() ? DefWalk(first, link) : 0;
+            if (walked < 0) { ChkSay("checked: a destruction deferred with a member that is no block of the heap: first @" + first + " link " + link + " step " + (-1 - walked)); Mem.StoreI32(-4, 0); }
+            Mem.StoreI32(e + 24, walked);
             t_defN++;
         }
 
@@ -5918,6 +5932,15 @@ namespace Il2Wasm.Runtime
                 int first = Mem.LoadI32(e), link = Mem.LoadI32(e + 4), ar = Mem.LoadI32(e + 8), cuts = Mem.LoadI32(e + 16), n = Mem.LoadI32(e + 20);
                 bool fin = Mem.LoadI32(e + 12) != 0;
                 int end = link == 12 ? first : 0;
+                if (Checked())
+                {
+                    int was = Mem.LoadI32(e + 24), now = DefWalk(first, link);
+                    if (was != now)
+                    {
+                        ChkSay("checked: a deferred destruction's members changed between the deferral and its run: first @" + first + " link " + link + " fin " + fin + " length then " + was + " now " + now + " (negative: the step - 1 at which a member is no block)");
+                        Mem.StoreI32(-4, 0);
+                    }
+                }
                 bool back = fin && FinPhaseCuts(first, link, cuts, 0, n, true, prepared: true);
                 if (cuts != 0) Free(cuts, n * 8);
                 if (!back)
