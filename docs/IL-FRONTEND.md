@@ -342,6 +342,9 @@ Steps, smallest end-to-end slice first. Sizes are judgments from the code, not m
    compiles its own IL and Roslyn's NuGet IL. *Medium to large: 2 to 3 weeks.*
 7. **Plugin interface version 8 over the IR and type model** (positions from the PDB), the solver re-derived, and
    `samples/invisible-api` ported. *Medium: 1 to 2 weeks.*
+   **Done:** `src/Il2Wasm/IL/Plugins/`, docs/PLUGINS.md (the interface), docs/SNAPSHOT.md (SPEC 11.2: the state exports and
+   parking workers), `samples/invisible-api` and its check (`PluginChecks.cs`, `PluginFeatureChecks.cs`). Threads: the park
+   hooks are built and tested single-threaded; the thread runtime places the safe-point calls.
 8. **Packages and P/Invoke (SPEC 8)**:
    - NuGet restore through `dotnet build`'s output;
    - P/Invoke into a native library's WASM, with marshalling generated at compile time;
