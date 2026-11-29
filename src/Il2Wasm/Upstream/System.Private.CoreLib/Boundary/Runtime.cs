@@ -1370,7 +1370,16 @@ namespace Il2Wasm.Runtime
         static void MemStatsGrow() { if (MemStatsOn()) MsGrow(); }
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsRecord with the argument; else nothing.</summary>
         static void MemStatsRecord(int delta) { if (MemStatsOn()) MsRecord(delta); }
-        public static void MsGrow() { MsWalk(); MsLine("grow"); }
+        static int s_msNextFull = 1024;
+        /// <summary>The state at each growth, one line; in full (by class and by type) each time the memory has doubled
+        /// since 64 MB, and at 3 GB, so a long run shows its heap's make-up as it grows.</summary>
+        public static void MsGrow()
+        {
+            MsWalk();
+            int pages = Mem.Size();
+            if (pages >= s_msNextFull) { MsFull("grow-full"); s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2; }
+            else MsLine("grow");
+        }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
         static void MemStatsHash(int first) { if (MemStatsOn()) MsHash(first); }
