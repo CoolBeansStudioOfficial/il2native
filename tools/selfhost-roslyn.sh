@@ -10,7 +10,7 @@ mkdir -p tests/out/roslyn
 date +%T
 IL2WASM_IL_PHASES=1 IL2WASM_IL_ROUNDS_TRACE=1 node tools/watch-run.mjs --gb 12 --timeout ${1:-9000} -- \
   dotnet src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll \
-  -o tests/out/roslyn/il2wasm-csc.wasm --max-pages 65536
+  -o ${OUTWASM:-tests/out/roslyn/il2wasm-csc.wasm} --max-pages 65536 $CCFLAGS
 echo "exit $?"
 date +%T
 ls -la tests/out/roslyn
