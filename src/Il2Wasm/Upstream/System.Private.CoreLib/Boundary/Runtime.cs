@@ -1367,13 +1367,13 @@ namespace Il2Wasm.Runtime
         [Intrinsic] static extern bool MemStatsOn();
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsGrow; else nothing (not even the call's code: a branch on a
         /// constant still made the module bigger).</summary>
-        [Intrinsic] static extern void MemStatsGrow();
+        static void MemStatsGrow() { if (MemStatsOn()) MsGrow(); }
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsRecord with the argument; else nothing.</summary>
-        [Intrinsic] static extern void MemStatsRecord(int delta);
+        static void MemStatsRecord(int delta) { if (MemStatsOn()) MsRecord(delta); }
         public static void MsGrow() { MsWalk(); MsLine("grow"); }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
-        [Intrinsic] static extern void MemStatsHash(int first);
+        static void MemStatsHash(int first) { if (MemStatsOn()) MsHash(first); }
         static long s_msHashCalls, s_msHashFirst;
         public static void MsHash(int first) { s_msHashCalls++; s_msHashFirst += first; }
         const int MsCls = 6, MsTypes = 16384;

@@ -5,8 +5,8 @@
 # usage: bash tools/hl-detach.sh <branch> <name> <command...>      (the command runs in the branch's worktree, inside heavy.sh)
 #        bash tools/hl-detach.sh --tail <name> [lines]             (the log's end, and whether it is done)
 #        bash tools/hl-detach.sh --kill <name>                     (stop it)
-set -e
-SSH() { ssh -o BatchMode=yes homelab '& "C:\Program Files\Git\bin\bash.exe" -l -s' 2>&1 | grep --line-buffered -v -E "post-quantum|store now, decrypt|server may need to be upgraded"; }
+
+SSH() { ssh -o BatchMode=yes homelab '& "C:\Program Files\Git\bin\bash.exe" -l -s' 2>&1 | grep --line-buffered -v -E "post-quantum|store now, decrypt|server may need to be upgraded" || true; }
 if [ "$1" = "--tail" ]; then
   echo "L=/c/Users/Levi/hl-logs; tail -n ${3:-30} \$L/$2.log; if [ -f \$L/$2.done ]; then echo \"[done] exit \$(cat \$L/$2.done)\"; else echo '[running]'; fi" | SSH; exit 0
 fi

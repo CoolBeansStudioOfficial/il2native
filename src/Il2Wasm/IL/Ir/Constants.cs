@@ -19,6 +19,8 @@ public static class Constants
     /// compiled in (Rt.ThreadMode 1, Rt.SingleThreaded 0) and whether the runtime lock is held is asked at run time.
     /// Set by IlCompiler.Compile's restart once a round's reach finds Threads.SpawnCore.</summary>
     public static bool Threads;
+    /// <summary>IL2WASM_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
+    public static readonly bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1";
 
     public static long? OfIntrinsic(MethodDesc m)
     {
@@ -36,7 +38,8 @@ public static class Constants
         switch (name)
         {
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
-            case "ThreadMode": case "ShareCheck": case "MemStatsOn": case "WideSizes": case "RuntimeLockHeld":
+            case "MemStatsOn": return MemStats ? 1 : 0; // (IL2WASM_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
+            case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
             case "FirstChanceWanted": case "FramesWanted": case "DeadlockDump": case "ArrayMoveMode":
             // (S2, Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
             // handle's target is the marks' answer, Rt.WeakAny, lowered)

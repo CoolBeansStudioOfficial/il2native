@@ -1279,7 +1279,8 @@ public sealed partial class IlCompiler
             case "Rt.RetainElements": e.Call(Rt.Range(m.Instantiation[0], true)); break;
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
-            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.MemStatsOn": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
+            case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
+            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
             case "Rt.ThreadId": e.I32(1); break;
@@ -1397,6 +1398,13 @@ public sealed partial class IlCompiler
             var lf = Module.AddFunction("il2wasm_live", new FuncType([], [ValType.I32]));
             lf.Exports.Add("il2wasm_live");
             new Emitter(lf).Call(FunctionFor(LiveCounter));
+        }
+        // IL2WASM_MEMSTATS=1: the heap's report, which the host prints at the end (Runtime.cs, MemStatsReport)
+        if (Ir.Constants.MemStats && TryCoreMethod("Il2Wasm.Runtime", "Rt", "MemStatsReport") is { } memstats)
+        {
+            var mf = Module.AddFunction("il2wasm_memstats", new FuncType([], []));
+            mf.Exports.Add("il2wasm_memstats");
+            new Emitter(mf).Call(FunctionFor(memstats));
         }
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
