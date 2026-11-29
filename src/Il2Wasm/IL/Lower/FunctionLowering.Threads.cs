@@ -64,7 +64,7 @@ sealed partial class FunctionLowering
         switch (site.Op)
         {
             case Opc.LdFld: case Opc.StFld: case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
-            case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
+            case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LdInd: case Opc.StInd: case Opc.LdObj: return AddressShared(site.A[0]);
             default: return true;
         }
@@ -74,6 +74,11 @@ sealed partial class FunctionLowering
     /// the plain one (Interlocked, Volatile and the Lock's state words on an object that stays on one thread).
     /// IL2WASM_NO_PLAIN_ATOMICS=1: always the atomic instruction.</summary>
     internal bool UnsharedLocation(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
+
+    /// <summary>A static of the runtime's own classes (Il2Wasm.Runtime): the runtime functions generated code calls (the part
+    /// protocol's slow paths, a table's lock) are imported after the thread escape analysis ran, so the statics they touch are not
+    /// among the ones "a worker touches" and would pass for the main thread's alone, their Interlocked operations plain. Always shared.</summary>
+    static bool RuntimeStatic(FieldDesc f) => f.OwningType is MetadataType { } t && t.GetNamespace() == "Il2Wasm.Runtime";
 
     // (a raw pointer made from an integer is no address the analysis knows; only addresses of fields, elements and frame variables count)
     bool LocationIsKnown(Node a) => a.Op is Opc.LdFldA or Opc.LdElemA or Opc.LdSFldA or Opc.LocA or Opc.Arg;
@@ -88,7 +93,7 @@ sealed partial class FunctionLowering
         {
             case Opc.LdFldA: return a.A.Length == 0 || Place(a.A[0]);
             case Opc.LdElemA: return Shares(a.A[0]);
-            case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
+            case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LocA: return false;
             case Opc.Unbox: return Shares(a.A[0]);
             // (a byref a direct call returns: the keys its result may name; a phi of addresses: any of them)
