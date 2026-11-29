@@ -1498,6 +1498,7 @@ public sealed partial class IlCompiler
             void Case(TypeDesc x)
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
+                EmitPartListEscape(e, x);
                 EmitFinalizeStep(e, x);
                 if (x is ArrayType at)
                 {

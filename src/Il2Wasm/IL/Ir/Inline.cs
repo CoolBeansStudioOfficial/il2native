@@ -347,6 +347,8 @@ public static class Inline
         if (em.IsNoInlining || em.IsSynchronized || em.IsPInvoke || em.IsInternalCall || em.IsRuntimeImplemented || em.IsAbstract) return null;
         if (TriggersCctor(m)) return null;
         if (sol.Summary(m) is not { } sum || sum.ObservesLifetime) return null;
+        // (a part list's methods that add or remove an element: their calls are wrapped, where the owner is known)
+        if (sol.GroupFacts is { } gfacts && gfacts.PartListTypes.Contains(m.OwningType) && PartListNames.Wrapped.Contains(m.GetName())) return null;
         int limit = em.IsAggressiveInlining ? 2 * s_budget : s_budget;
         // (a body whose IL is far longer than the budget is not imported to be measured: compile time. An IL
         // instruction makes at most one node, and the shortest take one byte, but most take more; ILBytesPerNode
