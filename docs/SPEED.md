@@ -58,3 +58,23 @@ Since S1-BARS (2026-11-24, 2.69x) claude/il-codegen-speed's struct and box work 
 list_sort and linq below NativeAOT. tree (1.71x on that branch, now 2.95x) and the frames' tree scene (4.65x then,
 15.6x now) went back with the cycle groups' run-time fallback (S2, main 9631e4b): Entity's Parent and Children make
 it a cycle group, and the tree kernel pays too.
+
+## The biggest measured cause: the cycle groups' run-time fallback (not this branch's to change)
+
+The same main build with `IL2WASM_NO_GROUPS=1` (cycles leak: measurement only), run "nogroups":
+
+| | main | IL2WASM_NO_GROUPS=1 |
+|---|---|---|
+| bench geometric mean | 1.46x | 1.21x |
+| tree | 2.95x | 1.35x |
+| linked_list | 3.62x | 1.60x |
+| frames tree, median / p99.9 / worst | 15.6x / 2.26x / 1.85x | 5.28x / 0.42x / 0.88x |
+| frames churn, worst frame | 3.914 ms (2.2x) | 0.469 ms (0.11x) |
+
+TreeNode (Left, Right), ListNode (Next) and Entity (Parent and a List<Entity>) are cycle-capable, so they are made
+with the arena prefix and their stores go through Rt.ArenaLink/ArenaUnlink. Profiles (V8 --cpu-prof, self time):
+the tree kernel spends 12.6% in Rt.JoinOwned, 11.7% in AllocObjectArena, 5.8% ArenaVisit, 5.7% ArenaLinkJoined, 5.3%
+ArenaFree; linked_list 12.9% ArenaDestroyPlain, 7.1% LinkMembers, 5.8% ArenaLink, 5.5% ArenaLinkCore, 4.6%
+ArenaUnlinkOld (the reversal loop links and unlinks every node); the frames tree scene 8.4% ArenaRelease and 5.0%
+ArenaRetain besides the counting. Reported to the coordinator for the groups work (Lower/Groups.cs, Memory/Groups.cs,
+StoreKinds): this branch keeps out of those files.
