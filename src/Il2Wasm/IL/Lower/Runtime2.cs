@@ -419,7 +419,7 @@ public sealed partial class IlCompiler
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
             "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
-            "Marshaling" => "marshal", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
+            "Marshaling" => "marshal", "NullableInfo" => "nullable_info", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
             "DelegateArity" => "delegate_arity",
             _ => null,
         };
@@ -490,6 +490,20 @@ public sealed partial class IlCompiler
         if (g.HasNotNullableValueTypeConstraint) a |= 8;
         if (g.HasDefaultConstructorConstraint) a |= 16;
         return a;
+    }
+
+    /// <summary>A Nullable layout: hasValue offset | value offset &lt;&lt; 16 (0: not one).</summary>
+    static int NullableInfoOf(TypeDesc t)
+    {
+        if (!t.IsNullable || t is not DefType dt || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return 0;
+        int has = -1, val = -1;
+        foreach (var f in dt.GetFields())
+        {
+            if (f.IsStatic) continue;
+            if (f.GetName() == "hasValue") has = IlContext.FieldOffset(f);
+            else if (f.GetName() == "value") val = IlContext.FieldOffset(f);
+        }
+        return has < 0 || val < 0 ? 0 : has | val << 16;
     }
 
     static int CorElementType(TypeDesc t)
@@ -638,6 +652,7 @@ public sealed partial class IlCompiler
                 "enum_info" => t => (t.IsEnum ? EnumInfo(t) : null, 0),
                 "meta" => t => (TypeRecord(t, final), 0),
                 "marshal" => t => (MarshalRecord(t, final), 0),
+                "nullable_info" => t => (null, NullableInfoOf(t)),
                 "nested" => t => (Ids(_nested.TryGetValue(t, out var nl) ? nl : []), 0),
                 "delegate_arity" => t => (null, t.IsDelegate && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) ? DelegateInvokeOf(t).Signature.Length : -1),
                 _ => throw new NotSupportedException("type table " + kind),

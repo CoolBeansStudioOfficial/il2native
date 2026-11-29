@@ -60,11 +60,22 @@ namespace Il2Wasm.Runtime
         internal static object? BoxAt(int e, int addr, int size, string what)
         {
             if ((TypeInfo.Flags(e) & 1) == 0) return Rt.Borrow<object>(Mem.LoadI32(addr));
-            if ((TypeInfo.Flags2(e) & 1) != 0 || IsNullable(e)) throw TypeInfo.NotYet(what);
+            // (a Nullable<T> boxes as nothing or as a T)
+            if (IsNullable(e))
+            {
+                int info = TypeInfo.NullableInfo(e);
+                if (info == 0) throw TypeInfo.NotYet(what);
+                if (Mem.LoadI8(addr + (info & 0xFFFF)) == 0) return null;
+                int t = TypeInfo.GenericArgs(e) is int ga && Mem.LoadI32(ga) > 0 ? Mem.LoadI32(ga + 4) : throw TypeInfo.NotYet(what);
+                return BoxAt(t, addr + (info >>> 16), TypeInfo.Size(t), what);
+            }
             int off = TypeInfo.BoxOffset(e);
             int box = Rt.AllocObject(off + size, e);
             Mem.Copy(box + off, addr, size);
-            return Rt.Take<object>(box);
+            var o = Rt.Take<object>(box);
+            // (the references inside the copy are counted: the box owns them too)
+            if ((TypeInfo.Flags2(e) & 1) != 0) Rt.RetainContents(o);
+            return o;
         }
 
         /// <summary>Stores an object into element `pos` (Array.SetValue): a reference of an assignable type, or a box
@@ -81,11 +92,36 @@ namespace Il2Wasm.Runtime
                 Unsafe.AsRef<object?>((void*)addr) = value;
                 return;
             }
-            if ((TypeInfo.Flags2(e) & 1) != 0 || IsNullable(e)) throw TypeInfo.NotYet("storing a boxed struct with references into an array");
-            if (value == null) { new Span<byte>((void*)addr, size).Clear(); return; }
+            bool counted = (TypeInfo.Flags2(e) & 1) != 0;
+            if (IsNullable(e))
+            {
+                int info = TypeInfo.NullableInfo(e);
+                if (info == 0) throw TypeInfo.NotYet("storing into an array of nullables");
+                int t = TypeInfo.GenericArgs(e) is int ga && Mem.LoadI32(ga) > 0 ? Mem.LoadI32(ga + 4) : throw TypeInfo.NotYet("storing into an array of nullables");
+                if (value != null && Rt.TypeId(value) != t) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
+                // (the new contents are counted first: the value may be what the element holds)
+                if (value != null && counted) Rt.RetainContents(value);
+                if (counted) DropElement(e, addr, size);
+                new Span<byte>((void*)addr, size).Clear();
+                if (value == null) return;
+                Mem.Copy(addr + (info >>> 16), Rt.AddressOf(value) + TypeInfo.BoxOffset(t), TypeInfo.Size(t));
+                Mem.StoreU8(addr + (info & 0xFFFF), 1);
+                return;
+            }
+            if (value == null) { if (counted) DropElement(e, addr, size); new Span<byte>((void*)addr, size).Clear(); return; }
             int v = Rt.TypeId(value);
             if (v != e && (PrimitiveKind(v) == 0 || PrimitiveKind(v) != PrimitiveKind(e))) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
+            if (counted) { Rt.RetainContents(value); DropElement(e, addr, size); }
             Mem.Copy(addr, Rt.AddressOf(value) + TypeInfo.BoxOffset(v), size);
+        }
+
+        /// <summary>Lets go of what a struct element holds: a box of its bytes, which releases its references when it dies.</summary>
+        static void DropElement(int e, int addr, int size)
+        {
+            int off = TypeInfo.BoxOffset(e);
+            int box = Rt.AllocObject(off + size, e);
+            Mem.Copy(box + off, addr, size);
+            _ = Rt.Take<object>(box);
         }
 
         static bool IsNullable(int id) => (TypeInfo.Flags2(id) & 4) != 0 && TypeInfo.Name(id) == "Nullable`1" && TypeInfo.Namespace(id) == "System";

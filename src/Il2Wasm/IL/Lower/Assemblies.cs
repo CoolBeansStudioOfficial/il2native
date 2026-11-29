@@ -63,6 +63,25 @@ public sealed partial class IlCompiler
     /// so is each attribute type a Type object names (an attribute query makes its result as an array of that type);
     /// a Type that comes from elsewhere still finds no array (the runtime says so) unless the program makes it
     /// (IL2WASM_NO_REFLECTED_ARRAYS=1: none); true when any is new.</summary>
+    bool _boxesElements;
+
+    /// <summary>Array.GetValue, SetValue and the copies that box (Il2WasmArrays.BoxesElements) make a box of the element at run
+    /// time: each value type that is the element of a constructed array is then one the program boxes (its contents are
+    /// counted by RetainContents, its plan and its type tables are made).</summary>
+    bool RequestBoxedElements()
+    {
+        if (!_boxesElements) return false;
+        bool any = false;
+        foreach (var t in _constructedOrder.ToList())
+            if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
+            {
+                Boxed(et);
+                Reflectable(et);
+                any = true;
+            }
+        return any;
+    }
+
     bool RequestArrayTypes()
     {
         if (!_typeTables.ContainsKey("array_of") || s_noReflectedArrays) return false;
