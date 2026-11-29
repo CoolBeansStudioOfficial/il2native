@@ -19,7 +19,7 @@ case "$NAME" in
   hello) printf 'using System;\nclass P { static int Main() { Console.WriteLine("hello"); return 0; } }\n' > tests/out/cb/hello.cs
          SRC=tests/out/cb/hello.cs ;;
   cm) DLL=$(ls /c/Users/Levi/AppData/Local/il2wasm/netwasm/work-*/cases/library-System.ComponentModel.Tests/bin/Release/net11.0/win-x86/case.dll | head -1) ;;
-  roslyn) dotnet build -c Release tools/selfhost-il/Csc -v q -nologo 2>&1 | grep -E " error "
+  roslyn) dotnet build -c Release tools/selfhost-il/Csc -p:IncludeSourceRevisionInInformationalVersion=false -v q -nologo 2>&1 | grep -E " error "
           DLL=tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll ;;
   *.cs) SRC=$NAME ;;
   *) DLL=$NAME ;;
