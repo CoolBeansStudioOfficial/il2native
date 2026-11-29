@@ -35,6 +35,7 @@ public sealed partial class IlCompiler
         foreach (var p in _nativePaths) next.LoadNatives(p);
         next.ExportModules.AddRange(ExportModules);
         next.ProgramModule = ProgramModule;
+        next.KeepMetadata.AddRange(KeepMetadata);
         CarryOverLibraries(next);
     }
 

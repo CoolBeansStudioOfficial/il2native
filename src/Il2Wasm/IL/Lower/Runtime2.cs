@@ -391,6 +391,15 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<string, WasmFunction> _typeTables = new();
 
+    Blob? _typeNames, _programTypes;
+    /// <summary>The names of the types the program can ask for by name (TypeInfo.NameTable; Type.GetType(string),
+    /// Assembly.GetType): [count], then (minus the name's length, type id) for each reflectable type: the name itself is
+    /// the type's FullName, made when a name of that length is looked for.</summary>
+    internal Blob NameTableBlob => _typeNames ??= DataBlob(new byte[4], 4);
+    /// <summary>The program's types (TypeInfo.ProgramTypes; Assembly.GetTypes of the program): [count], the ids of the
+    /// reflectable types of the program's assembly, in metadata order.</summary>
+    internal Blob ProgramTypesBlob => _programTypes ??= DataBlob(new byte[4], 4);
+
     Blob? _instances;
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
     /// [count] then per instance of a type the program names [definition id, instance id, argument count, argument ids...].
@@ -546,6 +555,32 @@ public sealed partial class IlCompiler
             return a;
         }
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
+        if (_typeNames != null)
+        {
+            var nb = new List<byte>();
+            int made = 0;
+            foreach (var t in _types)
+            {
+                if (!IsReflectable(t) || t is not MetadataType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsGenericDefinition) continue;
+                var name = TypeName(t);
+                nb.AddRange(BitConverter.GetBytes(-name.Length)); nb.AddRange(BitConverter.GetBytes(final(t)));
+                made++;
+            }
+            _typeNames.Bytes = [.. BitConverter.GetBytes(made), .. nb];
+        }
+        if (_programTypes != null)
+        {
+            var pb = new List<byte>();
+            int made = 0;
+            if ((_programModule ?? ProgramModule) is { } pm)
+                foreach (var t in pm.GetAllTypes())
+                {
+                    if (t.GetName() == "<Module>" || !_typeIds.ContainsKey(t) || !IsReflectable(t)) continue;
+                    pb.AddRange(BitConverter.GetBytes(final(t)));
+                    made++;
+                }
+            _programTypes.Bytes = [.. BitConverter.GetBytes(made), .. pb];
+        }
         if (_instances != null)
         {
             var ib = new List<byte>();

@@ -59,6 +59,49 @@ public sealed partial class IlCompiler
     const int MetaByRef = 0x40000000, MetaParamOut = 0x20000000, MetaParamIn = 0x10000000;
     const int QIgnoreCase = 1, QInstance = 4, QStatic = 8, QPublic = 16, QNonPublic = 32;
 
+    /// <summary>The assemblies and types whose metadata is kept whole (SPEC 6.6: the project setting Il2WasmKeepMetadata, or
+    /// --keep-metadata): an assembly's simple name keeps every type of it, a type's full name (with '+' for a nested one) that
+    /// type. Every member of a kept type has a record, with its attributes, as if the program asked for them all.</summary>
+    public List<string> KeepMetadata { get; } = [];
+    List<TypeDesc>? _keptList;
+    HashSet<TypeDesc>? _keptSet;
+
+    List<TypeDesc> KeptTypes()
+    {
+        if (_keptList != null) return _keptList;
+        _keptList = [];
+        _keptSet = [];
+        if (KeepMetadata.Count == 0) return _keptList;
+        var wanted = new HashSet<string>(KeepMetadata, StringComparer.Ordinal);
+        foreach (var m in _ctx.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
+        {
+            if (m is not EcmaModule em) continue;
+            bool whole = wanted.Contains(em.Assembly.GetName().Name ?? "");
+            foreach (var t in em.GetAllTypes())
+            {
+                if (t.IsGenericDefinition || t.Name.IsEmpty || t.GetName() == "<Module>") continue;
+                if (!whole && !wanted.Contains(FullNameOf(t))) continue;
+                if (_keptSet.Add(t)) _keptList.Add(t);
+            }
+        }
+        foreach (var k in KeepMetadata)
+            if (!_keptList.Any(t => FullNameOf((MetadataType)t) == k) && !_ctx.Modules.Any(m => m.Assembly.GetName().Name == k))
+                Warnings.Add($"keep-metadata: no assembly or type named {k}");
+        return _keptList;
+    }
+
+    static string FullNameOf(MetadataType t)
+    {
+        string name = t.GetName();
+        if (t.ContainingType is MetadataType outer) return FullNameOf(outer) + "+" + name;
+        var ns = t.GetNamespace();
+        return ns.Length == 0 ? name : ns + "." + name;
+    }
+
+    /// <summary>Whether a type's metadata is kept whole by the project's setting.</summary>
+    bool KeptWhole(TypeDesc t) { KeptTypes(); return _keptSet!.Contains(t); }
+    bool _attrAll;
+
     /// <summary>The queries the program's reflection can make, from the type flow (Facts.Flow), as of now.</summary>
     List<MemberQuery> ResolveMemberQueries()
     {
@@ -76,11 +119,16 @@ public sealed partial class IlCompiler
     /// type's record is made again when its queries change.</summary>
     bool RequestMemberRecords()
     {
-        if (!_typeTables.ContainsKey("meta") || s_noMemberRecords || ProgramFacts.Off) return false;
+        // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
+        bool made = false;
+        foreach (var nt in Facts.NamedTypes) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        if (!_typeTables.ContainsKey("meta") || s_noMemberRecords || ProgramFacts.Off) return made;
         var queries = ResolveMemberQueries();
-        if (queries.Count == 0) return false;
+        // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
+        foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
+        if (queries.Count == 0) return made;
         _memberQueries = queries;
-        bool any = false;
+        bool any = made;
         // (the types a query that names none can reach: those the program constructs or names)
         var candidates = new List<TypeDesc>(_types);
         var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects));
@@ -141,6 +189,7 @@ public sealed partial class IlCompiler
     TypeMembers MembersOf(TypeDesc t, List<MemberQuery> qs)
     {
         var r = new TypeMembers();
+        _attrAll = KeptWhole(t);
         // (a virtual member a derived one overrides is not listed again: its slot is taken; a hiding non-virtual one is)
         var overriddenMethods = new HashSet<string>(StringComparer.Ordinal);
         var seenProps = new HashSet<string>(StringComparer.Ordinal);
@@ -402,7 +451,7 @@ public sealed partial class IlCompiler
         var list = new List<(TypeDesc, WasmFunction)>();
         if (handles.Count == 0) return list;
         var md = m.MetadataReader;
-        bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType;
+        bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType || _attrAll;
         foreach (var h in handles)
         {
             var ca = md.GetCustomAttribute(h);

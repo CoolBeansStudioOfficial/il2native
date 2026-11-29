@@ -114,7 +114,7 @@ public sealed partial class IlCompiler
         foreach (var t in _types.ToList())
         {
             if (!IsReflectable(t) || _typeAttributesDone.Contains(t) || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
-            if (!anyTarget && !targets.Contains(t)) continue;
+            if (!anyTarget && !targets.Contains(t) && !KeptWhole(t)) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
             var m = (EcmaModule)et.Module;
@@ -125,7 +125,7 @@ public sealed partial class IlCompiler
                 var ca = md.GetCustomAttribute(h);
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
                 var at = ctor.OwningType;
-                bool wanted = anyType;
+                bool wanted = anyType || KeptWhole(t);
                 for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.AttributeQueryTypes.Contains(b)) wanted = true;
                 if (!wanted) continue;
                 var f = AttributeFactory(m, ca, ctor);

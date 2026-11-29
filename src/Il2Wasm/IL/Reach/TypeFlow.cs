@@ -47,7 +47,8 @@ public sealed class FlowFacts
 {
     public readonly List<(FlowLoc Dst, FlowExpr Src, MethodDesc Caller)> Edges = [];
     public readonly List<FlowSink> Sinks = [];
-    public bool Any => Edges.Count > 0 || Sinks.Count > 0;
+    public readonly List<TypeDesc> NamedTypes = [];
+    public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0;
 }
 
 /// <summary>The local part of the type flow: from one method's SSA body, the Type values its reflection calls ask of
@@ -61,6 +62,30 @@ sealed class FlowBuilder
     readonly HashSet<Node> _active = [];
     Dictionary<long, List<Node>>? _varStores;
     public readonly FlowFacts Facts = new();
+    public readonly List<TypeDesc> NamedTypes = [];
+
+    /// <summary>The type of a full name ("Ns.Outer+Inner", with an assembly part after a comma left out) among the
+    /// assemblies of the context; null when there is none, or the name is a generic instance, array or by-ref.</summary>
+    internal static TypeDesc? FindType(TypeSystemContext ctx, string name)
+    {
+        int comma = name.IndexOf(',');
+        string assembly = comma >= 0 ? name[(comma + 1)..].Trim() : "";
+        if (comma >= 0) name = name[..comma].Trim();
+        if (name.Length == 0 || name.IndexOfAny(['[', ']', '&', '*']) >= 0) return null;
+        if (assembly.Contains(',')) assembly = assembly[..assembly.IndexOf(',')].Trim();
+        var parts = name.Split('+');
+        int dot = parts[0].LastIndexOf('.');
+        string ns = dot < 0 ? "" : parts[0][..dot], first = dot < 0 ? parts[0] : parts[0][(dot + 1)..];
+        if (ctx is not Il2Wasm.IL.Types.IlContext ic) return null;
+        foreach (var m in ic.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
+        {
+            if (assembly.Length > 0 && m.Assembly.GetName().Name != assembly) continue;
+            if (m.GetType(System.Text.Encoding.UTF8.GetBytes(ns), System.Text.Encoding.UTF8.GetBytes(first), NotFoundBehavior.ReturnNull) is not MetadataType t) continue;
+            for (int i = 1; i < parts.Length && t != null; i++) t = t.GetNestedType(System.Text.Encoding.UTF8.GetBytes(parts[i]));
+            if (t != null) return t;
+        }
+        return null;
+    }
 
     public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; }
 
@@ -140,7 +165,8 @@ sealed class FlowBuilder
             var rv = _s.ValueOf(n.A[0]);
             var st = rv.Type ?? n.A[0].Type;
             if (rv.Type != null && rv.State is Val.S.NonNull or Val.S.Typed && rv.Obj == null && !rv.Type.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Types.Add(rv.Type);
-            else if (st == null || st.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Unknown = true;
+            // (an object of static type object can be of any type: not followed, rather than every type the program constructs)
+            else if (st == null || st.IsObject || st.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Unknown = true;
             else e.Instances.Add(st);
             return e;
         }
@@ -149,6 +175,12 @@ sealed class FlowBuilder
             return Eval(n.A[0]);
         if (name == "GetTypeInfo" && c.Signature.IsStatic && c.Signature.Length == 1 && n.A.Length == 1 && (on is "IntrospectionExtensions" or "RuntimeReflectionExtensions"))
             return Eval(n.A[0]);
+        // (Type.GetType("Ns.Name"), a name the code gives: the type of that name in the program's assemblies and the framework)
+        if (name == "GetType" && c.Signature.IsStatic && ons == "System" && on == "Type" && c.Signature.Length >= 1 && c.Signature[0].IsString && n.A.Length >= 1 && StringArg(n, 0) is { } tn)
+        {
+            if (FindType(c.Context, tn) is { } found) { NamedTypes.Add(found); return Named(found); }
+            return new FlowExpr();   // (no such type: null)
+        }
         if (IsTypeType(c.Signature.ReturnType) && (CallKind)n.Sub == CallKind.Direct && !ProgramFacts.Opaque(c))
         {
             var e = new FlowExpr();
@@ -185,6 +217,7 @@ sealed class FlowBuilder
                         break;
                 }
             }
+        Facts.NamedTypes.AddRange(NamedTypes);
         return Facts;
     }
 

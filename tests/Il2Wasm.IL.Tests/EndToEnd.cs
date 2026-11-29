@@ -107,6 +107,8 @@ static class EndToEnd
         var entry = ctx.Load(name).EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = s_checked };
         if (countObjects) comp.CountObjects = true;
+        // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
+        foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
         return Dump("fw." + name, comp.Compile(entry));
     }
