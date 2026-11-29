@@ -34,6 +34,7 @@ static class Plain
     public static readonly short Small = -3;
     public static readonly bool Flag = true;
     public static readonly string Empty = string.Empty;
+    public static readonly System.Collections.Generic.List<int> Grown = new System.Collections.Generic.List<int> { 1, 2, 3, 4, 5, 6, 7 };
     public static readonly string Joined = string.Empty + "x" + string.Empty;
 }
 
@@ -83,6 +84,8 @@ static class Program
         Console.WriteLine(Plain.Bytes[0] + " " + Plain.Bytes[2] + " " + Plain.Small + " " + Plain.Flag);
         Console.WriteLine(Gen<int>.Empty.Length + " " + Gen<string>.Empty.Length + " " + Gen<int>.Id + Gen<string>.Id + " " + ReferenceEquals(Gen<int>.Empty, Gen<int>.Empty));
         Console.WriteLine(Ordered.Value + " " + Reader.Sum);
+        Plain.Grown.Add(8); Plain.Grown.RemoveAt(0);
+        Console.WriteLine(string.Join(",", Plain.Grown) + " " + Plain.Grown.Count + " " + Plain.Grown.Capacity);
         Console.WriteLine(Plain.Empty.Length + " " + ReferenceEquals(Plain.Empty, string.Empty) + " " + ReferenceEquals(Plain.Empty, "") + " " + Plain.Joined);
     }
 }

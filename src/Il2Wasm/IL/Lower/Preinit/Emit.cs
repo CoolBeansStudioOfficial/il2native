@@ -238,6 +238,24 @@ public sealed partial class IlCompiler
         }
     }
 
+    /// <summary>Every static constructor of a module's non-generic types interpreted (no module made): the count that go and the
+    /// reason for each that does not, one per line (tests' `preinit-scan`: a way to find the interpreter's own failures).</summary>
+    public static IEnumerable<string> PreinitScan(IlContext ctx, Internal.TypeSystem.Ecma.EcmaModule module)
+    {
+        var mgr = new PreinitManager(ctx, new Il2Wasm.IL.Reach.ProgramFacts().Substitutions, (x, s) => ImplementationOn(ctx, x, s));
+        int ok = 0, lazy = 0;
+        var lines = new List<string>();
+        foreach (var t in module.GetAllTypes())
+        {
+            if (t is not MetadataType { HasStaticConstructor: true } mt || mt.HasInstantiation) continue;
+            var r = mgr.Scan(mt);
+            if (r.Ok) ok++; else lazy++;
+            lines.Add($"{(r.Ok ? "preinit" : "lazy   ")}\t{mt}\t{r.Why}");
+        }
+        lines.Insert(0, $"{ok} preinitialized, {lazy} lazy");
+        return lines;
+    }
+
     /// <summary>IL2WASM_PREINIT_STATS=1: how many static constructors the module needed, and how they went.</summary>
     internal void ReportPreinit()
     {

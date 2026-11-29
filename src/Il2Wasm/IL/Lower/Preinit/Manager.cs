@@ -87,10 +87,10 @@ internal sealed class PreinitManager
         if (why == null)
         {
             var statics = new Dictionary<FieldDesc, object?>();
-            foreach (var f in t.GetFields())
-                if (f.IsStatic && !f.IsLiteral && !f.IsThreadStatic && !f.HasRva) statics[f] = Interp.Default(f.FieldType);
             try
             {
+                foreach (var f in t.GetFields())
+                    if (f.IsStatic && !f.IsLiteral && !f.IsThreadStatic && !f.HasRva) statics[f] = Interp.Default(f.FieldType);
                 new Interp(this, t, statics).RunCctor();
                 r.Ok = true; r.Statics = statics;
             }

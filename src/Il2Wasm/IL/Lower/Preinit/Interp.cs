@@ -212,6 +212,37 @@ internal sealed class Interp
             }
             return false;
         }
+        if (ns == "System" && tn == "Array" && m.Signature.IsStatic && (name == "Copy" && a.Length is 3 or 5 || name == "Clear" && a.Length is 1 or 3) && a[0] is PArr or null)
+        {
+            // (Array.Copy between arrays of one element type, or of references to the destination's; Array.Clear: the defaults.
+            // Anything else, and every failure the real method would throw, fails the interpretation)
+            if (a[0] is not PArr src) throw Fail("Array method on null");
+            if (name == "Clear")
+            {
+                int cs = a.Length == 3 ? (a[1] is int c1 ? c1 : throw Fail("Array.Clear")) : 0, cn = a.Length == 3 ? (a[2] is int c2 ? c2 : throw Fail("Array.Clear")) : src.E.Length;
+                if (cs < 0 || cn < 0 || cs + cn > src.E.Length) throw Fail("Array.Clear range");
+                Owned(src);
+                for (int i = cs; i < cs + cn; i++) src.E[i] = Default(src.Type.ElementType);
+                return true;
+            }
+            int si = 0, di = 0, len;
+            PArr dst;
+            if (a.Length == 3) { dst = a[1] as PArr ?? throw Fail("Array.Copy to null"); len = a[2] is int l3 ? l3 : throw Fail("Array.Copy length"); }
+            else
+            {
+                if (a[1] is not int s5 || a[2] is not PArr d5 || a[3] is not int di5 || a[4] is not int l5) throw Fail("Array.Copy arguments");
+                si = s5; dst = d5; di = di5; len = l5;
+            }
+            var se = src.Type.ElementType; var de = dst.Type.ElementType;
+            if (se != de && (se.IsValueType || de.IsValueType || !se.CanCastTo(de))) throw Fail("Array.Copy between " + se + " and " + de);
+            if (len < 0 || si < 0 || di < 0 || si + len > src.E.Length || di + len > dst.E.Length) throw Fail("Array.Copy range");
+            Owned(dst); Owned(src);
+            // (overlapping: as memmove does)
+            var tmp = new object?[len];
+            for (int i = 0; i < len; i++) tmp[i] = Rd(src.E[si + i]);
+            for (int i = 0; i < len; i++) AssignCell(dst.E, di + i, tmp[i]);
+            return true;
+        }
         if (ns == "System" && tn == "Type")
         {
             if (name == "GetTypeFromHandle" && a.Length == 1 && a[0] is PTypeHandle th) { result = _mgr.TypeObject(th.T); return true; }

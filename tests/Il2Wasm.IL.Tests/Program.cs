@@ -30,6 +30,17 @@ if (args.Length == 4 && args[0] == "framework")
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);
     return 0;
 }
+if (args.Length == 2 && args[0] == "preinit-scan")
+{
+    // (every static constructor of the framework's CoreLib and libraries interpreted, no module made: the outcome of each)
+    var fdir = args[1];
+    var frefs = Directory.GetFiles(fdir, "*.dll");
+    var fctx = new Il2Wasm.IL.Types.IlContext();
+    fctx.AddAssemblies(frefs);
+    fctx.SetCoreLib();
+    foreach (var line in Il2Wasm.IL.Lower.IlCompiler.PreinitScan(fctx, (Internal.TypeSystem.Ecma.EcmaModule)fctx.SystemModule)) Console.WriteLine(line);
+    return 0;
+}
 var filter = args.Length > 0 ? args[0] : "";
 var c = new Checks(filter);
 try
