@@ -90,6 +90,14 @@ public sealed class ThreadEscape
         return MayShare(_sol.ExactTypes(m, v), v.Type);
     }
 
+    /// <summary>For a trace: the shared tokens of a node's set.</summary>
+    public string DescribeShared(MethodDesc m, Node v)
+    {
+        if (_sharedTokens == null || !_sol.TryTokensOfNode(m, v.Id, out var set)) return "(no tokens)";
+        if (set is not { } ids) return "(Top: the cone of " + v.Type + ")";
+        return ids.Count + " tokens, shared: " + string.Join("; ", ids.Items.ToArray().Where(i => _sharedTokens.Contains(i)).Take(6).Select(i => _sol.TokenName(i)));
+    }
+
     bool AnyShared(IdSet ids, TypeDesc? declared)
     {
         foreach (int i in ids.Items) if (_sharedTokens!.Contains(i) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;

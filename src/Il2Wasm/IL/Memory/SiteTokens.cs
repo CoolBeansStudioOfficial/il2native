@@ -94,10 +94,14 @@ public sealed partial class ProgramSolution
 
     int? LiteralToken(Node n) => n.X is string s && _literalTokens.TryGetValue(s, out int t) ? t : null;
 
+    readonly List<string> _tokDesc = [];
+    string? _tokWhere;
+
     int NewToken(int typeIndex)
     {
         int id = _tokN + _tokType.Count;
         _tokType.Add(typeIndex);
+        if (s_siteTrace) _tokDesc.Add(_tokWhere ?? "");
         (_tokByType![typeIndex] ??= []).Add(id);
         return id;
     }
@@ -120,6 +124,7 @@ public sealed partial class ProgramSolution
         foreach (var m in Methods.Items)
         {
             if (HeldBody(m) is not { } body) continue;
+            if (s_siteTrace) _tokWhere = m.ToString();
             foreach (var bl in body.Blocks)
                 foreach (var n in bl.Code)
                 {
@@ -179,6 +184,9 @@ public sealed partial class ProgramSolution
 
     /// <summary>The type a token (or constructed type's index) stands for.</summary>
     internal TypeDesc TokenType(int id) => TypeOfId(id);
+
+    /// <summary>A token for a trace: the type, and where it is allocated.</summary>
+    internal string TokenName(int id) => id < _tokN ? "unknown " + _all![id] : _tokType.Count > id - _tokN && _tokDesc.Count > id - _tokN ? _all![_tokType[id - _tokN]] + " at " + _tokDesc[id - _tokN] : "?";
 
     /// <summary>Is the id a site's token (not a constructed type's own)?</summary>
     internal bool IsSiteToken(int id) => id >= _tokN;
