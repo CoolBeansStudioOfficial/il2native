@@ -50,6 +50,45 @@ public sealed class RoundFacts
 
     static int s_dumps;
 
+    /// <summary>The live view of the worklist (Lower/Worklist.cs): the facts read as they stand while the program is still being
+    /// reached, each starting from the optimistic end and only descending as more of the program is reached: an argument no
+    /// call has been seen to give is Top (not yet called), a return not yet seen is Top, a field of a class no object has been
+    /// made of is Top, a slot with no implementation yet is the empty set, an instance method's this with no constructed
+    /// subtype is Top. Only the worklist's own facts are optimistic: a finished round's are read as before.</summary>
+    public bool Optimistic;
+    /// <summary>The live view's implementations per slot (their lists, appended as types are constructed).</summary>
+    public Dictionary<MethodDesc, List<MethodDesc>>? LiveImpls;
+    readonly Dictionary<MethodDesc, MethodDesc[]> _liveImplArrays = new();
+
+    /// <summary>A type constructed in the live view: it and its bases are constructed classes.</summary>
+    public void AddConstructed(TypeDesc t)
+    {
+        if (!Constructed.Add(t)) return;
+        for (TypeDesc? b = t; b != null; b = b.BaseType) ConstructedClasses.Add(b);
+        if (t is MetadataType { IsValueType: false } && !t.IsArray)
+            for (TypeDesc? b = t; b != null; b = b.BaseType)
+            {
+                _thisCount[b] = _thisCount.GetValueOrDefault(b) + 1;
+                if (!_thisOne.ContainsKey(b)) _thisOne[b] = t;
+            }
+    }
+
+    readonly Dictionary<TypeDesc, int> _thisCount = new();
+    readonly Dictionary<TypeDesc, TypeDesc> _thisOne = new();
+
+    /// <summary>The live view's this: -1 when the rule does not apply to the method, else how many constructed classes derive
+    /// from its owner (0, 1, or 2 for more), and with one, that type.</summary>
+    int ThisInfo(MethodDesc m, out TypeDesc? one)
+    {
+        one = null;
+        if (NoExactThis || m.Signature.IsStatic || m.OwningType is not MetadataType owner || owner.IsValueType || owner.IsInterface || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return -1;
+        if (owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String") return -1;
+        if (Aliased.Contains(owner)) return 2;
+        int n = _thisCount.GetValueOrDefault(owner);
+        if (n == 1 && _thisOne[owner] is MetadataType { IsDelegate: false } o && !o.IsString && !Aliased.Contains(o)) { one = o; return 1; }
+        return n == 0 ? 0 : 2;
+    }
+
     public bool SameAs(RoundFacts o) => _fingerprint == o._fingerprint;
 
     public override string ToString() => $"{Fields.Count(f => f.Value.State != Val.S.Bottom)} fields with a value, {WrittenStatics.Count} statics written, {Args.Count(a => !Indirect.Contains(a.Key) && a.Value.Any(v => v.IsConst))} methods with a constant argument, {Args.Count(a => !Indirect.Contains(a.Key) && a.Value.Any(v => v.State == Val.S.Range))} with a range, {Returns.Count(r => r.Value.State == Val.S.Range)} returns in a range, {Implementations.Count} slots";
@@ -98,16 +137,16 @@ public sealed class RoundFacts
         // (the bases of value types, strings, arrays and delegates: their objects are boxes and the runtime's own
         // allocations, which the constructed classes do not list)
         if (owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String") return null;
-        if (_thisTypes.TryGetValue(owner, out var t)) return t;
+        if (!Optimistic && _thisTypes.TryGetValue(owner, out var t)) return t;
         TypeDesc? one = null;
         int n = 0;
         if (!Aliased.Contains(owner))
             foreach (var c in Constructed)
                 if (c is MetadataType { IsValueType: false } mc && !c.IsArray && Derives(mc, owner)) { one = c; if (++n > 1) break; }
         // (an array, a string or a delegate is made without new: only a class some new made is known)
-        t = n == 1 && one is MetadataType { IsDelegate: false } && !one.IsString && !Aliased.Contains(one) ? one : null;
-        _thisTypes[owner] = t;
-        return t;
+        var t2 = n == 1 && one is MetadataType { IsDelegate: false } && !one.IsString && !Aliased.Contains(one) ? one : null;
+        if (!Optimistic) _thisTypes[owner] = t2;
+        return t2;
     }
 
     static bool Derives(TypeDesc t, TypeDesc owner)
@@ -128,17 +167,24 @@ public sealed class RoundFacts
     {
         // (an instance method's this: an object of a type the round before constructed, a subtype of the method's own;
         // when there is one such type, it is that type exactly, however the method is called)
-        if (i == 0 && !m.Signature.IsStatic && ThisType(m) is { } exact)
+        if (Optimistic && i == 0)
+        {
+            int n = ThisInfo(m, out var o1);
+            if (n == 0) return Val.Top;
+            if (n == 1) return Val.Exact(o1!);
+        }
+        else if (i == 0 && !m.Signature.IsStatic && ThisType(m) is { } exact)
         {
             // (never null: an instance method is called on an object; and never less than the calls' own meet, which
             // could be null-or-this-type, so the fact only narrows from one round to the next)
             return Val.Exact(exact);
         }
-        if (NoConstantArgs || Indirect.Contains(m) || !Args.TryGetValue(m, out var a) || i >= a.Length) return Val.Bottom;
+        if (NoConstantArgs || Indirect.Contains(m)) return Val.Bottom;
+        if (!Args.TryGetValue(m, out var a) || i >= a.Length) return Optimistic ? Val.Top : Val.Bottom;
         // (IL2WASM_IL_ARGS_ONLY=text, a debugging aid: argument facts only for the methods whose name contains it)
         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
         // (Top: the method was not called last round, so it is not called now: nothing is known)
-        return a[i].State == Val.S.Top ? Val.Bottom : a[i];
+        return a[i].State == Val.S.Top && !Optimistic ? Val.Bottom : a[i];
     }
 
     /// <summary>A method's value at every return (IL2WASM_NO_RETURN_VALUES=1: none), or Bottom.</summary>
@@ -153,14 +199,27 @@ public sealed class RoundFacts
     public MethodDesc[]? Impls(MethodDesc slot)
     {
         var v = ImplsCore(slot);
-        Log?.Add(('i', slot, 0, ImplsTextOf(slot)));
+        if (Log != null) Log.Add(('i', slot, 0, Optimistic ? "" : ImplsTextOf(slot)));
         return v;
     }
 
-    MethodDesc[]? ImplsCore(MethodDesc slot) => Implementations.TryGetValue(slot, out var i) ? i : null;
+    MethodDesc[]? ImplsCore(MethodDesc slot)
+    {
+        if (Optimistic)
+        {
+            if (!LiveImpls!.TryGetValue(slot, out var l)) return [];
+            if (!_liveImplArrays.TryGetValue(slot, out var arr) || arr.Length != l.Count) _liveImplArrays[slot] = arr = [.. l];
+            return arr;
+        }
+        return Implementations.TryGetValue(slot, out var i) ? i : null;
+    }
 
-    Val ReturnCore(MethodDesc m) =>
-        !NoReturnValues && Returns.TryGetValue(m, out var v) && v.State is Val.S.Const or Val.S.NonNull or Val.S.Typed or Val.S.Range ? v : Val.Bottom;
+    Val ReturnCore(MethodDesc m)
+    {
+        if (NoReturnValues) return Val.Bottom;
+        if (!Returns.TryGetValue(m, out var v)) return Optimistic ? Val.Top : Val.Bottom;
+        return v.State is Val.S.Const or Val.S.NonNull or Val.S.Typed or Val.S.Range || Optimistic && v.State == Val.S.Top ? v : Val.Bottom;
+    }
 
     /// <summary>Each class instance field's stored values met (a field whose address was taken: Bottom).</summary>
     public Dictionary<FieldDesc, Val> Fields = new();
@@ -187,7 +246,8 @@ public sealed class RoundFacts
         if (NoFieldValues || f.IsStatic || !FieldTracked(f)) return Val.Bottom;
         // (only a field of a class some made object is: a class no object is made of is only ever a view of other
         // objects, Unsafe.As<RawArrayData>(array), whose memory stfld never wrote; nor of a class Unsafe.As names)
-        if (!ConstructedClasses.Contains(f.OwningType) || Aliased.Contains(f.OwningType)) return Val.Bottom;
+        if (Aliased.Contains(f.OwningType)) return Val.Bottom;
+        if (!ConstructedClasses.Contains(f.OwningType)) return Optimistic ? Val.Top : Val.Bottom;
         var k = Il2Wasm.IL.Ir.Kinds.Of(f.FieldType);
         var d = k == Il2Wasm.IL.Ir.VK.Ref ? Val.Null : k is Il2Wasm.IL.Ir.VK.I32 or Il2Wasm.IL.Ir.VK.I64 or Il2Wasm.IL.Ir.VK.Ptr ? Val.Of(0) : Val.Bottom;
         if (d.State == Val.S.Bottom) return d;

@@ -1,0 +1,290 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Wasm.IL.Memory;
+using Il2Wasm.IL.Reach;
+using Il2Wasm.Wasm;
+using Il2Wasm.IL.Lower.Preinit;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Lower;
+
+// IL2WASM_IL_WORKLIST=1: the program's facts by one monotone worklist instead of rounds (docs/COMPILE-SPEED.md).
+// The worklist reaches the program from its roots with the facts as they stand, each read starting from the optimistic
+// end (RoundFacts.Optimistic): an argument no call has given is Top, a field of a class no object was made of is Top, a
+// slot nothing implements yet is the empty set. A method's import records what it read; when a fact changes, the
+// methods that read it are imported again, and only they. More reached code can only make facts weaker (a meet of more
+// contributions), so every fact descends and the iteration ends at the unique fixed point, wherever it starts and in
+// whatever order the methods are taken. A summary, once merged, is never taken back: the next import of the method has
+// at least the same code.
+public sealed partial class IlCompiler
+{
+    static readonly bool s_worklist = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST") == "1";
+    Worklist? _wl;
+
+    /// <summary>The worklist's state: the live facts, the solver that reaches, who read what.</summary>
+    sealed class Worklist
+    {
+        readonly IlCompiler _w;
+        public readonly ProgramFacts P;
+        public readonly RoundFacts V;
+        public readonly Solver Sv;
+        readonly Dictionary<(char, object), HashSet<MethodDesc>> _readers = new();
+        readonly Dictionary<MethodDesc, List<(char, object)>> _readsOf = new();
+        readonly Dictionary<TypeDesc, HashSet<MethodDesc>> _thisReaders = new(), _fieldReaders = new();
+        readonly Dictionary<MethodDesc, HashSet<MethodDesc>> _implSets = new();
+        public int Imports, Requeues;
+        public readonly Dictionary<MethodDesc, MethodDesc> Why = new();
+
+        /// <summary>What the whole round before lowered, of what the worklist before reached: a summary only counts when lowering took
+        /// the method (or the method is new). The worklist is then run again from nothing, so that no summary is taken back.</summary>
+        public HashSet<MethodDesc>? Taken, ReachedBefore;
+
+        public Worklist(IlCompiler w, HashSet<MethodDesc>? taken = null, HashSet<MethodDesc>? reachedBefore = null)
+        {
+            Taken = taken; ReachedBefore = reachedBefore;
+            _w = w;
+            P = w.Facts;
+            P.NoIdioms = true;
+            P.OnChange = Signal;
+            V = P.MakeLiveView();
+            P.Previous = V;
+            Sv = new Solver(w);
+            Sv.OnImported = Imported;
+            Sv.OnConstructed = Constructed;
+            Sv.OnResolved = Resolved;
+            Sv.OnIndirectRoot = m => P.MarkIndirect(m);
+            Sv.OnInitialize = t => { Init(t); return true; };
+        }
+
+        void Requeue(IEnumerable<MethodDesc>? ms)
+        {
+            if (ms == null) return;
+            foreach (var m in ms.ToList()) { Sv.Requeue(m); Requeues++; }
+        }
+
+        /// <summary>A fact changed: the imports that read it run again.</summary>
+        void Signal(char kind, object key)
+        {
+            if (kind == 'l')
+            {
+                // (a type Unsafe.As reinterprets: what its instances' this and fields were)
+                if (key is TypeDesc t) { if (_thisReaders.TryGetValue(t, out var a)) Requeue(a); if (_fieldReaders.TryGetValue(t, out var b)) Requeue(b); }
+                return;
+            }
+            if (kind == 'w' && key is FieldDesc wf && _preWatch.TryGetValue(wf, out var pmt) && _refused.Add(pmt) && pmt.GetStaticConstructor() is { } cc) Sv.Root(cc);
+            if (_readers.TryGetValue((kind, key), out var rs)) Requeue(rs);
+        }
+
+        void Imported(MethodDesc m, ImportedMethod? u)
+        {
+            Imports++;
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_KEY") is { Length: > 0 } wk && m.ToString()!.Contains(wk)) Console.Error.WriteLine($"imported {m}: summary {(u?.Summary == null ? "none" : "return " + (u.Summary.Return?.ToString() ?? "null"))}, taken {Taken?.Contains(m)}, reachedBefore {ReachedBefore?.Contains(m)}");
+            if (u?.Summary is not { } s) return;
+            if (Taken == null || Taken.Contains(m) || !ReachedBefore!.Contains(m)) P.Merge(s);
+            else P.SetReturnUnknown(m);
+            foreach (var c in s.Calls) Why.TryAdd(c, m);
+            if (V.ReachedMethods.Add(m)) Signal('x', m);
+            // (the static constructor of every type a reached method reads a static of, calls a static method of, or makes an object of: lowering asks the same, and a preinitialized one is not run)
+            foreach (var sf in s.StaticsRead) Init(sf.OwningType);
+            foreach (var c in s.Calls) if (c.Signature.IsStatic) Init(c.OwningType);
+            foreach (var t in s.Constructs) Init(t);
+        }
+
+        void Constructed(TypeDesc t)
+        {
+            V.AddConstructed(t);
+            for (TypeDesc? b = t; b != null; b = b.BaseType)
+            {
+                Signal('c', b);
+                if (_thisReaders.TryGetValue(b, out var a)) Requeue(a);
+                if (_fieldReaders.TryGetValue(b, out var f)) Requeue(f);
+            }
+        }
+
+        readonly HashSet<TypeDesc> _inited = [];
+        readonly Dictionary<FieldDesc, MetadataType> _preWatch = new();
+        readonly HashSet<TypeDesc> _refused = [];
+
+        /// <summary>A type's static constructor is needed: reached, unless the compiler runs it at compile time (the objects it
+        /// leaves are then constructed types, their fields' values facts, as lowering notes them when it makes the type's
+        /// static block); it is reached after all when a reference static it sets is written by reached code.</summary>
+        void Init(TypeDesc t)
+        {
+            if (!_inited.Add(t) || t is not MetadataType { HasStaticConstructor: true } mt) return;
+            if (!TryPreinit(mt) && mt.GetStaticConstructor() is { } cctor) Sv.Root(cctor);
+        }
+
+        bool TryPreinit(MetadataType mt)
+        {
+            if (_w.PreinitOff) return false;
+            var res = _w.PreMgr.Scan(mt);
+            if (!res.Ok || res.Statics == null) return false;
+            foreach (var (f, v) in res.Statics)
+                if (v != null && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType) && V.Written(f)) return false;
+            var found = new List<PObj>();
+            var seen = new HashSet<PObj>(ReferenceEqualityComparer.Instance);
+            bool bad = false;
+            void Walk(object? v)
+            {
+                if (bad) return;
+                switch (v)
+                {
+                    case float fl when float.IsNaN(fl): bad = true; return;
+                    case double db when double.IsNaN(db): bad = true; return;
+                    case PStruct st: foreach (var x in st.F.Values) Walk(x); return;
+                    case PObj o:
+                        if (!seen.Add(o)) return;
+                        found.Add(o);
+                        switch (o)
+                        {
+                            case PTypeObj: bad = true; break;
+                            case PCls c: foreach (var x in c.F.Values) Walk(x); break;
+                            case PArr a: foreach (var x in a.E) Walk(x); break;
+                            case PBox b: Walk(b.V); break;
+                        }
+                        return;
+                }
+            }
+            foreach (var v in res.Statics.Values) Walk(v);
+            if (bad) return false;
+            foreach (var (f, v) in res.Statics) if (v != null && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) _preWatch[f] = mt;
+            foreach (var o in found)
+                switch (o)
+                {
+                    case PCls c:
+                        Sv.SeedConstructed(c.Type);
+                        foreach (var (f, v) in c.F)
+                            if (RoundFacts.FieldTracked(f) && _w.PreMgr.ValOf(v, f.FieldType) is { } fv) P.NotePreinitStore(f, fv);
+                        break;
+                    case PArr a: Sv.SeedConstructed(a.Type); break;
+                }
+            return true;
+        }
+
+        void Resolved(MethodDesc slot, MethodDesc impl)
+        {
+            P.MarkIndirect(impl);
+            if (!_implSets.TryGetValue(slot, out var set)) { _implSets[slot] = set = []; V.LiveImpls![slot] = []; }
+            if (set.Add(impl)) { V.LiveImpls![slot].Add(impl); Signal('i', slot); }
+        }
+
+        /// <summary>The import of a method, with what it read of the facts recorded (the readers of each fact).</summary>
+        public ImportedMethod ImportRecording(MethodDesc m)
+        {
+            var log = new List<(char, object, int, string)>();
+            V.Log = log;
+            ImportedMethod u;
+            try { u = _w.ImportMethod(m); }
+            finally { V.Log = null; }
+            if (_readsOf.TryGetValue(m, out var old)) foreach (var k in old) if (_readers.TryGetValue(k, out var rs)) rs.Remove(m);
+            var keys = new List<(char, object)>();
+            var seen = new HashSet<(char, object)>();
+            foreach (var (kind, key, index, _) in log)
+            {
+                if (!seen.Add((kind, key))) continue;
+                keys.Add((kind, key));
+                if (!_readers.TryGetValue((kind, key), out var rs)) _readers[(kind, key)] = rs = [];
+                rs.Add(m);
+                if (kind == 'a' && index == 0 && key is MethodDesc am && !am.Signature.IsStatic) Add(_thisReaders, am.OwningType, m);
+                if (kind == 'f' && key is FieldDesc fd) Add(_fieldReaders, fd.OwningType, m);
+            }
+            _readsOf[m] = keys;
+            return u;
+        }
+
+        static void Add(Dictionary<TypeDesc, HashSet<MethodDesc>> d, TypeDesc t, MethodDesc m)
+        {
+            if (!d.TryGetValue(t, out var s)) d[t] = s = [];
+            s.Add(m);
+        }
+    }
+
+    /// <summary>The live facts' compile: the program reached to the facts' fixed point, a whole round from them to see what
+    /// lowering adds, and the module from one more whole round.</summary>
+    byte[] CompileWorklist(MethodDesc? entry)
+    {
+        bool trace = Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
+        bool gate = Il2Wasm.IL.Memory.Pipeline.Planned;
+        List<MethodDesc> seeds = [];
+        List<TypeDesc> seedTypes = [];
+        Il2Wasm.IL.Reach.RoundFacts facts = null!;
+        HashSet<MethodDesc>? taken = null, reachedBefore = null;
+        int round = 0;
+        for (int iter = 0; ; iter++)
+        {
+            var host = FreshRound(round++, false);
+            host.Facts.Cache = null;
+            var wl = host._wl = new Worklist(host, taken, reachedBefore);
+            host._solver = wl.Sv;
+            // (the roots: what code outside the IR calls)
+            if (entry != null) wl.Sv.Root(entry);
+            foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
+            host.RootPluginExports();
+            host.RootStateExports();
+            foreach (var m in seeds) wl.Sv.Root(m);
+            foreach (var t in seedTypes) wl.Sv.SeedConstructed(t);
+            wl.Sv.Reach();
+            facts = wl.P.Close(LiveImplementationsOf(wl), wl.Sv.ConstructedList);
+            if (trace) Console.Error.WriteLine($"worklist {iter}: {wl.Sv.ReachedSet().Count} methods reached, {wl.Imports} imports, {wl.Requeues} requeued; {facts}; at {PhaseLog.Stamp} s");
+            if (!gate) break;
+            var w = FreshRound(round++, false);
+            w.Facts.Previous = facts; w._seedMethods = seeds; w._seedTypes = seedTypes;
+            w.Reach(entry);
+            var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
+            var s2 = Capture(w, wf);
+            bool newSeeds = s2.Seeds.Any(m => !seeds.Contains(m)) || s2.SeedTypes.Any(t => !seedTypes.Contains(t));
+            var lowered = w._solver!.LoweredSet();
+            bool sameLowered = taken != null && lowered.SetEquals(taken);
+            bool settled = SameFacts(wf, facts);
+            if (trace) Console.Error.WriteLine($"worklist {iter}: whole round: {w._functions.Count} methods, {wf}{(settled ? " (same facts)" : "")}{(newSeeds ? " (new seeds)" : "")}{(sameLowered ? " (same lowered set)" : "")} at {PhaseLog.Stamp} s");
+            if (settled && !newSeeds || iter >= ConvergeWholeBound) break;
+            if (sameLowered && !newSeeds) { facts = wf; break; }
+            foreach (var m in s2.Seeds) if (!seeds.Contains(m)) seeds.Add(m);
+            foreach (var t in s2.SeedTypes) if (!seedTypes.Contains(t)) seedTypes.Add(t);
+            taken = lowered; reachedBefore = wl.Sv.ReachedSet();
+            w = null;
+        }
+        // (the idioms, applied once from the settled facts, are in the final round's imports: ProgramFacts.NoIdioms is the live one's alone)
+        round++;
+        IlCompiler? last = null;
+        WasmFunction? main = null;
+        for (int extra = 0; ; extra++)
+        {
+            last = FreshRound(round, true);
+            last.Facts.Previous = facts; last._seedMethods = seeds; last._seedTypes = seedTypes;
+            main = last.Reach(entry);
+            if (trace) Console.Error.WriteLine($"worklist: final round {round}: {last._functions.Count} methods{CacheText()} at {PhaseLog.Stamp} s");
+            if (last._solver?.NeedsAnotherRound != true || extra >= ExtraRounds) break;
+            facts = last.Facts.Close(last.SlotImplementations(), last._constructedOrder);
+            round++;
+        }
+        Facts.Cache = null;
+        last._solver?.CheckEncodable();
+        var bytes = last.Emit(main!);
+        Warnings.AddRange(last.Warnings);
+        FinalTypes = last.FinalTypeMap(); FinalEscape = last._escape;
+        return bytes;
+    }
+
+    const int ConvergeWholeBound = 6;
+
+    /// <summary>What a whole round's lowering added that the IR's summaries do not show: the methods it imported late or
+    /// kept from the seeds, and the types it constructed.</summary>
+    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; }
+
+    static WholeState Capture(IlCompiler c, Il2Wasm.IL.Reach.RoundFacts facts)
+    {
+        var sv = c._solver!;
+        return new WholeState
+        {
+            Seeds = (c._seedMethods ?? []).Where(sv.WasLowered).Concat(sv.LateMethods).Distinct().ToList(),
+            SeedTypes = c._constructedOrder.Where(t => !sv.IsConstructed(t)).ToList(),
+        };
+    }
+
+    static bool SameFacts(Il2Wasm.IL.Reach.RoundFacts a, Il2Wasm.IL.Reach.RoundFacts b) => a.SameAs(b) && FieldsText(a) == FieldsText(b);
+
+    static Dictionary<MethodDesc, MethodDesc[]> LiveImplementationsOf(Worklist wl) => ProgramFacts.LiveImplementations(wl.V);
+}

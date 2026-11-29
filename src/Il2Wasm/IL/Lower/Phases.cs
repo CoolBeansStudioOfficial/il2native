@@ -57,7 +57,9 @@ public sealed partial class IlCompiler : IReachHost
         var typical = m.GetTypicalMethodDefinition();
         if (IsDelegateInvoke(m) && typical is EcmaMethod { IsRuntimeImplemented: true }) return null;
         if (typical is EcmaMethod em && (em.IsPInvoke || em.IsInternalCall || em.HasCustomAttribute("Il2Wasm.Runtime", "ImportAttribute"))) return null;
-        var u = ImportMethod(m);
+        // (the worklist: an intrinsic is expanded where it is called, its own body is never lowered)
+        if (_wl != null && ((IReachHost)this).LoweredInline(m)) return null;
+        var u = _wl != null ? _wl.ImportRecording(m) : ImportMethod(m);
         if (s_reimport) u.Body = null;
         return u;
     }
