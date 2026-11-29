@@ -17,6 +17,51 @@ namespace Il2Wasm.IL.Ir;
 public sealed partial class Importer
 {
     static readonly bool s_noFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
+    static readonly bool s_noEmptyFinally = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_FINALLY") == "1";
+
+    /// <summary>The method's exception regions, without the finally blocks that do nothing: `foreach` over a List's or a
+    /// Dictionary's struct enumerator ends in `finally { enumerator.Dispose(); }` with an empty Dispose. With no region the
+    /// locals written in the loop stay SSA values (the planner sees through them), and nothing runs differently: an empty
+    /// finally has no effect on either pass of an exception. IL2WASM_NO_EMPTY_FINALLY=1: kept.</summary>
+    ILExceptionRegion[]? _regions;
+    ILExceptionRegion[] Regions() => _regions ??= FilterRegions();
+    ILExceptionRegion[] FilterRegions()
+    {
+        var all = _il.GetExceptionRegions();
+        if (s_noEmptyFinally || all.Length == 0) return all;
+        return all.Where(r => !EmptyFinally(r)).ToArray();
+    }
+
+    bool EmptyFinally(ILExceptionRegion r)
+    {
+        if (r.Kind != ILExceptionRegionKind.Finally) return false;
+        // (the handler is `endfinally`, or `ldloca; call instance void T::Dispose(); endfinally` of a method that is `ret`)
+        var rd = new ILReader(_code, r.HandlerOffset);
+        int end = r.HandlerOffset + r.HandlerLength;
+        var op = rd.ReadILOpcode();
+        if (op == ILOpcode.endfinally) return rd.Offset == end;
+        if (op == ILOpcode.ldloca_s) rd.ReadILByte(); else if (op == ILOpcode.ldloca) rd.ReadILUInt16(); else return false;
+        op = rd.ReadILOpcode();
+        TypeDesc? constrained = null;
+        if (op == ILOpcode.constrained) { constrained = _il.GetObject(rd.ReadILToken()) as TypeDesc; op = rd.ReadILOpcode(); if (constrained == null || !constrained.IsValueType) return false; }
+        if (op != ILOpcode.call && !(op == ILOpcode.callvirt && constrained != null)) return false;
+        var target = _il.GetObject(rd.ReadILToken()) as MethodDesc;
+        if (rd.ReadILOpcode() != ILOpcode.endfinally || rd.Offset != end || target == null) return false;
+        // (roslyn's `using`/foreach over a struct: constrained. T callvirt IDisposable.Dispose, T's own method)
+        if (constrained != null)
+        {
+            if (!target.OwningType.IsInterface || target.HasInstantiation) return false;
+            target = constrained.ResolveInterfaceMethodToVirtualMethodOnType(target);
+            if (target == null || target.OwningType != constrained) return false;
+        }
+        if (target.Signature.IsStatic || target.Signature.Length != 0) return false;
+        if (target.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em || em.IsPInvoke || em.IsInternalCall || em.IsAbstract || em.IsSynchronized) return false;
+        if (em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute") || em.HasCustomAttribute("System.Runtime.CompilerServices", "IntrinsicAttribute")) return false;
+        var body = EcmaMethodIL.Create(em);
+        if (body == null || body.GetExceptionRegions().Length != 0) return false;
+        var b = body.GetILBytes();
+        return b.Length == 1 && b[0] == (byte)ILOpcode.ret;
+    }
     readonly MethodDesc _method;
     readonly MethodIL _il;
     readonly byte[] _code;
@@ -90,7 +135,7 @@ public sealed partial class Importer
     void FindBlocks()
     {
         BlockAt(0);
-        foreach (var r in _il.GetExceptionRegions())
+        foreach (var r in Regions())
         {
             BlockAt(r.TryOffset); BlockAt(r.TryOffset + r.TryLength); BlockAt(r.HandlerOffset); BlockAt(r.HandlerOffset + r.HandlerLength);
             if (r.Kind == ILExceptionRegionKind.Filter) BlockAt(r.FilterOffset);
@@ -124,7 +169,7 @@ public sealed partial class Importer
         _body.Root = new Region { Kind = RegionKind.Root, Start = 0, End = _code.Length };
         var all = new List<Region>();
         var tries = new Dictionary<(int, int), Region>();
-        foreach (var c in _il.GetExceptionRegions())
+        foreach (var c in Regions())
         {
             if (!tries.TryGetValue((c.TryOffset, c.TryLength), out var t))
             {
@@ -793,10 +838,19 @@ public sealed partial class Importer
 
                 case ILOpcode.br: case ILOpcode.br_s: case ILOpcode.leave: case ILOpcode.leave_s:
                 {
-                    rd.ReadBranchDestination(op);
-                    if (op is ILOpcode.leave or ILOpcode.leave_s) S.Clear();
+                    int to = rd.ReadBranchDestination(op);
+                    bool leave = op is ILOpcode.leave or ILOpcode.leave_s;
+                    if (leave) S.Clear();
+                    // (a leave out of no region that is left, the regions of empty finally blocks being dropped: a branch)
+                    if (leave && I.Regions().Length != I._il.GetExceptionRegions().Length)
+                    {
+                        bool exits = false;
+                        for (var r = I.Innermost(_at); r != null && r.Kind != RegionKind.Root; r = r.Parent)
+                            if (!(r.Start <= to && to < r.End)) exits = true;
+                        leave = exits;
+                    }
                     I.EndStack(B, S, B.Succs);
-                    Terminate(op is ILOpcode.leave or ILOpcode.leave_s ? Opc.Leave : Opc.Br);
+                    Terminate(leave ? Opc.Leave : Opc.Br);
                     return false;
                 }
                 case ILOpcode.brfalse: case ILOpcode.brfalse_s: case ILOpcode.brtrue: case ILOpcode.brtrue_s:

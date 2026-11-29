@@ -65,11 +65,21 @@ public sealed class RoundFacts
         'r' => ReturnCore((MethodDesc)key).ToString(),
         'f' => FieldCore((FieldDesc)key).ToString(),
         'w' => WrittenCore((FieldDesc)key) ? "1" : "0",
-        'i' => ImplsText(ImplsCore((MethodDesc)key)),
+        'i' => ImplsTextOf((MethodDesc)key),
         _ => throw new InvalidOperationException("read " + kind),
     };
 
     static string ImplsText(MethodDesc[]? impls) => impls == null ? "-" : string.Join(";", impls.Select(x => x.ToString()));
+
+    /// <summary>A slot's implementations as text, made once per round (the import cache records and replays it for
+    /// every import that reads the slot; one copy each).</summary>
+    string ImplsTextOf(MethodDesc slot)
+    {
+        if (!_implsText.TryGetValue(slot, out var t)) _implsText[slot] = t = ImplsText(ImplsCore(slot));
+        return t;
+    }
+
+    readonly Dictionary<MethodDesc, string> _implsText = new();
 
     /// <summary>The types the round before constructed (made objects of: new, boxes, arrays, the runtime's own).</summary>
     public HashSet<TypeDesc> Constructed = [];
@@ -140,7 +150,7 @@ public sealed class RoundFacts
     public MethodDesc[]? Impls(MethodDesc slot)
     {
         var v = ImplsCore(slot);
-        Log?.Add(('i', slot, 0, ImplsText(v)));
+        Log?.Add(('i', slot, 0, ImplsTextOf(slot)));
         return v;
     }
 
