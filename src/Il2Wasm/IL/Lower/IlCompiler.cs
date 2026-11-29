@@ -413,6 +413,7 @@ public sealed partial class IlCompiler
     void SeedNext(IlCompiler next)
     {
         next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
+        CarryQueries(next);
         next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
         // (this round's solve is done with: its summaries go)
         _solver = null;
@@ -466,7 +467,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords())
+        while (RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -745,8 +746,8 @@ public sealed partial class IlCompiler
             new Emitter(f).Op(WOp.Unreachable);
             return;
         }
-        if (typical!.IsAggressiveInlining) f.InlineHint = true;
-        if (typical.IsNoInlining) f.NoInline = true;
+        if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
+        if (typical?.IsNoInlining == true) f.NoInline = true;
         // (an ILLink substitution: the stub is the body)
         if (Facts.Substitutions.Method(m) is { } stub)
         {
@@ -1109,11 +1110,10 @@ public sealed partial class IlCompiler
                 e.Emit(WOp.CallIndirect, 0, 0, ThunkType);
                 fl.SetResult(n); return true;
             }
-            case "TypeInfo.NameTable": case "TypeInfo.Instances": case "TypeInfo.ProgramTypes":
-                e.I32Addr(EmptyTable); fl.SetResult(n); return true;
-            case "TypeInfo.Nested": case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
-            case "TypeInfo.GenericParam": e.Op(WOp.Drop); e.I32(-1); fl.SetResult(n); return true;
-            case "TypeInfo.GenericParamMethod": e.Op(WOp.Drop); e.I32(0); fl.SetResult(n); return true;
+            case "TypeInfo.Instances": e.I32Addr(InstancesTable); fl.SetResult(n); return true;
+            case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
+            case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
+            case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
         if (TryGroupIntrinsic(e, key)) { fl.SetResult(n); return true; }
@@ -1163,7 +1163,7 @@ public sealed partial class IlCompiler
             case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
             // (a delegate's Target: the object it holds; lambdas' singletons are .NET's targets too, as the IL has them)
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
-            case "Rt.DelegateMethodEntry": e.Op(WOp.Drop); e.I32(0); break;
+            case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
             case "Generics.IsNullable": e.I32(m.Instantiation[0].IsNullable ? 1 : 0); break;
             case "Generics.IsEnum": e.I32(m.Instantiation[0].IsEnum ? 1 : 0); break;
@@ -1599,6 +1599,7 @@ public sealed partial class IlCompiler
         EmitPartsLate(Final, _types.Count + 2);
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
+        EmitDelegateMethods();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
     }

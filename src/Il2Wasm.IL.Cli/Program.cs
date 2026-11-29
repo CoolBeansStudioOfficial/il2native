@@ -22,6 +22,9 @@
 //   --no-build             a project's output as the last build left it
 //   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
 //   --state-exports        export the program's state (docs/SNAPSHOT.md)
+//   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
+//                          reflection can find, with its attributes (repeatable; the project's Il2WasmKeepMetadata property, a
+//                          semicolon-separated list, says the same)
 using System.Diagnostics;
 using System.Reflection.Metadata;
 using Il2Wasm.IL.Lower;
@@ -37,6 +40,7 @@ int maxPages = 0;
 var properties = new List<string>();
 var extra = new List<string>();
 var plugins = new List<string>();
+var keepMetadata = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -50,6 +54,8 @@ for (int i = 0; i < args.Length; i++)
         case "-c": configuration = args[++i]; break;
         case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
         case "--no-build": noBuild = true; break;
+        case "--keep-metadata": keepMetadata.Add(args[++i]); break;
+        case "": break;   // (an empty word: the suite's {checked} in the shipped build)
         default:
             if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-il: unknown option {args[i]}"); return 2; }
@@ -87,6 +93,9 @@ try
     // (the project's feature switches: its runtimeconfig.json's configProperties)
     Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(assembly, ".runtimeconfig.json"));
     var c = new IlCompiler(ctx) { Checked = isChecked, MaxPages = maxPages };
+    // (the project's Il2WasmKeepMetadata, and --keep-metadata)
+    keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
+    c.KeepMetadata.AddRange(keepMetadata.Distinct());
     c.ProgramModule = main;
     foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
     if (stateExports) c.StateExports = true;
@@ -162,6 +171,21 @@ static class ProjectBuild
         var target = text.Trim().Split('\n').Last().Trim();
         if (!File.Exists(target)) { Console.Error.WriteLine($"il2wasm-il: error: the build wrote no {target}"); return null; }
         return Path.GetFullPath(target);
+    }
+
+    /// <summary>The project's Il2WasmKeepMetadata property: a semicolon-separated list of assemblies and types whose
+    /// metadata is kept whole (none for an assembly given as the input).</summary>
+    public static IEnumerable<string> KeepMetadata(string input, string configuration, List<string> properties)
+    {
+        var full = Path.GetFullPath(input);
+        string? project = null;
+        if (File.Exists(full) && !full.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) project = full;
+        else if (Directory.Exists(full) && Directory.GetFiles(full, "*.*proj").Where(f => !f.EndsWith(".shproj")).ToArray() is { Length: 1 } found) project = found[0];
+        if (project == null) return [];
+        var props = new List<string> { "-p:Configuration=" + configuration };
+        props.AddRange(properties.Select(p => "-p:" + p));
+        if (Dotnet(["msbuild", project, "-nologo", "-getProperty:Il2WasmKeepMetadata", .. props], echo: false, out var text) != 0) return [];
+        return text.Trim().Split('\n').Last().Trim().Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
     static int Dotnet(string[] args, bool echo, out string stdout)

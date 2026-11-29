@@ -112,6 +112,8 @@ static class EndToEnd
         var entry = module.EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
+        // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
+        foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
         if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
         var bytes = Dump("fw." + name, comp.Compile(entry));
         info = (comp.FinalTypes, module, comp.FinalEscape);
@@ -240,5 +242,5 @@ static class EndToEnd
         }
     }
 
-    internal static string Indent(string s) => string.Join("", s.Split('\n').Take(40).Select(l => "       | " + l + "\n"));
+    internal static string Indent(string s) => string.Join("", s.Split('\n').Take(int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_TEST_LINES"), out int tl) ? tl : 40).Select(l => "       | " + l + "\n"));
 }

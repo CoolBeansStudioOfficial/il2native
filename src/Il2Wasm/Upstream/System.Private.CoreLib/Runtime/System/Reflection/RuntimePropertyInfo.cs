@@ -84,8 +84,8 @@ namespace System.Reflection
             info.declaring_type = declaring;
             info.name = Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(e, 0));
             info.attrs = PropertyAttributes.None;
-            info.get_method = Il2Wasm.Runtime.Meta.I(e, 3) != 0 ? Accessor(prop, "get_" + info.name, declaring)! : null!;
-            info.set_method = Il2Wasm.Runtime.Meta.I(e, 4) != 0 ? Accessor(prop, "set_" + info.name, declaring)! : null!;
+            info.get_method = Il2Wasm.Runtime.Meta.I(e, 3) != 0 ? Accessor(prop, Il2Wasm.Runtime.Meta.I(e, 3), declaring)! : null!;
+            info.set_method = Il2Wasm.Runtime.Meta.I(e, 4) != 0 ? Accessor(prop, Il2Wasm.Runtime.Meta.I(e, 4), declaring)! : null!;
         }
 
         private Type? reftype;
@@ -101,18 +101,9 @@ namespace System.Reflection
         public override bool Equals(object? obj) => ReferenceEquals(this, obj) || obj is RuntimePropertyInfo p && p.prop == prop && ReferenceEquals(p.reftype, reftype);
         public override int GetHashCode() => (int)prop;
 
-        static MethodInfo? Accessor(RuntimePropertyInfo prop, string name, Type declaring)
-        {
-            int rec = Il2Wasm.Runtime.Meta.Record((RuntimeType)(prop.reftype ?? declaring));
-            if (rec == 0) return null;
-            int n = Il2Wasm.Runtime.Meta.I(rec, 4), a = Il2Wasm.Runtime.Meta.I(rec, 5), did = ((RuntimeType)declaring).TypeId;
-            for (int i = 0; i < n; i++)
-            {
-                int m = a + 4 * Il2Wasm.Runtime.Meta.MethodSize * i;
-                if (Il2Wasm.Runtime.Meta.I(m, 9) == did && Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(m, 0)) == name) return new RuntimeMethodInfo(m, name, prop.reftype ?? declaring);
-            }
-            return null;
-        }
+        // (the accessor is the property's entry's method entry: the compiler's record)
+        static MethodInfo? Accessor(RuntimePropertyInfo prop, int entry, Type declaring) =>
+            new RuntimeMethodInfo(entry, Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(entry, 0)), prop.reftype ?? declaring);
 
                 internal static Type[] GetTypeModifiers(RuntimePropertyInfo prop, bool optional, int genericArgumentPosition = -1) => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's GetTypeModifiers): il2wasm's reflection reads the compiler's metadata");
 

@@ -24,6 +24,10 @@ public static class Features
         ["System.Diagnostics.Tracing.EventSource.IsSupported"] = "false",
         ["System.Globalization.Invariant"] = "true",
         ["System.Resources.UseSystemResourceKeys"] = "false",
+        // (NativeAOT's: there is no Reflection.Emit, so Expression.Compile's delegates are the interpreter's, made by the
+        // object-array thunks of the delegate types (Microsoft.NETCore.Native.targets: CanEmitObjectArrayDelegate=false);
+        // RuntimeFeature.IsDynamicCodeSupported and IsDynamicCodeCompiled are false, Constants.Known)
+        ["System.Linq.Expressions.CanEmitObjectArrayDelegate"] = "false",
     };
 
     public static string? Value(string name) => s_values.GetValueOrDefault(name);

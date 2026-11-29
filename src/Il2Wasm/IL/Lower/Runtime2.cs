@@ -392,6 +392,21 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<string, WasmFunction> _typeTables = new();
 
+    Blob? _typeNames, _programTypes;
+    /// <summary>The names of the types the program can ask for by name (TypeInfo.NameTable; Type.GetType(string),
+    /// Assembly.GetType): [count], then (minus the name's length, type id) for each reflectable type: the name itself is
+    /// the type's FullName, made when a name of that length is looked for.</summary>
+    internal Blob NameTableBlob => _typeNames ??= DataBlob(new byte[4], 4);
+    /// <summary>The program's types (TypeInfo.ProgramTypes; Assembly.GetTypes of the program): [count], the ids of the
+    /// reflectable types of the program's assembly, in metadata order.</summary>
+    internal Blob ProgramTypesBlob => _programTypes ??= DataBlob(new byte[4], 4);
+
+    Blob? _instances;
+    /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
+    /// [count] then per instance of a type the program names [definition id, instance id, argument count, argument ids...].
+    /// Filled when the ids are final (EmitTypeTables); the definitions are made reflectable with their instances.</summary>
+    internal Blob InstancesTable => _instances ??= DataBlob(new byte[4], 4);
+
     /// <summary>A table by type id, filled when the module's types are known.</summary>
     internal WasmFunction TypeTable(string kind) =>
         _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new FuncType([ValType.I32], [ValType.I32]));
@@ -404,7 +419,8 @@ public sealed partial class IlCompiler
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
             "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
-            "Marshaling" => "marshal",
+            "Marshaling" => "marshal", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
+            "DelegateArity" => "delegate_arity",
             _ => null,
         };
         if (kind == null) return false;
@@ -432,6 +448,7 @@ public sealed partial class IlCompiler
             if (_typeTables.ContainsKey("element") && t is ParameterizedType p) Add(p.ParameterType);
             if (_typeTables.ContainsKey("interfaces")) foreach (var it in t.RuntimeInterfaces) Add(it);
             if (_typeTables.ContainsKey("generic_args")) foreach (var a in t.Instantiation) Add(a);
+            if (_instances != null && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) Add(gi.GetTypeDefinition());
             if (_typeTables.ContainsKey("declaring") && t is MetadataType { ContainingType: { } ct }) Add(ct);
             if (_typeTables.ContainsKey("array_of") && !all) foreach (var x in _types.ToList()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) Add(x);
         }
@@ -465,6 +482,16 @@ public sealed partial class IlCompiler
         return t is MetadataType m ? m.GetNamespace() : "";
     }
 
+    /// <summary>A generic parameter GenericParameterAttributes: variance (1 covariant, 2 contravariant) and the special constraints.</summary>
+    static int GenericAttributes(GenericParameterDesc g)
+    {
+        int a = (int)g.Variance;
+        if (g.HasReferenceTypeConstraint) a |= 4;
+        if (g.HasNotNullableValueTypeConstraint) a |= 8;
+        if (g.HasDefaultConstructorConstraint) a |= 16;
+        return a;
+    }
+
     static int CorElementType(TypeDesc t)
     {
         switch (t.Category)
@@ -478,6 +505,7 @@ public sealed partial class IlCompiler
             case TypeFlags.Int64: return 0x0A; case TypeFlags.UInt64: return 0x0B; case TypeFlags.Single: return 0x0C; case TypeFlags.Double: return 0x0D;
             case TypeFlags.IntPtr: return 0x18; case TypeFlags.UIntPtr: return 0x19; case TypeFlags.Void: return 0x01;
         }
+        if (t is GenericParameterDesc gp) return gp.Kind == GenericParameterKind.Type ? 0x13 : 0x1E;
         if (t.IsString) return 0x0E;
         if (t.IsObject) return 0x1C;
         if (t.HasInstantiation) return 0x15;
@@ -515,6 +543,7 @@ public sealed partial class IlCompiler
         if (t.IsDelegate) f |= 16;
         if (t.IsPointer) f |= 32;
         if (t.IsGenericDefinition) f |= 64;
+        if (t.IsNullable) f |= 128;
         return f;
     }
 
@@ -539,10 +568,51 @@ public sealed partial class IlCompiler
             return a;
         }
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
+        if (_typeNames != null)
+        {
+            var nb = new List<byte>();
+            int made = 0;
+            foreach (var t in _types)
+            {
+                if (!IsReflectable(t) || t is not MetadataType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsGenericDefinition) continue;
+                var name = TypeName(t);
+                nb.AddRange(BitConverter.GetBytes(-name.Length)); nb.AddRange(BitConverter.GetBytes(final(t)));
+                made++;
+            }
+            _typeNames.Bytes = [.. BitConverter.GetBytes(made), .. nb];
+        }
+        if (_programTypes != null)
+        {
+            var pb = new List<byte>();
+            int made = 0;
+            if ((_programModule ?? ProgramModule) is { } pm)
+                foreach (var t in pm.GetAllTypes())
+                {
+                    if (t.GetName() == "<Module>" || !_typeIds.ContainsKey(t) || !IsReflectable(t)) continue;
+                    pb.AddRange(BitConverter.GetBytes(final(t)));
+                    made++;
+                }
+            _programTypes.Bytes = [.. BitConverter.GetBytes(made), .. pb];
+        }
+        if (_instances != null)
+        {
+            var ib = new List<byte>();
+            int made = 0;
+            foreach (var t in _types)
+            {
+                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } it || it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !IsReflectable(t)) continue;
+                var def = it.GetTypeDefinition();
+                if (!_typeIds.ContainsKey(def) || Enumerable.Range(0, it.Instantiation.Length).Any(i => !_typeIds.ContainsKey(it.Instantiation[i]))) continue;
+                ib.AddRange(BitConverter.GetBytes(final(def))); ib.AddRange(BitConverter.GetBytes(final(t))); ib.AddRange(BitConverter.GetBytes(it.Instantiation.Length));
+                for (int i = 0; i < it.Instantiation.Length; i++) ib.AddRange(BitConverter.GetBytes(final(it.Instantiation[i])));
+                made++;
+            }
+            _instances.Bytes = [.. BitConverter.GetBytes(made), .. ib];
+        }
         foreach (var (kind, fn) in _typeTables)
         {
             // (no type has a record: the table is not made, and Meta reads 0)
-            if (kind == "meta" && _typeAttributes.Count == 0) { new Emitter(fn).I32(0); continue; }
+            if (kind == "meta" && _typeAttributes.Count == 0 && _typeMembers.Count == 0) { new Emitter(fn).I32(0); continue; }
             if (kind == "marshal" && _marshalWanted.Count == 0) { new Emitter(fn).I32(0); continue; }
             Func<TypeDesc, (IAddress?, int)> entry = kind switch
             {
@@ -555,6 +625,8 @@ public sealed partial class IlCompiler
                 "element" => t => (null, IdOr((t as ParameterizedType)?.ParameterType)),
                 "rank" => t => (null, t is ArrayType a ? a.Rank : 0),
                 "cor" => t => (null, CorElementType(t)),
+                "generic_param_method" => t => (t is GenericParameterDesc { Kind: GenericParameterKind.Method } gm ? new LateAddr(() => _gpMethod.TryGetValue(gm, out var dm) && _entryOf.TryGetValue(dm, out var ef) ? ef() : 0) : null, 0),
+                "generic_param" => t => (null, t is GenericParameterDesc g ? g.Index | (GenericAttributes(g) << 16) : -1),
                 "size" => t => (null, t is DefType dt && !t.IsInterface && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? (t.IsValueType ? SizeOfAny(t) : IlContext.InstanceSize(dt)) : 0),
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),
                 "interfaces" => t => (Ids(t.RuntimeInterfaces), 0),
@@ -566,12 +638,14 @@ public sealed partial class IlCompiler
                 "enum_info" => t => (t.IsEnum ? EnumInfo(t) : null, 0),
                 "meta" => t => (TypeRecord(t, final), 0),
                 "marshal" => t => (MarshalRecord(t, final), 0),
+                "nested" => t => (Ids(_nested.TryGetValue(t, out var nl) ? nl : []), 0),
+                "delegate_arity" => t => (null, t.IsDelegate && !t.IsGenericDefinition && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? DelegateInvokeOf(t).Signature.Length : -1),
                 _ => throw new NotSupportedException("type table " + kind),
             };
             var vals = new (IAddress? a, int v)[count];
             // (an open generic type, typeof(List<>), has no layout)
             for (int i = 0; i < count; i++) vals[i] = byFinal[i] is { IsGenericDefinition: true } && kind is "size" or "flags2" or "box_offset" ? (null, kind == "flags2" ? 64 | 4 : 0)
-                : byFinal[i] is { } t && (IsReflectable(t) || kind is not ("name" or "short_name" or "namespace")) ? entry(t) : (kind is "name" or "short_name" or "namespace" ? (StringLiteral(""), 0) : kind is "interfaces" or "generic_args" ? (Ids([]), 0) : (null, kind is "base" or "element" or "declaring" or "array_of" ? -1 : 0));
+                : byFinal[i] is { } t && (IsReflectable(t) || kind is not ("name" or "short_name" or "namespace")) ? entry(t) : (kind is "name" or "short_name" or "namespace" ? (StringLiteral(""), 0) : kind is "interfaces" or "generic_args" or "nested" ? (Ids([]), 0) : (null, kind is "base" or "element" or "declaring" or "array_of" or "delegate_arity" ? -1 : 0));
             var blob = new byte[count * 4];
             var relocs = new List<(int, IAddress)>();
             for (int i = 0; i < count; i++)
@@ -782,7 +856,15 @@ public sealed partial class IlCompiler
     /// passes a boxed struct's data.</summary>
     internal WasmFunction DelegateTargetFn(MethodDesc m, bool virtualCall, TypeDesc? delegateType = null)
     {
-        if (!m.Signature.IsStatic && !m.OwningType.IsValueType) return virtualCall && m.IsVirtual && !m.IsFinal ? DispatchFor(m) : FunctionFor(m);
+        var fn = DelegateTargetFn0(m, virtualCall, delegateType);
+        // (Delegate.Method: the method a delegate's function calls, kept for the program that asks: DelegateMethods.cs)
+        _delegateFnMethods.TryAdd(fn, m);
+        return fn;
+    }
+
+    WasmFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
+    {
+        if (!m.Signature.IsStatic && !m.OwningType.IsValueType) { if (virtualCall && m.IsVirtual && !m.IsFinal) { var ds = DispatchFor(m); _delegateVirtual.Add(ds); return ds; } return FunctionFor(m); }
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
             && m.Signature.Length == inv.Signature.Length + 1)
