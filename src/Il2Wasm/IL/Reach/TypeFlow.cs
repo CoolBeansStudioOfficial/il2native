@@ -441,7 +441,7 @@ public sealed class FlowSolver
     }
 
     /// <summary>DynamicallyAccessedMemberTypes: what a mask keeps.</summary>
-    static void DamQueries(TypeDesc? t, int mask, Action<MemberQuery> emit)
+    internal static void DamQueries(TypeDesc? t, int mask, Action<MemberQuery> emit)
     {
         const int PI = Instance | Public, NPI = Instance | NonPublic;
         if ((mask & 0x3) != 0) emit(new MemberQuery(t, QKind.Ctor, null, Instance | Public));       // (PublicParameterlessConstructor, PublicConstructors)
@@ -490,7 +490,7 @@ public sealed class FlowSolver
         return 0;
     }
 
-    static int MaskOf(EcmaModule module, CustomAttributeHandleCollection attrs)
+    internal static int MaskOf(EcmaModule module, CustomAttributeHandleCollection attrs)
     {
         var md = module.MetadataReader;
         foreach (var h in attrs)

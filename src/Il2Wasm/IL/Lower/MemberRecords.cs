@@ -105,7 +105,29 @@ public sealed partial class IlCompiler
     /// <summary>The queries the program's reflection can make, from the type flow (Facts.Flow), as of now.</summary>
     List<MemberQuery> ResolveMemberQueries()
     {
-        return Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warnings.Add("reflection: " + w); });
+        var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warnings.Add("reflection: " + w); });
+        // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
+        var seen = new HashSet<MemberQuery>(qs);
+        void Add(MemberQuery q) { if (seen.Add(q)) qs.Add(q); }
+        foreach (var t in _types.ToList())
+            if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gt && !gt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && gt.GetTypeDefinition() is EcmaType et)
+                Annotated(et.Module, et.MetadataReader.GetTypeDefinition(et.Handle).GetGenericParameters(), gt.Instantiation, Add);
+        foreach (var m in _functions.Keys.ToList())
+            if (m.HasInstantiation && !m.IsGenericMethodDefinition && m.GetMethodDefinition() is EcmaMethod em && Enumerable.Range(0, m.Instantiation.Length).All(i => !m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)))
+                Annotated(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetGenericParameters(), m.Instantiation, Add);
+        return qs;
+    }
+
+    static void Annotated(EcmaModule module, GenericParameterHandleCollection parameters, Instantiation args, Action<MemberQuery> add)
+    {
+        var md = module.MetadataReader;
+        foreach (var gh in parameters)
+        {
+            var gp = md.GetGenericParameter(gh);
+            if (gp.Index >= args.Length) continue;
+            int mask = FlowSolver.MaskOf(module, gp.GetCustomAttributes());
+            if (mask != 0 && !args[gp.Index].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) FlowSolver.DamQueries(args[gp.Index], mask, add);
+        }
     }
 
     /// <summary>The types an object of a static type can be: the types the program constructs that are it or derive from it.</summary>
