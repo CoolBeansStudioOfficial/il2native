@@ -77,6 +77,7 @@ public sealed class PluginState
         // their offset is -1, but values intercepted are replaced in the operands)
         var at = hooks.Select(h => (h, n: h.Site.Find(body))).ToList();
         var latest = new Dictionary<Node, Node>();
+        var lastArgHook = new Dictionary<Block, Node>();   // (hooks on arguments run in the order added, after the arguments)
         foreach (var (h, n) in at)
         {
             if (n == null) continue;
@@ -86,7 +87,7 @@ public sealed class PluginState
                 {
                     var call = Call(body, n.Block, h, n);
                     var code = n.Block.Code;
-                    if (n.IsPhi) code.Insert(0, call); else code.Insert(code.IndexOf(n), call);
+                    Place(code, n.IsPhi ? 0 : code.IndexOf(n), call);
                     break;
                 }
                 case HookKind.After:
@@ -96,7 +97,7 @@ public sealed class PluginState
                     // (after the hooks already after it)
                     int i = n.IsPhi ? 0 : code.IndexOf(n) + 1;
                     while (i < code.Count && code[i].ILOffset == -1 && code[i].Op == Opc.Call && hooks.Any(x => x.Hook == code[i].X) && !code[i].IsTerminator) i++;
-                    code.Insert(i, call);
+                    Place(code, i, call);
                     break;
                 }
                 case HookKind.Value:
@@ -106,10 +107,11 @@ public sealed class PluginState
                     var call = Call(body, v.Block, h, v);
                     var code = v.Block.Code;
                     int i;
-                    if (v.Op == Opc.Arg) i = code.FindLastIndex(x => x.Op == Opc.Arg) + 1;
+                    if (v.Op == Opc.Arg) i = lastArgHook.TryGetValue(v.Block, out var prev) ? code.IndexOf(prev) + 1 : code.FindLastIndex(x => x.Op == Opc.Arg) + 1;
                     else if (v.IsPhi) i = code.FindLastIndex(x => x.Op == Opc.Const && x.ILOffset == -1) + 1;
                     else i = code.IndexOf(v) + 1;
-                    code.Insert(i, call);
+                    Place(code, i, call);
+                    if (v.Op == Opc.Arg) lastArgHook[v.Block] = call;
                     foreach (var b in body.Blocks)
                         foreach (var x in b.Phis.Concat(b.Code))
                             if (x != call) for (int k = 0; k < x.A.Length; k++) if (x.A[k] == v) x.A[k] = call;
@@ -119,6 +121,14 @@ public sealed class PluginState
             }
         }
         return body;
+    }
+
+    /// <summary>Inserts a hook call at <paramref name="at"/>, or after the last of its operands made in the block
+    /// (a constant is placed at the block's start, which can be after the place asked for).</summary>
+    static void Place(List<Node> code, int at, Node call)
+    {
+        foreach (var a in call.A) if (a.Block == call.Block && code.IndexOf(a) is var k and >= 0 && k + 1 > at) at = k + 1;
+        code.Insert(at, call);
     }
 
     static Node Call(Body body, Block b, HookSpec h, Node at)

@@ -41,6 +41,36 @@ public sealed partial class PluginContext
         };
     }
 
+    /// <summary>The field a collection operand comes from, also through the variables and phis the importer makes of
+    /// a receiver kept across a compound assignment (<c>d[k] += 1</c>: the dictionary and the key are spilled to
+    /// temporaries) when every store into them is a load of the same field. The receiver is then kept only when it is
+    /// an argument (it dominates every use).</summary>
+    internal static (FieldDesc Field, Node Load, Node? Receiver)? ResolveCollection(DefUse du, Node collection, int depth = 0)
+    {
+        if (CollectionField(collection) is { } direct) return direct;
+        var n = collection;
+        while (n.Op is Opc.CastClass or Opc.Conv) n = n.A[0];
+        if (depth > 8) return null;
+        IEnumerable<Node> sources;
+        if (n.Op == Opc.VarLd)
+        {
+            if (du.AddressesOf((int)n.I).Count > 0) return null;
+            sources = du.StoresOf((int)n.I).Select(s => s.A[0]);
+        }
+        else if (n.Op == Opc.Phi) sources = n.A;
+        else return null;
+        (FieldDesc Field, Node Load, Node? Receiver)? found = null;
+        foreach (var src in sources)
+        {
+            if (ResolveCollection(du, src, depth + 1) is not { } r) return null;
+            if (found == null) found = r;
+            else if (found.Value.Field != r.Field) return null;
+            else if (found.Value.Receiver != r.Receiver) found = (r.Field, found.Value.Load, null);
+        }
+        if (found is { Receiver: { } rc } f && rc.Op != Opc.Arg) found = (f.Field, f.Load, null);
+        return found;
+    }
+
     static bool IsCollection(TypeDesc t)
     {
         if (t.IsString || t.IsValueType && !t.IsGenericDefinition && t is not ArrayType) return false;
@@ -89,20 +119,20 @@ public sealed partial class PluginContext
                         case Opc.StSFld: r.Add(new MemberAccess((FieldDesc)n.X!, m, n, AccessKind.Write, C())); break;
                         case Opc.LdFld: r.Add(new MemberAccess((FieldDesc)n.X!, m, n, AccessKind.Read, C()) { Receiver = n.A[0].Kind == VK.Ref ? n.A[0] : null }); break;
                         case Opc.LdSFld: r.Add(new MemberAccess((FieldDesc)n.X!, m, n, AccessKind.Read, C())); break;
-                        case Opc.StElem when CollectionField(n.A[0]) is var (f, _, recv):
+                        case Opc.StElem when ResolveCollection(du, n.A[0]) is var (f, _, recv):
                             r.Add(new MemberAccess(f, m, n, AccessKind.Write, C()) { IsEntry = true, Key = n.A[1], Receiver = recv });
                             break;
-                        case Opc.LdElem when CollectionField(n.A[0]) is var (f, _, recv):
+                        case Opc.LdElem when ResolveCollection(du, n.A[0]) is var (f, _, recv):
                             r.Add(new MemberAccess(f, m, n, AccessKind.Read, C()) { IsEntry = true, Key = n.A[1], Receiver = recv });
                             break;
-                        case Opc.LdElemA when CollectionField(n.A[0]) is var (f, _, recv):
+                        case Opc.LdElemA when ResolveCollection(du, n.A[0]) is var (f, _, recv):
                         {
                             // (an element's address: written through when a store's address, else read)
                             bool written = du.UsesOf(n).Any(u => u.Op is Opc.StInd or Opc.StFld or Opc.InitObj && u.A[0] == n || u.Op is Opc.Call or Opc.NewObj);
                             r.Add(new MemberAccess(f, m, n, written ? AccessKind.Write : AccessKind.Read, C()) { IsEntry = true, Key = n.A[1], Receiver = recv, Instrumentable = false });
                             break;
                         }
-                        case Opc.Call when n.X is MethodDesc callee && n.A.Length > 0 && CollectionField(n.A[0]) is var (f, _, recv)
+                        case Opc.Call when n.X is MethodDesc callee && n.A.Length > 0 && ResolveCollection(du, n.A[0]) is var (f, _, recv)
                                 && (!callee.Signature.IsStatic || callee.OwningType is MetadataType cot && cot.GetNamespace() is "System.Linq" or "System" or "System.Collections.Generic" or "System.Runtime.InteropServices"):
                         {
                             bool write = IsWrite(callee);
@@ -143,7 +173,7 @@ public sealed partial class PluginContext
                             }
                             break;
                         }
-                        case Opc.LdElemA when CollectionField(n.A[0]) is var (f, _, _):
+                        case Opc.LdElemA when ResolveCollection(du, n.A[0]) is var (f, _, _):
                             if (du.UsesOf(n).Any(u => u.Op is Opc.Call or Opc.NewObj or Opc.StElem or Opc.StFld && u.A.Skip(1).Contains(n)))
                                 r.Add(new UnsureSite(UnsureKind.Reference, m, n, $"{MemberName(f)}: an element's address handed on", f));
                             break;

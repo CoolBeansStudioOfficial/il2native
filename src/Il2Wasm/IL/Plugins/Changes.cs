@@ -96,7 +96,8 @@ public sealed partial class PluginContext
         var m = access.Method; var op = access.Operation;
         CheckSite(m, op);
         var sig = hook.Signature;
-        Func<Node, Node?> recvOf = n => CollectionField(n.A[0]) is var (_, _, r) ? r : null;
+        var receiver = access.Receiver;
+        Func<Node, Node?> recvOf = _ => receiver;
         var recv = HookArgs.Path(recvOf, Object);
         var args = new List<Func<Node, Body, Node?>>();
         if (sig.Length == 4)

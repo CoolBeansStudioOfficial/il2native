@@ -116,14 +116,14 @@ public sealed class InvisiblePlugin : IPlugin
             else { cls = WriteClass.Unknown; why = "reached from " + string.Join(", ", paths.Select(p => p.Start + " " + p.Root.GetName()).Distinct()); }
             plan.Add((a, cls));
             Writes.Add(new WriteInfo(TypeOf(a.Member) + "." + a.Member.GetName(), TypeOf(a.Method) + "." + a.Method.GetName(),
-                c.PositionOf(a.Method, a.Operation)?.Line ?? 0, a.IsEntry, a.Key is { } k ? c.ExpressionText(a.Method, k) : null, cls, false, why));
+                c.PositionOf(a.Method, a.Operation)?.Line ?? 0, a.IsEntry, a.Key is { } k ? c.ExpressionText(a.Method, k, localNames: true) : null, cls, false, why));
         }
 
         // ---- the gate: the conditions TryFire checks before the write it gates (its _shots++), over the player's
         // private fields, as C# the server runs against any player
         var player = c.FindType(GameNamespace + ".Player")!;
         var shots = c.AccessesOf(player.GetFields().Single(f => f.GetName() == "_shots")).Single(a => a.Kind != AccessKind.Read && a.Method.GetName() == "TryFire");
-        var conds = shots.Conditions.Select(b => (b.WhenTrue ? "" : "!") + "(" + c.ExpressionText(shots.Method, b.Test, n => n.Op == Opc.Arg && n.I == 0 ? "self" : null) + ")").ToList();
+        var conds = shots.Conditions.Select(b => "(" + c.ConditionText(b, n => n.Op == Opc.Arg && n.I == 0 ? "self" : null) + ")").ToList();
         Gate = conds.Count == 0 ? "true" : string.Join(" && ", conds);
 
         // ---- the timer
@@ -227,12 +227,7 @@ public sealed class InvisiblePlugin : IPlugin
     static string TypeOf(MethodDesc m) => ((MetadataType)m.OwningType).GetName();
 
     /// <summary>A condition as C# a reader recognizes: the test, negated when the path takes its false side.</summary>
-    static string Text(PluginContext c, BranchCondition b)
-    {
-        var t = c.ExpressionText(c.MethodOf(b.Test), b.Test);
-        if (b.WhenTrue) return t;
-        return t.StartsWith('!') && t.Skip(1).All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '.') ? t[1..] : "!(" + t + ")";
-    }
+    static string Text(PluginContext c, BranchCondition b) => c.ConditionText(b);
 
     /// <summary>Whether a condition on a path depends on a value from input: it reads a parameter of the input export at
     /// the path's root, or a parameter whose argument at the call on the path does, or a local whose stores (or whose

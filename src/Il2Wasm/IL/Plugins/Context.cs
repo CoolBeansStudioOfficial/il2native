@@ -20,6 +20,8 @@ public sealed partial class PluginContext
     readonly PluginState _state;
     readonly Types.IlContext _ctx;
     internal readonly Sources Sources;
+    /// <summary>IL2WASM_PLUGIN_DUMP=name: the IR a plugin is given of the methods whose name contains it, on stderr.</summary>
+    static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2WASM_PLUGIN_DUMP") is { Length: > 0 } d ? d : null;
     readonly Dictionary<MethodDesc, Body?> _bodies = new();
     readonly Dictionary<MethodDesc, ControlFlow> _graphs = new();
     readonly Dictionary<MethodDesc, DefUse> _defUse = new();
@@ -95,6 +97,7 @@ public sealed partial class PluginContext
         if (_bodies.TryGetValue(m, out var b)) return b;
         try { b = Solution.BodyOf(m); } catch { b = null; }
         if (b != null) Index(m, b);
+        if (b != null && s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"[plugin IR] {m}{Environment.NewLine}{b.Dump()}");
         return _bodies[m] = b;
     }
 
@@ -134,7 +137,43 @@ public sealed partial class PluginContext
     public string? LocalName(MethodDesc m, int localIndex, int ilOffset = -1) => Sources.LocalName(m, localIndex, ilOffset);
     /// <summary>An expression's text in C#'s terms (parameters, members, properties, operators; a value stored in a
     /// named local is the local's name). <paramref name="rename"/> may give any node's text first (`this` as `self`).</summary>
-    public string ExpressionText(MethodDesc m, Node n, Func<Node, string?>? rename = null) => new ExpressionWriter(Sources, m, rename).Write(n);
+    public string ExpressionText(MethodDesc m, Node n, Func<Node, string?>? rename = null, bool localNames = false) => new ExpressionWriter(Sources, m, rename, localNames).Write(n);
+
+    /// <summary>A branch condition as C# a reader recognizes: the test as the program writes it when the path takes its
+    /// true side, else its negation (an integer comparison with the opposite comparison; a call or a member with `!`).
+    /// <paramref name="rename"/> may give any node's text first (`this` as `self`).</summary>
+    public string ConditionText(BranchCondition b, Func<Node, string?>? rename = null)
+    {
+        var m = MethodOf(b.Test);
+        var t = b.Test;
+        if (b.WhenTrue) return ExpressionText(m, t, rename);
+        if (t.Op == Opc.Cmp && t.A[0].Kind is not (VK.F32 or VK.F64))
+        {
+            var flipped = (CmpOp)t.Sub switch
+            {
+                CmpOp.Eq => CmpOp.Ne, CmpOp.Ne => CmpOp.Eq, CmpOp.Gt => CmpOp.Le, CmpOp.Le => CmpOp.Gt, CmpOp.Ge => CmpOp.Lt, CmpOp.Lt => CmpOp.Ge,
+                CmpOp.GtUn => CmpOp.LeUn, CmpOp.LeUn => CmpOp.GtUn, CmpOp.GeUn => CmpOp.LtUn, _ => CmpOp.GeUn,
+            };
+            var copy = new Node { Op = t.Op, Kind = t.Kind, SType = t.SType, Type = t.Type, A = t.A, X = t.X, I = t.I, D = t.D, Sub = (byte)flipped, Ovf = t.Ovf, Unsigned = t.Unsigned, Small = t.Small, Block = t.Block, Id = t.Id, ILOffset = t.ILOffset };
+            return ExpressionText(m, copy, rename);
+        }
+        var s = ExpressionText(m, t, rename);
+        if (s.StartsWith('!') && IsAtom(s[1..])) return s[1..];
+        return IsAtom(s) ? "!" + s : "!(" + s + ")";
+    }
+
+    // (no operator outside brackets and parentheses: `a.B(c, d)`, `x[i]`, `(a + b)`; not `a + b`)
+    static bool IsAtom(string s)
+    {
+        int depth = 0;
+        foreach (var ch in s)
+        {
+            if (ch is '(' or '[') depth++;
+            else if (ch is ')' or ']') depth--;
+            else if (depth == 0 && !(char.IsLetterOrDigit(ch) || ch is '_' or '.')) return false;
+        }
+        return true;
+    }
     public static string MemberName(FieldDesc f) => ExpressionWriter.MemberName(f);
     /// <summary>A type's name as C# code names it (namespace, nesting, generic arguments).</summary>
     public static string TypeName(TypeDesc t) => ExpressionWriter.TypeName(t);

@@ -138,14 +138,14 @@ sealed class Sources : IDisposable
 /// <summary>An IR expression as C#-like text over the program's names: parameters by name, fields as members of their
 /// receiver, getter calls as properties, constants, arithmetic and comparisons with C#'s operators. A value stored in a
 /// named local where it is computed is that local's name. <c>rename</c> may give any node's text first.</summary>
-sealed class ExpressionWriter(Sources sources, MethodDesc method, Func<Node, string?>? rename)
+sealed class ExpressionWriter(Sources sources, MethodDesc method, Func<Node, string?>? rename, bool localNames = false)
 {
     readonly HashSet<Node> _open = [];
 
     public string Write(Node n, bool top = true)
     {
         if (rename?.Invoke(n) is { } r) return r;
-        if (!top && n.Op is not (Opc.Arg or Opc.Const or Opc.LdNull or Opc.LdStr) && sources.StoredLocalName(method, n) is { } local) return local;
+        if ((!top || localNames) && n.Op is not (Opc.Arg or Opc.Const or Opc.LdNull or Opc.LdStr) && sources.StoredLocalName(method, n) is { } local) return local;
         if (!_open.Add(n)) return "v" + n.Id;
         try { return Core(n); }
         finally { _open.Remove(n); }
@@ -166,7 +166,10 @@ sealed class ExpressionWriter(Sources sources, MethodDesc method, Func<Node, str
                 return n.I.ToString(CultureInfo.InvariantCulture) + (n.Kind == VK.I64 ? "L" : "");
             case Opc.LdNull: return "null";
             case Opc.LdStr: return "\"" + ((string)n.X!).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
-            case Opc.LdFld: return P(n.A[0]) + "." + MemberName((FieldDesc)n.X!);
+            case Opc.LdFld:
+                // (a member of `this`, as the source writes it: unqualified, unless the caller names `this`)
+                if (n.A[0].Op == Opc.Arg && n.A[0].I == 0 && !method.Signature.IsStatic && rename?.Invoke(n.A[0]) == null) return MemberName((FieldDesc)n.X!);
+                return P(n.A[0]) + "." + MemberName((FieldDesc)n.X!);
             case Opc.LdSFld: return TypeName(((FieldDesc)n.X!).OwningType) + "." + MemberName((FieldDesc)n.X!);
             case Opc.LdElem: return P(n.A[0]) + "[" + W(n.A[1]) + "]";
             case Opc.LdLen: return P(n.A[0]) + ".Length";
