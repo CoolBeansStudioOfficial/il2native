@@ -1,4 +1,6 @@
-// live: 0
+// live: 2
+// (the two queues are held by the static array for the program's life and are live at the end: since the type sets no longer put them
+// in a group they are counted objects; the garbage cycles are what is checked, by the finalizers)
 // The shape of the timer queues (TimerQueue.Instances): a static readonly array of objects, filled by a helper the
 // static constructor calls, that live as long as the program. Garbage cycles that link into such an object (a timer
 // queue's list, here Queue.Head) must not be merged with it: the queue is held by the static for good, so a group it

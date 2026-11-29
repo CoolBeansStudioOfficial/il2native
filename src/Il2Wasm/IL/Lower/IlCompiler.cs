@@ -1192,6 +1192,7 @@ public sealed partial class IlCompiler
             case "Rt.WeakDying": case "Rt.FirstChance": case "Rt.MemStatsRecord": e.Op(WOp.Drop); if (n.HasValue) e.I32(0); break;
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
             case "Rt.SccOf": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
+            case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
             case "Rt.ArrayMoveMode": e.I32(0); break;
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
@@ -1516,7 +1517,7 @@ public sealed partial class IlCompiler
                         foreach (var fd in c.GetFields())
                         {
                             if (fd.IsStatic) continue;
-                            if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeld(Solution?.FieldHolds(fd), fd.FieldType)); }
+                            if (Kinds.Of(fd.FieldType) == VK.Ref) ReleaseField(e, () => e.Get(0), fd);
                             else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
                         }
                     if (Kinds.Of(x) == VK.Struct && Kinds.Counted(x)) { e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(x)); }
@@ -1573,6 +1574,7 @@ public sealed partial class IlCompiler
         EmitArrayFns(Final);
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
+        EmitPartsLate(Final, _types.Count + 2);
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
         EmitCreateInstance(Final);
@@ -1708,7 +1710,9 @@ public sealed partial class IlCompiler
                 c.CheckedCount(e, false); // il-runtime: the checked build traps on a freed object (Checks.cs)
                 e.Get(0); e.If();
                 e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
-                e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); e.End();
+                e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+                if (c.Parts) { e.Else(); c.PartRetainTail(e, r); }
+                e.End();
                 e.End();
                 e.Get(0);
                 return _retain;
@@ -1732,7 +1736,9 @@ public sealed partial class IlCompiler
                 e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(1); e.Op(WOp.I32GtS);
                 e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
                 e.Else();
-                e.Get(r); e.I32(1); e.Op(WOp.I32Eq); e.If(); e.Get(0); e.I32(0); e.Store(WOp.I32Store); e.Get(0); e.Call(Destroy); e.End();
+                e.Get(r); e.I32(1); e.Op(WOp.I32Eq); e.If(); e.Get(0); e.I32(0); e.Store(WOp.I32Store); e.Get(0); e.Call(Destroy);
+                if (c.Parts) { e.Else(); c.PartReleaseTail(e, r); }
+                e.End();
                 e.End();
                 e.End();
                 return _release;

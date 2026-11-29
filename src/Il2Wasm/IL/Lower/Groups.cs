@@ -274,11 +274,17 @@ public sealed partial class IlCompiler
         var r = new List<(int, TypeDesc)>();
         void Walk(TypeDesc t, int at)
         {
+            // (an [InlineArray(N)] struct has one declared field and N elements of it at its size's stride)
+            int repeat = t is MetadataType { IsInlineArray: true } ia ? ia.GetClassLayout().InlineArrayLength : 1;
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic) continue;
-                if (Kinds.Of(f.FieldType) == VK.Ref) r.Add((at + IlContext.FieldOffset(f), f.FieldType));
-                else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) Walk(f.FieldType, at + IlContext.FieldOffset(f));
+                int stride = Kinds.SizeOf(f.FieldType);
+                for (int i = 0; i < repeat; i++)
+                {
+                    if (Kinds.Of(f.FieldType) == VK.Ref) r.Add((at + IlContext.FieldOffset(f) + i * stride, f.FieldType));
+                    else if (Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType)) Walk(f.FieldType, at + IlContext.FieldOffset(f) + i * stride);
+                }
             }
         }
         Walk(st, 0);
@@ -413,7 +419,7 @@ public sealed partial class IlCompiler
             foreach (var fd in c.GetFields())
             {
                 if (fd.IsStatic) continue;
-                if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Release); }
+                if (Kinds.Of(fd.FieldType) == VK.Ref) ReleaseField(e, () => e.Get(0), fd);
                 else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
             }
     }
@@ -560,7 +566,11 @@ public sealed partial class IlCompiler
             // (a member with outside references takes one more in its own word; its first goes to its arena's record)
             e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
             e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
-            e.Else(); e.Get(r); e.I32(-2); e.Op(WOp.I32Eq); e.If(); e.Get(0); e.Call(retainSlow); e.End();
+            e.Else(); e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
+            e.If();
+            if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartRetainSlowFn); }, () => { e.Get(0); e.Call(retainSlow); });
+            else { e.Get(0); e.Call(retainSlow); }
+            e.End();
             e.End();
             e.End();
             e.End();
@@ -583,7 +593,10 @@ public sealed partial class IlCompiler
             e.Else();
             // (its last outside reference, or a release too many, which the checked runtime reports)
             e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
-            e.If(); e.Get(0); e.Call(releaseSlow); e.End();
+            e.If();
+            if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartReleaseSlowFn); }, () => { e.Get(0); e.Call(releaseSlow); });
+            else { e.Get(0); e.Call(releaseSlow); }
+            e.End();
             e.End();
             e.End();
             e.End();
