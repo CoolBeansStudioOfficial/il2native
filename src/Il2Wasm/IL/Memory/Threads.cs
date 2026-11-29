@@ -399,7 +399,7 @@ public sealed class ThreadEscape
         var structs = new HashSet<TypeDesc>();
         var sharedStructs = new HashSet<TypeDesc>();
         string cause = ""; bool saidString = false;
-        bool Share(int t) { if (!shared.Add(t)) return false; if (!saidString && s_trace && !_sol.IsSiteToken(t) && _sol.TokenType(t).IsString) { saidString = true; Trace("the unknown string is shared by " + cause); } work.Enqueue(t); return true; }
+        bool Share(int t) { if (!shared.Add(t)) return false; if (!saidString && s_trace && !_sol.IsSiteToken(t) && _sol.TokenType(t).IsString) { saidString = true; Trace("the unknown string is shared by " + cause); } if (s_trace && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") is { Length: > 0 } sw && _sol.TokenName(t).Contains(sw)) Trace("token " + _sol.TokenName(t) + " is shared by " + cause); work.Enqueue(t); return true; }
         void ShareSet(IdSet? set, TypeDesc? declared)
         {
             if (set is not { } ids) { if (declared != null) foreach (int c in _sol.TokenCone(declared)) Share(c); return; }
@@ -442,7 +442,7 @@ public sealed class ThreadEscape
             {
                 var et = at.ElementType;
                 if (!Kinds.Counted(et)) continue;
-                if (Kinds.Of(et) == VK.Ref) ShareSet(_sol.TokElementsHoldExact(et), et);
+                if (Kinds.Of(et) == VK.Ref) { if (_sol.TokSlotHolds(tok, MemKey.Elem(et), out var eh)) ShareSet(eh, et); else ShareSet(_sol.TokElementsHoldExact(et), et); }
                 else ShareStruct(et);
                 continue;
             }
@@ -466,7 +466,7 @@ public sealed class ThreadEscape
                 foreach (var f in c.GetFields())
                 {
                     if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                    if (Kinds.Of(f.FieldType) == VK.Ref) { var fh = _sol.TokFieldHolds(f); if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t); ShareSet(fh, f.FieldType); }
+                    if (Kinds.Of(f.FieldType) == VK.Ref) { cause = "field " + f + " of shared " + _sol.TokenType(tok) + " " + _sol.TokenName(tok); var fh = _sol.TokSlotHolds(tok, new MemKey(KeyKind.Field, f), out var sh) ? sh : _sol.TokFieldHolds(f); if (f.FieldType.IsString && s_trace && f.GetName() == "_message" && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") != null) Trace("slot " + f + " of " + _sol.TokenName(tok) + ": " + (fh == null ? "TOP" : fh.Value.Items.Length + " tokens") + (ReferenceEquals(sh, null) ? "" : " (site)")); if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t); ShareSet(fh, f.FieldType); }
                     else ShareStruct(f.FieldType);
                 }
             }

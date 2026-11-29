@@ -153,7 +153,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>The solve's variables: a parameter's or a result's types, a key's types, and for references (byrefs) a
     /// parameter's or a result's address set: the keys (dense ids) it may point at.</summary>
-    enum VarKind : byte { Param, Ret, Key, AddrParam, AddrRet }
+    enum VarKind : byte { Param, Ret, Key, AddrParam, AddrRet, Site }
     readonly record struct Var(VarKind Kind, MethodDesc? Method, int Index, MemKey Key);
 
     sealed class State
@@ -392,7 +392,7 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.AddrRet && !Covers(v.Method!)) init = null;
         // (a constructor's this: the object an allocation made, of exactly its type, whoever allocated it; a base
         // constructor's comes from its subclasses' constructors in the IR)
-        else if (v.Kind == VarKind.Param && v.Index == 0 && v.Method!.IsConstructor && !v.Method.Signature.IsStatic) init = Exact(v.Method.OwningType) ?? IdSet.Empty;
+        else if (v.Kind == VarKind.Param && v.Index == 0 && v.Method!.IsConstructor && !v.Method.Signature.IsStatic) init = _tokMode && s_siteHeap > 0 ? IdSet.Empty : Exact(v.Method.OwningType) ?? IdSet.Empty;
         if (v.Kind == VarKind.Ret && !Covers(v.Method!)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
@@ -449,6 +449,7 @@ public sealed partial class ProgramSolution
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue)
     {
+        if (_tokMode && s_siteHeap > 0 && !_inSiteStore && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Field or KeyKind.Elem) WriteSite(st, v.Key, -1, add, enqueue);
         int id = VarId(st, v);
         var old = st.Sets[id];
         if (old == null) return;
@@ -1235,6 +1236,81 @@ public sealed partial class ProgramSolution
     }
 
     static readonly bool s_noStringCtorResult = Environment.GetEnvironmentVariable("IL2WASM_NO_STRING_CTOR_RESULT") == "1";
+    // ---- the site heap (prototype, IL2WASM_SITE_HEAP=N): in the token solve, a field or element read and written through
+    // objects that are all site tokens of types with at most N sites sees only those objects' own slots (and what was written
+    // through an object it cannot place: the wild variable), not every object of the type. Soundness holes of the prototype: a
+    // constructor's `this` starts empty (an object made without a site is not followed).
+    static readonly int s_siteHeap = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SITE_HEAP"), out int sh) ? sh : 0;
+    bool _inSiteStore;
+    MethodDesc? _siteReader;
+
+    /// <summary>The set holds only site tokens of types with at most N sites.</summary>
+    bool SitePrecise(IdSet? r)
+    {
+        if (r is not { } set || set.IsEmpty || _tokByType == null) return false;
+        foreach (int i in set.Items)
+        {
+            if (i < _tokN) return false;
+            int ti = _tokType[i - _tokN];
+            if (_tokByType[ti] is not { } l || l.Count > s_siteHeap) return false;
+        }
+        return true;
+    }
+
+    /// <summary>The key's own slots are all the solve knows of it: not escaped (its reads see no Slot writes), not written by raw stores,
+    /// not a delegate's field.</summary>
+    bool SiteKeyOk(State st, MemKey k, int uid) =>
+        !st.Escaped.Contains(uid) && !st.RawRefStore && !(k.Kind == KeyKind.Field && k.Target is FieldDesc fd && fd.OwningType is MetadataType ot && IsDelegateBase(ot));
+
+    /// <summary>What an object's slot (a field, or the elements of an array) holds, by its site token: null result: the key's own set (the
+    /// token has no slots of its own).</summary>
+    internal bool TokSlotHolds(int tok, MemKey k, out IdSet? set)
+    {
+        set = null;
+        if (s_siteHeap <= 0 || !SiteTokensSolved) return false;
+        using var _ = new TokScope(this);
+        if (_ts is not { } st || tok < _tokN || !SitePrecise(Pool.Of(tok))) return false;
+        int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
+        if (!SiteKeyOk(st, k, uid)) return false;
+        set = Join(st.Sets[VarId(st, new Var(VarKind.Site, null, tok, k))], st.Sets[VarId(st, new Var(VarKind.Site, null, -1, k))]);
+        return true;
+    }
+
+    internal static bool SiteHeapOn => s_siteHeap > 0;
+
+    void WriteSite(State st, MemKey k, int token, IdSet? add, Action<MethodDesc> enqueue)
+    {
+        bool was = _inSiteStore;
+        _inSiteStore = true;
+        try { Write(st, new Var(VarKind.Site, null, token, k), add, enqueue); }
+        finally { _inSiteStore = was; }
+    }
+
+    /// <summary>A read through a receiver of site tokens: those tokens' slots and the wild writes; null: not precise (the key's set).</summary>
+    sealed class SiteRead { public IdSet? Value; }
+    readonly SiteRead _siteRead = new();
+
+    SiteRead? ReadSite(State st, MemKey k, Node? recv, Func<Node, IdSet?> of, MethodDesc reader)
+    {
+        if (!_tokMode || s_siteHeap <= 0 || recv == null || recv.Kind != VK.Ref) return null;
+        var r = of(recv);
+        if (!SitePrecise(r)) return null;
+        int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
+        if (!SiteKeyOk(st, k, uid)) { st.Readers[uid].Add(ReaderState(reader)); return null; }
+        st.Readers[uid].Add(ReaderState(reader));
+        IdSet? acc = st.Sets[VarId(st, new Var(VarKind.Site, null, -1, k))];
+        foreach (int t in r!.Value.Items)
+        {
+            int sid = VarId(st, new Var(VarKind.Site, null, t, k));
+            st.Readers[sid].Add(ReaderState(reader));
+            acc = Join(acc, st.Sets[sid]);
+            if (acc == null) break;
+        }
+        st.Readers[VarId(st, new Var(VarKind.Site, null, -1, k))].Add(ReaderState(reader));
+        _siteRead.Value = acc;
+        return _siteRead;
+    }
+
     static readonly bool s_noPassThrough = Environment.GetEnvironmentVariable("IL2WASM_NO_PASS_THROUGH") == "1";
     readonly Dictionary<MethodDesc, int[]?> _passThrough = new();
 
@@ -1348,9 +1424,9 @@ public sealed partial class ProgramSolution
                 return acc;
             }
             case Opc.CastClass or Opc.IsInst when n.X is TypeDesc ct: return Filter(of(n.A[0]), ct);
-            case Opc.LdFld when n.X is FieldDesc f: return ReadKey(st, FKey(f), n.Type, m);
+            case Opc.LdFld when n.X is FieldDesc f: return ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
+            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
             // (a string.FastAllocateString call in the token solve: its site's token)
             case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && IsTakeOfNewString(n): return Pool.Of(st0);
@@ -1607,7 +1683,21 @@ public sealed partial class ProgramSolution
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Sinks(MethodDesc m, Node n, State st, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {
-        void Key(MemKey k, Node v) { if (v.Kind == VK.Ref) { Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue); } }
+        void Key(MemKey k, Node v, Node? recv = null)
+        {
+            if (v.Kind != VK.Ref) return;
+            if (_tokMode && s_siteHeap > 0 && recv != null && k.Kind is KeyKind.Field or KeyKind.Elem)
+            {
+                var val = of(v);
+                var r = of(recv);
+                _inSiteStore = true;
+                try { Write(st, new Var(VarKind.Key, null, 0, k), val, enqueue); } finally { _inSiteStore = false; }
+                if (SitePrecise(r)) foreach (int t in r!.Value.Items) WriteSite(st, k, t, val, enqueue);
+                else WriteSite(st, k, -1, val, enqueue);
+                return;
+            }
+            Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue);
+        }
         if (!s_noFieldEscapes)
             for (int k = 0; k < n.A.Length; k++)
                 if (IsRef(n.A[k]) && !Follows(m, n, k)) EscapeKeys(st, AddrOf(m, n.A[k], st, addrs), enqueue);
@@ -1623,10 +1713,10 @@ public sealed partial class ProgramSolution
         switch (n.Op)
         {
             case Opc.StFld when !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
-            case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1]); break;
+            case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1], n.A[0]); break;
             case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0: Key(FKey(sf), n.A[0]); break;
             case Opc.StElem when n.A.Length > 2:
-                Key(n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? _all![0].Context.GetWellKnownType(WellKnownType.Object)), n.A[2]);
+                Key(n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? _all![0].Context.GetWellKnownType(WellKnownType.Object)), n.A[2], n.A[0].Type is ArrayType ? n.A[0] : null);
                 break;
             case Opc.StInd when n.A.Length > 1 && n.A[1].Kind == VK.Ref: WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue); break;
             case Opc.Ret when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
