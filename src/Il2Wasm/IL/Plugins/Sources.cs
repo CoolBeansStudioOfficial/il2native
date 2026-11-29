@@ -275,7 +275,7 @@ sealed class ExpressionWriter(Sources sources, MethodDesc method, Func<Node, str
 
     public static string TypeName(TypeDesc t) => Keyword(t) ?? (t is MetadataType mt
         ? (mt.ContainingType != null ? TypeName(mt.ContainingType) + "." : mt.GetNamespace().Length > 0 ? mt.GetNamespace() + "." : "") + StripArity(mt.GetName())
-            + (t.HasInstantiation ? "<" + string.Join(", ", t.Instantiation.Select(TypeName)) + ">" : "")
+            + (t.HasInstantiation ? "<" + string.Join(", ", Enumerable.Range(0, t.Instantiation.Length).Select(i => TypeName(t.Instantiation[i]))) + ">" : "")
         : t switch
         {
             ArrayType at => TypeName(at.ElementType) + "[" + new string(',', at.Rank - 1) + "]",

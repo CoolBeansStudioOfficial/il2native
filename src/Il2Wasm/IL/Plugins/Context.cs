@@ -50,7 +50,7 @@ public sealed partial class PluginContext
             var parts = fullName.Split('+');
             int dot = parts[0].LastIndexOf('.');
             var t = m.GetType(System.Text.Encoding.UTF8.GetBytes(dot < 0 ? "" : parts[0][..dot]), System.Text.Encoding.UTF8.GetBytes(parts[0][(dot + 1)..]), throwIfNotFound: false) as MetadataType;
-            for (int i = 1; t != null && i < parts.Length; i++) t = t.GetNestedType(parts[i]);
+            for (int i = 1; t != null && i < parts.Length; i++) t = t.GetNestedType(System.Text.Encoding.UTF8.GetBytes(parts[i]));
             if (t != null) return t;
         }
         return null;

@@ -15,7 +15,7 @@ namespace Il2Wasm.IL.Lower;
 public sealed partial class IlCompiler
 {
     /// <summary>The plugins of this build (interface version 8), run once, before the compile, in order.</summary>
-    public readonly List<IPlugin> Plugins = [];
+    public readonly List<Il2Wasm.IL.Plugins.IPlugin> Plugins = [];
     /// <summary>Modules besides the entry's that are the program's own (their methods' accesses and call sites are a
     /// plugin's to see).</summary>
     public readonly List<EcmaModule> ProgramModules = [];
@@ -47,9 +47,9 @@ public sealed partial class IlCompiler
         using (var sources = new Sources(n => _ctx.PathOf(n)))
             foreach (var p in Plugins)
             {
-                if (p.InterfaceVersion != PluginContext.InterfaceVersion)
-                    throw new InvalidOperationException($"plugin {p.Name} is written against interface version {p.InterfaceVersion}; this compiler's is {PluginContext.InterfaceVersion} (the IL front end's)");
-                p.Run(new PluginContext(a.Solution!, state, _ctx, entry, program, sources, p.Name));
+                if (p.InterfaceVersion != Il2Wasm.IL.Plugins.PluginContext.InterfaceVersion)
+                    throw new InvalidOperationException($"plugin {p.Name} is written against interface version {p.InterfaceVersion}; this compiler's is {Il2Wasm.IL.Plugins.PluginContext.InterfaceVersion} (the IL front end's)");
+                p.Run(new Il2Wasm.IL.Plugins.PluginContext(a.Solution!, state, _ctx, entry, program, sources, p.Name));
             }
         PluginResult = state;
         foreach (var d in state.Diagnostics.Where(d => d.Severity == PluginSeverity.Warning)) Warnings.Add(d.ToString());

@@ -322,7 +322,7 @@ public sealed partial class PluginContext
                         _vars.Add(new SolverVariable(f, f.FieldType, _vars.Count, FieldCode(f)));
                         if (f.FieldType.Category is TypeFlags.Single or TypeFlags.Double) _exact = false;
                     }
-                    else if (n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.StObj or Opc.CpBlk or Opc.InitBlk or Opc.InitObj)
+                    else if (n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitBlk or Opc.InitObj)
                         throw new NotSolved($"a write of another object's memory ({n.Op})", n);
             if (_vars.Count == 0) throw new NotSolved("the method writes no field of its own or static one", null);
             // every path, one piece each
