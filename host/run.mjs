@@ -124,7 +124,7 @@ const tReturned = performance.now();
 if (snapshot && entry === 'main') snapshot.save(instance, memory, { result: r, failed: failed || process.exitCode !== undefined, threads: threadsStarted, io: httpUsed });
 // (the process lasts while a thread that is not a background one runs, as in .NET)
 imports.il2wasm.__mainReturned?.();
-if (process.env.IL2WASM_HOST_TIMES) { process.stderr.write(`[host] ${entry} returned at ${tReturned.toFixed(0)} ms${globalThis.__il2wasmStackStats ? `; ${globalThis.__il2wasmStackStats.calls} stacks asked for, ${globalThis.__il2wasmStackStats.ms.toFixed(0)} ms` : ''}
+if (process.env.IL2WASM_HOST_TIMES) { process.stderr.write(`[host] memory ${(memory.buffer.byteLength / 1048576).toFixed(0)} MB (its largest: a memory never shrinks)\n`); process.stderr.write(`[host] ${entry} returned at ${tReturned.toFixed(0)} ms${globalThis.__il2wasmStackStats ? `; ${globalThis.__il2wasmStackStats.calls} stacks asked for, ${globalThis.__il2wasmStackStats.ms.toFixed(0)} ms` : ''}
 `); process.on('exit', () => process.stderr.write(`[host] exit at ${performance.now().toFixed(0)} ms
 `)); }
 if (instance.exports.il2wasm_rc_counts) { // (a module built with IL2WASM_COUNT_RC=1; IL2WASM_RC_NAMES: its sites file)

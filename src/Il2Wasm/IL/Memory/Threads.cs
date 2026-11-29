@@ -70,7 +70,8 @@ public sealed class ThreadEscape
     {
         if (!_sol.Threaded) return false;
         if (All) return true;
-        if (exact != null) { foreach (var t in exact) if (_shared.Contains(t)) return true; return false; }
+        // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
+        if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
         if (declared == null) return true;
         if (declared.IsValueType && !declared.IsNullable) return false;
         foreach (var t in _shared) if (t.CanCastTo(declared)) return true;
@@ -303,7 +304,6 @@ public sealed class ThreadEscape
                 break;
             }
         }
-        if (Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_PLAIN_CORELIB") == "1") _shared.RemoveWhere(t => t is MetadataType mt0 && mt0.Module == mt0.Context.SystemModule || t is ArrayType at0 && at0.ElementType is MetadataType et0 && et0.Module == et0.Context.SystemModule || t.IsString);
         WorkerMethods = w.Count;
         if (s_why != null)
             foreach (var f in _workerStatics.Where(f => f.ToString().Contains(s_why)))
@@ -332,7 +332,7 @@ public sealed class ThreadEscape
     /// <summary>A static readonly array whose every store, in its type's static constructor, is a new array of length 0
     /// (Array.Empty's, List's and Dictionary's shared empty arrays): the object has no element another thread could reach.
     /// IL2WASM_NO_EMPTY_ARRAY_STATICS=1: off.</summary>
-    bool EmptyArrayStatic(FieldDesc f)
+    public bool EmptyArrayStatic(FieldDesc f)
     {
         if (s_noEmpty) return false;
         f = f.GetTypicalFieldDefinition();
