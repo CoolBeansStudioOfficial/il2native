@@ -1,0 +1,82 @@
+# Projects, packages and native libraries
+
+How a .NET project, its NuGet packages and its P/Invokes reach a module (SPEC 8, docs/IL-FRONTEND.md step 8).
+
+## 1. A project as input
+
+```
+il2wasm-il <project | directory | assembly> -o <module.wasm> [--checked] [--framework <dir>]
+           [-c <configuration>] [-p:<name>=<value>]... [-r <assembly>]... [--no-build]
+```
+
+- A project file (or a directory holding exactly one) is built by `dotnet build`, NuGet restore included, in the
+  configuration `-c` (default Release) with the `-p:` properties; the assembly the build wrote (MSBuild's `TargetPath`) is
+  the program. `--no-build` takes the last build's output.
+- An assembly is compiled as it is: the `dotnet build` output next to its packages' assemblies.
+- The program is the main assembly, every managed assembly next to it (project and package references) and the
+  framework directory (`--framework`, `$IL2WASM_FRAMEWORK`, else `artifacts/framework`, which
+  `node tools/build-corelib.mjs` makes). The framework's assemblies win over a copy next to the program.
+- The roots: `Main`; when the program has none, its exports, the `[UnmanagedCallersOnly(EntryPoint = ...)]` methods of
+  the main assembly and of every non-framework assembly next to it (a package can carry exports). A library with
+  neither is an error. `-r` adds one more assembly (its exports are roots too).
+- The project's `runtimeconfig.json` feature switches are read as before.
+
+Packages are IL like the project's own code; nothing about a package is special.
+
+## 2. P/Invoke into a native library's WebAssembly
+
+A package carries the library's WASM build next to its assemblies (`<name>.wasm` or `lib<name>.wasm`, beside the
+assembly or under `runtimes/browser-wasm/native/`), built as a side module with a shared memory:
+
+```
+clang --target=wasm32 -O2 -fPIC -nostdlib -matomics -mbulk-memory -fvisibility=hidden \
+      -Wl,-shared -Wl,--shared-memory -Wl,--no-entry -Wl,--export-dynamic -o nativelib.wasm nativelib.c
+```
+
+(`emcc -sSIDE_MODULE=2` works as well.) The compiler reads the library's `dylink.0`, reserves its data and a 64 KiB
+stack in the module's static data, and turns each P/Invoke into a call of an import (module = library name, field =
+entry point) behind a stub that marshals as the CLR does, generated at compile time:
+
+| Managed type | Native |
+| --- | --- |
+| blittable scalars, pointers, enums | as they are |
+| `bool` | BOOL (4 bytes) by default; `U1`, `I1`, `VariantBool` as `MarshalAs` says |
+| `char` | UTF-16 under `CharSet.Unicode`, else one byte (`?` past ASCII) |
+| `string` | UTF-8 (default, `LPStr`, `LPUTF8Str`) or UTF-16 (`LPWStr`, `CharSet.Unicode`), copied for the call and freed |
+| blittable arrays, `ref`/`out`/`in` of blittable types | the address of their data |
+| blittable structs | by value as the wasm C ABI passes them (a single scalar as that scalar, else by address; results through the caller's buffer) |
+
+`LibraryImport` (its generated `DllImport`) is the same path. Not yet marshalled: delegates, SafeHandles,
+non-blittable structs and classes, `StringBuilder`, `PreserveSig = false`; each compiles to a `NotSupportedException`
+naming it, with a build warning. `SetLastError` is honoured.
+
+Link time and run time:
+
+- The module's custom section `il2wasm.natives` lists each linked library (name, file, memory base, stack, table size).
+  `il2wasm-il` copies the libraries' `.wasm` next to the module; `host/natives.mjs` (used by `host/run.mjs` and the
+  worker) instantiates them on the module's memory before the module.
+- A library whose entry point is missing throws `EntryPointNotFoundException`; one with no WASM build throws
+  `DllNotFoundException`, as .NET does when the library is missing; each with a build warning naming the library
+  (SPEC 8). A signature the declaration does not marshal to is an `EntryPointNotFoundException` too.
+
+Known limit: a library with a stack of its own is callable from the main thread only for now.
+
+## 3. The stock pack's own native shims
+
+The stock pack's P/Invokes (libSystem.Native and friends) are served by il2wasm's runtime: the binding table
+`il2wasm.natives.txt` (docs/CORELIB.md section 7). Every P/Invoke of every assembly in the framework directory is bound
+by it or by a library the table names (checked by scanning the directory's assemblies for imports not in the table:
+none). A program's own libraries come from its packages, as in section 2.
+
+## 4. Tests
+
+`node tools/packages.mjs [native|managed|json] [--checked-only|--shipped-only]` builds the native library twice
+(WASM, and a Windows DLL for the oracle), packs it with its managed wrapper into a local feed, runs each probe under
+.NET (the oracle), compiles it with `il2wasm-il <project>`, and compares byte for byte, as shipped and checked.
+
+- `native`: `tests/Packages/PInvokeProbe`: scalars, bool, char, strings, arrays, `ref`, structs by value and result,
+  pointers, `LibraryImport`, a missing entry point and a missing library.
+- `managed`: `tests/Packages/PackagesProbe`: System.Collections.Immutable from NuGet.
+- `json`: `tests/Packages/JsonProbe`: Newtonsoft.Json. Opt-in: its compile exceeds 8 GB today.
+
+The oracle runs on Windows, so the probes avoid what differs by OS (ANSI strings past ASCII, exception messages).
