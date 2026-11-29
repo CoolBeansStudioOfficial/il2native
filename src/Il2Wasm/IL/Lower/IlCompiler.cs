@@ -147,9 +147,12 @@ public sealed partial class IlCompiler
             // main function is the round's own field, for the same reason: its code reaches its compiler)
             var h = new RoundHolder();
             FirstRound(h, entry, !gate);
-            for (int r = 1; r < rounds; r++)
+            // (the cap's last round can still need another (Solver.NeedsAnotherRound: lowering imported late what its
+            // solve did not cover, which the next round is seeded with): up to ExtraRounds more are made then, each
+            // one encodable; past them it is the error CheckEncodable gives)
+            for (int r = 1; r < rounds || h.C!._solver?.NeedsAnotherRound == true && r < rounds + ExtraRounds; r++)
             {
-                bool stable = NextRound(h, entry, r, !gate || r == rounds - 1);
+                bool stable = NextRound(h, entry, r, !gate || r >= rounds - 1);
                 if (stable)
                 {
                     // (stable before the cap with the gate on: one more round from the same facts, the encoded one)
@@ -165,6 +168,9 @@ public sealed partial class IlCompiler
         _solver?.CheckEncodable();
         return Emit(only);
     }
+
+    /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
+    const int ExtraRounds = 4;
 
     /// <summary>The round being compiled (IlCompiler.Compile's rounds) and the round before's facts.</summary>
     sealed class RoundHolder { public IlCompiler? C; public Il2Wasm.IL.Reach.RoundFacts? Facts; }
