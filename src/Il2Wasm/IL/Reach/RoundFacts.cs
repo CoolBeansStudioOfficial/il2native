@@ -69,7 +69,17 @@ public sealed class RoundFacts
         _ => throw new InvalidOperationException("read " + kind),
     };
 
-    static string ImplsText(MethodDesc[]? impls) => impls == null ? "-" : string.Join(";", impls.Select(x => x.ToString()));
+    /// <summary>A slot's implementations as the text a read records, made once per array (each call site of a slot
+    /// records the read: a slot with a thousand implementations made a string of a hundred kilobytes at every one, two
+    /// gigabytes in all when the compiler compiled itself).</summary>
+    string ImplsText(MethodDesc[]? impls)
+    {
+        if (impls == null) return "-";
+        if (!_implsText.TryGetValue(impls, out var t)) _implsText[impls] = t = string.Join(";", impls.Select(x => x.ToString()));
+        return t;
+    }
+
+    readonly Dictionary<MethodDesc[], string> _implsText = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The types the round before constructed (made objects of: new, boxes, arrays, the runtime's own).</summary>
     public HashSet<TypeDesc> Constructed = [];

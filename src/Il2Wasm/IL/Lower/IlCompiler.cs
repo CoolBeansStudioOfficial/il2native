@@ -140,11 +140,15 @@ public sealed partial class IlCompiler
             for (int r = 1; r < rounds; r++)
             {
                 var next = Next(r, !gate || r == rounds - 1);
+                int lastFunctions = c._functions.Count;
+                // (round 0's lowered module is not needed once round 1 is seeded: it went with the compiler of a later
+                // round, but round 0 is this one, which lives to the end)
+                if (c == this) DropLowered();
                 var m = next.Reach(entry);
                 var nf = next.Facts.Close(next.SlotImplementations(), next._constructedOrder);
                 // (stable: the same facts, or the same reach and as many facts of each kind; an argument's value can
                 // change between rounds without changing what is reached, and every round's facts are sound)
-                bool stable = nf.SameAs(facts) || next._functions.Count == c._functions.Count && nf.ToString() == facts.ToString();
+                bool stable = nf.SameAs(facts) || next._functions.Count == lastFunctions && nf.ToString() == facts.ToString();
                 // (a round whose solve turned out too optimistic, Solver.NeedsAnotherRound, is never the last)
                 if (next._solver?.NeedsAnotherRound == true) stable = false;
                 c = next; main0 = m;
@@ -173,6 +177,16 @@ public sealed partial class IlCompiler
     }
 
     int _round;
+
+    /// <summary>This round's lowered functions and what finds them, let go once the next round is seeded (the round's
+    /// options, natives, facts and warnings stay: the later rounds are made from them).</summary>
+    void DropLowered()
+    {
+        Module.Functions.Clear(); Module.Table.Clear(); Module.Data.Clear();
+        _functions.Clear(); _queue.Clear(); _stubs.Clear(); _impl.Clear();
+        _isinst.Clear(); _cast.Clear(); _unbox.Clear(); _init.Clear();
+        _dispatchIndex = null;
+    }
 
     /// <summary>IL2WASM_IL_SOLVE_ROUNDS=1 (MEMORY-IR 3.4, phase 2): round 0 is a whole round (reach, solve, lower), the
     /// rounds after it reach and solve only, to the facts' fixed point, and one more whole round from those facts is
