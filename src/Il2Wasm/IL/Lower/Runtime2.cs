@@ -418,7 +418,7 @@ public sealed partial class IlCompiler
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
             "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
-            "Marshaling" => "marshal", "Nested" => "nested", "GenericParam" => "generic_param",
+            "Marshaling" => "marshal", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
             "DelegateArity" => "delegate_arity",
             _ => null,
         };
@@ -624,6 +624,7 @@ public sealed partial class IlCompiler
                 "element" => t => (null, IdOr((t as ParameterizedType)?.ParameterType)),
                 "rank" => t => (null, t is ArrayType a ? a.Rank : 0),
                 "cor" => t => (null, CorElementType(t)),
+                "generic_param_method" => t => (t is GenericParameterDesc { Kind: GenericParameterKind.Method } gm ? new LateAddr(() => _gpMethod.TryGetValue(gm, out var dm) && _entryOf.TryGetValue(dm, out var ef) ? ef() : 0) : null, 0),
                 "generic_param" => t => (null, t is GenericParameterDesc g ? g.Index | (GenericAttributes(g) << 16) : -1),
                 "size" => t => (null, t is DefType dt && !t.IsInterface && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? (t.IsValueType ? SizeOfAny(t) : IlContext.InstanceSize(dt)) : 0),
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),

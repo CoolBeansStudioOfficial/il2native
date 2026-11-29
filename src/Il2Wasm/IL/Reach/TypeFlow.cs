@@ -741,12 +741,15 @@ public sealed class FlowSolver
     }
 
     /// <summary>The Make calls, resolved: the types and the methods they make (MadeTypes, MadeMethods), and where one cannot be followed.</summary>
+    static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_MEMBERS_TRACE") == "1";
+
     void ResolveMakes(Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived, Action<string> warn)
     {
         MadeTypes.Clear(); MadeMethods.Clear();
         var seenT = new HashSet<TypeDesc>(); var seenM = new HashSet<MethodDesc>();
         foreach (var mk in _makes)
         {
+            if (s_trace) Console.Error.WriteLine($"make: {mk.Site} method={mk.Method != null} args={(mk.Args == null ? "?" : mk.Args.Length.ToString())}");
             if (mk.Method == null)
             {
                 var tmp = new Value();

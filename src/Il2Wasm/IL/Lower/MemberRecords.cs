@@ -488,6 +488,7 @@ public sealed partial class IlCompiler
         var pi = ParamInfoOf(m);
         foreach (var p in pi.Types) Reflectable(p);
         foreach (var a in m.Instantiation) Reflectable(a);
+        if (m.IsGenericMethodDefinition) foreach (var gp in m.Instantiation) if (gp is GenericParameterDesc gpd) _gpMethod[gpd] = m;
         WasmFunction? thunk = null;
         if (RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic))
         {
@@ -683,6 +684,7 @@ public sealed partial class IlCompiler
     }
 
     TypeDesc? _recordFor;
+    readonly Dictionary<GenericParameterDesc, MethodDesc> _gpMethod = new();
 
     /// <summary>A generic method instance's blob: [2, n, argument ids..., the definition's entry (0: not listed)] (RuntimeMethodInfo.GenericBlob).</summary>
     IAddress? GenericInstanceBlob(MethodDesc m, Func<TypeDesc, int> final, TypeMembers ms, Func<Blob> blob)
