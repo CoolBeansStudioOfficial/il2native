@@ -11,8 +11,6 @@
     <RestoreAdditionalProjectSources>$(NativeLibFeed)</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-    <PackageReference Include="System.Collections.Immutable" Version="8.0.0" />
     <PackageReference Include="Il2Wasm.Samples.NativeLib" Version="$(NativeLibVersion)" />
   </ItemGroup>
 </Project>

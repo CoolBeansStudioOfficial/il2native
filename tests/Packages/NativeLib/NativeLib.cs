@@ -22,7 +22,7 @@ namespace Il2Wasm.Samples
         [DllImport(Lib)] public static extern void nl_inc(ref int x);
         [DllImport(Lib)] public static extern int nl_strlen8(string s);
         [DllImport(Lib, CharSet = CharSet.Unicode)] public static extern int nl_strlen16(string s);
-        [DllImport(Lib, EntryPoint = "nl_bytes8")] public static extern int Utf8ByteSum(string s);
+        [DllImport(Lib, EntryPoint = "nl_bytes8")] public static extern int Utf8ByteSum([MarshalAs(UnmanagedType.LPUTF8Str)] string s);
         [DllImport(Lib)] public static extern bool nl_is_even(int x);
         [DllImport(Lib)] [return: MarshalAs(UnmanagedType.U1)] public static extern bool nl_is_odd(int x);
         [DllImport(Lib, CharSet = CharSet.Unicode)] public static extern char nl_upper(char c);

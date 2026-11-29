@@ -1,6 +1,7 @@
 // Proof 2 (SPEC 13): a .NET project with NuGet packages and a P/Invoke into a native library shipped in a package
 // as WASM, compiled by il2wasm-il from the project file; its output must equal .NET's, checked and as shipped.
-//   node tools/packages.mjs [--keep]
+//   node tools/packages.mjs [native|managed] [--checked-only]
+// Two probes: PInvokeProbe (the native library) and PackagesProbe (Newtonsoft.Json, System.Collections.Immutable).
 // Steps: the native library (tests/Packages/NativeLib/nativelib.c) built twice with Emscripten's clang: a WASM side
 // module (shared memory) and, for the .NET oracle, a Windows DLL; packed with its managed wrapper into a local feed
 // at a version from the sources' hash; the probe (tests/Packages/PInvokeProbe) built and run under .NET; then
@@ -15,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'tests', 'out', 'packages');
 const libDir = join(root, 'tests', 'Packages', 'NativeLib');
-const probe = join(root, 'tests', 'Packages', 'PInvokeProbe');
 const emsdk = process.env.EMSDK ?? 'C:/tools/emsdk';
 const bin = join(emsdk, 'upstream', 'bin');
 const exe = (n) => join(bin, process.platform === 'win32' ? n + '.exe' : n);
@@ -52,32 +52,41 @@ const feed = join(out, 'feed');
 const props = [`-p:NativeLibVersion=${version}`, `-p:NativeLibFeed=${feed}`, `-p:NativeOut=${join(out, 'native')}`];
 if (!existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
   must('dotnet', ['pack', join(libDir, 'NativeLib.csproj'), '-c', 'Release', '-o', feed, '-nologo', '-v', 'q', ...props]);
-// 3. the oracle: the probe under .NET
-must('dotnet', ['build', probe, '-c', 'Release', '-nologo', '-v', 'q', ...props]);
-const dll = join(probe, 'bin', 'Release', 'net8.0', 'PInvokeProbe.dll');
-const oracle = must('dotnet', [dll]).stdout.replaceAll('\r\n', '\n');
-writeFileSync(join(out, 'expected.txt'), oracle);
-// 4. il2wasm-il from the project file, checked and as shipped
+// 3. the probes: the oracle under .NET, then il2wasm-il from the project file, checked and as shipped
+const lines = (t) => t.replaceAll('\r\n', '\n');
+const which = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const probes = ['native', 'managed'].filter((p) => !which.length || which.includes(p));
+const only = process.argv.includes('--checked-only') ? ['checked'] : process.argv.includes('--shipped-only') ? ['shipped'] : ['shipped', 'checked'];
 let failed = 0;
-for (const mode of ['shipped', 'checked']) {
-  const wasm = join(out, mode, 'probe.wasm');
-  const cli = ['Release', 'Debug'].map((c) => join(root, 'src', 'Il2Wasm.IL.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm-il.exe' : 'il2wasm-il')).find(existsSync);
-  if (!cli) throw new Error('no il2wasm-il: dotnet build src/Il2Wasm.IL.Cli -c Release');
-  const t0 = performance.now();
-  const c = run(cli, [probe, '--no-build', '-o', wasm, '--framework', framework(), ...props, ...(mode === 'checked' ? ['--checked'] : [])]);
-  const warnings = (c.stderr ?? '').split('\n').filter((l) => l.startsWith('warning: P/Invoke'));
-  if (c.status !== 0) { console.log(`${mode}: il2wasm-il failed (${c.status})\n${c.stderr}`); failed++; continue; }
-  const r = run('node', [join(root, 'host', 'run.mjs'), wasm], { timeout: 120_000 });
-  const got = (r.stdout ?? '').replaceAll('\r\n', '\n');
-  writeFileSync(join(out, mode, 'output.txt'), got);
-  const same = got === oracle && r.status === 0;
-  console.log(`${mode}: ${readFileSync(wasm).length} bytes in ${((performance.now() - t0) / 1000).toFixed(1)} s; output ${same ? 'equals .NET\'s' : 'DIFFERS from .NET\'s'} (${oracle.split('\n').length - 1} lines)`);
-  for (const w of warnings) console.log('  ' + w);
-  if (!same) {
-    failed++;
-    const a = oracle.split('\n'), b = got.split('\n');
-    for (let i = 0, shown = 0; i < Math.max(a.length, b.length) && shown < 10; i++) if (a[i] !== b[i]) { console.log(`  line ${i + 1}: .NET «${a[i] ?? ''}»\n          il2wasm «${b[i] ?? ''}»`); shown++; }
-    if (r.stderr) console.log(r.stderr.split('\n').slice(0, 15).join('\n'));
+for (const name of probes) {
+  const proj = name === 'native' ? 'PInvokeProbe' : 'PackagesProbe';
+  const probe = join(root, 'tests', 'Packages', proj);
+  const dir = join(out, 'run-' + name);
+  mkdirSync(dir, { recursive: true });
+  must('dotnet', ['build', probe, '-c', 'Release', '-nologo', '-v', 'q', ...props]);
+  const dll = join(probe, 'bin', 'Release', 'net8.0', proj + '.dll');
+  const oracle = lines(must('dotnet', [dll]).stdout);
+  writeFileSync(join(dir, 'expected.txt'), oracle);
+  for (const mode of only) {
+    const wasm = join(dir, mode, 'probe.wasm');
+    const cli = ['Release', 'Debug'].map((c) => join(root, 'src', 'Il2Wasm.IL.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm-il.exe' : 'il2wasm-il')).find(existsSync);
+    if (!cli) throw new Error('no il2wasm-il: dotnet build src/Il2Wasm.IL.Cli -c Release');
+    const t0 = performance.now();
+    const c = run(cli, [probe, '--no-build', '-o', wasm, '--framework', framework(), ...props, ...(mode === 'checked' ? ['--checked'] : [])]);
+    const warnings = (c.stderr ?? '').split('\n').filter((l) => l.startsWith('warning:'));
+    if (c.status !== 0) { console.log(`${name} ${mode}: il2wasm-il failed (${c.status})\n${c.stderr}`); failed++; continue; }
+    const r = run('node', [join(root, 'host', 'run.mjs'), wasm], { timeout: 120_000 });
+    const got = lines(r.stdout ?? '');
+    writeFileSync(join(dir, mode, 'output.txt'), got);
+    const same = got === oracle && r.status === 0;
+    console.log(`${name} ${mode}: ${readFileSync(wasm).length} bytes in ${((performance.now() - t0) / 1000).toFixed(1)} s; output ${same ? 'equals' : 'DIFFERS from'} .NET (${oracle.split('\n').length - 1} lines)`);
+    for (const w of warnings) console.log('  ' + w);
+    if (!same) {
+      failed++;
+      const a = oracle.split('\n'), b = got.split('\n');
+      for (let i = 0, shown = 0; i < Math.max(a.length, b.length) && shown < 10; i++) if (a[i] !== b[i]) { console.log(`  line ${i + 1}: .NET <${a[i] ?? ''}>\n          il2wasm <${b[i] ?? ''}>`); shown++; }
+      if (r.stderr) console.log(r.stderr.split('\n').slice(0, 15).join('\n'));
+    }
   }
 }
 process.exit(failed ? 1 : 0);
