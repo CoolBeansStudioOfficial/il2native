@@ -96,7 +96,12 @@ public static class ConsoleIdiom
         // fallback is the replacement "�" its constructor makes)
         if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType utf8 || utf8.GetField("_isThrowException"u8) is not { } thr) return Skip("UTF8Encoding is not as expected");
         var tv = facts.Field(thr);
-        if (!tv.IsConst || tv.V != 0) return Skip("a UTF-8 encoding that throws on invalid input: _isThrowException is " + tv);
+        if (!tv.IsConst || tv.V != 0)
+        {
+            if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw)
+                foreach (var c in sw.GetMethods().Where(x => x.IsConstructor && x.Signature.Length == 4)) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + facts.Arg(c, 2) + ", stream " + facts.Arg(c, 1));
+            return Skip("a UTF-8 encoding that throws on invalid input: _isThrowException is " + tv);
+        }
         foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.Reached(x)) return Skip("an encoding's EncoderFallback is set");
         foreach (var x in encoder.GetMethods()) if (x.GetName() == "set_Fallback" && facts.Reached(x)) return Skip("an encoder's Fallback is set");
         if (s_log) Console.Error.WriteLine("console idiom: applied (encoders: EncoderNLS over UTF8EncodingSealed)");
