@@ -7,7 +7,7 @@
 # env: PROFILE=1 samples the compiler with dotnet-trace (needs C:/Users/Levi/tools-trace on this machine), the trace goes
 #      to tests/out/cb/<name>.speedscope.json; EXTRA="..." adds il2wasm-il options; any IL2WASM_* switch passes through.
 cd "$(dirname "$0")/.."
-NAME=${1:?name}; GB=${2:-12}; TO=${3:-3600}
+NAME=${1:?name}; GB=${2:-12}; TO=${3:-3600}; WGB=${4:-$GB}
 export DOTNET_GCHeapHardLimit=$(printf '0x%X' $((GB * 1024 * 1024 * 1024)))
 export IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
 export IL2WASM_IL_PHASES=${IL2WASM_IL_PHASES:-1} IL2WASM_IL_ROUNDS_TRACE=${IL2WASM_IL_ROUNDS_TRACE:-1}
@@ -35,10 +35,10 @@ if [ "$PROFILE" = 1 ]; then
   # (the profiler starts the compiler itself, sampling the managed threads)
   export DOTNET_ROLL_FORWARD=Major
   TRACE=C:/Users/Levi/tools-trace/tools/net8.0/any/dotnet-trace.dll; [ -f $TRACE ] || TRACE=$(ls /c/Users/Levi/.dotnet/tools/.store/dotnet-trace/*/dotnet-trace/*/tools/net8.0/any/dotnet-trace.dll | head -1)
-  node tools/watch-run.mjs --gb $GB --timeout $TO -- dotnet $TRACE collect \
+  node tools/watch-run.mjs --gb $WGB --timeout $TO -- dotnet $TRACE collect \
     --profile dotnet-sampled-thread-time --format speedscope -o tests/out/cb/$(basename $NAME .cs) -- $CLI
 else
-  node tools/watch-run.mjs --gb $GB --timeout $TO -- $CLI
+  node tools/watch-run.mjs --gb $WGB --timeout $TO -- $CLI
 fi
 echo "exit $?"
 date +%T

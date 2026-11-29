@@ -518,6 +518,51 @@ public sealed partial class ProgramSolution
         return n.Op == Il2Wasm.IL.Ir.Opc.LdSFld && n.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic ? f : null;
     }
 
+
+    /// <summary>What every summary stores, indexed once (a scan of all summaries for each static or field asked about was
+    /// quadratic): per key the methods that store it in order of the methods and how many times each, the keys whose
+    /// field address is taken, and per static the methods that write it (its keys or StaticsWritten).</summary>
+    internal sealed class StoreIndexData
+    {
+        public readonly Dictionary<MemKey, List<(MethodDesc M, int N)>> Stores = new();
+        public readonly HashSet<MemKey> AddrFields = new();
+        public readonly Dictionary<FieldDesc, List<MethodDesc>> StaticWriters = new();
+        public bool AnyMissing;
+    }
+
+    StoreIndexData? _storeIdx;
+
+    internal StoreIndexData StoreIdx
+    {
+        get
+        {
+            if (_storeIdx != null) return _storeIdx;
+            var d = new StoreIndexData();
+            var counts = new Dictionary<MemKey, int>();
+            var written = new HashSet<FieldDesc>();
+            foreach (var m in Methods.Items)
+            {
+                if (!_summaries.TryGetValue(m, out var su) || su == null) { d.AnyMissing = true; continue; }
+                counts.Clear(); written.Clear();
+                foreach (var k in su.Stores) counts[k] = counts.GetValueOrDefault(k) + 1;
+                foreach (var (k, n) in counts)
+                {
+                    if (!d.Stores.TryGetValue(k, out var l)) d.Stores[k] = l = [];
+                    l.Add((m, n));
+                    if (k.Kind == KeyKind.Static && k.Target is FieldDesc sf) written.Add(sf);
+                }
+                foreach (var (sf, _, addr) in su.FieldStores) if (addr) d.AddrFields.Add(MemKey.Field(sf));
+                foreach (var x in su.StaticsWritten) written.Add(x.GetTypicalFieldDefinition());
+                foreach (var fd in written)
+                {
+                    if (!d.StaticWriters.TryGetValue(fd, out var l)) d.StaticWriters[fd] = l = [];
+                    l.Add(m);
+                }
+            }
+            return _storeIdx = d;
+        }
+    }
+
     readonly Dictionary<FieldDesc, bool> _persistent = new();
     bool? _reflectionSets;
 
@@ -541,16 +586,16 @@ public sealed partial class ProgramSolution
         if (_reflectionSets == true) return false;
         var key = MemKey.Static(f);
         var writers = new List<MethodDesc>();
-        foreach (var m in Methods.Items)
-        {
-            var su = _summaries[m];
-            bool writes = su.Stores.Contains(key) || su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f);
-            if (!writes) continue;
-            if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) return false;
-            if (su.Stores.Count(x => x == key) > 1) return false;
-            // (each instantiation's static constructor writes its own instantiation's field)
-            writers.Add(m);
-        }
+        // (the methods that store the static, in method order: one pass over every summary for all statics, StoreIdx)
+        if (StoreIdx.StaticWriters.TryGetValue(f, out var writing))
+            foreach (var m in writing)
+            {
+                var su = _summaries[m];
+                if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) return false;
+                if (su.Stores.Count(x => x == key) > 1) return false;
+                // (each instantiation's static constructor writes its own instantiation's field)
+                writers.Add(m);
+            }
         // (the store outside every loop of the constructor, and no address of the field taken in it)
         foreach (var writer in writers)
         try
@@ -595,14 +640,11 @@ public sealed partial class ProgramSolution
         }
         if (r)
         {
-            var key = MemKey.Static(f);
-            foreach (var m in Methods.Items)
-            {
-                // (a method without a summary could store anything)
-                if (!_summaries.TryGetValue(m, out var su) || su == null) { r = false; break; }
-                if (!(su.Stores.Contains(key) || su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f))) continue;
-                if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { r = false; break; }
-            }
+            // (a method without a summary could store anything; else only the static constructor of its own type may store it)
+            if (StoreIdx.AnyMissing) r = false;
+            else if (StoreIdx.StaticWriters.TryGetValue(f, out var writing))
+                foreach (var m in writing)
+                    if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { r = false; break; }
         }
         _cctorOnly[f] = r;
         return r;
