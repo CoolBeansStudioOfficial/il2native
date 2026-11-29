@@ -20,3 +20,6 @@ timeout 7000 dotnet run --no-build --project tests/Il2Wasm.IL.Tests -c $cfg -- $
 echo "mode $mode: exit $? in $(( $(date +%s) - start )) s"
 grep -E "^\s+FAIL" "il-modes-$mode.log" | sort | head -60
 tail -1 "il-modes-$mode.log"
+# (what a failing program printed, and the lines the environment asks for: SHOWLOG=regex)
+grep -a -A60 -E "^\s+FAIL" "il-modes-$mode.log" | grep -a -v warning | head -${SHOWLINES:-150}
+[ -n "$SHOWLOG" ] && grep -a -E "$SHOWLOG" "il-modes-$mode.log" | head -60
