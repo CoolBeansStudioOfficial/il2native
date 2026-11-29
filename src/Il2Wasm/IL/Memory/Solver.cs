@@ -574,6 +574,37 @@ public sealed partial class ProgramSolution
         return true;
     }
 
+    readonly Dictionary<FieldDesc, bool> _cctorOnly = new();
+
+    /// <summary>A static field no code stores but its own type's static constructor: no other method stores it or takes
+    /// its address (the summaries' StaticsWritten), and reflection cannot set it. Weaker than Persistent (any number of
+    /// stores in the constructor, loops included, and no readonly needed): what a loop reads of it outside that
+    /// constructor is the same at every turn (Wasm/StaticLoads.cs, the IL front end's StableStatics).</summary>
+    public bool WrittenOnlyByOwnCctor(FieldDesc f)
+    {
+        f = f.GetTypicalFieldDefinition();
+        if (_cctorOnly.TryGetValue(f, out var r)) return r;
+        r = f.IsStatic && !f.IsThreadStatic && !Il2Wasm.IL.Reach.ProgramFacts.Off;
+        if (r)
+        {
+            _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+            if (_reflectionSets == true) r = false;
+        }
+        if (r)
+        {
+            var key = MemKey.Static(f);
+            foreach (var m in Methods.Items)
+            {
+                // (a method without a summary could store anything)
+                if (!_summaries.TryGetValue(m, out var su) || su == null) { r = false; break; }
+                if (!(su.Stores.Contains(key) || su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f))) continue;
+                if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { r = false; break; }
+            }
+        }
+        _cctorOnly[f] = r;
+        return r;
+    }
+
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
     {
         for (; t != null; t = t.BaseType) if (t is MetadataType mt && mt.GetName() == name && mt.GetNamespace() == ns) return true;

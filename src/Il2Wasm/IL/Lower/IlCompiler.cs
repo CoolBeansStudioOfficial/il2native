@@ -945,9 +945,31 @@ public sealed partial class IlCompiler
         if (f.IsLiteral) throw new NotSupportedException($"a load of the literal field {f}");
         // (a field with data in the image: "..."u8, array initializers: the data itself)
         if (f.HasRva) return FieldData(f);
+        // (one address object per field: Wasm/StaticLoads.cs knows a slot by its object)
+        if (_staticAddrs.TryGetValue(f, out var known)) return known;
         var block = StaticBlock(f.OwningType, (f.IsThreadStatic ? 2 : 0) + (f.HasGCStaticBase ? 1 : 0));
         int off = f.Offset.AsInt;
-        return new LateAddr(() => block.Address + off);
+        return _staticAddrs[f] = new LateAddr(() => block.Address + off);
+    }
+
+    readonly Dictionary<FieldDesc, IAddress> _staticAddrs = new();
+    static readonly bool s_noStaticHoist = Environment.GetEnvironmentVariable("IL2WASM_NO_STATIC_HOIST") == "1";
+    static readonly bool s_staticHoistDebug = Environment.GetEnvironmentVariable("IL2WASM_STATIC_HOIST_DEBUG") == "1";
+
+    /// <summary>A plain load of a reference static (FunctionLowering's LdSFld): the function may read the slot once
+    /// before a loop (Wasm/StaticLoads.cs, the back end's pass the old front end fed through Driver.ResolveStaticLoads)
+    /// when nothing but the field's own type's static constructor ever stores it or takes its address
+    /// (ProgramSolution.WrittenOnlyByOwnCctor), the function is not that constructor, and the program starts no thread.
+    /// The pass leaves a loop that refers to the type's initialization flag, so the constructor has run (or is running
+    /// further up the stack, storing nothing while the loop runs) before the loop. IL2WASM_NO_STATIC_HOIST=1: off.</summary>
+    internal void NoteStableStatic(WasmFunction fn, MethodDesc m, FieldDesc f, IAddress slot)
+    {
+        if (s_noStaticHoist || Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
+        if (fn.StableStatics != null && fn.StableStatics.ContainsKey(slot)) return;
+        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
+        if (s_staticHoistDebug) Console.Error.WriteLine($"static hoist {m} {f}: {(ok ? "yes" : "no")}");
+        if (!ok) return;
+        (fn.StableStatics ??= new(ReferenceEqualityComparer.Instance))[slot] = f.OwningType.GetStaticConstructor() != null ? InitFlag(f.OwningType) : null;
     }
 
     readonly Dictionary<string, IAddress> _named = new();
@@ -1875,15 +1897,23 @@ public sealed partial class IlCompiler
         public WasmFunction RetainStruct(TypeDesc t) => StructCounts(t, true);
         public WasmFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
+        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_ARRAY_COUNTS") == "1";
         WasmFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
+            // (an inline array: its one field is the element, repeated InlineArrayLength times at the element's size)
+            int repeat = !NoInlineArrayCounts && t is MetadataType { IsInlineArray: true } ia ? ia.GetClassLayout().InlineArrayLength : 1;
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic) continue;
                 var ft = f.FieldType;
                 var k = Kinds.Of(ft);
-                if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(f)); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
-                else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(IlContext.FieldOffset(f)); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
+                int stride = repeat > 1 ? Kinds.SizeOf(ft) : 0;
+                for (int i = 0; i < repeat; i++)
+                {
+                    int off = IlContext.FieldOffset(f) + i * stride;
+                    if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+                    else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
+                }
             }
         });
 
