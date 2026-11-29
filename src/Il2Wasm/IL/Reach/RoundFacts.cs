@@ -159,6 +159,7 @@ public sealed class RoundFacts
     public Val Arg(MethodDesc m, int i)
     {
         var v = ArgCore(m, i);
+        if (Verify) CheckVal('a', m, i, v);
         Log?.Add(('a', m, i, v.ToString()));
         return v;
     }
@@ -191,6 +192,7 @@ public sealed class RoundFacts
     public Val Return(MethodDesc m)
     {
         var v = ReturnCore(m);
+        if (Verify) CheckVal('r', m, 0, v);
         Log?.Add(('r', m, 0, v.ToString()));
         return v;
     }
@@ -199,6 +201,7 @@ public sealed class RoundFacts
     public MethodDesc[]? Impls(MethodDesc slot)
     {
         var v = ImplsCore(slot);
+        if (Verify) CheckSet('i', slot, v ?? []);
         if (Log != null) Log.Add(('i', slot, 0, Optimistic ? "" : ImplsTextOf(slot)));
         return v;
     }
@@ -237,6 +240,7 @@ public sealed class RoundFacts
     public Val Field(FieldDesc f)
     {
         var v = FieldCore(f);
+        if (Verify) CheckVal('f', f, 0, v);
         Log?.Add(('f', f, 0, v.ToString()));
         return v;
     }
@@ -269,6 +273,7 @@ public sealed class RoundFacts
     public TypeDesc[] ConstructedOf(TypeDesc b)
     {
         var v = ConstructedCore(b);
+        if (Verify) CheckSet('c', b, v);
         Log?.Add(('c', b, 0, string.Join(";", v.Select(t => t.ToString()))));
         return v;
     }
@@ -279,15 +284,44 @@ public sealed class RoundFacts
     public bool Reached(MethodDesc m)
     {
         bool v = ReachedCore(m);
+        if (Verify) CheckFlag('x', m, v);
         Log?.Add(('x', m, 0, v ? "1" : "0"));
         return v;
     }
 
     bool ReachedCore(MethodDesc m) => ReachedMethods.Contains(m);
 
+    // (IL2WASM_VERIFY_WORKLIST=1: what the live view answers must only descend, fact by fact: a value goes to one that
+    // is the same or lower in the lattice, a set grows, a flag goes false to true; a change that is not one fails the
+    // compile, whatever the kind, and a swap between two values of one level too)
+    bool Verify => Optimistic && ProgramFacts.VerifyMonotone;
+    readonly Dictionary<(char, object, int), object> _verified = new();
+
+    void CheckVal(char kind, object key, int i, Val v)
+    {
+        if (_verified.TryGetValue((kind, key, i), out var o) && !Val.Meet((Val)o, v).Equals(v))
+            throw new InvalidOperationException($"worklist: the {kind} fact of {key}{(i != 0 ? "#" + i : "")} went from {o} to {v}, which is not a descent");
+        _verified[(kind, key, i)] = v;
+    }
+
+    void CheckSet<T>(char kind, object key, IEnumerable<T> now) where T : notnull
+    {
+        var n = new HashSet<T>(now);
+        if (_verified.TryGetValue((kind, key, 0), out var o) && ((HashSet<T>)o).Any(x => !n.Contains(x)))
+            throw new InvalidOperationException($"worklist: the {kind} set of {key} lost {((HashSet<T>)o).First(x => !n.Contains(x))}");
+        _verified[(kind, key, 0)] = n;
+    }
+
+    void CheckFlag(char kind, object key, bool v)
+    {
+        if (_verified.TryGetValue((kind, key, 0), out var o) && (bool)o && !v) throw new InvalidOperationException($"worklist: the {kind} flag of {key} went from true to false");
+        _verified[(kind, key, 0)] = v;
+    }
+
     public bool Written(FieldDesc f)
     {
         bool v = WrittenCore(f);
+        if (Verify) CheckFlag('w', f, v);
         Log?.Add(('w', f, 0, v ? "1" : "0"));
         return v;
     }
