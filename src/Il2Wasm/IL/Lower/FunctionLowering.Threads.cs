@@ -18,11 +18,56 @@ sealed partial class FunctionLowering
     static readonly bool s_noLockedRefs = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LOCKED_REFS") == "1";
     static bool LockedRefs => IlCompiler.ThreadBuild && !s_noLockedRefs;
 
+    // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
+
+    /// <summary>The value's objects may be reached by another thread (the threaded build; always false without).</summary>
+    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShare(sol.ExactTypes(_body.Method, v), v.Type));
+
+    /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
+    /// threaded build; rt.retain, which is plain, without threads).</summary>
+    WasmFunction RetainFn(Node v) => IlCompiler.ThreadBuild && !Shares(v) ? C.RetainPlain : C.Rt.Retain;
+    WasmFunction ReleaseFn(Node v) => IlCompiler.ThreadBuild && !Shares(v) ? C.ReleasePlain : C.Rt.Release;
+    /// <summary>The release of a frame variable's value (by its declared type).</summary>
+    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && !C.SharesType(_body.Vars[i].Type) ? C.ReleasePlain : C.Rt.Release;
+    /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
+    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && !C.SharesSlot(site, t) ? C.ReleasePlain : C.Rt.Release;
+
+    /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
+    /// object's field or element another thread may reach, a static a worker touches, or a place known only by its
+    /// address (a frame variable's own is not).</summary>
+    bool SlotShared(Node site)
+    {
+        if (!IlCompiler.ThreadBuild) return false;
+        switch (site.Op)
+        {
+            case Opc.LdFld: case Opc.StFld: case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
+            case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
+            case Opc.LdInd: case Opc.StInd: case Opc.LdObj: return AddressShared(site.A[0]);
+            default: return true;
+        }
+    }
+
+    /// <summary>A container: an object (its value's sharing) or an address.</summary>
+    bool Place(Node c) => c.Kind == VK.Ref ? Shares(c) : AddressShared(c);
+
+    bool AddressShared(Node a)
+    {
+        switch (a.Op)
+        {
+            case Opc.LdFldA: return a.A.Length == 0 || Place(a.A[0]);
+            case Opc.LdElemA: return Shares(a.A[0]);
+            case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
+            case Opc.LocA: return false;
+            case Opc.Unbox: return Shares(a.A[0]);
+            default: return true;
+        }
+    }
+
     /// <summary>The value at the address on the stack plus offset, of type t, counted when the plan says the load takes
     /// a count (the load of LdFld, LdElem, LdSFld, LdInd).</summary>
     void LoadCounted(TypeDesc t, int offset, Node n, bool threadLocal = false)
     {
-        if (n.Kind == VK.Ref && LoadRetains(n) && LockedRefs && !threadLocal)
+        if (n.Kind == VK.Ref && LoadRetains(n) && LockedRefs && !threadLocal && SlotShared(n))
         {
             Rc(n, LoadCategory(n));
             if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
@@ -30,7 +75,7 @@ sealed partial class FunctionLowering
             return;
         }
         if (n.Volatile && IlCompiler.ThreadBuild) VolatileLoad(t, offset); else Load(t, offset);
-        if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(C.Rt.Retain); }
+        if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(RetainFn(n)); }
     }
 
     /// <summary>A volatile. load in the threaded build (.NET's acquire; seq_cst here, which is stronger and allowed): a
@@ -59,10 +104,10 @@ sealed partial class FunctionLowering
     /// exchanged for the old under the place's lock, the old one released.</summary>
     bool StoreRefLocked(int addr, int offset, Node v, bool moved, Node site)
     {
-        if (!LockedRefs) return false;
+        if (!LockedRefs || !SlotShared(site)) return false;
         int old = E.AddLocal(ValType.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); }
+        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); }
         E.Call(C.StoreRefFn); E.Set(old);
         Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release);
         return true;
@@ -72,7 +117,7 @@ sealed partial class FunctionLowering
     /// IlCompiler.StructStoreLockedFn. A frame variable's own copy stays plain.</summary>
     bool StoreStructLocked(int dst, Node v, TypeDesc t, bool moved, Node site)
     {
-        if (!LockedRefs || !Kinds.Counted(t) || site.Op == Opc.VarSt || !OldReleased(site)) return false;
+        if (!LockedRefs || !Kinds.Counted(t) || site.Op == Opc.VarSt || !OldReleased(site) || !SlotShared(site)) return false;
         E.Get(dst); Get(v); E.Call(C.StructStoreLockedFn(t, moved));
         if (moved) Clear(v);
         return true;
@@ -82,7 +127,7 @@ sealed partial class FunctionLowering
     /// when the copy takes counts.</summary>
     bool LoadStructLocked(Node n, int src, TypeDesc t)
     {
-        if (!LockedRefs || !Kinds.Counted(t) || !LoadRetains(n)) return false;
+        if (!LockedRefs || !Kinds.Counted(t) || !LoadRetains(n) || !SlotShared(n)) return false;
         Rc(n, LoadCategory(n));
         Get(n); E.Get(src); E.Call(C.StructLoadLockedFn(t));
         return true;

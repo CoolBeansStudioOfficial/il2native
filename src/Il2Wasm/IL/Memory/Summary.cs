@@ -121,6 +121,17 @@ public sealed class MethodSummary
     public readonly HashSet<MethodDesc> IntrinsicsByAddress = [];
     public bool MayThrow, MayReturn, ObservesLifetime;
 
+    // ---- threads (Memory/Threads.cs, docs/MEMORY-IR.md 6.2)
+    /// <summary>The statics the body reads, stores or takes the address of (a thread's worker statics).</summary>
+    public readonly List<FieldDesc> StaticsRead = [];
+    /// <summary>Each delegate made here (newobj of a delegate type over ldftn): its type, the method it calls and its
+    /// target's node (the target's type sets, ProgramSolution.ExactTypes by id).</summary>
+    public readonly List<(TypeDesc Delegate, MethodDesc Target, int Node, int TargetNode, TypeDesc? TargetType)> Delegates = [];
+    /// <summary>The delegate types whose Invoke the body calls.</summary>
+    public readonly List<TypeDesc> DelegateInvokes = [];
+    /// <summary>The body calls through a function pointer (calli).</summary>
+    public bool CallsIndirect;
+
     /// <summary>Builds the summary of a method. <paramref name="first"/> and <paramref name="sccp"/> are the first
     /// import and its constant propagation (null when it is off: no constant facts); <paramref name="body"/> is the
     /// body lowering lowers.</summary>
@@ -265,7 +276,7 @@ public sealed class MethodSummary
                             break;
                         }
                         MayThrow = true;
-                        if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; break; }
+                        if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; DelegateInvokes.Add(m.OwningType); break; }
                         if ((CallKind)n.Sub == CallKind.Direct)
                         {
                             Calls.Add(m);
@@ -275,14 +286,19 @@ public sealed class MethodSummary
                         if (m.OwningType is MetadataType gc && gc.GetName() == "GC" && gc.GetNamespace() == "System" && m.GetName() == "KeepAlive") ObservesLifetime = true;
                         break;
                     case Opc.CallI:
-                        CallsUnknown = true; MayThrow = true;
+                        CallsUnknown = true; MayThrow = true; CallsIndirect = true;
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
                     {
                         MayThrow = true;
                         if (ctor.OwningType is ArrayType) { Constructs.Add(ctor.OwningType); break; }
                         var t = ctor.OwningType;
-                        if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn) { Constructs.Add(t); break; }
+                        if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn)
+                        {
+                            Constructs.Add(t);
+                            if (n.A[1].X is MethodDesc dm) Delegates.Add((t, dm, n.Id, n.A[0].Id, n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
+                            break;
+                        }
                         if (!t.IsValueType) Constructs.Add(t);
                         var target = host.ConstructorTarget(ctor);
                         Calls.Add(target);
@@ -303,9 +319,11 @@ public sealed class MethodSummary
                         break;
                     case Opc.LdSFld or Opc.LdSFldA when n.X is FieldDesc sf:
                         if (sf.OwningType != owner) Initializes.Add(sf.OwningType);
+                        StaticsRead.Add(sf);
                         break;
                     case Opc.StSFld when n.X is FieldDesc sf:
                         Stores.Add(MemKey.Static(sf));
+                        StaticsRead.Add(sf);
                         if (sf.OwningType != owner) Initializes.Add(sf.OwningType);
                         break;
                     case Opc.StFld when n.X is FieldDesc f:

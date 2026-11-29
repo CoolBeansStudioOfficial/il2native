@@ -582,6 +582,7 @@ public sealed partial class IlCompiler
             foreach (var name in new[] { "ArenaRetainSlow", "ArenaReleaseSlow", "RunDeferredDestroys" })
                 if (TryCoreMethod("Il2Wasm.Runtime", "Rt", name) is { } m) FunctionFor(m);
         _ = LockExit;
+        if (Solution != null) _ = Solution.ThreadEscape; // (IL2WASM_IL_THREADS_TRACE=1 reports it)
         var run = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Threads", "Run"));
         var f = Module.AddFunction("__thread_entry", new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []));
         f.Exports.Add("__thread_entry");
@@ -645,62 +646,109 @@ public sealed partial class IlCompiler
         bool groups = Groups.Any && TryCoreMethod("Il2Wasm.Runtime", "Rt", "ArenaRetainSlow") != null;
         var retainSlow = groups ? ArenaRt("ArenaRetainSlow") : null;
         var releaseSlow = groups ? ArenaRt("ArenaReleaseSlow") : null;
+        EmitRetain(Rt.Retain, true, retainSlow);
+        EmitRelease(Rt.Release, true, releaseSlow);
+        // (the same for objects no other thread can reach, Memory/Threads.cs: the word read and written plainly; a group's
+        // member's first and last outside references still under its group's lock, which other members' threads share)
+        if (_retainPlain != null) EmitRetain(_retainPlain, false, retainSlow);
+        if (_releasePlain != null) EmitRelease(_releasePlain, false, releaseSlow);
+    }
+
+    /// <summary>The count word exchanged for value (on the stack after the word's address and the old value r): a
+    /// compare-and-swap that branches to done when it took, or (plain) a store that always takes.</summary>
+    static void Exchange(Emitter e, bool atomic, int r, Action value, Label done)
+    {
+        if (atomic) { e.Get(0); e.Get(r); value(); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done); }
+        else { e.Get(0); value(); e.Store(WOp.I32Store); e.Br(done); }
+    }
+
+    void EmitRetain(WasmFunction f, bool atomic, WasmFunction? slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 1);
+        CheckedCount(e, false);
+        e.Get(0); e.If();
+        var done = e.Block(); var top = e.Loop();
+        e.Get(0); e.Load(atomic ? WOp.I32AtomicLoad : WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Add); }, done);
+        e.Br(top);
+        e.End();
+        if (slow != null)
         {
-            var f = Rt.Retain; f.Body.Clear(); f.Locals.Clear();
-            var e = new Emitter(f);
-            int r = e.AddLocal(ValType.I32);
-            WatchEvent(e, 1);
-            CheckedCount(e, false);
-            e.Get(0); e.If();
-            var done = e.Block(); var top = e.Loop();
-            e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+            e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
+            e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
             e.If();
-            e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done);
+            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Sub); }, done);
             e.Br(top);
             e.End();
-            if (groups)
-            {
-                e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
-                e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
-                e.If();
-                e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done);
-                e.Br(top);
-                e.End();
-                e.Get(0); e.Call(retainSlow!); e.BrIf(done);
-                e.Br(top);
-            }
-            e.End(); e.End();
-            e.End();
-            e.Get(0);
+            e.Get(0); e.Call(slow); e.BrIf(done);
+            e.Br(top);
         }
+        e.End(); e.End();
+        e.End();
+        e.Get(0);
+    }
+
+    void EmitRelease(WasmFunction f, bool atomic, WasmFunction? slow)
+    {
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 2);
+        CheckedCount(e, true);
+        e.Get(0); e.If();
+        var done = e.Block(); var top = e.Loop();
+        e.Get(0); e.Load(atomic ? WOp.I32AtomicLoad : WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        if (atomic) { e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Ne); e.BrIf(top); }
+        else { e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store); }
+        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
+        e.Br(done);
+        e.End();
+        if (slow != null)
         {
-            var f = Rt.Release; f.Body.Clear(); f.Locals.Clear();
-            var e = new Emitter(f);
-            int r = e.AddLocal(ValType.I32);
-            WatchEvent(e, 2);
-            CheckedCount(e, true);
-            e.Get(0); e.If();
-            var done = e.Block(); var top = e.Loop();
-            e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+            e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
+            e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
             e.If();
-            e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Ne); e.BrIf(top);
-            e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
-            e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
-            e.Br(done);
+            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Add); }, done);
+            e.Br(top);
             e.End();
-            if (groups)
-            {
-                e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
-                e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
-                e.If();
-                e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done);
-                e.Br(top);
-                e.End();
-                e.Get(0); e.Call(releaseSlow!); e.BrIf(done);
-                e.Br(top);
-            }
-            e.End(); e.End();
-            e.End();
+            e.Get(0); e.Call(slow); e.BrIf(done);
+            e.Br(top);
         }
+        e.End(); e.End();
+        e.End();
+    }
+
+    WasmFunction? _retainPlain, _releasePlain;
+    /// <summary>rt.retain_plain and rt.release_plain: the counts of objects no other thread can reach (the threaded
+    /// build; Memory/Threads.cs); bodies written with rt.retain's (AtomicCounts).</summary>
+    internal WasmFunction RetainPlain => _retainPlain ??= Module.AddFunction("rt.retain_plain", new FuncType([ValType.I32], [ValType.I32]));
+    internal WasmFunction ReleasePlain => _releasePlain ??= Module.AddFunction("rt.release_plain", new FuncType([ValType.I32], []));
+
+    /// <summary>The release of what a slot holds (its type set, or its declared type's cone): rt.release_plain where no
+    /// object of those types can be reached by another thread, else rt.release (always rt.release without threads).</summary>
+    internal WasmFunction ReleaseOfHeld(IEnumerable<TypeDesc>? holds, TypeDesc declared) =>
+        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShare(holds, declared) ? ReleasePlain : Rt.Release;
+
+    /// <summary>Objects of this declared type may be reached by another thread.</summary>
+    internal bool SharesType(TypeDesc? t) => ThreadBuild && (Solution is not { } sol || sol.ThreadEscape.MayShare(null, t));
+
+    /// <summary>What the slot a store at this site replaces may be reached by another thread (by the slot's type set).</summary>
+    internal bool SharesSlot(Il2Wasm.IL.Ir.Node site, TypeDesc t)
+    {
+        if (!ThreadBuild) return false;
+        if (Solution is not { } sol) return true;
+        IEnumerable<TypeDesc>? holds = site.Op switch
+        {
+            Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.FieldHolds(f),
+            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ElementsHold(at.ElementType),
+            _ => null,
+        };
+        return sol.ThreadEscape.MayShare(holds, t);
     }
 }
