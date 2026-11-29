@@ -784,6 +784,8 @@ internal sealed class Interp
         if (!field.IsStatic || field.IsLiteral) throw Fail("ldsfld of a non-static");
         if (field.IsThreadStatic) throw Fail("thread static");
         if (field.HasRva) throw Fail("static with data");
+        // (string.Empty is the runtime's empty string, never initialized by its type: the importer's literal "")
+        if (field.OwningType.IsString && field.GetName() == "Empty" && !address) { Push(f, _mgr.Literal("")); return; }
         if (_mgr.Substitutions.Field(field) is long sv)
         {
             if (address) throw Fail("address of a substituted static");
@@ -1071,9 +1073,15 @@ internal sealed class Interp
         // (the source as an exact number)
         decimal val = 0;
         if (!isFloat) val = v is int i ? (un || op is ILOpcode.conv_u8 or ILOpcode.conv_u ? (decimal)(uint)i : (decimal)i) : (un ? (decimal)(ulong)(long)v! : (decimal)(long)v!);
-        if (op == ILOpcode.conv_r4) return isFloat ? (float)d : (float)val;
-        if (op == ILOpcode.conv_r8) return isFloat ? d : (double)val;
-        if (op == ILOpcode.conv_r_un) return isFloat ? d : (double)val;
+        if (op is ILOpcode.conv_r4 or ILOpcode.conv_r8 or ILOpcode.conv_r_un)
+        {
+            // (to a float from the integer itself: one rounding, as the target's own instruction does)
+            if (isFloat) return op == ILOpcode.conv_r4 ? (float)d : d;
+            bool uns = op == ILOpcode.conv_r_un;
+            if (v is int ci) return op == ILOpcode.conv_r4 ? (uns ? (float)(uint)ci : (float)ci) : (uns ? (double)(uint)ci : (double)ci);
+            long cl = (long)v!;
+            return op == ILOpcode.conv_r4 ? (uns ? (float)(ulong)cl : (float)cl) : (uns ? (double)(ulong)cl : (double)cl);
+        }
         if (isFloat)
         {
             double t = Math.Truncate(d);

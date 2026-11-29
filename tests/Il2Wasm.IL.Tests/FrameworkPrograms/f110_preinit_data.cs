@@ -33,6 +33,8 @@ static class Plain
     public static readonly byte[] Bytes = { 255, 0, 128, 7 };
     public static readonly short Small = -3;
     public static readonly bool Flag = true;
+    public static readonly string Empty = string.Empty;
+    public static readonly string Joined = string.Empty + "x" + string.Empty;
 }
 
 // a class that points to its own kind is cycle-capable (docs/MEMORY-IR.md 5.1): its statics stay lazy
@@ -81,5 +83,6 @@ static class Program
         Console.WriteLine(Plain.Bytes[0] + " " + Plain.Bytes[2] + " " + Plain.Small + " " + Plain.Flag);
         Console.WriteLine(Gen<int>.Empty.Length + " " + Gen<string>.Empty.Length + " " + Gen<int>.Id + Gen<string>.Id + " " + ReferenceEquals(Gen<int>.Empty, Gen<int>.Empty));
         Console.WriteLine(Ordered.Value + " " + Reader.Sum);
+        Console.WriteLine(Plain.Empty.Length + " " + ReferenceEquals(Plain.Empty, string.Empty) + " " + ReferenceEquals(Plain.Empty, "") + " " + Plain.Joined);
     }
 }
