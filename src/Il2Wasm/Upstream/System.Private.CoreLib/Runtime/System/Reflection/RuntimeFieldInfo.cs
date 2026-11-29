@@ -286,7 +286,14 @@ namespace System.Reflection
             return field;
         }
 
-                public override object GetRawConstantValue() => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's GetRawConstantValue): il2wasm's reflection reads the compiler's metadata");
+        // il2wasm: a literal's thunk gives its constant (an enum's boxed as the enum); the raw value is the underlying type's
+        public override object GetRawConstantValue()
+        {
+            if (!IsLiteral) throw new InvalidOperationException();
+            object? v = GetValueInternal(null);
+            if (v is Enum) v = Convert.ChangeType(v, Enum.GetUnderlyingType(v.GetType()));
+            return v!;
+        }
 
         public override IList<CustomAttributeData> GetCustomAttributesData()
         {

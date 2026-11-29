@@ -167,6 +167,8 @@ namespace Il2Wasm.Runtime
 
         public static FieldAttributes FieldAttrs(int flags)
         {
+            // (the metadata's own attributes, in the high half: the compiler's field entries)
+            if ((flags >>> 16) != 0) return (FieldAttributes)((flags >>> 16) & 0xFFFF);
             int a = Access(flags);
             if ((flags & FStatic) != 0) a |= 0x10;
             if ((flags & FReadOnly) != 0) a |= 0x20;

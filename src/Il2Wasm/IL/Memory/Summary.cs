@@ -91,6 +91,8 @@ public sealed class MethodSummary
     public bool AttributeQueryUnknownTarget, AttributeQueryUnknownType;
     public readonly List<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
+    /// <summary>Type flow (SPEC 6.6): where Type values go, and the reflection calls that ask of them (Reach/TypeFlow.cs).</summary>
+    public Il2Wasm.IL.Reach.FlowFacts? Flow;
     public readonly List<TypeDesc> Aliased = [];
     /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
     public readonly List<(TypeDesc From, TypeDesc To)> AliasedPairs = [];
@@ -207,6 +209,8 @@ public sealed class MethodSummary
         else MarshalTargets.Add(target);
     }
 
+    static readonly bool s_noFlow = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_FLOW") == "1";
+
     void ConstantFacts(Body body, Sccp s)
     {
         var ret = Val.Top;
@@ -266,6 +270,7 @@ public sealed class MethodSummary
                 }
             }
         if (!body.Method.Signature.ReturnType.IsVoid && !ProgramFacts.Opaque(body.Method)) Return = ret;
+        if (!s_noFlow && !ProgramFacts.Opaque(body.Method) && new Il2Wasm.IL.Reach.FlowBuilder(body, s).Build() is { Any: true } flow) Flow = flow;
     }
 
     void Edges(Body body, IReachHost host)

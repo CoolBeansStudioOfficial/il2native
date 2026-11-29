@@ -2186,13 +2186,11 @@ namespace System
             if (rec == 0) return Array.Empty<RuntimeMethodInfo>();
             int n = Il2Wasm.Runtime.Meta.I(rec, 4), a = Il2Wasm.Runtime.Meta.I(rec, 5), id = TypeId;
             var list = new List<RuntimeMethodInfo>();
-            var seen = new HashSet<string>();
             for (int i = 0; i < n; i++)
             {
                 int e = a + 4 * Il2Wasm.Runtime.Meta.MethodSize * i;
                 // (a generic method's instances are reached through MakeGenericMethod, not listed)
                 if (Il2Wasm.Runtime.Meta.I(e, 10) is int gb && gb != 0 && Il2Wasm.Runtime.Meta.I(gb, 0) == 2) continue;
-                if (!seen.Add(Il2Wasm.Runtime.Meta.SigKey(e))) continue;
                 string mn = Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(e, 0));
                 if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, Il2Wasm.Runtime.Meta.I(e, 2), Il2Wasm.Runtime.Meta.I(e, 9) != id) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, mn)) continue;
                 list.Add(new RuntimeMethodInfo(e, mn, reflectedType));
@@ -2224,12 +2222,10 @@ namespace System
             if (rec == 0) return Array.Empty<RuntimePropertyInfo>();
             int n = Il2Wasm.Runtime.Meta.I(rec, 2), a = Il2Wasm.Runtime.Meta.I(rec, 3), id = TypeId;
             var list = new List<RuntimePropertyInfo>();
-            var seen = new HashSet<string>();
             for (int i = 0; i < n; i++)
             {
                 int e = a + 4 * Il2Wasm.Runtime.Meta.PropSize * i;
                 string pn = Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(e, 0));
-                if (!seen.Add(pn)) continue;
                 // a property is public when an accessor is
                 int pf = Il2Wasm.Runtime.Meta.I(e, 2);
                 int flags = (pf & Il2Wasm.Runtime.Meta.FStatic) | ((pf & (256 | 512)) != 0 ? Il2Wasm.Runtime.Meta.FPublic : (pf & ~(Il2Wasm.Runtime.Meta.FPublic | 256 | 512)));
