@@ -47,7 +47,7 @@ public static class Ownership
     /// the runtime's C# was written for the operation-tree front end, which kept a local to the end of its scope, so
     /// `Engine.Write(Rt.ArrayData(text), n)` relied on text living on; an int derived from them keeps the object as an
     /// address does (the int itself: arithmetic on it is not followed).</summary>
-    static bool IsAddressOf(Node n) => n.X is Internal.TypeSystem.MethodDesc m && m.OwningType is Internal.TypeSystem.MetadataType t
+    internal static bool IsAddressOf(Node n) => n.Op == Opc.Call && n.X is Internal.TypeSystem.MethodDesc m && m.OwningType is Internal.TypeSystem.MetadataType t
         && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime" && m.GetName() is "AddressOf" or "ArrayData" or "StringData";
 
     /// <summary>il-runtime: the reference an address points into, as Derives follows it (a pinned local keeps it:

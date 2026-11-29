@@ -405,6 +405,8 @@ public static class Inline
                     case Effect.MayThrow: p.MayThrow = true; break;
                 }
             }
+        // (a body that works on the int address of an object (Rt.AddressOf: Il2WasmArrays.GetLength): its arithmetic is not followed, so the object it reads would be released before the read once the body is part of its caller: a callee that may throw is inlined only with its own call keeping the object)
+        if (p.MayThrow && body.Blocks.Any(bb => bb.Code.Any(Ownership.IsAddressOf))) return null;
         if (thisArg != null) p.FirstEffectDerefsThis = FirstEffectDerefsThis(body, thisArg, sol);
         s_kept++;
         return p;
