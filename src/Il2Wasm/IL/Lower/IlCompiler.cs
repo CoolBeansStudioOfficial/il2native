@@ -152,9 +152,12 @@ public sealed partial class IlCompiler
             // main function is the round's own field, for the same reason: its code reaches its compiler)
             var h = new RoundHolder();
             FirstRound(h, entry, !gate);
-            for (int r = 1; r < rounds; r++)
+            // (the cap's last round can still need another (Solver.NeedsAnotherRound: lowering imported late what its
+            // solve did not cover, which the next round is seeded with): up to ExtraRounds more are made then, each
+            // one encodable; past them it is the error CheckEncodable gives)
+            for (int r = 1; r < rounds || h.C!._solver?.NeedsAnotherRound == true && r < rounds + ExtraRounds; r++)
             {
-                bool stable = NextRound(h, entry, r, !gate || r == rounds - 1);
+                bool stable = NextRound(h, entry, r, !gate || r >= rounds - 1);
                 if (stable)
                 {
                     // (stable before the cap with the gate on: one more round from the same facts, the encoded one)
@@ -172,6 +175,9 @@ public sealed partial class IlCompiler
         FinalTypes = FinalTypeMap(); FinalEscape = _escape;
         return one;
     }
+
+    /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
+    const int ExtraRounds = 4;
 
     /// <summary>The round being compiled (IlCompiler.Compile's rounds) and the round before's facts.</summary>
     sealed class RoundHolder { public IlCompiler? C; public Il2Wasm.IL.Reach.RoundFacts? Facts; }
@@ -223,7 +229,7 @@ public sealed partial class IlCompiler
         bool stable = nf.SameAs(facts) || next._functions.Count == before && nf.ToString() == facts.ToString();
         // (a round whose solve turned out too optimistic, Solver.NeedsAnotherRound, is never the last)
         if (next._solver?.NeedsAnotherRound == true) stable = false;
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: {next._functions.Count} methods, {nf}{(stable ? " (stable)" : "")}{CacheText()}");
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: at {PhaseLog.Stamp} s, {next._functions.Count} methods, {nf}{(stable ? " (stable)" : "")}{CacheText()}");
         h.Facts = nf;
         return stable;
     }
@@ -235,7 +241,7 @@ public sealed partial class IlCompiler
         Advance(h, r, true);
         var last = h.C!;
         last._main = last.Reach(entry);
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: {last._functions.Count} methods (final, after stable)");
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: at {PhaseLog.Stamp} s, {last._functions.Count} methods (final, after stable)");
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -1274,7 +1280,8 @@ public sealed partial class IlCompiler
             case "Rt.RetainElements": e.Call(Rt.Range(m.Instantiation[0], true)); break;
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
-            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.MemStatsOn": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
+            case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
+            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
             case "Rt.ThreadId": e.I32(1); break;
@@ -1392,6 +1399,13 @@ public sealed partial class IlCompiler
             var lf = Module.AddFunction("il2wasm_live", new FuncType([], [ValType.I32]));
             lf.Exports.Add("il2wasm_live");
             new Emitter(lf).Call(FunctionFor(LiveCounter));
+        }
+        // IL2WASM_MEMSTATS=1: the heap's report, which the host prints at the end (Runtime.cs, MemStatsReport)
+        if (Ir.Constants.MemStats && TryCoreMethod("Il2Wasm.Runtime", "Rt", "MemStatsReport") is { } memstats)
+        {
+            var mf = Module.AddFunction("il2wasm_memstats", new FuncType([], []));
+            mf.Exports.Add("il2wasm_memstats");
+            new Emitter(mf).Call(FunctionFor(memstats));
         }
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));

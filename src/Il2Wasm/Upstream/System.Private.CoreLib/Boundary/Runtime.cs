@@ -1367,13 +1367,22 @@ namespace Il2Wasm.Runtime
         [Intrinsic] static extern bool MemStatsOn();
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsGrow; else nothing (not even the call's code: a branch on a
         /// constant still made the module bigger).</summary>
-        [Intrinsic] static extern void MemStatsGrow();
+        static void MemStatsGrow() { if (MemStatsOn()) MsGrow(); }
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsRecord with the argument; else nothing.</summary>
-        [Intrinsic] static extern void MemStatsRecord(int delta);
-        public static void MsGrow() { MsWalk(); MsLine("grow"); }
+        static void MemStatsRecord(int delta) { if (MemStatsOn()) MsRecord(delta); }
+        static int s_msNextFull = 1024;
+        /// <summary>The state at each growth, one line; in full (by class and by type) each time the memory has doubled
+        /// since 64 MB, and at 3 GB, so a long run shows its heap's make-up as it grows.</summary>
+        public static void MsGrow()
+        {
+            MsWalk();
+            int pages = Mem.Size();
+            if (pages >= s_msNextFull) { MsFull("grow-full"); s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2; }
+            else MsLine("grow");
+        }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
-        [Intrinsic] static extern void MemStatsHash(int first);
+        static void MemStatsHash(int first) { if (MemStatsOn()) MsHash(first); }
         static long s_msHashCalls, s_msHashFirst;
         public static void MsHash(int first) { s_msHashCalls++; s_msHashFirst += first; }
         const int MsCls = 6, MsTypes = 16384;
