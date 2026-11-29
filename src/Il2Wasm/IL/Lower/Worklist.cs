@@ -306,7 +306,7 @@ public sealed partial class IlCompiler
                 foreach (var m in s2.Seeds) if (!seeds.Contains(m)) seeds.Add(m);
                 foreach (var t in s2.SeedTypes) if (!seedTypes.Contains(t)) seedTypes.Add(t);
             }
-            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_NOMASK") != "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_MASK") == "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
             w = null;
         }
         // (the idioms, applied once from the settled facts, are in the final round's imports: ProgramFacts.NoIdioms is the live one's alone)

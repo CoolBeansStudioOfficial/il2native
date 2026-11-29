@@ -173,6 +173,9 @@ public sealed class RoundFacts
             int n = ThisInfo(m, out var o1);
             if (n == 0) return Val.Top;
             if (n == 1) return Val.Exact(o1!);
+            // (two or more types: an object, never null, as the one type's Exact was: what the callers pass does not matter, and a
+            // caller's value of another type or a null could not follow the Exact down the lattice)
+            if (n == 2) return Val.NonNull;
         }
         else if (i == 0 && !m.Signature.IsStatic && ThisType(m) is { } exact)
         {
