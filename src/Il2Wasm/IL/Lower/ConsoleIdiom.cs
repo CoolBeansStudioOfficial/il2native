@@ -96,7 +96,8 @@ public static class ConsoleIdiom
         // fallback is the replacement "�" its constructor makes)
         if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType utf8 || utf8.GetField("_isThrowException"u8) is not { } thr) return Skip("UTF8Encoding is not as expected");
         var tv = facts.Field(thr);
-        if (!tv.IsConst || tv.V != 0)
+        // (IL2WASM_CONSOLE_IDIOM_FORCE=1, a test aid that is not sound: skips this fact, to run the helper where the proof does not hold yet)
+        if ((!tv.IsConst || tv.V != 0) && Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_FORCE") != "1")
         {
             if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw)
                 foreach (var c in sw.GetMethods().Where(x => x.IsConstructor && x.Signature.Length == 4)) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + facts.Arg(c, 2) + ", stream " + facts.Arg(c, 1));
