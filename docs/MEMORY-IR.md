@@ -1416,6 +1416,20 @@ suites green and a merge to main. The bars apply to each slice in addition to th
   late methods join the round's method set, so the worker statics, the escape closure and every lowering decision see them, or an extra round
   whenever a late function touches a static.
 
+- **Threaded against unthreaded frames, by elimination (2026-11-29; the same Frames program built three ways: unthreaded, threaded, threaded with
+  `IL2WASM_EXPERIMENT_NOTHING_SHARED=1`, an unsound upper bound; medians, a noisy machine)**: *tree* is at parity (0.96 to 1.02x) once the part dispatch
+  is outlined and the planner's counts inside the part protocol are plain; what was left of it was the atomic counts of `Entity.Name`, a string.
+  *churn* 1.19x (was 1.33x): not the proof (nothing shared 0.131 against 0.132 ms), not strings (a Particle without its string: same 1.3x), not
+  the allocator (a batch allocate-and-free micro with nothing shared is 11-13 ns an object against 10-15 unthreaded, and the threaded allocator is
+  already page-local with the owner thread in the page header); it was the part-or-member dispatch inlined into `rt.retain_plain` and
+  `rt.release_plain` (88/98 bytes against 67/86), which a program with a part pair anywhere paid in every count; it is a small function of its own now
+  (`PartDispatch`). 0.015 ms remains with nothing shared (unexplained; one suspect is the order the allocator places blocks against the list order
+  a loop of 20,000 live particles walks). *collections* 1.4x: 0.25x of it is strings and references (`Queue<string>`, the proof), 1.15x is plain
+  `List<int>` and `Dictionary<int,int>` code whose function bodies are the same instruction sequences in both builds (149, 302 and 154 instructions
+  for FindValue, TryInsert and Resize; only the count callees' names and constants differ), and `EqualityComparer<int>.get_Default` reads its static
+  with an atomic load behind the memory-size guard of `MemSync` (removing the guard, `IL2WASM_NO_MEM_SYNC=1`, changes nothing measurable). Shared
+  memory as such is not it: the unthreaded modules import a shared memory too. *strings* 2.0x: the string token conflation above. Accepted as is.
+
 ### S4. Parallel work
 
 - **Threads**: context-sensitive sites widened where 9.1 shows misclassified hot sites; `Parallel.For`/PLINQ shapes;
