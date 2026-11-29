@@ -89,6 +89,7 @@ public sealed class ProgramFacts : ISccpOracle
         MarshalUnknown |= sum.MarshalUnknown;
         AttributeQueryUnknownTarget |= sum.AttributeQueryUnknownTarget;
         AttributeQueryUnknownType |= sum.AttributeQueryUnknownType;
+        foreach (var q in sum.MethodQueries) MethodQueries.Add(q);
         foreach (var (c, args) in sum.ArgMeets) Meet(c, args);
         foreach (var t in sum.Aliased) _aliased.Add(t);
         if (sum.Return is { } ret) _returns[m] = ret;
@@ -110,6 +111,9 @@ public sealed class ProgramFacts : ISccpOracle
     /// DestroyStructure) name; MarshalUnknown when a call's type is not one the code names (any type then).</summary>
     public readonly HashSet<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
+    /// <summary>The method reflection queries the code that can run makes (Type.GetMethod, GetMethods): the Type object
+    /// each asks of (null: any type) and the name (null: any name). Each query is a record of the methods it can find.</summary>
+    public readonly List<(TypeDesc? Target, string? Name)> MethodQueries = [];
     readonly Dictionary<FieldDesc, Val> _fields = new();
 
     public Val InstanceField(Node load) => Previous != null && load.X is FieldDesc f ? Previous.Field(f) : Val.Bottom;
