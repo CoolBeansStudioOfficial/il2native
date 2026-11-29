@@ -42,7 +42,8 @@ public static class Signatures
     static readonly bool s_handOverBreak = Environment.GetEnvironmentVariable("IL2WASM_HANDOVER_BREAK") == "1";
     /// <summary>IL2WASM_BORROW_RETURN_BREAK=1 (the rule's test): a method whose result is read from a parameter's path
     /// returns it borrowed even when the method writes or calls before it returns.</summary>
-    static readonly bool s_borrowReturnBreak = Environment.GetEnvironmentVariable("IL2WASM_BORROW_RETURN_BREAK") == "1";
+    static readonly bool s_noRetBorrowThrows = Environment.GetEnvironmentVariable("IL2WASM_NO_RETBORROW_THROWS") == "1";
+    static readonly bool s_borrowReturnBreak =Environment.GetEnvironmentVariable("IL2WASM_BORROW_RETURN_BREAK") == "1";
     /// <summary>IL2WASM_SIG_STATS=1 (or IL2WASM_MEM_TRACE=1): the measurements of Compute on stderr.</summary>
     static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2WASM_SIG_STATS") is "1" or "2" || Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "1";
     /// <summary>IL2WASM_SIG_DUMP=name: every analyzed method whose name contains it, with its demand signature.</summary>
@@ -436,6 +437,14 @@ public static class Signatures
                         if (x.A[0].Op is Opc.CastClass or Opc.IsInst) viaCast = true;
                         break;
                     }
+                    // (a throw, or a direct call of a method that never returns (a throw helper: List<T>'s indexer
+                    // checks its index with ThrowHelper.ThrowArgumentOutOfRange...), ends its path by an exception:
+                    // nothing it does runs before a return. IL2WASM_NO_RETBORROW_THROWS=1: they block, as any call)
+                    case Opc.Throw or Opc.Rethrow when !s_noRetBorrowThrows:
+                        break;
+                    case Opc.Call when !s_noRetBorrowThrows && (CallKind)x.Sub == CallKind.Direct && x.X is MethodDesc tc
+                        && sol.Covers(tc) && sol.Summary(tc) is { MayReturn: false } && ProgramSolution.DeclaredEffects(sol, tc) == null:
+                        break;
                     case Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.Box or Opc.Throw or Opc.Rethrow or Opc.LocAlloc:
                     case Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitBlk or Opc.InitObj:
                         if (!s_borrowReturnBreak) blocked = true;

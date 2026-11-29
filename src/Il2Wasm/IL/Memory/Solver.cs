@@ -31,7 +31,8 @@ public sealed class Solver
     readonly HashSet<MethodDesc> _slotSet = [];
     readonly List<TypeDesc> _constructed = [];
     readonly HashSet<TypeDesc> _constructedSet = [];
-    readonly HashSet<(TypeDesc, MethodDesc)> _resolved = [];
+    /// <summary>Per slot, how many of _constructed (append-only) it was resolved over (the pairs done are a prefix).</summary>
+    readonly Dictionary<MethodDesc, int> _resolvedUpTo = new();
     readonly HashSet<MethodDesc> _taken = [];
     readonly HashSet<TypeDesc> _initialized = [];
     /// <summary>IL2WASM_MEM_TRACE=1: the reach phase's counts on stderr.</summary>
@@ -117,11 +118,12 @@ public sealed class Solver
     {
         bool any = false;
         foreach (var slot in _slots.ToList())
-            foreach (var x in _constructed.ToList())
-            {
-                if (!_resolved.Add((x, slot))) continue;
-                if (_host.Resolve(x, slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
-            }
+        {
+            int n = _constructed.Count;
+            for (int i = _resolvedUpTo.GetValueOrDefault(slot); i < n; i++)
+                if (_host.Resolve(_constructed[i], slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
+            _resolvedUpTo[slot] = n;
+        }
         return any || _work.Count > 0;
     }
 
@@ -169,6 +171,7 @@ public sealed class Solver
     {
         LateImports++; LateMethods.Add(u.Method); _late.Add(u.Method);
         if (s_lateTrace) Console.Error.WriteLine("mem: late import " + u.Method);
+        if (s_lateTrace && Environment.GetEnvironmentVariable("IL2WASM_LATE_STACK") is { Length: > 0 } ls && u.Method.ToString()!.Contains(ls)) Console.Error.WriteLine(Environment.StackTrace);
         // (the type sets did not see its stores and calls: another round must be made; not for one with no reference
         // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
         // object, imported late in the last round. A method it calls that is new is imported late itself)
@@ -245,10 +248,12 @@ public sealed class Solver
         foreach (var t in _constructed) sol.AddConstructed(t);
         foreach (var slot in _slots) sol.AddSlot(slot);
         sol.Freeze();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); }
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
         sol.SolveGroups();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
         _typeSets = sol.TypeSetsSolved;
         foreach (var m in _order)
             if (_units[m] is { Summary: { } } u)
@@ -259,6 +264,7 @@ public sealed class Solver
                 if (s_verify && u.Body is { } vb && ProgramSolution.ReleaseViolations(vb, skip, exact) is { Count: > 0 } bad)
                     throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
             }
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   released");
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
         return sol;
@@ -569,6 +575,37 @@ public sealed partial class ProgramSolution
         return true;
     }
 
+    readonly Dictionary<FieldDesc, bool> _cctorOnly = new();
+
+    /// <summary>A static field no code stores but its own type's static constructor: no other method stores it or takes
+    /// its address (the summaries' StaticsWritten), and reflection cannot set it. Weaker than Persistent (any number of
+    /// stores in the constructor, loops included, and no readonly needed): what a loop reads of it outside that
+    /// constructor is the same at every turn (Wasm/StaticLoads.cs, the IL front end's StableStatics).</summary>
+    public bool WrittenOnlyByOwnCctor(FieldDesc f)
+    {
+        f = f.GetTypicalFieldDefinition();
+        if (_cctorOnly.TryGetValue(f, out var r)) return r;
+        r = f.IsStatic && !f.IsThreadStatic && !Il2Wasm.IL.Reach.ProgramFacts.Off;
+        if (r)
+        {
+            _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+            if (_reflectionSets == true) r = false;
+        }
+        if (r)
+        {
+            var key = MemKey.Static(f);
+            foreach (var m in Methods.Items)
+            {
+                // (a method without a summary could store anything)
+                if (!_summaries.TryGetValue(m, out var su) || su == null) { r = false; break; }
+                if (!(su.Stores.Contains(key) || su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f))) continue;
+                if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { r = false; break; }
+            }
+        }
+        _cctorOnly[f] = r;
+        return r;
+    }
+
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
     {
         for (; t != null; t = t.BaseType) if (t is MetadataType mt && mt.GetName() == name && mt.GetNamespace() == ns) return true;
@@ -790,7 +827,10 @@ public sealed partial class ProgramSolution
 
     /// <summary>The program can start a thread: Rt.SpawnCore is reached (6.1, 6.2). Without it every abstract object is
     /// Local and no atomic is emitted.</summary>
-    public bool Threaded => _threaded ??= _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime");
+    /// (Threads.SpawnCore in the runtime; IL2WASM_NO_THREADS=1, a module for an engine without threads, starts none:
+    /// SpawnCore throws there, Rt.NoThreads)
+    public bool Threaded => _threaded ??= !Il2Wasm.IL.Lower.IlCompiler.NoThreads
+        && _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Threads" && t.GetNamespace() == "Il2Wasm.Runtime");
     bool? _threaded;
 
     /// <summary>The method's facts come from the solve (it was reached by the reach phase).</summary>

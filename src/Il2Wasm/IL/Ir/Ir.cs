@@ -29,6 +29,18 @@ public enum UnOp : byte { Neg, Not }
 /// <summary>How a call is dispatched.</summary>
 public enum CallKind : byte { Direct, Virtual, Interface }
 
+/// <summary>The inlined call a node came from (Ir/Inline.cs): the callee, the call's IL offset in the method around
+/// it, and that method's own frame when it was inlined too (null: the body's method). A node's ILOffset is then in
+/// <see cref="Method"/>; lowering gives its code the callee's lines and the call's frame (WasmModule.InlineScopes), so
+/// a stack trace taken there shows the inlined frames as the calls would have.</summary>
+public sealed record InlineFrame(Internal.TypeSystem.MethodDesc Method, int CallILOffset, InlineFrame? Parent)
+{
+    /// <summary>This frame with <paramref name="outer"/> as the outermost (a prototype's own inlined frames, put inside
+    /// the call they are spliced at).</summary>
+    public static InlineFrame Rebase(InlineFrame? inner, InlineFrame outer) =>
+        inner == null ? outer : new InlineFrame(inner.Method, inner.CallILOffset, Rebase(inner.Parent, outer));
+}
+
 /// <summary>An IR operation and the SSA value it defines (if any). Operands are other nodes; terminators are the last
 /// node of a block.</summary>
 public sealed class Node
@@ -48,9 +60,14 @@ public sealed class Node
     public bool Ovf, Unsigned;
     /// <summary>A conversion's or an element's small type (1, 2 bytes; signedness in Unsigned), 0 when none.</summary>
     public byte Small;
+    /// <summary>A field, static or indirect load or store with the volatile. prefix (the threaded build orders it:
+    /// Lower/FunctionLowering.Threads.cs).</summary>
+    public bool Volatile;
     public Block Block = null!;
     public int Id;
     public int ILOffset = -1;
+    /// <summary>The inlined call this node came from (null: the body's own method's code).</summary>
+    public InlineFrame? Inl;
     /// <summary>Ownership (naive counting, Ownership.cs): operand i's count moves into this operation (bit i); the
     /// value is dead after it.</summary>
     public uint Moves;

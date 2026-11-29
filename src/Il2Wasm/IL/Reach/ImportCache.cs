@@ -23,8 +23,21 @@ public sealed class ImportCache
     readonly Dictionary<MethodDesc, Entry> _entries = new();
     public int Hits, Misses;
 
-    internal void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary) =>
+    internal void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary)
+    {
+        // (one copy of each answer: a slot's implementations as text can be long, and many imports read the same)
+        for (int i = 0; i < reads.Count; i++)
+        {
+            var r = reads[i];
+            if (r.Item4.Length < 64) continue;
+            if (_answers.TryGetValue(r.Item4, out var same)) reads[i] = (r.Item1, r.Item2, r.Item3, same);
+            else _answers.Add(r.Item4, r.Item4);
+        }
+        reads.TrimExcess();
         _entries[m] = new Entry(reads, facts, summary);
+    }
+
+    readonly Dictionary<string, string> _answers = new(StringComparer.Ordinal);
 
     /// <summary>The kept import, when the facts answer every read it made as before.</summary>
     internal (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary)? Hit(MethodDesc m, RoundFacts facts)

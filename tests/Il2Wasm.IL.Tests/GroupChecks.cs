@@ -55,8 +55,19 @@ static class GroupChecks
             Loop(Loop from) { Prev = from; }
             public void Expand() { Prev = new Loop(this); }
         }
+        // a tree grown after a static reader walked it (the reader keeps its argument in: KeepsArg0 of a static method)
+        public class Tr { public Tr L; public int V; }
+        // a list reversed in place (a reversal loop), and the same loop with the store made conditional: not one
+        public class Rv { public Rv Next; public int V; }
+        public class Rc { public Rc Next; public int V; }
         public static class P
         {
+            static Tr BuildTr(int d) { var t = new Tr { V = d }; if (d > 0) t.L = BuildTr(d - 1); return t; }
+            static int WalkTr(Tr t) => t == null ? 0 : t.V + WalkTr(t.L);
+            static void Grow() { var root = BuildTr(3); Console.WriteLine(WalkTr(root)); root.L = BuildTr(2); }
+            static Rv MakeRv(int n) { Rv h = null; for (int i = 0; i < n; i++) { var x = new Rv(); x.Next = h; h = x; } return h; }
+            static Rv Reverse(Rv head) { Rv prev = null; for (var n = head; n != null;) { var next = n.Next; n.Next = prev; prev = n; n = next; } return prev; }
+            static Rc Skip(Rc head, bool f) { Rc prev = null; for (var n = head; n != null;) { var next = n.Next; if (f) n.Next = prev; prev = n; n = next; } return prev; }
             static Tree Insert(Tree root, int v)
             {
                 if (root == null) return new Tree(v);
@@ -88,6 +99,7 @@ static class GroupChecks
                 new Parent().Add(new Child());
                 var ch = new Chunk(4); ch.Expand(); ch.Expand(); var lp = new Loop(); lp.Expand();
                 Chain(); Hooks(); Selfs();
+                Grow(); Console.WriteLine(Reverse(MakeRv(3)).V); Console.WriteLine(Skip(new Rc(), true) != null);
                 var hold = new Holder(2); var bag = new Bag(); bag.Put(new Item(hold)); bag.Put(hold.Items[0]);
                 Console.WriteLine(r.V + c.V + l.V);
             }
@@ -155,6 +167,9 @@ static class GroupChecks
             c.True("the lowering facts: the real cycle's types are members", lf.Any && lf.SccOf(T("A")) > 0 && lf.SccOf(T("Tree")) == 0);
         }
         c.True("one new object passed for two parameters, stored into itself: cycle-capable (a parameter passed twice is no fresh one)", !Acyclic("W2"));
+        c.True("a tree grown after a static method walked it: acyclic (IL2WASM_NO_STATIC_KEEPS makes it capable)", Acyclic("Tr"));
+        c.True("a list reversed in place, prev starting null: acyclic (IL2WASM_NO_REVERSAL makes it capable)", Acyclic("Rv"));
+        c.True("the same loop with the store conditional: cycle-capable (IL2WASM_REVERSAL_BREAK breaks this)", !Acyclic("Rc"));
         c.True("the types of the program on no cycle (string, the entry's class) are in no group", Acyclic("P"));
     }
 }

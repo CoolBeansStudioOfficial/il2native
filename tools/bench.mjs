@@ -1,7 +1,8 @@
 // Speed, peak memory and size against NativeAOT (SPEC sections 1, 7.6, 10) on the same target: NativeAOT compiled to
 // WebAssembly (NativeAOT-LLVM, tools/bench-naot-wasm, linked by Emscripten) and il2wasm's module, both run in Node (V8).
 // Builds tools/bench with both, runs both, and prints the comparison. Run it after every change that can move speed:
-//   node tools/bench.mjs [--runs N] [--rebuild-aot] [--json file]
+//   node tools/bench.mjs [--runs N] [--rebuild-aot] [--aot-dir dir] [--fw framework] [--no-build] [--json file]
+// il2wasm's side is the IL front end (tools/il-build.mjs), its switches from the environment.
 // NativeAOT's side needs the Emscripten SDK 3.1.56 (EMSDK, or C:/tools/emsdk).
 // Both sides run in Node (V8), as the tests do; the times are the best of five in-process repetitions (so the
 // engine's optimizing tier has the code), taken as the best over the runs, with the first repetition's beside it.
@@ -9,6 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ilBuild } from './il-build.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -20,10 +22,11 @@ const src = join(root, 'tools', 'bench');
 const newest = Math.max(...readdirSync(src).filter((f) => f.endsWith('.cs') || f.endsWith('.csproj')).map((f) => statSync(join(src, f)).mtimeMs));
 
 // NativeAOT, compiled to WebAssembly
-const aotDir = join(out, 'naot-wasm');
+// (--aot-dir: a NativeAOT build made elsewhere, used as it is: the homelab has no Emscripten SDK)
+const aotDir = opt('--aot-dir', null) ?? join(out, 'naot-wasm');
 const aotJs = join(aotDir, 'bench-naot.js'), aotWasm = join(aotDir, 'bench-naot.wasm');
 const aotSrc = join(root, 'tools', 'bench-naot-wasm');
-if (args.includes('--rebuild-aot') || !existsSync(aotWasm) || statSync(aotWasm).mtimeMs < newest) {
+if (!opt('--aot-dir', null) && (args.includes('--rebuild-aot') || !existsSync(aotWasm) || statSync(aotWasm).mtimeMs < newest)) {
   const emsdk = process.env.EMSDK ?? (existsSync('C:/tools/emsdk') ? 'C:/tools/emsdk' : null);
   if (!emsdk) throw new Error('NativeAOT for WebAssembly links with Emscripten 3.1.56: set EMSDK to its directory');
   console.error('publishing the NativeAOT build for WebAssembly...');
@@ -41,13 +44,9 @@ const codeSize = (file) => {
   return n;
 };
 
-// il2wasm
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
-execFileSync('dotnet', ['build', join(root, 'src', 'Il2Wasm.Cli'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
+// il2wasm: the IL front end (tools/il-build.mjs), with the compiler's switches from the environment
 const wasm = join(out, 'bench.wasm');
-const t0 = Date.now();
-execFileSync(cli, [join(src, 'Programs.cs'), join(src, 'WasmMain.cs'), '-o', wasm], { stdio: ['ignore', 'ignore', 'inherit'] });
-const buildMs = Date.now() - t0;
+const buildMs = args.includes('--no-build') ? 0 : ilBuild(root, { sources: [join(src, 'Programs.cs')], main: 'static class IlMain { static void Main() => Bench.RunAll(); }', out: wasm, fw: opt('--fw', undefined) });
 
 function parse(text) {
   const r = {};
@@ -72,7 +71,7 @@ for (let i = 0; i < runs; i++) {
   best(aot, parse(a.stdout));
   const pk = /peak_bytes=(\d+)/.exec(a.stdout);
   if (pk) aotPeak = Math.max(aotPeak, +pk[1]);
-  const w = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), wasm, 'main'], { encoding: 'utf8', env: { ...process.env, IL2WASM_PRINT_MEMORY: '1' } });
+  const w = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), wasm], { encoding: 'utf8', env: { ...process.env, IL2WASM_PRINT_MEMORY: '1' } });
   if (w.status !== 0) { console.error(w.stdout, w.stderr); throw new Error('the module failed to run'); }
   best(mod, parse(w.stdout));
   const pg = /memory: (\d+) pages/.exec(w.stderr);

@@ -339,7 +339,8 @@ export function threadImports(module, memory, out, onSpawn) {
     // (IL2WASM_PROCESSORS: the cores the module is told it has)
     processor_count: () => +(process.env.IL2WASM_PROCESSORS || availableParallelism()),
     thread_spawn: (sp, tls, id, arg, background) => {
-      if (process.env.IL2WASM_TRACE_THREADS) writeSync(2, `[thread_spawn id=${id} background=${background}]\n`);
+      // (IL2WASM_TRACE_THREADS=2: with the stack of the module's code that started the thread)
+      if (process.env.IL2WASM_TRACE_THREADS) writeSync(2, `[thread_spawn id=${id} background=${background}]\n` + (process.env.IL2WASM_TRACE_THREADS === '2' ? new Error().stack + '\n' : ''));
       onSpawn?.();
       const c = ring();
       if (!background) Atomics.add(c, 1, 1);

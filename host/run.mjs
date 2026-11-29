@@ -5,6 +5,8 @@ import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { il2wasmImports, threadImports } from './engine.mjs';
 import { startIo } from './http.mjs';
 import { openSnapshot } from './snapshot.mjs';
+import { linkNatives } from './natives.mjs';
+import { dirname, join } from 'node:path';
 
 const args = process.argv.slice(2);
 const file = args[0];
@@ -63,6 +65,8 @@ const out = {
 };
 const spawned = () => { threadsStarted = true; if (!threaded) { flush(); threaded = true; } };
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, spawned) } };
+// the native libraries the module links (host/natives.mjs), from the module's directory
+Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(file), f))));
 // any other import is an engine boundary method: log the call (stub boundary, proof 3)
 for (const imp of WebAssembly.Module.imports(module)) {
   if (imp.kind !== 'function') continue;
@@ -149,4 +153,11 @@ if (instance.exports.il2wasm_memstats) { try { instance.exports.il2wasm_memstats
 if (r !== undefined && process.env.IL2WASM_PRINT_RESULT) console.log(`=> ${r}`);
 if (process.env.IL2WASM_PRINT_MEMORY) console.error(`memory: ${memory.buffer.byteLength / 65536} pages`);
 // (IL2WASM_PRINT_LIVE=1, a module with the il2wasm_live export: the blocks its allocator still holds, a leak check)
+// (IL2WASM_PRINT_LIVE_TYPES=1 too: the objects left per type id, "live-types: id:n,...", before the total)
+if (process.env.IL2WASM_PRINT_LIVE_TYPES && instance.exports.il2wasm_live_types) {
+  const n = instance.exports.il2wasm_live_types_n(), t = new Int32Array(memory.buffer, instance.exports.il2wasm_live_types(), n);
+  const parts = [];
+  for (let i = 0; i < n; i++) if (t[i] !== 0) parts.push(`${i}:${t[i]}`);
+  console.error(`live-types: ${parts.join(',')}`);
+}
 if (process.env.IL2WASM_PRINT_LIVE && instance.exports.il2wasm_live) console.error(`live: ${instance.exports.il2wasm_live()}`);

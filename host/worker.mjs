@@ -1,7 +1,9 @@
 // A worker thread: a new instance of the module on the shared memory, started at __thread_entry (section 4.5). Made by
 // the thread starter (host/spawner.mjs), with its thread's start or ready for the next one.
 import { workerData, parentPort } from 'node:worker_threads';
-import { writeSync } from 'node:fs';
+import { writeSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { linkNatives } from './natives.mjs';
 import { il2wasmImports, threadImports } from './engine.mjs';
 
 const { module, memory } = workerData;
@@ -14,6 +16,7 @@ const out = {
   error: (type, message, stack) => parentPort.postMessage({ unhandled: `Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n` }),
 };
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out) } };
+Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(workerData.argv[0]), f)), { worker: true })); // (host/natives.mjs)
 for (const imp of WebAssembly.Module.imports(module)) {
   if (imp.kind !== 'function') continue;
   imports[imp.module] ??= {};

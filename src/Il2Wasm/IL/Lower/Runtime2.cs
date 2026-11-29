@@ -146,6 +146,7 @@ public sealed partial class IlCompiler
             var entry = string.IsNullOrEmpty(md.Name) ? em.GetName() : md.Name;
             if (_pinvokes.TryGetValue((lib, entry), out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
             if (_libraries.Contains(lib)) return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
+            if (LinkedNativeFunction(m, em, md, entry) is { } linked) return linked; // (a library shipped as WASM: NativeLibraries.cs)
             Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): the library has no WASM build; the call throws DllNotFoundException");
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
         }
@@ -272,7 +273,8 @@ public sealed partial class IlCompiler
             case "System.Threading.Interlocked.MemoryBarrier":
             case "System.Threading.Volatile.ReadBarrier":
             case "System.Threading.Volatile.WriteBarrier":
-                break; // (one thread)
+                if (ThreadBuild) e.Emit(WOp.AtomicFence); // (one thread: nothing; threads: Threads.cs)
+                break;
             case "System.Runtime.CompilerServices.RuntimeHelpers.GetRawData": fl.PushArgs(n); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); break;
             case "System.Runtime.CompilerServices.RuntimeHelpers.IsBitwiseEquatable":
                 e.I32(T0() is { } bt && (bt.IsPrimitive || bt.IsEnum || bt.IsPointer) && bt.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0); break;
