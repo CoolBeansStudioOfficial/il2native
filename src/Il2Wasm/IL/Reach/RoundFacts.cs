@@ -65,6 +65,9 @@ public sealed class RoundFacts
         'r' => ReturnCore((MethodDesc)key).ToString(),
         'f' => FieldCore((FieldDesc)key).ToString(),
         'w' => WrittenCore((FieldDesc)key) ? "1" : "0",
+        'p' => PreinitValue?.Invoke((FieldDesc)key)?.ToString() ?? "-",
+        'x' => ReachedCore((MethodDesc)key) ? "1" : "0",
+        'c' => string.Join(";", ConstructedCore((TypeDesc)key).Select(t => t.ToString())),
         'i' => ImplsTextOf((MethodDesc)key),
         _ => throw new InvalidOperationException("read " + kind),
     };
@@ -161,6 +164,8 @@ public sealed class RoundFacts
 
     /// <summary>Each class instance field's stored values met (a field whose address was taken: Bottom).</summary>
     public Dictionary<FieldDesc, Val> Fields = new();
+    /// <summary>A static's value after its type's static constructor ran at compile time (Lower/Preinit), or null.</summary>
+    public Func<FieldDesc, Val?>? PreinitValue;
     /// <summary>The constructed types and all their bases.</summary>
     public HashSet<TypeDesc> ConstructedClasses = [];
     /// <summary>The types Unsafe.As reinterprets to or from.</summary>
@@ -195,6 +200,30 @@ public sealed class RoundFacts
     static readonly string? s_argsOnly = Environment.GetEnvironmentVariable("IL2WASM_IL_ARGS_ONLY") is { Length: > 0 } ao ? ao : null;
 
     public static readonly bool NoReturnValues = Environment.GetEnvironmentVariable("IL2WASM_NO_RETURN_VALUES") == "1";
+
+    /// <summary>The methods the round reached (each one lowered, or inlined into one that was): a method of this round
+    /// is a subset of it, so a method not in it is not reached by any later round. Idioms (Lower/ConsoleIdiom.cs) read it.</summary>
+    public HashSet<MethodDesc> ReachedMethods = [];
+
+    /// <summary>The types the round constructed that are of a class or derive from it (itself included), in a fixed order.</summary>
+    public TypeDesc[] ConstructedOf(TypeDesc b)
+    {
+        var v = ConstructedCore(b);
+        Log?.Add(('c', b, 0, string.Join(";", v.Select(t => t.ToString()))));
+        return v;
+    }
+
+    TypeDesc[] ConstructedCore(TypeDesc b) => Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
+
+    /// <summary>Whether the round reached a method (by any way: a call, a dispatch, a function pointer, reflection).</summary>
+    public bool Reached(MethodDesc m)
+    {
+        bool v = ReachedCore(m);
+        Log?.Add(('x', m, 0, v ? "1" : "0"));
+        return v;
+    }
+
+    bool ReachedCore(MethodDesc m) => ReachedMethods.Contains(m);
 
     public bool Written(FieldDesc f)
     {

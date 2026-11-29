@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Lower.Preinit;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.IL;
@@ -113,6 +114,8 @@ public sealed partial class IlCompiler
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
         Facts.Resolve = Implementation;
+        // (the manager is the compilation's, not the round's: the facts it answers go into RoundFacts, which outlive the round)
+        if (!PreinitOff) { var pm = PreMgr; Facts.PreinitStatic = pm.StaticValue; }
         Facts.Native = NativeMethod;
         if (RcStats.On) RcStats = new RcStats(this);
         _literalAt = [];
@@ -489,6 +492,7 @@ public sealed partial class IlCompiler
     {
         GenerateLate();
         AddPluginSections();
+        ReportPreinit();
         PhaseLog.Mark($"r{_round} generate late");
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_REACH") is { Length: > 0 } reach) WriteReach(reach);
         Layout();
@@ -817,15 +821,24 @@ public sealed partial class IlCompiler
     MethodDesc? Implementation(TypeDesc x, MethodDesc slot)
     {
         if (_impl.TryGetValue((x, slot), out var r)) return r;
+        r = ImplementationOn(_ctx, x, slot);
+        // (a type unrelated to the slot's owner is answered by CanCastTo alone: not kept, so that the cache grows with
+        // the pairs that can dispatch, not with every constructed type times every slot)
+        if (r != null || slot.HasInstantiation && !slot.IsGenericMethodDefinition) _impl[(x, slot)] = r;
+        if (s_dispatchTrace) Console.Error.WriteLine($"dispatch {slot} on {x}: {r?.ToString() ?? "none"}");
+        return r;
+    }
+
+    /// <summary>The implementation of a slot on objects of this exact type (also the static constructor interpreter's
+    /// virtual calls, Preinit/Interp.cs: it must not hold a round's compiler).</summary>
+    internal static MethodDesc? ImplementationOn(IlContext _ctx, TypeDesc x, MethodDesc slot)
+    {
         if (slot.HasInstantiation && !slot.IsGenericMethodDefinition)
         {
             // a generic virtual method: the override of its definition (on the slot's instantiated type), then that
             // method instantiated with the call's method arguments
-            var def = Implementation(x, slot.GetMethodDefinition());
-            r = def == null ? null : _ctx.GetInstantiatedMethod(def.GetMethodDefinition(), slot.Instantiation);
-            _impl[(x, slot)] = r;
-            if (s_dispatchTrace) Console.Error.WriteLine($"dispatch {slot} on {x}: {r?.ToString() ?? "none"}");
-            return r;
+            var def = ImplementationOn(_ctx, x, slot.GetMethodDefinition());
+            return def == null ? null : _ctx.GetInstantiatedMethod(def.GetMethodDefinition(), slot.Instantiation);
         }
         MethodDesc? impl = null;
         bool related = x.CanCastTo(slot.OwningType);
@@ -866,10 +879,6 @@ public sealed partial class IlCompiler
             else impl = x.FindVirtualFunctionTargetMethodOnObjectType(slot);
             if (impl != null && impl.IsAbstract) impl = null;
         }
-        // (a type unrelated to the slot's owner is answered by CanCastTo alone: not kept, so that the cache grows with
-        // the pairs that can dispatch, not with every constructed type times every slot)
-        if (related) _impl[(x, slot)] = impl;
-        if (s_dispatchTrace) Console.Error.WriteLine($"dispatch {slot} on {x}: {impl?.ToString() ?? "none"}");
         return impl;
     }
 
@@ -973,6 +982,7 @@ public sealed partial class IlCompiler
             i = _staticBlocks.Count;
             _staticBlockAt[(owner, kind)] = i;
             _staticBlocks.Add((owner, kind != 0, size, align));
+            NotePreinitBlock(i, owner, kind);
         }
         int idx = i;
         return new LateAddr(() => _blockOffsets[idx]);
@@ -1009,10 +1019,12 @@ public sealed partial class IlCompiler
         bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
         if (s_staticHoistDebug) Console.Error.WriteLine($"static hoist {m} {f}: {(ok ? "yes" : "no")}");
         if (!ok) return;
-        (fn.StableStatics ??= new(ReferenceEqualityComparer.Instance))[slot] = f.OwningType.GetStaticConstructor() != null ? InitFlag(f.OwningType) : null;
+        // (a preinitialized type has no flag: its constructor ran at compile time)
+        (fn.StableStatics ??= new(ReferenceEqualityComparer.Instance))[slot] = f.OwningType.GetStaticConstructor() != null && Preinit(f.OwningType) == null ? InitFlag(f.OwningType) : null;
     }
 
     readonly Dictionary<string, IAddress> _named = new();
+    readonly Dictionary<string, int> _namedAt = new();
 
     /// <summary>A zeroed static block of the runtime's own, by name.</summary>
     internal IAddress NamedStatic(string name, int size, int align)
@@ -1022,6 +1034,7 @@ public sealed partial class IlCompiler
         _staticBlocks.Add((null!, false, size, align));
         a = new LateAddr(() => _blockOffsets[i]);
         _named[name] = a;
+        _namedAt[name] = i;
         return a;
     }
 
@@ -1641,7 +1654,9 @@ public sealed partial class IlCompiler
         Align(4);
         _nameTableAt = dataBase + data.Count;
         foreach (var name in _typeNamesByFinal) I32(name != null ? _literalOffsets[_literals[name].index] : 0);
-        // the blobs (field data, type tables), then their addresses patched in
+        // the preinitialized objects and statics (Preinit/Emit.cs), then the blobs (field data, type tables), then their
+        // addresses patched in
+        BuildPreinitData();
         foreach (var b in _blobs)
         {
             Align(Math.Max(1, b.Align));
@@ -1660,6 +1675,8 @@ public sealed partial class IlCompiler
         _blockOffsets = new int[_staticBlocks.Count];
         for (int i = 0; i < _staticBlocks.Count; i++)
         {
+            // (a preinitialized type's block is in the data, with its values)
+            if (_preBlockBlobs.TryGetValue(i, out var pb)) { _blockOffsets[i] = pb.Offset; continue; }
             var (_, _, size, align) = _staticBlocks[i];
             at = (at + align - 1) / align * align;
             _blockOffsets[i] = at;
