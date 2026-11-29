@@ -531,6 +531,7 @@ public sealed partial class IlCompiler
         if (t.IsDelegate) f |= 16;
         if (t.IsPointer) f |= 32;
         if (t.IsGenericDefinition) f |= 64;
+        if (t.IsNullable) f |= 128;
         return f;
     }
 

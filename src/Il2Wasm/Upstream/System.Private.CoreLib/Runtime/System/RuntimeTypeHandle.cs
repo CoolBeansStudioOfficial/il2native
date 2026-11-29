@@ -202,7 +202,7 @@ namespace System
 
                 internal static bool HasInstantiation(QCallTypeHandle type) => (Il2Wasm.Runtime.TypeInfo.Flags2(Il2Wasm.Runtime.TypeInfo.Id(type)) & 4) != 0;
 
-                internal static bool IsInstanceOfType(QCallTypeHandle type, [NotNullWhen(true)] object? o) => o != null && Il2Wasm.Runtime.TypeInfo.IsAssignable(Il2Wasm.Runtime.TypeInfo.Id(type), Il2Wasm.Runtime.Rt.TypeId(o));
+                internal static bool IsInstanceOfType(QCallTypeHandle type, [NotNullWhen(true)] object? o) => o != null && Il2Wasm.Runtime.TypeInfo.IsAssignableOrNullable(Il2Wasm.Runtime.TypeInfo.Id(type), Il2Wasm.Runtime.Rt.TypeId(o));
 
         internal static bool IsInstanceOfType(RuntimeType type, [NotNullWhen(true)] object? o)
         {
@@ -278,7 +278,7 @@ namespace System
             return corElemType == CorElementType.ELEMENT_TYPE_VAR || corElemType == CorElementType.ELEMENT_TYPE_MVAR;
         }
 
-                private static bool type_is_assignable_from(QCallTypeHandle a, QCallTypeHandle b) => Il2Wasm.Runtime.TypeInfo.IsAssignable(Il2Wasm.Runtime.TypeInfo.Id(a), Il2Wasm.Runtime.TypeInfo.Id(b));
+                private static bool type_is_assignable_from(QCallTypeHandle a, QCallTypeHandle b) => Il2Wasm.Runtime.TypeInfo.IsAssignableOrNullable(Il2Wasm.Runtime.TypeInfo.Id(a), Il2Wasm.Runtime.TypeInfo.Id(b));
 
                 internal static bool IsGenericTypeDefinition(QCallTypeHandle type) => Il2Wasm.Runtime.TypeInfo.IsGenericTypeDefinition(Il2Wasm.Runtime.TypeInfo.Id(type));
 
