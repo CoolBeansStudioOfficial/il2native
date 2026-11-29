@@ -46,7 +46,7 @@ public sealed partial class IlCompiler
             Taken = taken; ReachedBefore = reachedBefore;
             _w = w;
             P = w.Facts;
-            P.NoIdioms = true;
+            P.NoIdioms = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_NOIDIOMS") == "1";
             P.OnChange = Signal;
             V = P.MakeLiveView();
             P.Previous = V;
@@ -54,7 +54,7 @@ public sealed partial class IlCompiler
             Sv.OnImported = Imported;
             Sv.OnConstructed = Constructed;
             Sv.OnResolved = Resolved;
-            Sv.OnIndirectRoot = m => P.MarkIndirect(m);
+            Sv.OnIndirectRoot = m => { if (Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at && m.ToString()!.Contains(at)) Console.Error.WriteLine($"indirect root {m} from {Sv.Importing}"); P.MarkIndirect(m); };
             Sv.OnInitialize = t => { Init(t); return true; };
         }
 
@@ -87,9 +87,10 @@ public sealed partial class IlCompiler
             foreach (var c in s.Calls) Why.TryAdd(c, m);
             if (V.ReachedMethods.Add(m)) Signal('x', m);
             // (the static constructor of every type a reached method reads a static of, calls a static method of, or makes an object of: lowering asks the same, and a preinitialized one is not run)
+            _cur = m;
             foreach (var sf in s.StaticsRead) Init(sf.OwningType);
-            foreach (var c in s.Calls) if (c.Signature.IsStatic) Init(c.OwningType);
-            foreach (var t in s.Constructs) Init(t);
+            foreach (var sf in s.StaticsWritten) Init(sf.OwningType);
+            foreach (var t in s.Initializes) Init(t);
         }
 
         void Constructed(TypeDesc t)
@@ -103,6 +104,8 @@ public sealed partial class IlCompiler
             }
         }
 
+        MethodDesc? _cur;
+        static void Why2(TypeDesc t, string why) { if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_INIT") is { Length: > 0 } wi && t.ToString()!.Contains(wi)) Console.Error.WriteLine($"no preinit of {t}: {why}"); }
         readonly HashSet<TypeDesc> _inited = [];
         readonly Dictionary<FieldDesc, MetadataType> _preWatch = new();
         readonly HashSet<TypeDesc> _refused = [];
@@ -113,16 +116,20 @@ public sealed partial class IlCompiler
         void Init(TypeDesc t)
         {
             if (!_inited.Add(t) || t is not MetadataType { HasStaticConstructor: true } mt) return;
-            if (!TryPreinit(mt) && mt.GetStaticConstructor() is { } cctor) Sv.Root(cctor);
+            if (!TryPreinit(mt) && mt.GetStaticConstructor() is { } cctor)
+            {
+                if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_INIT") is { Length: > 0 } wi && t.ToString()!.Contains(wi)) Console.Error.WriteLine($"cctor rooted: {t} (needed by {_cur})");
+                Sv.Root(cctor);
+            }
         }
 
         bool TryPreinit(MetadataType mt)
         {
             if (_w.PreinitOff) return false;
             var res = _w.PreMgr.Scan(mt);
-            if (!res.Ok || res.Statics == null) return false;
+            if (!res.Ok || res.Statics == null) { Why2(mt, "scan not ok: " + res.Why); return false; }
             foreach (var (f, v) in res.Statics)
-                if (v != null && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType) && V.Written(f)) return false;
+                if (v != null && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType) && V.Written(f)) { Why2(mt, "written " + f); return false; }
             var found = new List<PObj>();
             var seen = new HashSet<PObj>(ReferenceEqualityComparer.Instance);
             bool bad = false;
@@ -148,13 +155,14 @@ public sealed partial class IlCompiler
                 }
             }
             foreach (var v in res.Statics.Values) Walk(v);
-            if (bad) return false;
+            if (bad) { Why2(mt, "NaN or type object"); return false; }
             foreach (var (f, v) in res.Statics) if (v != null && Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) _preWatch[f] = mt;
             foreach (var o in found)
                 switch (o)
                 {
                     case PCls c:
                         Sv.SeedConstructed(c.Type);
+                        if (Environment.GetEnvironmentVariable("IL2WASM_IL_FIELD_TRACE") is { Length: > 0 } ft && c.F.Keys.Any(k => k.ToString()!.Contains(ft))) Console.Error.WriteLine($"preinit of {mt} makes {c.Type} (needed by {_cur})");
                         foreach (var (f, v) in c.F)
                             if (RoundFacts.FieldTracked(f) && _w.PreMgr.ValOf(v, f.FieldType) is { } fv) P.NotePreinitStore(f, fv);
                         break;
@@ -229,6 +237,13 @@ public sealed partial class IlCompiler
             foreach (var t in seedTypes) wl.Sv.SeedConstructed(t);
             wl.Sv.Reach();
             facts = wl.P.Close(LiveImplementationsOf(wl), wl.Sv.ConstructedList);
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FIELD") is { Length: > 0 } wf0)
+                foreach (var t in wl.Sv.ConstructedList.Where(t => t is MetadataType))
+                    foreach (var fd in ((MetadataType)t).GetFields().Where(x => !x.IsStatic && x.ToString()!.Contains(wf0)))
+                        Console.Error.WriteLine($"field {fd}: {facts.Field(fd)} (constructed classes {facts.ConstructedClasses.Contains(fd.OwningType)}, aliased {facts.Aliased.Contains(fd.OwningType)}, aliased list {string.Join(";", facts.Aliased.Select(a => a.ToString()))})");
+            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_ARGS") is { Length: > 0 } wa)
+                foreach (var m in wl.Sv.ReachedSet().Where(x => x.ToString()!.Contains(wa)).OrderBy(x => x.ToString(), StringComparer.Ordinal))
+                    Console.Error.WriteLine("args of " + m + ": " + string.Join(", ", Enumerable.Range(0, m.Signature.Length + (m.Signature.IsStatic ? 0 : 1)).Select(i => facts.Arg(m, i).ToString())) + " (first caller " + (wl.Why.TryGetValue(m, out var wc) ? wc : null) + ")");
             if (trace) Console.Error.WriteLine($"worklist {iter}: {wl.Sv.ReachedSet().Count} methods reached, {wl.Imports} imports, {wl.Requeues} requeued; {facts}; at {PhaseLog.Stamp} s");
             if (!gate) break;
             var w = FreshRound(round++, false);
@@ -237,7 +252,7 @@ public sealed partial class IlCompiler
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
             var s2 = Capture(w, wf);
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_WF") == "1") finalFacts = wf;
-            bool newSeeds = s2.Seeds.Any(m => !seeds.Contains(m)) || s2.SeedTypes.Any(t => !seedTypes.Contains(t));
+            bool newSeeds = s_seedReplace ? !(s2.Seeds.ToHashSet().SetEquals(seeds) && s2.SeedTypes.ToHashSet().SetEquals(seedTypes)) : s2.Seeds.Any(m => !seeds.Contains(m)) || s2.SeedTypes.Any(t => !seedTypes.Contains(t));
             var lowered = w._solver!.LoweredSet();
             lowered.UnionWith(w._functions.Keys);
             foreach (var (vk, _) in w._variantFns) lowered.Add(vk.Item1);
@@ -255,8 +270,12 @@ public sealed partial class IlCompiler
             if (trace) Console.Error.WriteLine($"worklist {iter}: whole round: {w._functions.Count} methods, {wf}{(settled ? " (same facts)" : "")}{(newSeeds ? " (new seeds)" : "")}{(sameLowered ? " (same lowered set)" : "")} at {PhaseLog.Stamp} s");
             if (settled && !newSeeds || iter >= ConvergeWholeBound) break;
             if (sameLowered && !newSeeds) { facts = wf; break; }
-            foreach (var m in s2.Seeds) if (!seeds.Contains(m)) seeds.Add(m);
-            foreach (var t in s2.SeedTypes) if (!seedTypes.Contains(t)) seedTypes.Add(t);
+            if (s_seedReplace) { seeds = s2.Seeds; seedTypes = s2.SeedTypes; }
+            else
+            {
+                foreach (var m in s2.Seeds) if (!seeds.Contains(m)) seeds.Add(m);
+                foreach (var t in s2.SeedTypes) if (!seedTypes.Contains(t)) seedTypes.Add(t);
+            }
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_NOMASK") != "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
             w = null;
         }
@@ -288,12 +307,14 @@ public sealed partial class IlCompiler
     /// kept from the seeds, and the types it constructed.</summary>
     sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; }
 
+    static readonly bool s_seedReplace = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDREPLACE") == "1";
+
     static WholeState Capture(IlCompiler c, Il2Wasm.IL.Reach.RoundFacts facts)
     {
         var sv = c._solver!;
         return new WholeState
         {
-            Seeds = (c._seedMethods ?? []).Where(sv.WasLowered).Concat(sv.LateMethods).Distinct().ToList(),
+            Seeds = (s_seedReplace ? sv.LateMethods : (c._seedMethods ?? []).Where(sv.WasLowered).Concat(sv.LateMethods)).Distinct().ToList(),
             SeedTypes = c._constructedOrder.Where(t => !sv.IsConstructed(t)).ToList(),
         };
     }

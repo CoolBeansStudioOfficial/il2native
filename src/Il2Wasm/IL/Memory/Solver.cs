@@ -60,6 +60,8 @@ public sealed class Solver
     public Action<TypeDesc>? OnConstructed;
     public Action<MethodDesc, MethodDesc>? OnResolved;
     public Action<MethodDesc>? OnIndirectRoot;
+    /// <summary>The method whose summary is being walked (diagnostics).</summary>
+    public MethodDesc? Importing;
     /// <summary>A type whose static constructor a method may start: returns true when the hook decided (a preinitialized type's constructor is not reached).</summary>
     public Func<TypeDesc, bool>? OnInitialize;
     readonly HashSet<MethodDesc> _pending = [];
@@ -100,7 +102,15 @@ public sealed class Solver
                 _units[m] = u;
                 OnImported?.Invoke(m, u);
                 if (u?.Summary is not { } s) continue;
-                foreach (var c in s.Calls) Root(c, OnImported != null && s.Direct.Contains(c));
+                Importing = m;
+                if (OnImported != null && Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at2) foreach (var c in s.Calls) if (c.ToString()!.Contains(at2)) Console.Error.WriteLine($"calls of {m}: {c} direct {s.Direct.Contains(c)}, direct count {s.Direct.Count}, calls {s.Calls.Count}, ctor-like {c.IsConstructor}");
+                foreach (var c in s.Calls)
+                {
+                    // (the worklist: an edge of a call counts once its block is executable under the facts the import read; the
+                    // summary has every call of the body, the facts only some of them)
+                    if (OnImported != null && s.CallTargets.Contains(c) && !s.Direct.Contains(c) && !s.FunctionPointers.Contains(c)) continue;
+                    Root(c, OnImported != null && s.Direct.Contains(c));
+                }
                 foreach (var t in s.Initializes) if (_initialized.Add(t) && !(OnInitialize?.Invoke(t) ?? false) && t.GetStaticConstructor() is { } cctor) Root(cctor);
                 foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
                 foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);

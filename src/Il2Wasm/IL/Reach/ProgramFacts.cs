@@ -37,6 +37,9 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The worklist applies the idioms (Lower/ConsoleIdiom.cs) once, after the facts settle: an idiom decided on facts
     /// that still change would give a body that is not a superset of the one before.</summary>
     public bool NoIdioms;
+    static readonly string? s_argTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at ? at : null;
+    MethodDesc? _curSummary;
+    static readonly string? s_fieldTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_FIELD_TRACE") is { Length: > 0 } ft ? ft : null;
     /// <summary>IL2WASM_VERIFY_WORKLIST=1: a fact that rises (a return value or argument more precise than the one before)
     /// fails the compile.</summary>
     public static readonly bool VerifyMonotone = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") == "1";
@@ -107,7 +110,7 @@ public sealed class ProgramFacts : ISccpOracle
     public void Merge(Il2Wasm.IL.Memory.MethodSummary sum)
     {
         if (Off) return;
-        var m = sum.Method;
+        var m = sum.Method; _curSummary = m;
         _directCallees[m] = sum.Direct;
         // (a P/Invoke the runtime serves is a direct call of the runtime's method with the same arguments: its
         // arguments meet there, and the caller's lowering calls it directly, NativeFunction)
@@ -122,6 +125,7 @@ public sealed class ProgramFacts : ISccpOracle
         {
             var had = _fields.TryGetValue(f, out var fv);
             var nv = address ? Val.Bottom : had ? Val.Meet(fv, v) : v;
+            if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"store {f} in {m}: {v}{(address ? " (address)" : "")} -> {nv}");
             _fields[f] = nv;
             if (OnChange != null && (!had || !fv.Equals(nv))) OnChange('f', f);
         }
@@ -204,6 +208,7 @@ public sealed class ProgramFacts : ISccpOracle
 
     void Meet(MethodDesc m, Val[] args)
     {
+        if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"meet args of {m}: {string.Join(", ", args)} (in {_curSummary})");
         // (a copy: the summary's own array stays as the import made it, so a summary can be used again: ImportCache)
         if (!_args.TryGetValue(m, out var a)) { _args[m] = (Val[])args.Clone(); OnChange?.Invoke('a', m); return; }
         bool changed = false;
@@ -221,7 +226,7 @@ public sealed class ProgramFacts : ISccpOracle
         OnChange?.Invoke('r', m);
     }
 
-    public void MarkIndirect(MethodDesc m) { if (_indirect.Add(m)) OnChange?.Invoke('a', m); }
+    public void MarkIndirect(MethodDesc m) { if (_indirect.Add(m)) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); OnChange?.Invoke('a', m); } }
 
     /// <summary>The IR inliner put a callee's body into the caller: the callee's own direct calls are the caller's now
     /// (their argument meets are in the callee's summary, merged too), so lowering them in the caller does not make
@@ -337,6 +342,7 @@ public sealed class ProgramFacts : ISccpOracle
     {
         var had = _fields.TryGetValue(f, out var o);
         var nv = had ? Val.Meet(o, v) : v;
+        if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"preinit store {f}: {v} -> {nv}");
         _fields[f] = nv;
         if (OnChange != null && (!had || !o.Equals(nv))) OnChange('f', f);
     }

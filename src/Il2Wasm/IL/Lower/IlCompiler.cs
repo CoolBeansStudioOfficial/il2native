@@ -495,6 +495,7 @@ public sealed partial class IlCompiler
 
     byte[] Emit(WasmFunction? main)
     {
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));
         GenerateLate();
         AddPluginSections();
         ReportPreinit();
