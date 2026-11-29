@@ -326,6 +326,7 @@ public sealed partial class IlCompiler
             round++;
         }
         Facts.Cache = null;
+        if (ProgramFacts.VerifyLog && ProgramFacts.Rises > 0) throw new InvalidOperationException($"worklist: {ProgramFacts.Rises} facts did not descend (IL2WASM_VERIFY_WORKLIST=log lists them)");
         last._solver?.CheckEncodable();
         var bytes = last.Emit(main!);
         Warnings.AddRange(last.Warnings);

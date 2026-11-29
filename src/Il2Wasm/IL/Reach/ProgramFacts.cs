@@ -42,7 +42,19 @@ public sealed class ProgramFacts : ISccpOracle
     static readonly string? s_fieldTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_FIELD_TRACE") is { Length: > 0 } ft ? ft : null;
     /// <summary>IL2WASM_VERIFY_WORKLIST=1: a fact that rises (a return value or argument more precise than the one before)
     /// fails the compile.</summary>
-    public static readonly bool VerifyMonotone = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") == "1";
+    public static readonly bool VerifyMonotone = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") is "1" or "log";
+    /// <summary>IL2WASM_VERIFY_WORKLIST=log: every rise is logged (kind, key, old and new) and counted, the compile goes on, and
+    /// it fails at the end with the count (CompileWorklist), so one run shows all of them.</summary>
+    public static readonly bool VerifyLog = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") == "log";
+    static int s_rises;
+    public static int Rises => s_rises;
+    /// <summary>A fact that did not descend: fails the compile, or in log mode is logged and counted.</summary>
+    public static void Violation(string what)
+    {
+        if (!VerifyLog) throw new InvalidOperationException(what);
+        s_rises++;
+        Console.Error.WriteLine("rise: " + what);
+    }
 
     /// <summary>The facts as they stand, for reading while the program is reached (RoundFacts.Optimistic).</summary>
     public RoundFacts MakeLiveView() => new RoundFacts(_written, _args, _indirect, new(), _returns)
@@ -151,7 +163,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (rv is { } ret)
         {
             var hadR = _returns.TryGetValue(m, out var oldR);
-            if (VerifyMonotone && hadR && !Val.Meet(oldR, ret).Equals(ret)) throw new InvalidOperationException($"worklist: the return of {m} rose from {oldR} to {ret}");
+            if (VerifyMonotone && hadR && !Val.Meet(oldR, ret).Equals(ret)) Violation($"worklist: the return of {m} rose from {oldR} to {ret}");
             _returns[m] = ret;
             if (OnChange != null && (!hadR || !oldR.Equals(ret))) OnChange('r', m);
         }

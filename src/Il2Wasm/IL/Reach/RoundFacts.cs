@@ -303,7 +303,7 @@ public sealed class RoundFacts
     void CheckVal(char kind, object key, int i, Val v)
     {
         if (_verified.TryGetValue((kind, key, i), out var o) && !Val.Meet((Val)o, v).Equals(v))
-            throw new InvalidOperationException($"worklist: the {kind} fact of {key}{(i != 0 ? "#" + i : "")} went from {o} to {v}, which is not a descent");
+            ProgramFacts.Violation($"worklist: the {kind} fact of {key}{(i != 0 ? "#" + i : "")} went from {o} to {v}, which is not a descent");
         _verified[(kind, key, i)] = v;
     }
 
@@ -311,13 +311,13 @@ public sealed class RoundFacts
     {
         var n = new HashSet<T>(now);
         if (_verified.TryGetValue((kind, key, 0), out var o) && ((HashSet<T>)o).Any(x => !n.Contains(x)))
-            throw new InvalidOperationException($"worklist: the {kind} set of {key} lost {((HashSet<T>)o).First(x => !n.Contains(x))}");
+            ProgramFacts.Violation($"worklist: the {kind} set of {key} lost {((HashSet<T>)o).First(x => !n.Contains(x))}");
         _verified[(kind, key, 0)] = n;
     }
 
     void CheckFlag(char kind, object key, bool v)
     {
-        if (_verified.TryGetValue((kind, key, 0), out var o) && (bool)o && !v) throw new InvalidOperationException($"worklist: the {kind} flag of {key} went from true to false");
+        if (_verified.TryGetValue((kind, key, 0), out var o) && (bool)o && !v) ProgramFacts.Violation($"worklist: the {kind} flag of {key} went from true to false");
         _verified[(kind, key, 0)] = v;
     }
 
