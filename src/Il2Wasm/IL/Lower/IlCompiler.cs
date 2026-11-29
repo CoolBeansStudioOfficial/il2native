@@ -1780,15 +1780,23 @@ public sealed partial class IlCompiler
         public WasmFunction RetainStruct(TypeDesc t) => StructCounts(t, true);
         public WasmFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
+        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_ARRAY_COUNTS") == "1";
         WasmFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
+            // (an inline array: its one field is the element, repeated InlineArrayLength times at the element's size)
+            int repeat = !NoInlineArrayCounts && t is MetadataType { IsInlineArray: true } ia ? ia.GetClassLayout().InlineArrayLength : 1;
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic) continue;
                 var ft = f.FieldType;
                 var k = Kinds.Of(ft);
-                if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(f)); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
-                else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(IlContext.FieldOffset(f)); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
+                int stride = repeat > 1 ? Kinds.SizeOf(ft) : 0;
+                for (int i = 0; i < repeat; i++)
+                {
+                    int off = IlContext.FieldOffset(f) + i * stride;
+                    if (k == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, off); if (retain) { e.Call(Retain); e.Op(WOp.Drop); } else e.Call(Release); }
+                    else if (k == VK.Struct && Kinds.Counted(ft)) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(StructCounts(ft, retain)); }
+                }
             }
         });
 
