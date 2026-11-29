@@ -54,6 +54,12 @@ public sealed partial class IlCompiler
     internal WasmFunction ArenaLinkFn => ArenaRt("ArenaLink");
     internal WasmFunction ArenaUnlinkFn => ArenaRt("ArenaUnlink");
     internal WasmFunction ArenaPinFn => ArenaRt("ArenaPin");
+    /// <summary>A static readonly array of objects that can be on a cycle: its elements, as stored, are pinned too.</summary>
+    internal bool PinsStaticElements(FieldDesc f) =>
+        !NoPinElements && !s_noStaticPin && f.IsInitOnly && Groups.Any && f.FieldType is ArrayType { IsSzArray: true } at && Kinds.Of(at.ElementType) == VK.Ref && Groups.AddressStoreMayLink(at.ElementType);
+    internal WasmFunction ArenaPinElementsFn => ArenaRt("ArenaPinElements");
+    /// <summary>IL2WASM_NO_PIN_ELEMENTS=1: a static readonly array's elements join groups as any.</summary>
+    internal static readonly bool NoPinElements = Environment.GetEnvironmentVariable("IL2WASM_NO_PIN_ELEMENTS") == "1";
     /// <summary>A store into a container the analysis proved fresh (StoreKind.Fresh): a plain counted store while the
     /// container is a plain object, else the general link (Rt.ArenaLinkFresh, ArenaUnlinkFresh).</summary>
     internal WasmFunction ArenaLinkFreshFn => ArenaRt("ArenaLinkFresh");
@@ -256,8 +262,10 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The offsets of a class's Inside slots, in field order.</summary>
-    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) =>
-        SimpleGroupsFields(x).Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
+    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) => x.IsValueType
+        // (a box: its struct's references, after the header)
+        ? (g.IsInsideElements(x) ? ReferenceLeaves(x).Select(l => IlContext.ObjectHeader + l.Off) : [])
+        : SimpleGroupsFields(x).Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
             ? [IlContext.FieldOffset(f)] : ReferenceLeaves(f.FieldType).Select(l => IlContext.FieldOffset(f) + l.Off));
 
     /// <summary>The references inside a struct (nested structs' too): their offsets from the struct's start, and types.</summary>
@@ -388,6 +396,11 @@ public sealed partial class IlCompiler
         // (the checked build: a reference to a member that dies with this one, its count zero already, is let go as
         // the shipped build's rt.release lets it go, with nothing done, not as a release too many)
         if (Checked) { EmitArenaClearChecked(e, x); return; }
+        if (x.IsValueType)
+        {
+            if (Kinds.Counted(x)) { e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(x)); }
+            return;
+        }
         if (x is ArrayType at)
         {
             if (Kinds.Of(at.ElementType) == VK.Ref || Kinds.Counted(at.ElementType))
@@ -441,6 +454,7 @@ public sealed partial class IlCompiler
             e.End(); e.End();
             return;
         }
+        if (x.IsValueType) { Leaves(x, IlContext.ObjectHeader, 0); return; }
         for (TypeDesc? c = x; c != null; c = c.BaseType)
             foreach (var fd in c.GetFields())
             {
@@ -588,8 +602,26 @@ public sealed partial class IlCompiler
         pre.If();
         pre.Get(0); pre.Get(1); pre.Call(ArenaRt("AllocObjectArena")); pre.Op(WOp.Return);
         pre.End();
+        // (where the allocating code names the type, which of the two it is is known here: its call goes straight to
+        // the one, AllocObjectArena or a copy of AllocObject without the question, as the operation-tree front end did.
+        // Not in a counting build, whose counters are AllocObject's own; IL2WASM_NO_ALLOC_REDIRECT=1: the question at
+        // every allocation)
+        if (CountObjects || RcStats != null || s_noAllocRedirect) { alloc.Body.InsertRange(0, tmp.Body); return; }
+        var plain = Module.AddFunction(alloc.Name + " [plain]", alloc.Type);
+        plain.Body = [.. alloc.Body]; plain.Locals = [.. alloc.Locals]; plain.IsObjectAlloc = alloc.IsObjectAlloc;
         alloc.Body.InsertRange(0, tmp.Body);
+        var arena = ArenaRt("AllocObjectArena");
+        var g = Groups;
+        foreach (var f in Module.Functions)
+        {
+            if (f.IsImport || f == alloc || f == plain) continue;
+            var body = f.Body;
+            for (int i = 1; i < body.Count; i++)
+                if (body[i].Op == WOp.Call && ReferenceEquals(body[i].Ref, alloc) && body[i - 1].Op == WOp.I32Const && body[i - 1].Ref is TypeIdRef t && t.Id < _types.Count)
+                    body[i] = body[i] with { Ref = g.SccOf(_types[t.Id]) != 0 ? arena : plain };
+        }
     }
+    static readonly bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2WASM_NO_ALLOC_REDIRECT") == "1";
 
     readonly Dictionary<MethodDesc, WasmFunction> _countInner = new();
 }

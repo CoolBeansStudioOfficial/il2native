@@ -66,6 +66,18 @@ public sealed partial class IlCompiler
     bool _countObjects = SetCounted(Environment.GetEnvironmentVariable("IL2WASM_IL_COUNT_OBJECTS") == "1");
     static bool SetCounted(bool v) { Ir.Constants.ObjectsCounted = v; return v; }
     bool _countWrapping;
+    IAddress? _liveTypes;
+    const int LiveTypeSlots = 16384;
+
+    /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
+    public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
+
+    Dictionary<int, TypeDesc> FinalTypeMap()
+    {
+        var r = new Dictionary<int, TypeDesc>();
+        if (_finalIds.Length == _types.Count) for (int i = 0; i < _types.Count; i++) r[_finalIds[i]] = _types[i];
+        return r;
+    }
     IAddress? _counted;
     /// <summary>What is not compiled yet traps where it is reached (each one a warning), instead of failing the build:
     /// to measure how far a program gets (IL2WASM_IL_LENIENT=1).</summary>
@@ -253,6 +265,7 @@ public sealed partial class IlCompiler
         if (trace) Console.Error.WriteLine($"round {round} (encoded): {last!._functions.Count} methods");
         var bytes = last.Emit(main!);
         Warnings.AddRange(last.Warnings);
+        FinalTypes = last.FinalTypeMap();
         return bytes;
     }
 
@@ -452,6 +465,17 @@ public sealed partial class IlCompiler
             var e = new Emitter(w);
             // (IL2WASM_IL_WATCH=address: a free of that block traps, so its stack shows who)
             if (m.GetName() != "AllocObject") WatchEvent(e, 4);
+            // (per type, by the type id in the header: an allocation's argument, a free's object before it goes; an id
+            // past the table counts in its last slot. The tests' leak check reads it, il2wasm_live_types)
+            _liveTypes ??= NamedStatic("il2wasm.live_types", 4 * LiveTypeSlots, 4);
+            {
+                int tid = e.AddLocal(ValType.I32);
+                if (m.GetName() == "AllocObject") e.Get(1); else { e.Get(0); e.Load(WOp.I32Load, 4); }
+                e.Set(tid);
+                e.Get(tid); e.I32(LiveTypeSlots - 1); e.Get(tid); e.I32(LiveTypeSlots); e.Op(WOp.I32LtU); e.Op(WOp.Select);
+                e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(_liveTypes); e.Op(WOp.I32Add); e.Set(tid);
+                e.Get(tid); e.Get(tid); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+            }
             for (int i = 0; i < inner.Type.Params.Length; i++) e.Get(i);
             e.Call(inner);
             if (m.GetName() == "AllocObject") { int res = e.AddLocal(ValType.I32); e.Tee(res); e.Set(res); WatchEvent(e, 3, res); e.Get(res); }
@@ -1222,6 +1246,14 @@ public sealed partial class IlCompiler
             _counted ??= NamedStatic("il2wasm.live", 4, 4);
             var le = new Emitter(lf);
             le.I32Addr(_counted); le.Load(WOp.I32Load);
+            // (the objects per type: the table's address and its slots, by final type id)
+            _liveTypes ??= NamedStatic("il2wasm.live_types", 4 * LiveTypeSlots, 4);
+            var tf = Module.AddFunction("il2wasm_live_types", new FuncType([], [ValType.I32]));
+            tf.Exports.Add("il2wasm_live_types");
+            new Emitter(tf).I32Addr(_liveTypes);
+            var nf = Module.AddFunction("il2wasm_live_types_n", new FuncType([], [ValType.I32]));
+            nf.Exports.Add("il2wasm_live_types_n");
+            new Emitter(nf).I32(LiveTypeSlots);
         }
         else if (LiveCounter != null)
         {

@@ -161,7 +161,7 @@ public sealed class ThreadEscape
             {
                 if (exact == null)
                 {
-                    if (declared.IsObject) saturated = true;
+                    if (declared.IsObject) { if (!saturated) Trace("saturated by " + via); saturated = true; }
                     foreach (var c in Cone(declared)) Share(c);
                     return;
                 }

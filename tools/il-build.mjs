@@ -1,0 +1,19 @@
+// The IL front end's build of a tools/ program (bench.mjs, frames.mjs): the sources plus a Main, as one .cs, compiled
+// to IL by Roslyn and then to WebAssembly by the IL front end (il2wasm's compiler), through the IL tests' `framework`
+// mode against the framework directory (--fw, $IL2WASM_FRAMEWORK, else artifacts/framework; tools/build-corelib.mjs
+// makes it). The compiler's switches come from the environment (IL2WASM_NO_..., IL2WASM_MEM_NAIVE, ...).
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function ilBuild(root, { sources, main, out, fw, build = true, env = process.env }) {
+  const tests = join(root, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll');
+  if (build) execFileSync('dotnet', ['build', join(root, 'tests', 'Il2Wasm.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
+  const framework = fw ?? env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework');
+  if (!existsSync(join(framework, 'System.Private.CoreLib.dll'))) throw new Error(`no framework at ${framework}: node tools/build-corelib.mjs, or --fw <dir>`);
+  const cs = out.replace(/\.wasm$/, '.cs');
+  writeFileSync(cs, sources.map((f) => readFileSync(f, 'utf8')).join('\n') + '\n' + main + '\n');
+  const t0 = Date.now();
+  execFileSync('dotnet', [tests, 'framework', framework, cs, out], { stdio: ['ignore', 'ignore', 'inherit'], env });
+  return Date.now() - t0;
+}

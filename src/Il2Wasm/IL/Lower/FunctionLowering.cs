@@ -878,7 +878,12 @@ sealed partial class FunctionLowering
                 int addr = Temp(ValType.I32);
                 // (a static readonly field's object stays out of groups: it lasts as long as the program, and what
                 // many structures share from such fields does not make one group of them all, Rt.ArenaPin)
-                if (C.PinsStatic(f)) { Get(n.A[0]); E.Call(C.ArenaPinFn); E.Op(WOp.Drop); }
+                if (C.PinsStatic(f) || C.PinsStaticElements(f))
+                {
+                    Get(n.A[0]); if (C.PinsStatic(f)) E.Call(C.ArenaPinFn);
+                    if (C.PinsStaticElements(f)) { E.I32(IlCompiler.ArrayDataOffset((ArrayType)f.FieldType)); E.Call(C.ArenaPinElementsFn); }
+                    E.Op(WOp.Drop);
+                }
                 C.EmitStaticAddr(E, f); E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);
@@ -1097,13 +1102,41 @@ sealed partial class FunctionLowering
         void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
         void Container() => Get(site.A[0]);
         Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        bool oldGoes = OldReleased(site);
+        // The store's own first question, without a call (IL2WASM_NO_INLINE_LINKS=1: always the call):
+        // - Fresh (the container proven fresh here): while the container is a plain object (a count above 0) and the
+        //   value is not the container itself, nothing can reach the container, so the store closes no cycle: a plain
+        //   counted store (Rt.ArenaLinkFresh's first case, written out);
+        // - Link through a container this code holds a count of (the plan's Owned value): when that count is its only
+        //   one (exactly 1), no object refers to the container, so nothing the value leads to can lead back to it: a
+        //   plain counted store too (Rt.ArenaLinkOwned's case). A list's nodes reversed in place, a tree's root given
+        //   a new subtree: each such store is one of these.
+        // The plain way's old value is a plain container's, a plain counted reference (Rt.ArenaUnlinkFresh's first
+        // case). Otherwise the fallback's link and unlink, as before.
+        bool owned = gk == StoreKind.Link && Holds(site.A[0]) && site.A[0].Op is not (Opc.Const or Opc.LdNull);
+        if (!s_noInlineLinks && !IlCompiler.ThreadBuild && (gk == StoreKind.Fresh || owned))
+        {
+            Container(); E.Load(WOp.I32Load); E.I32(owned ? 1 : 0); E.Op(owned ? WOp.I32Eq : WOp.I32GtS);
+            E.Get(val); Container(); E.Op(WOp.I32Ne); E.Op(WOp.I32And);
+            E.If();
+            if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
+            E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
+            if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
+            E.Else();
+            E.Get(val); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaLinkFn); E.Set(val);
+            if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
+            E.Set(old);
+            E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
+            E.Get(old); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaUnlinkFn);
+            E.End();
+            return;
+        }
         // (threads: the link, the exchange and the unlink one step, the store's region: FunctionLowering.Threads.cs)
         int took = StoreRegionEnter(addr, offset, site, gk);
         E.Get(val);
         if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaLinkFreshFn : C.ArenaLinkFn); }
         else { Slot(); E.Call(C.LinkAtFn); }
         E.Set(val);
-        bool oldGoes = OldReleased(site);
         if (oldGoes && IlCompiler.ThreadBuild) { StoreRegionExchange(addr, offset, val, took); E.Set(old); }
         else
         {
@@ -1117,6 +1150,7 @@ sealed partial class FunctionLowering
         else { Slot(); E.Call(C.UnlinkAtFn); }
         StoreRegionExit(took);
     }
+    static readonly bool s_noInlineLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_LINKS") == "1";
 
     void Binary(Node n)
     {
