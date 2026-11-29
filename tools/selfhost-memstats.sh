@@ -4,7 +4,7 @@
 # marks. On the homelab, detached:  bash tools/hl-detach.sh claude/selfhost-il memstats bash tools/selfhost-memstats.sh
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
-export DOTNET_GCHeapHardLimit=0x300000000 IL2WASM_FRAMEWORK="$PWD/artifacts/framework"
+export DOTNET_GCHeapHardLimit=0x300000000 IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
 OUT=tests/out/ms
 mkdir -p $OUT
 for p in src/Il2Wasm.IL.Cli tools/selfhost-il/Csc; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
@@ -22,6 +22,6 @@ P() { echo "$1" | sed 's|^/c||; s|^[A-Za-z]:||'; }   # (a path as the module see
 echo "== run on f69 $(date +%T)"
 IL2WASM_FS_ROOT=C:/ IL2WASM_PROCESSORS=1 IL2WASM_IL_PHASES=${PHASES:-1} IL2WASM_IL_ROUNDS_TRACE=1 \
   node tools/watch-run.mjs --gb 12 --timeout 5400 -- node --stack-size=4000 host/run.mjs $OUT/self-ms.wasm main -- \
-  $(P "$PWD/$OUT/f69.dll") -o $(P "$PWD/$OUT/f69.self.wasm") --framework $(P "$PWD/artifacts/framework")
+  $(P "$(pwd -W)/$OUT/f69.dll") -o $(P "$(pwd -W)/$OUT/f69.self.wasm") --framework $(P "$(pwd -W)/artifacts/framework")
 echo "exit $?"
 ls -la $OUT
