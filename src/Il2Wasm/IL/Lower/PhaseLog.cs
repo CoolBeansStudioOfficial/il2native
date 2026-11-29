@@ -15,6 +15,8 @@ public static class PhaseLog
 {
     static readonly int s_level = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IL_PHASES"), out var l) ? l : 0;
     public static bool On => s_level > 0;
+    /// <summary>Seconds since the compiler started (the rounds trace's stamp).</summary>
+    public static string Stamp => s_clock.Elapsed.TotalSeconds.ToString("F1");
     static readonly Stopwatch s_clock = Stopwatch.StartNew();
     static long s_last;
     static Timer? s_watch;
@@ -52,9 +54,12 @@ public static class PhaseLog
         if (s_level == 0) return;
         long now = s_clock.ElapsedMilliseconds;
         long live = s_level >= 2 ? GC.GetTotalMemory(true) >> 20 : -1;
-        using var p = Process.GetCurrentProcess();
         var alive = s_level >= 2 ? string.Join(",", s_tracked.Where(t => t.Ref.IsAlive).Select(t => t.Name)) : "";
-        Console.Error.WriteLine($"phase {phase,-28} {now - s_last,7} ms  at {now / 1000.0,7:F1} s  private {p.PrivateMemorySize64 >> 20,6} MB  peak {p.PeakPagedMemorySize64 >> 20,6} MB  heap {GC.GetGCMemoryInfo().HeapSizeBytes >> 20,6} MB{(live >= 0 ? $"  live {live,6} MB  held {alive}" : "")}");
+        long priv, peak;
+        // (a self-hosted compiler has no process to ask: its memory is the module's linear memory, its heap what is in use)
+        try { using var p = Process.GetCurrentProcess(); priv = p.PrivateMemorySize64; peak = p.PeakPagedMemorySize64; }
+        catch (PlatformNotSupportedException) { priv = peak = GC.GetGCMemoryInfo().TotalCommittedBytes; }
+        Console.Error.WriteLine($"phase {phase,-28} {now - s_last,7} ms  at {now / 1000.0,7:F1} s  private {priv >> 20,6} MB  peak {peak >> 20,6} MB  heap {GC.GetGCMemoryInfo().HeapSizeBytes >> 20,6} MB{(live >= 0 ? $"  live {live,6} MB  held {alive}" : "")}");
         // (IL2WASM_IL_PHASES_PAUSE=text: at the first mark whose name contains it, 30 s to take a dump of the process)
         if (s_pause != null && phase.Contains(s_pause, StringComparison.Ordinal))
         {

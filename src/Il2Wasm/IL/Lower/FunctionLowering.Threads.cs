@@ -26,10 +26,14 @@ sealed partial class FunctionLowering
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
 
     /// <summary>The value's objects may be reached by another thread (the threaded build; always false without).</summary>
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShare(sol.ExactTypes(_body.Method, v), v.Type));
+    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
+    static readonly bool s_noPlainLinkedStores = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_LINKED_STORES") == "1";
+    /// <summary>The count of a value stored into a linked (cycle-capable), part or delegate slot: the plain one where the value's objects
+    /// can be reached by no other thread, as every other store's. IL2WASM_NO_PLAIN_LINKED_STORES=1: always the atomic one.</summary>
+    WasmFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
     WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
     WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
     WasmFunction CountFn(Node v, string what, bool retain)
@@ -37,7 +41,7 @@ sealed partial class FunctionLowering
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         if (!Shares(v)) return retain ? C.RetainPlain : C.ReleasePlain;
-        if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " (exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
+        if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>

@@ -1366,6 +1366,23 @@ suites green and a merge to main. The bars apply to each slice in addition to th
   - the old suite's thread tests (021, 127, 131, 139, 187) ported, 200 loaded runs with no difference;
   - frames-threads.mjs idle-worker scenes **≤ 1.00x the no-threads build**;
   - the NetWasm suite's async and task cases.
+- **Status, round 3 (2026-11-29, `claude/s3-threads-3`)**:
+  - **Allocation-site tokens (6.3), a second solve of the type sets** in a threaded build (`Memory/SiteTokens.cs`,
+    `IL2WASM_NO_SITE_TOKENS=1`, `IL2WASM_SITE_TOKEN_MAX`, `IL2WASM_SITE_TOKEN_CAP`, `IL2WASM_SITE_TOKENS_TRACE=1`). The sets hold a
+    constructed type's own index (the objects of that type the IR makes no site of) and a token per `newobj`, `newarr`, `box` and per
+    distinct string literal; Top reads as the cone of the static type, tokens included; the closure of `ThreadEscape` runs over
+    tokens (`SolveTokens`) and the lowering asks per node (`MayShareNode`), per field and per element key. The solve costs
+    +45 to +100 ms on the frames program; t283 and t284 assert a type's shared sites (`// tokens: Counter 1/3`).
+    **What it does not separate**: a field is one key for every object of its type, so a shared object's field shares what any
+    object of the type put there; a helper's allocation (`new T[]` in `List.Grow`, `FastAllocateString`) is one token for every caller
+    (the 1-level call-site context of 6.3 needs a freshness fact per method that the solve has not got: a token shared through one
+    context and read through another, for an object a method also keeps, would be a plain count on a shared object); and a Top
+    source (an external parameter, an intrinsic) makes the value the cone, which holds every shared token of the type. On the
+    frames program the answer changes about 4 % of the atomic count sites (3873 to 3700 retains).
+  - **Groups local to one thread (`GroupLocks.cs`)**: a cycle component none of whose types may be shared (`Rt.GroupLocalType`, a table by
+    type id made in `Lower/Groups.cs`) has the sentinel stripe `LocalStripe`: its arenas take no stripe lock, and a member's first and
+    last outside reference take the fast paths a program without threads has (`ArenaRetain`, `ArenaRelease`). `IL2WASM_NO_LOCAL_GROUPS=1`:
+    every component locked. t285, t286. idle tree on the desk machine 2.48x to 2.02x the no-threads build.
 
 ### S4. Parallel work
 
