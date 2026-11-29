@@ -407,6 +407,10 @@ public static class Inline
             }
         // (a body that works on the int address of an object (Rt.AddressOf: Il2WasmArrays.GetLength): its arithmetic is not followed, so the object it reads would be released before the read once the body is part of its caller: a callee that may throw is inlined only with its own call keeping the object)
         if (p.MayThrow && body.Blocks.Any(bb => bb.Code.Any(Ownership.IsAddressOf))) return null;
+        // (the runtime's own code and Array's, written for the old front end's lifetimes (raw addresses of objects, borrowed and
+        // taken values): a callee of those that may throw is not inlined, as before inline frames: Array.GetValue of a reflected
+        // array, r52_reflected_arrays checked)
+        if (p.MayThrow && m.OwningType is MetadataType rto && (rto.GetNamespace().StartsWith("Il2Wasm.Runtime") || rto.GetNamespace() == "System" && rto.GetName() == "Array")) return null;
         if (thisArg != null) p.FirstEffectDerefsThis = FirstEffectDerefsThis(body, thisArg, sol);
         s_kept++;
         return p;
