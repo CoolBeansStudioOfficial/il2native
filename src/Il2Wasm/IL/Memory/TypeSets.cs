@@ -1163,6 +1163,15 @@ public sealed partial class ProgramSolution
         }
     }
 
+    /// <summary>The memory keys the byref a method returns may point at (Var(-1): a frame variable). Null: not solved or unknown.</summary>
+    internal IReadOnlyList<MemKey>? AddrRetKeys(MethodDesc m)
+    {
+        if (!TypeSetsSolved || _ts is not { } st || !Covers(m)) return null;
+        if (!st.Ids.TryGetValue(new Var(VarKind.AddrRet, m, 0, default), out int id)) return [];
+        if (st.Sets[id] is not { } set) return null;
+        return set.Items.ToArray().Select(k => Keys[k]).ToArray();
+    }
+
     /// <summary>The library's reference-slot methods: "exchange" (Interlocked.Exchange, CompareExchange: read the old
     /// value, maybe store the new one), "read" (Volatile.Read), "write" (Volatile.Write), or null.</summary>
     readonly Dictionary<MethodDesc, string?> _refSlot = new();
