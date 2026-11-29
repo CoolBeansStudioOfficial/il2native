@@ -96,7 +96,7 @@ public static class IntrinsicSignatures
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
             + "Rt.DeadlockDump Rt.MemStatsOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
             + "Rt.NoPlainParents Rt.NoPlainParts Rt.PlainPartsBreak Rt.NoNodePath Rt.NodePathBreak Rt.NoDyingUp Rt.NoDyingNote "
-            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk Rt.NoHotThreads"),
+            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk"),
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock "

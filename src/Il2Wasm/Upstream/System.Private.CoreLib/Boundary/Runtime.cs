@@ -740,9 +740,6 @@ namespace Il2Wasm.Runtime
         /// <summary>IL2WASM_NO_TAKE_IN=1 (a diagnosis, at compile time): the check at the drop tries what the top owns
         /// alone, as before 2026-11-21 (Dropped).</summary>
         [Intrinsic] static extern bool NoTakeIn();
-        /// <summary>IL2WASM_NO_HOT_THREADS=1 (at compile time, threaded builds): a thread's last freed block of each size
-        /// is not kept aside for its next allocation of the size (HotTable).</summary>
-        [Intrinsic] static extern bool NoHotThreads();
         /// <summary>IL2WASM_NO_FRESH_JOIN=1 (at compile time): an object that joins an arena for the store that links it is
         /// asked whether it is above its container, as any member is (LinkMembers, TakeOwnership).</summary>
         [Intrinsic] static extern bool NoFreshJoin();
@@ -1138,9 +1135,7 @@ namespace Il2Wasm.Runtime
         // with freed blocks.
         // ------------------------------------------------------------------
         const int CacheLimit = 256 * 1024;
-        // (HotTable: per size the plain block this thread freed last, kept aside as s_hot is without threads; the page
-        // still counts it as in use)
-        const int CurTable = 2 * Classes * 4, AvailTable = 4 * Classes * 4, HotTable = 6 * Classes * 4, ThreadTable = 7 * Classes * 4;
+        const int CurTable = 2 * Classes * 4, AvailTable = 4 * Classes * 4, ThreadTable = 6 * Classes * 4;
         [System.ThreadStatic] static int t_heads, t_cached;
 
         static int AllocLocal(int size, int kind)
@@ -1150,12 +1145,6 @@ namespace Il2Wasm.Runtime
             int heads = t_heads;
             if (heads == 0) heads = InitThreadCache();
             int cls = (kind * Classes + (size >> 2)) * 4;
-            if (kind == KindPlain && !NoHotThreads())
-            {
-                int hotSlot = heads + HotTable + (size >> 2) * 4;
-                int hot = Mem.LoadI32(hotSlot);
-                if (hot != 0) { Mem.StoreI32(hotSlot, 0); Zero(hot, size); return hot; }
-            }
             int b = PageTake(heads + cls, size, false);
             if (b != 0) { Zero(b, size); return b; }
             int slot = heads + cls;
@@ -1261,21 +1250,6 @@ namespace Il2Wasm.Runtime
             FlushAllocated();
         }
 
-        /// <summary>A small plain block back to the thread: onto its page when the page is the thread's own, else onto the
-        /// thread's list of the size (FreeObject's usual case with threads, and the block it displaces from the hot slot).</summary>
-        static void FreeToThread(int addr, int s, int heads)
-        {
-            int own = OwnPage(addr);
-            if (own != 0) { PagePut(own, addr); return; }
-            int slot = heads + (s >> 2) * 4;
-            Mem.StoreI32(addr, 0);
-            Mem.StoreI32(addr + 8, Mem.LoadI32(slot));
-            Mem.StoreI32(slot, addr);
-            int cached = t_cached + s;
-            t_cached = cached;
-            if (cached > CacheLimit) FlushThreadCache();
-        }
-
         static void FreeLocal(int addr, int size, int kind)
         {
             size = RoundSmall(size);
@@ -1302,14 +1276,6 @@ namespace Il2Wasm.Runtime
             FlushAllocated();
             int heads = t_heads;
             if (heads == 0) return;
-            // (the blocks kept aside go where a freed block goes, while the thread still owns its pages)
-            for (int c = 4; c < Classes; c++)
-            {
-                int hot = Mem.LoadI32(heads + HotTable + c * 4);
-                if (hot == 0) continue;
-                Mem.StoreI32(heads + HotTable + c * 4, 0);
-                FreeToThread(hot, c << 2, heads);
-            }
             for (int kind = 0; kind < 2; kind++)
                 for (int c = 4; c < Classes; c++)
                 {
@@ -1773,18 +1739,15 @@ namespace Il2Wasm.Runtime
                 int s = RoundSmall(size), heads = t_heads;
                 if ((uint)(s - 16) <= MaxSmall - 16 && heads != 0)
                 {
-                    if (!NoHotThreads())
-                    {
-                        // (kept aside for the thread's next block of the size, as without threads; the one that was
-                        // there goes where a freed block goes)
-                        int hotSlot = heads + HotTable + (s >> 2) * 4;
-                        int old = Mem.LoadI32(hotSlot);
-                        Mem.StoreI32(hotSlot, addr);
-                        Mem.StoreI32(addr, 0);
-                        if (old != 0) FreeToThread(old, s, heads);
-                        return;
-                    }
-                    FreeToThread(addr, s, heads);
+                    int own = OwnPage(addr);
+                    if (own != 0) { PagePut(own, addr); return; }
+                    int slot = heads + (s >> 2) * 4;
+                    Mem.StoreI32(addr, 0);
+                    Mem.StoreI32(addr + 8, Mem.LoadI32(slot));
+                    Mem.StoreI32(slot, addr);
+                    int cached = t_cached + s;
+                    t_cached = cached;
+                    if (cached > CacheLimit) FlushThreadCache();
                     return;
                 }
             }
@@ -1974,17 +1937,6 @@ namespace Il2Wasm.Runtime
                 int s = RoundSmall(size), heads = t_heads;
                 if ((uint)(s - 16) <= MaxSmall - 16 && heads != 0)
                 {
-                    int hotSlot = heads + HotTable + (s >> 2) * 4;
-                    int hot = Mem.LoadI32(hotSlot);
-                    if (hot != 0)
-                    {
-                        // (the block this thread freed last of the size: its page counts it already)
-                        Mem.StoreI32(hotSlot, 0);
-                        for (int p = hot + s - 8; (uint)p > (uint)hot; p -= 8) Mem.StoreI64(p, 0);
-                        Mem.StoreI32(hot, 1);
-                        Mem.StoreI32(hot + 4, typeId);
-                        return hot;
-                    }
                     int pg = Mem.LoadI32(heads + CurTable + (s >> 2) * 4);
                     int head = pg != 0 ? Mem.LoadI32(pg) : 0;
                     if (head != 0)
