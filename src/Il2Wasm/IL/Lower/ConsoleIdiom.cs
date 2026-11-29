@@ -18,10 +18,10 @@ namespace Il2Wasm.IL.Lower;
 /// <para>The shape, from the round before's facts (RoundFacts), each only removing code as the rounds go on:</para>
 /// <list type="bullet">
 /// <item>the only encoder class the program constructs is <c>EncoderNLS</c> (no other encoder, no program's own subclass);</item>
-/// <item>every <c>EncoderNLS</c>'s encoding is of one exact type, <c>UTF8Encoding.UTF8EncodingSealed</c>: the type of
-/// <c>Encoding.UTF8</c> and of the no-BOM one, which a program cannot construct otherwise and whose constructor gives it the
-/// replacement "�" fallback. A program that gives any encoder another encoding (Console.OutputEncoding, a writer over
-/// UTF-16, Latin-1 or a throwing UTF-8) has a field of another type: the stock path;</item>
+/// <item>every encoding the program constructs is of the UTF-8 family (<c>UTF8Encoding</c>, its sealed subclass, and the
+/// console's wrapper of one), and every <c>UTF8Encoding</c> has <c>_isThrowException</c> 0, so its constructor gave it the
+/// replacement "�" fallback. A program with another encoding (UTF-16, Latin-1, ASCII, a user's) or a throwing UTF-8
+/// takes the stock path;</item>
 /// <item>nothing the program reaches sets an EncoderFallback: neither <c>Encoding.set_EncoderFallback</c> (the only way to
 /// change a read-only encoding's fallback, on a Clone) nor <c>Encoder.set_Fallback</c>.</item>
 /// </list>
@@ -86,11 +86,16 @@ public static class ConsoleIdiom
             || sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("the types are not as expected");
         var made = facts.ConstructedOf(encoder);
         if (made.Length != 1 || made[0] != nls) return Skip("encoders constructed: " + string.Join(", ", made.Select(t => t.ToString())));
-        if (nls.GetField("_encoding"u8) is not { } field) return Skip("EncoderNLS has no _encoding");
-        var v = facts.Field(field);
-        if (v.State is not (Val.S.NonNull or Val.S.Typed) || v.Type is not MetadataType et || et.GetName() != "UTF8EncodingSealed"
-            || et.ContainingType is not MetadataType { } outer || outer.GetName() != "UTF8Encoding" || outer.GetNamespace() != "System.Text")
-            return Skip("the encoders' encoding is " + v + "; encodings constructed: " + string.Join(", ", facts.ConstructedOf(encoding).Select(t => t.ToString())));
+        // (every encoding the program constructs is of the UTF-8 family: UTF8Encoding, its sealed subclass (Encoding.UTF8 and the
+        // no-BOM one), and the console's wrapper, which hands out its inner encoding's encoder; so every encoder is UTF-8's)
+        foreach (var t in facts.ConstructedOf(encoding))
+            if (!(t is MetadataType { } ct && ct.GetNamespace() == "System.Text" && (ct.GetName() is "UTF8Encoding" or "ConsoleEncoding" || ct.GetName() == "UTF8EncodingSealed" && ct.ContainingType is { })))
+                return Skip("an encoding other than UTF-8's is constructed: " + t);
+        // (and none of them throws on invalid input: UTF8Encoding's _isThrowException is 0 in every object, so its encoder
+        // fallback is the replacement "�" its constructor makes)
+        if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType utf8 || utf8.GetField("_isThrowException"u8) is not { } thr) return Skip("UTF8Encoding is not as expected");
+        var tv = facts.Field(thr);
+        if (!tv.IsConst || tv.V != 0) return Skip("a UTF-8 encoding that throws on invalid input: _isThrowException is " + tv);
         foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.Reached(x)) return Skip("an encoding's EncoderFallback is set");
         foreach (var x in encoder.GetMethods()) if (x.GetName() == "set_Fallback" && facts.Reached(x)) return Skip("an encoder's Fallback is set");
         if (s_log) Console.Error.WriteLine("console idiom: applied (encoders: EncoderNLS over UTF8EncodingSealed)");
