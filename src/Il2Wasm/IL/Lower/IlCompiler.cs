@@ -1283,6 +1283,9 @@ public sealed partial class IlCompiler
         _finalIds[_typeIds[_ctx.GetWellKnownType(WellKnownType.String)]] = 1;
         for (int i = 0; i < order.Count; i++) _finalIds[_typeIds[order[i]]] = i + 2;
         int Final(TypeDesc t) => _finalIds[_typeIds[t]];
+        // (IL2WASM_IL_TYPE_IDS=file: each type's id in the module, to read a dispatch trace's type id)
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_TYPE_IDS") is { Length: > 0 } idsFile)
+            System.IO.File.WriteAllLines(idsFile, _types.Select((t, i) => $"{_finalIds[i]}\t{t}").OrderBy(l => int.Parse(l.AsSpan(0, l.IndexOf('\t')))));
 
         // dispatch stubs: a switch on the receiver's type id over the constructed types
         foreach (var (slot, f) in _stubs)
