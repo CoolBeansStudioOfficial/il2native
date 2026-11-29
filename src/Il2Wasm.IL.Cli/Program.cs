@@ -1,18 +1,39 @@
-// il2wasm-il <main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>]
+// il2wasm-il <project | main assembly> -o <module.wasm> [options]
 //
-// Compiles a `dotnet build` output with the IL front end: the main assembly, the assemblies next to it (project and
-// package references), and the framework: the IL CoreLib and the stock libraries above it, with the runtime's binding
+// Compiles a .NET project (SPEC 1, 8): given a project file (or a directory holding one), it is built as `dotnet build`
+// builds it, NuGet restore included, and the assembly the build writes is compiled; given an assembly, that `dotnet
+// build` output is compiled as it is. The program is the main assembly, the assemblies next to it (project and
+// package references) and the framework: the IL CoreLib and the stock libraries above it, with the runtime's binding
 // table of native libraries (il2wasm.natives.txt). The framework directory is --framework, else $IL2WASM_FRAMEWORK,
 // else artifacts/framework of the repository the command line is in (tools/build-corelib.mjs makes it).
+//
+// The roots (SPEC 6.1): Main when the program has one; otherwise its exports, the [UnmanagedCallersOnly(EntryPoint =
+// ...)] methods of the main assembly and of every assembly next to it that is not the framework's (a package can
+// carry exports: an engine package's callbacks). A library with neither is an error.
+//
+// options:
+//   -o <file>              the module
+//   --checked              the checked build (freed memory poisoned, never reused; counts verified)
+//   --max-pages <n>        the module's largest memory in 64 KiB pages (default 16384, 1 GiB; at most 65536)
+//   --framework <dir>      the framework directory
+//   -c <configuration>     the configuration a project is built in (default Release)
+//   -p:<name>=<value>      an MSBuild property for the project's build (repeatable)
+//   -r <assembly>          one more assembly in the program (repeatable): its exports are roots too
+//   --no-build             a project's output as the last build left it
+using System.Diagnostics;
+using System.Reflection.Metadata;
 using Il2Wasm.IL.Lower;
 using Il2Wasm.IL.Types;
+using Internal.TypeSystem.Ecma;
 
 // (a crash, a stack overflow included, ends the process without Windows' error dialogs on the desk)
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
-string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK");
-bool isChecked = false;
+string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK"), configuration = "Release";
+bool isChecked = false, noBuild = false;
 int maxPages = 0;
+var properties = new List<string>();
+var extra = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -21,7 +42,11 @@ for (int i = 0; i < args.Length; i++)
         case "--checked": isChecked = true; break;
         case "--max-pages": maxPages = int.Parse(args[++i]); break;
         case "--framework": framework = args[++i]; break;
+        case "-c": configuration = args[++i]; break;
+        case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
+        case "--no-build": noBuild = true; break;
         default:
+            if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-il: unknown option {args[i]}"); return 2; }
             input = args[i];
             break;
@@ -29,7 +54,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-il <main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>]");
+    Console.Error.WriteLine("usage: il2wasm-il <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build]");
     return 2;
 }
 framework ??= FindFramework();
@@ -40,24 +65,38 @@ if (framework == null || !File.Exists(Path.Combine(framework, "System.Private.Co
 }
 try
 {
+    var assembly = ProjectBuild.MainAssembly(input, configuration!, properties, noBuild);
+    if (assembly == null) return 1;
     var ctx = new IlContext();
-    var appDir = Path.GetDirectoryName(Path.GetFullPath(input))!;
+    var appDir = Path.GetDirectoryName(assembly)!;
     var frameworkFiles = Directory.GetFiles(framework, "*.dll");
     var names = frameworkFiles.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    // (the framework's assemblies win over a copy next to the program)
-    ctx.AddAssemblies(Directory.GetFiles(appDir, "*.dll").Where(f => !names.Contains(Path.GetFileNameWithoutExtension(f))).Concat(frameworkFiles).Append(Path.GetFullPath(input)));
+    // (the framework's assemblies win over a copy next to the program; an assembly given by -r wins over one next to it)
+    var extraNames = extra.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var appFiles = Directory.GetFiles(appDir, "*.dll").Where(f => !names.Contains(Path.GetFileNameWithoutExtension(f)) && !extraNames.Contains(Path.GetFileNameWithoutExtension(f))
+        && !string.Equals(Path.GetFullPath(f), assembly, StringComparison.OrdinalIgnoreCase) && IsManaged(f)).Concat(extra).ToList();
+    ctx.AddAssemblies(appFiles.Concat(frameworkFiles).Append(assembly));
     ctx.SetCoreLib();
-    var main = ctx.Load(Path.GetFileNameWithoutExtension(input));
-    var entry = main.EntryPoint ?? throw new InvalidOperationException($"{input} has no entry point");
+    var main = ctx.Load(Path.GetFileNameWithoutExtension(assembly));
+    var entry = main.EntryPoint;
     // (the project's feature switches: its runtimeconfig.json's configProperties)
-    Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(Path.GetFullPath(input), ".runtimeconfig.json"));
+    Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(assembly, ".runtimeconfig.json"));
     var c = new IlCompiler(ctx) { Checked = isChecked, MaxPages = maxPages };
+    c.ProgramModule = main;
+    foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
     var natives = Path.Combine(framework, "il2wasm.natives.txt");
     if (File.Exists(natives)) c.LoadNatives(natives);
+    c.FindNativeLibraries(appFiles.Append(assembly).Select(Path.GetDirectoryName).Distinct()!);
+    if (entry == null && !c.HasExports(null))
+    {
+        Console.Error.WriteLine($"il2wasm-il: error: {assembly} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
+        return 1;
+    }
     var bytes = c.Compile(entry);
     foreach (var w in c.Warnings.Distinct()) Console.Error.WriteLine("warning: " + w);
     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
     File.WriteAllBytes(output, bytes);
+    c.CopyNativeLibraries(Path.GetDirectoryName(Path.GetFullPath(output))!);
     return 0;
 }
 catch (Exception e)
@@ -67,12 +106,72 @@ catch (Exception e)
     return 1;
 }
 
+static bool IsManaged(string file)
+{
+    try
+    {
+        using var pe = new System.Reflection.PortableExecutable.PEReader(File.OpenRead(file));
+        return pe.HasMetadata && pe.GetMetadataReader().IsAssembly;
+    }
+    catch (BadImageFormatException) { return false; }
+}
+
 static string? FindFramework()
 {
     foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         for (var d = new DirectoryInfo(start); d != null; d = d.Parent)
             if (File.Exists(Path.Combine(d.FullName, "artifacts", "framework", "System.Private.CoreLib.dll"))) return Path.Combine(d.FullName, "artifacts", "framework");
     return null;
+}
+
+/// <summary>A project's build (SPEC 8: restore is .NET's): `dotnet build`, then the assembly it wrote (TargetPath).</summary>
+static class ProjectBuild
+{
+    /// <summary>The main assembly: the input itself when it is one, else the project's built output; null when the
+    /// build failed (its output is on the console).</summary>
+    public static string? MainAssembly(string input, string configuration, List<string> properties, bool noBuild)
+    {
+        var full = Path.GetFullPath(input);
+        if (File.Exists(full) && (full.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) return full;
+        string project = full;
+        if (Directory.Exists(full))
+        {
+            var found = Directory.GetFiles(full, "*.*proj").Where(f => !f.EndsWith(".shproj")).ToArray();
+            if (found.Length != 1) { Console.Error.WriteLine($"il2wasm-il: error: {full} holds {(found.Length == 0 ? "no project file" : "more than one project file")}; name one"); return null; }
+            project = found[0];
+        }
+        if (!File.Exists(project)) { Console.Error.WriteLine($"il2wasm-il: error: no such project or assembly: {input}"); return null; }
+        var props = new List<string> { "-p:Configuration=" + configuration };
+        props.AddRange(properties.Select(p => "-p:" + p));
+        if (!noBuild)
+        {
+            var sw = Stopwatch.StartNew();
+            int status = Dotnet(["build", project, "-nologo", "-v", "q", .. props], echo: true, out _);
+            if (status != 0) { Console.Error.WriteLine($"il2wasm-il: error: dotnet build {Path.GetFileName(project)} failed ({status})"); return null; }
+            Console.Error.WriteLine($"il2wasm-il: built {Path.GetFileName(project)} in {sw.Elapsed.TotalSeconds:F1} s");
+        }
+        if (Dotnet(["msbuild", project, "-nologo", "-getProperty:TargetPath", .. props], echo: false, out var text) != 0 || text.Trim().Length == 0)
+        { Console.Error.WriteLine($"il2wasm-il: error: no TargetPath from {Path.GetFileName(project)}: {text.Trim()}"); return null; }
+        var target = text.Trim().Split('\n').Last().Trim();
+        if (!File.Exists(target)) { Console.Error.WriteLine($"il2wasm-il: error: the build wrote no {target}"); return null; }
+        return Path.GetFullPath(target);
+    }
+
+    static int Dotnet(string[] args, bool echo, out string stdout)
+    {
+        var psi = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, UseShellExecute = false };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        // (the build's own server processes would outlive the command line and hold its files)
+        psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        using var p = Process.Start(psi)!;
+        var sb = new System.Text.StringBuilder();
+        string? line;
+        while ((line = p.StandardOutput.ReadLine()) != null) { sb.AppendLine(line); if (echo && line.Trim().Length > 0) Console.Error.WriteLine(line); }
+        p.WaitForExit();
+        stdout = sb.ToString();
+        return p.ExitCode;
+    }
 }
 
 static class NoDialogs

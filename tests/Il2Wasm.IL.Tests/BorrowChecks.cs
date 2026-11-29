@@ -117,7 +117,9 @@ static class BorrowChecks
             c.True("a store of the borrowed value itself: still borrowed (IL2WASM_NO_SELF_STORES flips it)", AllBorrowed("SelfStore"));
             c.True("an element read: borrowed", AllBorrowed("Elem"));
             c.True("a store into a string[] while an object[] element is borrowed: flips (array covariance)", AnyFlipped("ElemCovariant"));
-            c.True("a field of a call's result that dies at once: flips (the root dies)", AnyFlipped("RootDies"));
+            // (the plan keeps the root alive to the borrow's last use: borrowed; IL2WASM_NO_ROOT_EXTEND=1: flips, the root dies)
+            if (Environment.GetEnvironmentVariable("IL2WASM_NO_ROOT_EXTEND") == "1") c.True("a field of a call's result that dies at once: flips (the root dies)", AnyFlipped("RootDies"));
+            else c.True("a field of a call's result that dies at once: borrowed, the root kept alive to its last use", AllBorrowed("RootDies"));
             c.True("a field of a value live over the borrow: borrowed", AllBorrowed("RootLives"));
             c.True("a cast of a borrowed field: borrowed with it", AllBorrowed("Cast"));
         }

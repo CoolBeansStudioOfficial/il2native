@@ -18,6 +18,9 @@ namespace Il2Wasm.IL.Lower;
 sealed partial class FunctionLowering
 {
     readonly IlCompiler C;
+    /// <summary>Array accesses whose index is proven in range of an array that is not null (Ir/BoundsFacts.cs): lowered
+    /// without the call that checks them.</summary>
+    readonly HashSet<Node> _inBounds;
     readonly Body _body;
     readonly MethodPlan _own;
     readonly WasmFunction _fn;
@@ -33,6 +36,7 @@ sealed partial class FunctionLowering
     public FunctionLowering(IlCompiler c, Body body, MethodPlan own, WasmFunction fn)
     {
         C = c; _body = body; _own = own; _fn = fn; E = new Emitter(fn);
+        _inBounds = BoundsFacts.InBounds(body);
         SelfTest(); // (IL2WASM_LOWER_SELFTEST: FunctionLowering.SelfTest.cs; nothing by default)
         foreach (var a in body.Args) _local[a] = (int)a.I;
         _varLocal = body.Vars.Select(v => v.InFrame ? -1 : E.AddLocal(ValOf(v.Kind))).ToArray();
@@ -171,6 +175,17 @@ sealed partial class FunctionLowering
         l = E.AddLocal(ValOf(n.Kind));
         _local[n] = l;
         return l;
+    }
+
+    /// <summary>The address of the element an access names (LdElem, LdElemA, StElem), after the null and bounds checks;
+    /// none of them when Ir/BoundsFacts.cs has proven the index in range of an array that is not null.</summary>
+    void ElemAddress(Node n, TypeDesc et)
+    {
+        Get(n.A[0]); Get(n.A[1]);
+        if (!_inBounds.Contains(n)) { E.Call(C.Rt.ElemAddr(Kinds.SizeOf(et))); return; }
+        int size = Kinds.SizeOf(et);
+        if (size != 1) { E.I32(size); E.Op(WOp.I32Mul); }
+        E.Op(WOp.I32Add); E.I32(16); E.Op(WOp.I32Add);
     }
 
     void Get(Node n)
@@ -351,7 +366,7 @@ sealed partial class FunctionLowering
         foreach (var n in b.Code)
         {
             // il-runtime: each operation's file and line, from the PDB (DebugInfo.cs)
-            if (n.ILOffset >= 0) E.CurrentPos = C.PositionOf(_body.Method, n.ILOffset);
+            if (n.ILOffset >= 0) { E.CurrentPos = C.PositionOf(n.Inl?.Method ?? _body.Method, n.ILOffset); E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); }
             if (n.IsTerminator) { EmitTerminator(x, b, n, ctx); return; }
             EmitOp(n);
         }
@@ -790,11 +805,14 @@ sealed partial class FunctionLowering
                 Set(n);
                 return;
             }
-            case Opc.LdLen: Get(n.A[0]); E.Call(C.Rt.NonNull); E.Load(WOp.I32Load, 12); Set(n); return;
+            case Opc.LdLen:
+                // (a new array of constant length: its length, as the program wrote it)
+                if (!BoundsFacts.Off && BoundsFacts.ConstLength(n.A[0]) is var cl and >= 0) { E.I32(cl); Set(n); return; }
+                Get(n.A[0]); E.Call(C.Rt.NonNull); E.Load(WOp.I32Load, 12); Set(n); return;
             case Opc.LdElem:
             {
                 var et = (TypeDesc)n.X!;
-                Get(n.A[0]); Get(n.A[1]); E.Call(C.Rt.ElemAddr(Kinds.SizeOf(et)));
+                ElemAddress(n, et);
                 if (n.Kind == VK.Struct) { LoadStruct(n); return; }
                 Load(et, 0);
                 if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(C.Rt.Retain); }
@@ -810,13 +828,13 @@ sealed partial class FunctionLowering
                     Get(n.A[0]); E.Call(C.Rt.NonNull); E.Load(WOp.I32Load, 4); E.Tid(C.TypeId(at)); E.Op(WOp.I32Ne);
                     E.If(); E.Call(C.FunctionFor(C.CoreMethod("System", "ThrowHelper", "ThrowArrayTypeMismatchException"))); E.End();
                 }
-                Get(n.A[0]); Get(n.A[1]); E.Call(C.Rt.ElemAddr(Kinds.SizeOf((TypeDesc)n.X!))); Set(n);
+                ElemAddress(n, (TypeDesc)n.X!); Set(n);
                 return;
             case Opc.StElem:
             {
                 var et = (TypeDesc)n.X!;
                 int addr = Temp(ValType.I32);
-                Get(n.A[0]); Get(n.A[1]); E.Call(C.Rt.ElemAddr(Kinds.SizeOf(et))); E.Set(addr);
+                ElemAddress(n, et); E.Set(addr);
                 // a reference stored into an array whose element type it may not be (string[] as object[]): the
                 // covariance check (ArrayTypeMismatchException), unless the value is null, or the array's element type
                 // is sealed and the value is of that type (an object stored into a string[] reached through an object[]
@@ -865,8 +883,10 @@ sealed partial class FunctionLowering
             {
                 var f = (FieldDesc)n.X!;
                 C.CctorCheck(E, f.OwningType);
-                E.I32Addr(C.StaticAddress(f));
+                var sa = C.StaticAddress(f);
+                E.I32Addr(sa);
                 if (n.Kind == VK.Struct) { LoadStruct(n); return; }
+                if (n.Kind == VK.Ref) C.NoteStableStatic(_fn, _body.Method, f, sa);
                 Load(f.FieldType, 0);
                 if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(C.Rt.Retain); }
                 Set(n);
@@ -1097,11 +1117,39 @@ sealed partial class FunctionLowering
         void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
         void Container() => Get(site.A[0]);
         Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        bool oldGoes = OldReleased(site);
+        // The store's own first question, without a call (IL2WASM_NO_INLINE_LINKS=1: always the call):
+        // - Fresh (the container proven fresh here): while the container is a plain object (a count above 0) and the
+        //   value is not the container itself, nothing can reach the container, so the store closes no cycle: a plain
+        //   counted store (Rt.ArenaLinkFresh's first case, written out);
+        // - Link through a container this code holds a count of (the plan's Owned value): when that count is its only
+        //   one (exactly 1), no object refers to the container, so nothing the value leads to can lead back to it: a
+        //   plain counted store too (Rt.ArenaLinkOwned's case). A list's nodes reversed in place, a tree's root given
+        //   a new subtree: each such store is one of these.
+        // The plain way's old value is a plain container's, a plain counted reference (Rt.ArenaUnlinkFresh's first
+        // case). Otherwise the fallback's link and unlink, as before.
+        bool owned = gk == StoreKind.Link && Holds(site.A[0]) && site.A[0].Op is not (Opc.Const or Opc.LdNull);
+        if (!s_noInlineLinks && (gk == StoreKind.Fresh || owned))
+        {
+            Container(); E.Load(WOp.I32Load); E.I32(owned ? 1 : 0); E.Op(owned ? WOp.I32Eq : WOp.I32GtS);
+            E.Get(val); Container(); E.Op(WOp.I32Ne); E.Op(WOp.I32And);
+            E.If();
+            if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
+            E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
+            if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
+            E.Else();
+            E.Get(val); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaLinkFn); E.Set(val);
+            if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
+            E.Set(old);
+            E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
+            E.Get(old); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaUnlinkFn);
+            E.End();
+            return;
+        }
         E.Get(val);
         if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaLinkFreshFn : C.ArenaLinkFn); }
         else { Slot(); E.Call(C.LinkAtFn); }
         E.Set(val);
-        bool oldGoes = OldReleased(site);
         if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
         E.Set(old);
         E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
@@ -1110,6 +1158,9 @@ sealed partial class FunctionLowering
         if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaUnlinkFreshFn : C.ArenaUnlinkFn); }
         else { Slot(); E.Call(C.UnlinkAtFn); }
     }
+    static readonly bool s_noInlineLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_LINKS") == "1";
+
+    static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2WASM_NO_CONST_DIV") == "1";
 
     void Binary(Node n)
     {
@@ -1126,6 +1177,18 @@ sealed partial class FunctionLowering
                 BinOp.Add => d ? WOp.F64Add : WOp.F32Add, BinOp.Sub => d ? WOp.F64Sub : WOp.F32Sub,
                 BinOp.Mul => d ? WOp.F64Mul : WOp.F32Mul, BinOp.Div => d ? WOp.F64Div : WOp.F32Div,
                 _ => throw new NotSupportedException("float " + op),
+            });
+            return;
+        }
+        if (!n.Ovf && op is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && !s_noConstDiv && b.Op == Opc.Const && (i64 ? b.I : (int)b.I) != 0
+            && (op is BinOp.DivUn or BinOp.RemUn || (i64 ? b.I : (int)b.I) != -1))
+        {
+            // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
+            Get(a); Get(b);
+            E.Op(op switch
+            {
+                BinOp.Div => i64 ? WOp.I64DivS : WOp.I32DivS, BinOp.DivUn => i64 ? WOp.I64DivU : WOp.I32DivU,
+                BinOp.Rem => i64 ? WOp.I64RemS : WOp.I32RemS, _ => i64 ? WOp.I64RemU : WOp.I32RemU,
             });
             return;
         }

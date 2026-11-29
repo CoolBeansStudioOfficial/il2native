@@ -63,6 +63,18 @@ public sealed partial class Importer
         /// <summary>isinst T or castclass T of a box of T: the box (it is a T).</summary>
         static bool CastOfBox(Node o, TypeDesc t) => !NoBoxFold && o.Op == Opc.Box && o.X == t && !t.IsNullable;
 
+        /// <summary>isinst or castclass of a box of T to another type t: whether a T converts to t (an interface it
+        /// implements, object, ValueType), null when that is not known here. IL2WASM_NO_BOX_CAST_FOLD=1: unknown.</summary>
+        static bool? BoxCastKnown(Node o, TypeDesc t)
+        {
+            if (NoBoxFold || s_noBoxCastFold || o.Op != Opc.Box || o.X is not TypeDesc bt || bt.IsNullable || t.IsNullable) return null;
+            if (bt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
+            if (bt.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
+            return bt.CanCastTo(t);
+        }
+        static readonly bool s_noBoxCastFold = Environment.GetEnvironmentVariable("IL2WASM_NO_BOX_CAST_FOLD") == "1";
+        static readonly bool s_noBoxCall = Environment.GetEnvironmentVariable("IL2WASM_NO_BOX_CALL") == "1";
+
         /// <summary>A box that is never null compared with null (ceq, cgt.un, and the branches on it): a constant.</summary>
         Node? CompareBoxWithNull(CmpOp op, Node a, Node b)
         {

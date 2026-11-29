@@ -65,21 +65,21 @@ public sealed class RoundFacts
         'r' => ReturnCore((MethodDesc)key).ToString(),
         'f' => FieldCore((FieldDesc)key).ToString(),
         'w' => WrittenCore((FieldDesc)key) ? "1" : "0",
-        'i' => ImplsText(ImplsCore((MethodDesc)key)),
+        'i' => ImplsTextOf((MethodDesc)key),
         _ => throw new InvalidOperationException("read " + kind),
     };
 
-    /// <summary>A slot's implementations as the text a read records, made once per array (each call site of a slot
-    /// records the read: a slot with a thousand implementations made a string of a hundred kilobytes at every one, two
-    /// gigabytes in all when the compiler compiled itself).</summary>
-    string ImplsText(MethodDesc[]? impls)
+    static string ImplsText(MethodDesc[]? impls) => impls == null ? "-" : string.Join(";", impls.Select(x => x.ToString()));
+
+    /// <summary>A slot's implementations as text, made once per round (the import cache records and replays it for
+    /// every import that reads the slot; one copy each).</summary>
+    string ImplsTextOf(MethodDesc slot)
     {
-        if (impls == null) return "-";
-        if (!_implsText.TryGetValue(impls, out var t)) _implsText[impls] = t = string.Join(";", impls.Select(x => x.ToString()));
+        if (!_implsText.TryGetValue(slot, out var t)) _implsText[slot] = t = ImplsText(ImplsCore(slot));
         return t;
     }
 
-    readonly Dictionary<MethodDesc[], string> _implsText = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<MethodDesc, string> _implsText = new();
 
     /// <summary>The types the round before constructed (made objects of: new, boxes, arrays, the runtime's own).</summary>
     public HashSet<TypeDesc> Constructed = [];
@@ -150,7 +150,7 @@ public sealed class RoundFacts
     public MethodDesc[]? Impls(MethodDesc slot)
     {
         var v = ImplsCore(slot);
-        Log?.Add(('i', slot, 0, ImplsText(v)));
+        Log?.Add(('i', slot, 0, ImplsTextOf(slot)));
         return v;
     }
 

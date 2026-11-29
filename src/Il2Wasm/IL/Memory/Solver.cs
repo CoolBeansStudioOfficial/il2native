@@ -31,13 +31,14 @@ public sealed class Solver
     readonly HashSet<MethodDesc> _slotSet = [];
     readonly List<TypeDesc> _constructed = [];
     readonly HashSet<TypeDesc> _constructedSet = [];
-    readonly DispatchIndex _dispatch;
+    /// <summary>Per slot, how many of _constructed (append-only) it was resolved over (the pairs done are a prefix).</summary>
+    readonly Dictionary<MethodDesc, int> _resolvedUpTo = new();
     readonly HashSet<MethodDesc> _taken = [];
     readonly HashSet<TypeDesc> _initialized = [];
     /// <summary>IL2WASM_MEM_TRACE=1: the reach phase's counts on stderr.</summary>
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "1";
 
-    public Solver(IReachHost host) { _host = host; _dispatch = new DispatchIndex(_constructed); }
+    public Solver(IReachHost host) { _host = host; }
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     static readonly bool s_heap = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE_HEAP") == "1";
 
@@ -52,7 +53,6 @@ public sealed class Solver
     /// code outside the IR calls), for the type sets' unknown parameters.</summary>
     readonly List<MethodDesc> _externalRoots = [];
     bool _reaching;
-    int _imported;
 
     public void Root(MethodDesc m)
     {
@@ -74,7 +74,6 @@ public sealed class Solver
                 var m = _work.Dequeue();
                 var u = _host.Import(m);
                 _units[m] = u;
-                if (s_trace && ++_imported % 5000 == 0) Console.Error.WriteLine($"mem: reach {_imported} imported, {_work.Count} queued, {_constructed.Count} constructed, {_slots.Count} slots; {_clock.ElapsedMilliseconds} ms, heap {GC.GetTotalMemory(false) >> 20} MB");
                 if (u?.Summary is not { } s) continue;
                 foreach (var c in s.Calls) Root(c);
                 foreach (var t in s.Initializes) if (_initialized.Add(t) && t.GetStaticConstructor() is { } cctor) Root(cctor);
@@ -119,8 +118,12 @@ public sealed class Solver
     {
         bool any = false;
         foreach (var slot in _slots.ToList())
-            foreach (var x in _dispatch.Unvisited(slot, _constructed.Count))
-                if (_host.Resolve(x, slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
+        {
+            int n = _constructed.Count;
+            for (int i = _resolvedUpTo.GetValueOrDefault(slot); i < n; i++)
+                if (_host.Resolve(_constructed[i], slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
+            _resolvedUpTo[slot] = n;
+        }
         return any || _work.Count > 0;
     }
 
@@ -194,7 +197,7 @@ public sealed class Solver
     public void CheckEncodable()
     {
         if (NeedsAnotherRound)
-            throw new InvalidOperationException("release effects: the last round imported late what its solve left out (a dependent handle's setter, or a method with references the type sets did not see), and the rounds past the cap did not settle it (raise IL2WASM_IL_ROUNDS)");
+            throw new InvalidOperationException("release effects: a dependent handle's setter was imported late in the last round, after its solve left dependents' releases out (raise IL2WASM_IL_ROUNDS)");
     }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2WASM_VERIFY") == "1";
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_LATE_TRACE") == "1";
@@ -244,10 +247,12 @@ public sealed class Solver
         foreach (var t in _constructed) sol.AddConstructed(t);
         foreach (var slot in _slots) sol.AddSlot(slot);
         sol.Freeze();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); }
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
         sol.SolveGroups();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
         _typeSets = sol.TypeSetsSolved;
         foreach (var m in _order)
             if (_units[m] is { Summary: { } } u)
@@ -258,6 +263,7 @@ public sealed class Solver
                 if (s_verify && u.Body is { } vb && ProgramSolution.ReleaseViolations(vb, skip, exact) is { Count: > 0 } bad)
                     throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
             }
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   released");
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
         return sol;
@@ -566,6 +572,37 @@ public sealed partial class ProgramSolution
         }
         catch (Exception) { return false; }
         return true;
+    }
+
+    readonly Dictionary<FieldDesc, bool> _cctorOnly = new();
+
+    /// <summary>A static field no code stores but its own type's static constructor: no other method stores it or takes
+    /// its address (the summaries' StaticsWritten), and reflection cannot set it. Weaker than Persistent (any number of
+    /// stores in the constructor, loops included, and no readonly needed): what a loop reads of it outside that
+    /// constructor is the same at every turn (Wasm/StaticLoads.cs, the IL front end's StableStatics).</summary>
+    public bool WrittenOnlyByOwnCctor(FieldDesc f)
+    {
+        f = f.GetTypicalFieldDefinition();
+        if (_cctorOnly.TryGetValue(f, out var r)) return r;
+        r = f.IsStatic && !f.IsThreadStatic && !Il2Wasm.IL.Reach.ProgramFacts.Off;
+        if (r)
+        {
+            _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+            if (_reflectionSets == true) r = false;
+        }
+        if (r)
+        {
+            var key = MemKey.Static(f);
+            foreach (var m in Methods.Items)
+            {
+                // (a method without a summary could store anything)
+                if (!_summaries.TryGetValue(m, out var su) || su == null) { r = false; break; }
+                if (!(su.Stores.Contains(key) || su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f))) continue;
+                if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { r = false; break; }
+            }
+        }
+        _cctorOnly[f] = r;
+        return r;
     }
 
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
