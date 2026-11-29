@@ -141,7 +141,9 @@ public sealed partial class IlCompiler
     TypeMembers MembersOf(TypeDesc t, List<MemberQuery> qs)
     {
         var r = new TypeMembers();
-        var seenMethods = new HashSet<string>(StringComparer.Ordinal);
+        // (a virtual member a derived one overrides is not listed again: its slot is taken; a hiding non-virtual one is)
+        var overriddenMethods = new HashSet<string>(StringComparer.Ordinal);
+        var seenProps = new HashSet<string>(StringComparer.Ordinal);
         var propMethods = new List<MethodDesc>();
         for (TypeDesc? b = t; b != null; b = b.BaseType)
         {
@@ -162,6 +164,7 @@ public sealed partial class IlCompiler
             r.Fields.AddRange(declared.Where(x => x.Field.IsStatic && !x.Field.IsLiteral));
             r.Fields.AddRange(declared.Where(x => x.Field.IsLiteral));
             // properties (their accessors are methods of the record: the runtime finds them by name)
+            var declaredProps = new List<string>();
             if (b.GetTypeDefinition() is EcmaType et)
             {
                 var md = et.MetadataReader;
@@ -176,7 +179,13 @@ public sealed partial class IlCompiler
                     bool isPublic = get != null && IsPublic(get) || set != null && IsPublic(set);
                     if (inherited && !isPublic && (get == null || IsPrivateAccess(((EcmaMethod)get.GetTypicalMethodDefinition()).Attributes)) && (set == null || IsPrivateAccess(((EcmaMethod)set.GetTypicalMethodDefinition()).Attributes))) continue;
                     string name = md.GetString(pd.Name);
+                    int indexCount = get != null ? get.Signature.Length : set!.Signature.Length - 1;
+                    var indexTypes = get != null ? Enumerable.Range(0, indexCount).Select(i => get.Signature[i].ToString()) : Enumerable.Range(0, indexCount).Select(i => set!.Signature[i].ToString());
+                    string pkey = name + "(" + string.Join(",", indexTypes) + ")";
+                    bool virt = get != null && get.IsVirtual || set != null && set.IsVirtual;
+                    if (inherited && virt && seenProps.Contains(pkey)) continue;
                     if (!Wanted(qs, QKind.Property, name, isStatic, isPublic)) continue;
+                    declaredProps.Add(pkey);
                     var ptype = get != null ? get.Signature.ReturnType : set!.Signature[set.Signature.Length - 1];
                     int pflags = (isStatic ? 1 : 0) | AccessBits((EcmaMethod)(get ?? set!).GetTypicalMethodDefinition()) | (get != null && IsPublic(get) ? 256 : 0) | (set != null && IsPublic(set) ? 512 : 0);
                     Reflectable(ptype); Reflectable(b);
@@ -197,7 +206,9 @@ public sealed partial class IlCompiler
                     if (rem != null) propMethods.Add(rem);
                 }
             }
+            foreach (var k in declaredProps) seenProps.Add(k);
             // methods and constructors
+            var declaredVirtual = new List<string>();
             foreach (var m in b.GetMethods())
             {
                 if (m.HasInstantiation || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor) continue;
@@ -211,20 +222,21 @@ public sealed partial class IlCompiler
                     continue;
                 }
                 if (inherited && IsPrivateAccess(em.Attributes)) continue;
+                string sigKey = m.GetName() + "(" + string.Join(",", Enumerable.Range(0, m.Signature.Length).Select(i => m.Signature[i].ToString())) + ")";
+                // (an override takes its slot from the base's method: declared in the derived type, virtual and not a new slot)
+                if (m.IsVirtual && !m.IsNewSlot) declaredVirtual.Add(sigKey);
+                if (inherited && m.IsVirtual && overriddenMethods.Contains(sigKey)) continue;
                 bool wanted = Wanted(qs, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic) || propMethods.Contains(m);
                 if (!wanted) continue;
                 if (!Listable(m)) continue;
-                string sigKey = m.GetName() + "(" + string.Join(",", Enumerable.Range(0, m.Signature.Length).Select(i => m.Signature[i].ToString())) + ")";
-                if (!seenMethods.Add(sigKey)) continue;
                 r.Methods.Add(MakeMethod(m, em));
             }
+            foreach (var k in declaredVirtual) overriddenMethods.Add(k);
         }
         // (a property whose accessors the method scan did not reach, from an inherited property: the accessors are added)
         foreach (var am in propMethods)
         {
             if (r.Methods.Any(x => x.Method == am) || am.GetTypicalMethodDefinition() is not EcmaMethod aem || !Listable(am)) continue;
-            string sigKey = am.GetName() + "(" + string.Join(",", Enumerable.Range(0, am.Signature.Length).Select(i => am.Signature[i].ToString())) + ")";
-            if (!seenMethods.Add(sigKey)) continue;
             r.Methods.Add(MakeMethod(am, aem));
         }
         return r;
@@ -581,25 +593,7 @@ public sealed partial class IlCompiler
             words[0] = ms.Fields.Count;
             relocs.Add((1 * 4, DataBlob([.. bytes], 4, rl)));
         }
-        if (ms.Props.Count > 0)
-        {
-            var bytes = new List<byte>();
-            var rl = new List<(int, IAddress)>();
-            foreach (var pr in ms.Props)
-            {
-                int at = bytes.Count;
-                var w = new int[PropEntryWords];
-                w[1] = final(pr.Type); w[2] = pr.Flags;
-                // (the accessor thunks: nonzero when there is one; the runtime finds the methods by name)
-                w[3] = pr.Get != null ? 1 : 0; w[4] = pr.Set != null ? 1 : 0;
-                w[5] = final(pr.Declaring); w[6] = pr.Attrs.Count; w[8] = pr.Token;
-                rl.Add((at, StringLiteral(pr.Name)));
-                if (AttrList(pr.Attrs, final) is { } al) rl.Add((at + 7 * 4, al));
-                foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
-            }
-            words[2] = ms.Props.Count;
-            relocs.Add((3 * 4, DataBlob([.. bytes], 4, rl)));
-        }
+        Blob? methodsBlob = null;
         if (ms.Methods.Count > 0)
         {
             var bytes = new List<byte>();
@@ -624,7 +618,28 @@ public sealed partial class IlCompiler
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
             }
             words[4] = ms.Methods.Count;
-            relocs.Add((5 * 4, DataBlob([.. bytes], 4, rl)));
+            methodsBlob = DataBlob([.. bytes], 4, rl);
+            relocs.Add((5 * 4, methodsBlob));
+        }
+        if (ms.Props.Count > 0)
+        {
+            var bytes = new List<byte>();
+            var rl = new List<(int, IAddress)>();
+            foreach (var pr in ms.Props)
+            {
+                int at = bytes.Count;
+                var w = new int[PropEntryWords];
+                w[1] = final(pr.Type); w[2] = pr.Flags;
+                // (the accessors: their entries in the methods)
+                if (pr.Get != null && ms.Methods.FindIndex(x => x.Method == pr.Get) is var gi and >= 0) rl.Add((at + 3 * 4, new LateAddr(() => methodsBlob!.Address + 4 * MethodEntryWords * gi)));
+                if (pr.Set != null && ms.Methods.FindIndex(x => x.Method == pr.Set) is var si and >= 0) rl.Add((at + 4 * 4, new LateAddr(() => methodsBlob!.Address + 4 * MethodEntryWords * si)));
+                w[5] = final(pr.Declaring); w[6] = pr.Attrs.Count; w[8] = pr.Token;
+                rl.Add((at, StringLiteral(pr.Name)));
+                if (AttrList(pr.Attrs, final) is { } al) rl.Add((at + 7 * 4, al));
+                foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
+            }
+            words[2] = ms.Props.Count;
+            relocs.Add((3 * 4, DataBlob([.. bytes], 4, rl)));
         }
         if (ms.Ctors.Count > 0)
         {
