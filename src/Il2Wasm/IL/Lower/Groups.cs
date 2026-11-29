@@ -54,6 +54,12 @@ public sealed partial class IlCompiler
     internal WasmFunction ArenaLinkFn => ArenaRt("ArenaLink");
     internal WasmFunction ArenaUnlinkFn => ArenaRt("ArenaUnlink");
     internal WasmFunction ArenaPinFn => ArenaRt("ArenaPin");
+    /// <summary>A static readonly array of objects that can be on a cycle: its elements, as stored, are pinned too.</summary>
+    internal bool PinsStaticElements(FieldDesc f) =>
+        !NoPinElements && !s_noStaticPin && f.IsInitOnly && Groups.Any && f.FieldType is ArrayType { IsSzArray: true } at && Kinds.Of(at.ElementType) == VK.Ref && Groups.AddressStoreMayLink(at.ElementType);
+    internal WasmFunction ArenaPinElementsFn => ArenaRt("ArenaPinElements");
+    /// <summary>IL2WASM_NO_PIN_ELEMENTS=1: a static readonly array's elements join groups as any.</summary>
+    internal static readonly bool NoPinElements = Environment.GetEnvironmentVariable("IL2WASM_NO_PIN_ELEMENTS") == "1";
     /// <summary>A store into a container the analysis proved fresh (StoreKind.Fresh): a plain counted store while the
     /// container is a plain object, else the general link (Rt.ArenaLinkFresh, ArenaUnlinkFresh).</summary>
     internal WasmFunction ArenaLinkFreshFn => ArenaRt("ArenaLinkFresh");

@@ -147,6 +147,7 @@ static class EndToEnd
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (!all && !c.WantsProgram(name)) continue;
+            if (all && Environment.GetEnvironmentVariable("IL2WASM_ONLY") is { Length: > 0 } only && !only.Split(',').Any(o => name.StartsWith(o))) continue;
             var src = File.ReadAllText(file);
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
             // (IL2WASM_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
