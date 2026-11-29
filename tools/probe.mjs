@@ -13,7 +13,7 @@ const probe = resolve(args.find((a) => !a.startsWith('--')) ?? '');
 const name = basename(probe);
 const out = join(root, 'tests', 'out', 'probe', name);
 mkdirSync(out, { recursive: true });
-const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
+const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_ROLL_FORWARD: 'Major', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
 const run = (cmd, a, o = {}) => spawnSync(cmd, a, { encoding: 'utf8', env, timeout: 1_800_000, maxBuffer: 1 << 28, ...o });
 const lines = (t) => t.replaceAll('\r\n', '\n');
 const framework = [process.env.IL2WASM_FRAMEWORK, join(root, 'artifacts', 'framework')].find((d) => d && existsSync(join(d, 'System.Private.CoreLib.dll')));
