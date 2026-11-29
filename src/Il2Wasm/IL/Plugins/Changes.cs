@@ -167,7 +167,7 @@ public sealed partial class PluginContext
         var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, optimizationLevel: OptimizationLevel.Release,
             deterministic: true, nullableContextOptions: NullableContextOptions.Disable).WithMetadataImportOptions(MetadataImportOptions.All);
         options = IgnoringAccessibility(options);
-        var tree = CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(LanguageVersion.Preview), path: name + ".g.cs");
+        var tree = CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(code, System.Text.Encoding.UTF8), new CSharpParseOptions(LanguageVersion.Preview), path: name.EndsWith(".cs") ? name : name + ".g.cs");
         var comp = CSharpCompilation.Create(asmName, [tree], refs, options);
         var dir = Path.Combine(Path.GetTempPath(), "il2wasm-plugins", Environment.ProcessId.ToString());
         Directory.CreateDirectory(dir);
