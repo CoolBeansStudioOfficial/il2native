@@ -1,0 +1,56 @@
+// The native libraries a module links (SPEC 8; src/Il2Wasm/IL/Lower/NativeLibraries.cs): each is a WebAssembly side
+// module (dylink.0) on the module's own memory, at the place the compiler reserved for it. The module's
+// `il2wasm.natives` custom section has one line per library: name, file, memory base, stack low, stack high, table
+// size. linkNatives instantiates each one before the module and gives the import object entries for them.
+// No Node or browser API is used here: the bytes come from the caller's read(file).
+
+/** The libraries a module links: [{ name, file, base, stackLow, stackHigh, tableSize }]. */
+export function nativeLibraries(module) {
+  const sections = WebAssembly.Module.customSections(module, 'il2wasm.natives');
+  if (!sections.length) return [];
+  return new TextDecoder().decode(sections[0]).split('\n').filter((l) => l).map((l) => {
+    const [name, file, base, stackLow, stackHigh, tableSize] = l.split('\t');
+    return { name, file, base: +base, stackLow: +stackLow, stackHigh: +stackHigh, tableSize: +tableSize };
+  });
+}
+
+/** Instantiates each library the module links on memory (read(file) gives its bytes, as the module's directory
+ * holds them); returns { [library name]: its exports } for the module's import object. */
+export function linkNatives(module, memory, read, { worker = false } = {}) {
+  const linked = {};
+  for (const lib of nativeLibraries(module)) {
+    const libModule = new WebAssembly.Module(read(lib.file));
+    // (a worker thread's instance of the library shares the data the main instance set up; a library with a stack of
+    // its own has one for the main thread only so far: its calls from a worker stop with an error naming it)
+    if (worker && WebAssembly.Module.imports(libModule).some((i) => i.name === '__stack_pointer')) {
+      linked[lib.name] = Object.fromEntries(WebAssembly.Module.exports(libModule).map((e) => [e.name, () => { throw new Error(`native library ${lib.name} has a stack of its own and is not yet callable from a worker thread`); }]));
+      continue;
+    }
+    const table = new WebAssembly.Table({ initial: lib.tableSize, element: 'anyfunc' });
+    const env = {
+      memory,
+      __memory_base: new WebAssembly.Global({ value: 'i32', mutable: false }, lib.base),
+      __table_base: new WebAssembly.Global({ value: 'i32', mutable: false }, 0),
+      __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, lib.stackHigh),
+      __indirect_function_table: table,
+    };
+    // (a GOT entry: the address of a data symbol or the table slot of a function, of the library's own exports,
+    // filled in once it is instantiated)
+    const gotMem = {}, gotFunc = {};
+    for (const imp of WebAssembly.Module.imports(libModule)) {
+      if (imp.module === 'GOT.mem') gotMem[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+      else if (imp.module === 'GOT.func') gotFunc[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+    }
+    const instance = new WebAssembly.Instance(libModule, { env, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
+    const x = instance.exports;
+    for (const [name, g] of Object.entries(gotMem)) g.value = lib.base + (x[name] instanceof WebAssembly.Global ? x[name].value : 0);
+    for (const [name, g] of Object.entries(gotFunc)) { const at = table.grow(1); table.set(at, x[name]); g.value = at; }
+    if (!worker) {
+      x.__wasm_apply_data_relocs?.();
+      x.__wasm_call_ctors?.();
+      x._initialize?.();
+    }
+    linked[lib.name] = x;
+  }
+  return linked;
+}
