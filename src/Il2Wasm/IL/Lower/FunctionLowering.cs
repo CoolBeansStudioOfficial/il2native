@@ -903,6 +903,8 @@ sealed partial class FunctionLowering
                     if (C.PinsStaticElements(f)) { E.I32(IlCompiler.ArrayDataOffset((ArrayType)f.FieldType)); E.Call(C.ArenaPinElementsFn); }
                     E.Op(WOp.Drop);
                 }
+                // (threads: the one empty array a static readonly holds is immortal, count -1, so that its type's other arrays are counted plainly)
+                if (IlCompiler.ThreadBuild && f.FieldType is ArrayType && C.Solution is { } esol && esol.ThreadEscape.EmptyArrayStatic(f)) { Get(n.A[0]); E.I32(-1); E.Store(WOp.I32Store); }
                 C.EmitStaticAddr(E, f); E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);
@@ -1095,6 +1097,12 @@ sealed partial class FunctionLowering
         if (v.Kind == VK.Struct) { StoreStruct(addr, offset, v, t, moved, site); return; }
         if (v.Kind == VK.Ref)
         {
+            // (a part pair's slot or Up field: Lower/Parts.cs)
+            if (site.Op == Opc.StFld && site.A[0].Kind == VK.Ref && site.X is FieldDesc pf && C.Parts)
+            {
+                if (C.Groups.UpOfSlot(pf) is { } up) { StorePartSlot(addr, offset, v, moved, site, IlContext.FieldOffset(up)); return; }
+                if (C.Groups.SlotOfUp(pf) is { } slot) { StoreUpField(addr, offset, v, moved, site, IlContext.FieldOffset(slot)); return; }
+            }
             // (a store into a slot a cycle can close through: the group fallback, Lower/Groups.cs)
             var gk = C.Groups.Any ? C.Groups.KindOf(_body.Method, site) : StoreKind.Plain;
             if (gk is StoreKind.Link or StoreKind.LinkAt or StoreKind.Fresh) { StoreLinked(addr, offset, v, moved, site, gk); return; }
@@ -1108,6 +1116,28 @@ sealed partial class FunctionLowering
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(ReleaseOldFn(site, t)); }
         }
         else { E.Get(addr); Get(v); if (!VolatileStore(site, t, offset)) Store(t, offset); } // (volatile.: FunctionLowering.Threads.cs)
+    }
+
+    /// <summary>A store into a part slot: the plain counted store, then the new part attached to its owner (when its Up field
+    /// is that owner) and the old one detached.</summary>
+    void StorePartSlot(int addr, int offset, Node v, bool moved, Node site, int upOff)
+    {
+        bool oldGoes = OldReleased(site);
+        int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
+        if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
+        E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Store(WOp.I32Store, offset);
+        E.Get(addr); E.Get(addr); E.Load(WOp.I32Load, offset); E.I32(upOff); E.Call(C.PartAttachFn);
+        if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.I32(upOff); E.Call(C.PartDetachFn); }
+    }
+
+    /// <summary>A store into a part's Up field: the value counted as any store's, then Rt.UpStore decides how it is held
+    /// (the old value is let go there).</summary>
+    void StoreUpField(int addr, int offset, Node v, bool moved, Node site, int slotOff)
+    {
+        int val = E.AddLocal(ValType.I32);
+        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(C.Rt.Retain); } E.Set(val);
+        if (OldReleased(site)) Rc(site, RcCategory.StoreOld);
+        E.Get(addr); E.I32(offset); E.Get(val); E.I32(slotOff); E.Call(C.UpStoreFn);
     }
 
     /// <summary>A reference stored into an Inside slot (Link: through the object, Rt.ArenaLink(value, container, slot)

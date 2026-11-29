@@ -813,6 +813,31 @@ free. A part with outside holders would have held the owner, so the owner cannot
 explicit worklist, as `rt.destroy`'s `DestroyPending` queue does today (`RuntimeGen.cs:1771`, `MaxNesting` 48), and
 runs inside the releasing statement, so nothing is deferred.
 
+**Applied (S2, direct-field parts).** What runs today is the protocol above for a part held by a *field* (a part slot D
+of its owner, and the part's Up field U); a part held by a `List<T>` element slot is not done (below). The state is in
+the part's count word, so rt.retain and rt.release need no check on their hot paths:
+
+| Part | Count word | U |
+|---|---|---|
+| detached | n > 0, every reference counted (the slot's too) | counted |
+| attached (in the slot of the object U names) | -(k + 2), k the references from outside, the slot's not counted | uncounted while k = 0; counted (the hold) while k > 0 |
+
+- `PartAttach(c, p)` after the counted store into D: p attaches when its U is c; else the slot stays a plain counted
+  reference. `UpStore(p, q)` adopts a detached p that already sits in q's slot, and detaches an attached p whose U
+  changes. So the order of the two stores is free, and **no pairing of stores is proven**: the run time checks that U is
+  the owner at each attach, and a mismatch costs a counted U (a cycle that leaks), never a dangling one.
+- The owner's destruction, and a store over D, call `PartDetach`, not a release: an attached part with k = 0 goes with
+  U cleared (never read after its owner's free: children first), one with holders keeps its owner through the counted U.
+- rt.retain/rt.release take the encoding from the arena members' (below -2 and -3 inline, the hold at -2 and -3 in
+  `PartRetainSlow`/`PartReleaseSlow`, told from a member by `Rt.PartUOff(type)`).
+- Static side (`Memory/Groups.cs` DetectParts): a field U of class P whose targets all have exactly one field D that can
+  hold P, every object D holds a P, no address of either taken, no finalizer on any P. The U edge is taken out of the
+  graph only when P is then on no cycle-capable component. Switches: IL2WASM_NO_PARTS, IL2WASM_PARTS_BREAK (takes a pair
+  whose parts stay on a cycle; GroupChecks and c204 fail under it).
+- Not done: a part held by an array element (a `List<P>` of children). The element store happens in List's own code,
+  which does not know the owner, so attaching needs the owner from the call site, and the list must then not escape.
+  A tree held by a `List<T>` stays in the arena fallback.
+
 **(c) Store down a structure.** `x.F = v` with v `Below(x, d)` for d ≥ 1 cannot close a cycle. This is
 `ChainStores`' ordering proof (`ChainStores.cs:8-28`), on SSA def chains. The old exclusions for `try`, async and
 lambdas disappear, because IL has lowered them to ordinary bodies and fields. `ref`/`out` parameters keep the old
