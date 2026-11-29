@@ -126,6 +126,7 @@ static class EndToEnd
         if (noThreads) IlCompiler.NoThreads = true;
         try { bytes = Dump("fw." + name, comp.Compile(entry)); }
         finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; }
+        if (Environment.GetEnvironmentVariable("IL2WASM_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
