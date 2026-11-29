@@ -1045,7 +1045,7 @@ sealed partial class FunctionLowering
     static TypeDesc NonNullable(TypeDesc t) => t.IsNullable ? t.Instantiation[0] : t;
 
     /// <summary>A Nullable&lt;T&gt;'s hasValue and value offsets.</summary>
-    static (int hasValue, int value) NullableFields(TypeDesc t)
+    internal static (int hasValue, int value) NullableFields(TypeDesc t)
     {
         var fs = t.GetFields().Where(f => !f.IsStatic).ToList();
         return (IlContext.FieldOffset(fs.First(f => f.GetName() == "hasValue")), IlContext.FieldOffset(fs.First(f => f.GetName() == "value")));

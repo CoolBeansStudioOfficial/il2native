@@ -84,6 +84,9 @@ namespace Il2Wasm.Runtime
         [Import("il2wasm", "now_ms")] public static extern double NowMs();
         /// <summary>Monotonic time in nanoseconds.</summary>
         [Import("il2wasm", "monotonic_ns")] public static extern long MonotonicNs();
+        /// <summary>Sleeps the calling thread for at least this many milliseconds (the one sleep every host gives a module: the run loop of a build
+        /// with one thread waits for its next timer with it, EventLoop.cs).</summary>
+        [Import("il2wasm", "sleep_ms")] public static extern void SleepMs(int ms);
         /// <summary>
         /// Writes the C# stack trace of the calling thread (.NET format, one "   at ..." line per visible frame, newest first)
         /// into the buffer as UTF-16 and returns its length in chars (at most capacity).
@@ -6956,7 +6959,8 @@ namespace Il2Wasm.Runtime
         /// <summary>Block without becoming quiescent (a lock's wait).</summary>
         internal static void BlockHolding(ref int word, int expected, long ns)
         {
-            if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
+            if (Rt.SingleThreaded()) EventLoop.Wait32(ref word, expected, ns);
+            else if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
             else
             {
                 long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;
@@ -6979,7 +6983,8 @@ namespace Il2Wasm.Runtime
         /// may not block spins.</summary>
         internal static void Block(ref int word, int expected, long ns)
         {
-            if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
+            if (Rt.SingleThreaded()) EventLoop.Wait32(ref word, expected, ns);
+            else if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
             else
             {
                 long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;
