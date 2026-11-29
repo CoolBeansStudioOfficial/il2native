@@ -108,6 +108,29 @@ static class Program
         catch (ArgumentOutOfRangeException) { return "caught " + t; }
     }
 
+    // (a type on no cycle of references: the rule applies only to such roots; Item above has a Next of its own type)
+    sealed class Leafy { public string Tag; public int N; public Leafy(string t, int n) { Tag = t; N = n; } }
+    static List<Leafy> s_leafy = new();
+    [MethodImpl(MethodImplOptions.NoInlining)] static void MutateLeafy() { s_leafy.Clear(); s_leafy.Add(new Leafy("replaced", 99)); }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static long G()
+    {
+        long s = 0;
+        for (int i = 0; i < s_leafy.Count; i++)
+        {
+            var p = s_leafy[i];
+            var t = p.Tag;
+            MutateLeafy();
+            s += t.Length;
+            Note(t);
+        }
+        var q = s_leafy[0];
+        string u = q.Tag;
+        s_leafy[0] = new Leafy("other", 1);
+        return s + u.Length;
+    }
+
     static int Main()
     {
         for (int i = 0; i < 4; i++) s_items.Add(new Item(0, "tag" + i, i));
@@ -120,6 +143,8 @@ static class Program
         Console.WriteLine("E " + E(l));
         var l2 = new List<Item> { new Item(5, "first", 1), new Item(5, "second", 2) };
         Console.WriteLine("F " + F(l2));
+        for (int i = 0; i < 3; i++) s_leafy.Add(new Leafy("leaf" + i, i));
+        Console.WriteLine("G " + G() + " " + s_log + " " + s_leafy.Count);
         return 0;
     }
 }
