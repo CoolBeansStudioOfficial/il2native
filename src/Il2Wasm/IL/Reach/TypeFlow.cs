@@ -7,10 +7,15 @@ using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 using System.Reflection.Metadata;
 
+// The type flow follows the trimming analysis of ILLink and NativeAOT (dotnet/runtime src/tools/illink/src/ILLink.Shared/TrimAnalysis: HandleCallAction,
+// IntrinsicId; src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/Dataflow; MIT, (c) .NET Foundation and Contributors): the reflection intrinsics
+// (GetField/GetMethod/... with their names and binding flags, GetNestedType, GetMember, Type.GetType("name"), Type.BaseType, Enum.GetValues,
+// Activator), DynamicallyAccessedMembers on parameters, receivers, fields, returns and generic parameters. il2wasm's code, written to that design;
+// where it differs: a call it cannot follow warns and keeps the members of the types the program constructs, where ILLink keeps nothing.
 namespace Il2Wasm.IL.Reach;
 
 /// <summary>What a reflection query asks for (SPEC 6.6): a kind of member.</summary>
-public enum QKind : byte { Field, Property, Method, Ctor, Event, Member, Nested }
+public enum QKind : byte { Field, Property, Method, Ctor, Event, Member, Nested, Array }
 
 /// <summary>A reflection query resolved to a type: the members of Target (null: not known, any type the program
 /// constructs) of this kind, the name asked for (null: any name) and the binding scope (Scope: bits 4 instance, 8
@@ -29,12 +34,17 @@ public sealed class FlowExpr
     public readonly HashSet<TypeDesc> Types = [];
     public readonly HashSet<FlowLoc> Locs = [];
     public readonly HashSet<TypeDesc> Instances = [];
+    /// <summary>Type.BaseType of these (ILLink's Type_get_BaseType: the base types of the types the receiver can be).</summary>
+    public readonly List<FlowExpr> BaseOf = [];
     public bool Unknown;
     public static readonly FlowExpr UnknownExpr = new() { Unknown = true };
     public void Add(FlowExpr o)
     {
         Types.UnionWith(o.Types); Locs.UnionWith(o.Locs); Instances.UnionWith(o.Instances); Unknown |= o.Unknown;
+        foreach (var b in o.BaseOf) if (!BaseOf.Contains(b)) BaseOf.Add(b);
     }
+    /// <summary>The places this expression reads, those under a BaseType included.</summary>
+    public IEnumerable<FlowLoc> AllLocs() => Locs.Concat(BaseOf.SelectMany(b => b.AllLocs()));
     public bool IsEmpty => !Unknown && Types.Count == 0 && Locs.Count == 0 && Instances.Count == 0;
 }
 
@@ -182,6 +192,12 @@ sealed class FlowBuilder
             if (FindType(c.Context, tn) is { } found) { NamedTypes.Add(found); return Named(found); }
             return new FlowExpr();   // (no such type: null)
         }
+        if (name == "get_BaseType" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length == 1)
+        {
+            var be = new FlowExpr();
+            be.BaseOf.Add(Eval(n.A[0]));
+            return be;
+        }
         if (IsTypeType(c.Signature.ReturnType) && (CallKind)n.Sub == CallKind.Direct && !ProgramFacts.Opaque(c))
         {
             var e = new FlowExpr();
@@ -328,6 +344,12 @@ sealed class FlowBuilder
             Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib));
             return true;
         }
+        // Enum.GetValues(Type) makes an array of the enum type (ILLink's Enum_GetValues: the array type of each enum the Type can be)
+        if (ons == "System" && on == "Enum" && name == "GetValues" && c.Signature.IsStatic && c.Signature.Length == 1 && IsTypeType(c.Signature[0]) && n.A.Length == 1)
+        {
+            Facts.Sinks.Add(new FlowSink(QKind.Array, null, 0, Eval(n.A[0]), Site(n, c), Lib));
+            return true;
+        }
         if (ons == "System.Reflection" && on == "TypeInfo" && s_infoQueries.TryGetValue(name, out var iq) && n.A.Length > 0)
         {
             string? nm = iq.Named && n.A.Length > 1 ? StringArg(n, 1) : null;
@@ -380,7 +402,7 @@ public sealed class FlowSolver
         // (the closure: a place holds what its edges bring; an edge is looked at again when a place it reads changes)
         var readers = new Dictionary<FlowLoc, List<int>>();
         for (int i = 0; i < _edges.Count; i++)
-            foreach (var l in _edges[i].Src.Locs)
+            foreach (var l in _edges[i].Src.AllLocs())
             {
                 if (!readers.TryGetValue(l, out var rl)) readers[l] = rl = [];
                 rl.Add(i);
@@ -445,6 +467,14 @@ public sealed class FlowSolver
             foreach (var t in s.Types) ch |= d.Types.Add(t);
             foreach (var t in s.Instances) ch |= d.Instances.Add(t);
             if (s.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
+        }
+        // (the base types of what a receiver can be)
+        foreach (var sub in src.BaseOf)
+        {
+            var tmp = new Value();
+            Merge(tmp, sub, of, derived);
+            foreach (var t in tmp.Types) if (t.BaseType is { } bt) ch |= d.Types.Add(bt);
+            if (tmp.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
         }
         // (the objects' types: the types an object of the static type can be, added to the types themselves)
         if (d.Instances.Count > d.Expanded.Count)
