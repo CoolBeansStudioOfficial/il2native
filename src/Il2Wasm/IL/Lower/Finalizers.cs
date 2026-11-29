@@ -74,9 +74,12 @@ public sealed partial class IlCompiler
         e.Get(0); e.I32(1); e.Store(WOp.I32Store);
         e.Get(0); e.Call(FunctionFor(fin));
         // (brought back: it lives on, and the temporary count goes like any other)
-        e.Get(0); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Ne);
+        // (threads: the temporary count taken back in one step, as another thread the finalizer handed the object to
+        // may count it meanwhile: Threads.cs)
+        if (ThreadBuild) { e.Get(0); e.I32(1); e.I32(0); e.Load(WOp.I32AtomicRmwCmpxchg); e.I32(1); e.Op(WOp.I32Ne); }
+        else { e.Get(0); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Ne); }
         e.If(); e.Get(0); e.Call(Rt.Release); EmitDestroyLeave(e); e.End();
-        e.Get(0); e.I32(0); e.Store(WOp.I32Store);
+        if (!ThreadBuild) { e.Get(0); e.I32(0); e.Store(WOp.I32Store); }
         e.End();
         e.End();
         if (_marks) { e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop); }

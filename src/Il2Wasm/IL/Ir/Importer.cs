@@ -625,7 +625,7 @@ public sealed partial class Importer
         readonly TypeSystemContext Ctx;
         TypeDesc? _constrained;
         /// <summary>readonly. before an ldelema: the address is not written through, so no exact-type check.</summary>
-        bool _readonly;
+        bool _readonly, _volatile;
 
         public BlockImporter(Importer imp, Block b, List<Node> stack) { I = imp; B = b; S = stack; Ctx = imp._ctx; }
 
@@ -658,6 +658,8 @@ public sealed partial class Importer
         {
             var n = I.NewNode(op, k, B, a);
             n.SType = st; n.Type = t; n.ILOffset = _at;
+            // (the volatile. prefix: on the access it prefixes)
+            if (_volatile && op is Opc.LdFld or Opc.StFld or Opc.LdSFld or Opc.StSFld or Opc.LdInd or Opc.StInd or Opc.LdObj) { n.Volatile = true; _volatile = false; }
             B.Code.Add(n);
             return n;
         }
@@ -745,7 +747,8 @@ public sealed partial class Importer
             switch (op)
             {
                 case ILOpcode.nop: case ILOpcode.break_: return true;
-                case ILOpcode.volatile_: case ILOpcode.tail: return true;
+                case ILOpcode.volatile_: _volatile = true; return true;
+                case ILOpcode.tail: return true;
                 case ILOpcode.readonly_: _readonly = true; return true;
                 case ILOpcode.unaligned: rd.ReadILByte(); return true;
                 case ILOpcode.no: rd.ReadILByte(); return true;
