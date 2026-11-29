@@ -1,4 +1,4 @@
-// EXPECTED TO FAIL (known leaks, on record): a LINQ pipeline whose lambdas capture an owner leaks nodes even where nothing is a cycle (k2 4, k3 7, k4 6, k11 2 live at the end, .NET 0). Probe for c127 / c205 "linq".
+// EXPECTED TO FAIL (on record): k3 leaves 7 live (.NET 0): OrderByDescending.GroupBy.SelectMany((n, owner)).ToDictionary with owner.Tag = the dictionary. The acyclic leaks (k2 and k4) were an InlineArray count bug, fixed on claude/speed (ba8c5db4, in this branch). Probe for c127 / c205 "linq".
 using System;
 using System.Collections.Generic;
 using System.Linq;
