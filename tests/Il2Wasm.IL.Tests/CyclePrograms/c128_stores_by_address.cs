@@ -16,6 +16,8 @@ class Node
 
 static class P
 {
+    // (a method group, not a lambda: a lambda's closure class has a static singleton, a program-type object that is live at exit by design)
+    static int ByLength(Node a, Node b) => b.Name.Length - a.Name.Length;
     static string Churn() { var l = new List<Node>(); for (int i = 0; i < 30; i++) l.Add(new Node("churn" + i)); return l[29].Name; }
     static void Set(ref Node slot, Node v) { slot = v; }
     static void Swap(ref Node a, ref Node b) { var t = a; a = b; b = t; }
@@ -34,8 +36,8 @@ static class P
         Churn();
         Console.WriteLine(keep.Name.Length + " " + keep.Parent.Name.Length + " " + (root.Kids[0]?.Name.Length ?? -1) + " " + (root.Kids[3]?.Name.Length ?? -1));
         span[1] = keep; span.Fill(keep); span.Clear();
-        Array.Sort(root.More.ToArray(), (a, b) => b.Name.Length - a.Name.Length);
-        root.More.Sort((a, b) => b.Name.Length - a.Name.Length);
+        Array.Sort(root.More.ToArray(), ByLength);
+        root.More.Sort(ByLength);
         root.More.Reverse(); root.More.RemoveAt(1); root.More.Insert(0, keep);
         CollectionsMarshal.AsSpan(root.More)[1] = keep;
         Churn();
