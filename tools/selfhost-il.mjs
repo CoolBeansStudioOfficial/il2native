@@ -6,7 +6,8 @@
 //        <program.cs>...
 // Without --csc the .NET C# compiler's DLL is given to both il2wasm-il builds; without --il2wasm only the DLLs are
 // compared. The modules run with the host's file system rooted at the drive (IL2WASM_FS_ROOT), so a path is given to
-// them without the drive, as host/fs.mjs sees it.
+// them without the drive, as host/fs.mjs sees it, and are told they have one processor (IL2WASM_PROCESSORS=1: the
+// self-hosted compilers have no threads yet, and the back end's passes then run in order).
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -45,7 +46,7 @@ const run = (what, cmd, argv, env = {}) => {
   if (r.stderr.trim()) console.error(r.stderr.trimEnd());
   return true;
 };
-const module = (wasm, argv) => ['node', ['--stack-size=4000', join(root, 'host', 'run.mjs'), wasm, 'main', '--', ...argv], { IL2WASM_FS_ROOT: fsRoot }];
+const module = (wasm, argv) => ['node', ['--stack-size=4000', join(root, 'host', 'run.mjs'), wasm, 'main', '--', ...argv], { IL2WASM_FS_ROOT: fsRoot, IL2WASM_PROCESSORS: process.env.IL2WASM_PROCESSORS ?? '1' }];
 mkdirSync(out, { recursive: true });
 let bad = 0;
 const same = (what, a, b) => {
