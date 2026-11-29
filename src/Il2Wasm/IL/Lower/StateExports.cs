@@ -69,6 +69,13 @@ public sealed partial class IlCompiler
         AddExport("il2wasm_parked", [], [ValType.I32], x => { x.I32Addr(ParkedCount); x.Load(WOp.I32AtomicLoad); });
         AddExport("il2wasm_workers", [], [ValType.I32], x => { x.I32Addr(WorkerCount); x.Load(WOp.I32AtomicLoad); });
 
+        StateFns();
+    }
+
+    /// <summary>The thread runtime's three calls (made once, when first asked for or with the exports).</summary>
+    internal void StateFns()
+    {
+        if (SafePointFn != null) return;
         WorkerEnter = Module.AddFunction("il2wasm.worker_enter", new FuncType([], []));
         { var x = new Emitter(WorkerEnter); x.I32Addr(WorkerCount); x.I32(1); x.Load(WOp.I32AtomicRmwAdd); x.Op(WOp.Drop); }
         WorkerExit = Module.AddFunction("il2wasm.worker_exit", new FuncType([], []));

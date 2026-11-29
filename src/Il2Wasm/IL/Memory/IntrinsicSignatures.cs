@@ -96,7 +96,7 @@ public static class IntrinsicSignatures
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
             + "Rt.DeadlockDump Rt.MemStatsOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
             + "Rt.NoPlainParents Rt.NoPlainParts Rt.PlainPartsBreak Rt.NoNodePath Rt.NodePathBreak Rt.NoDyingUp Rt.NoDyingNote "
-            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk"),
+            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk Rt.StateWanted"),
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock "
@@ -115,7 +115,7 @@ public static class IntrinsicSignatures
         (Pure, "Atomic.Load32 Atomic.Load64 Atomic.Fence Atomic.Notify"),
         (RefSlot, "Atomic.Store32 Atomic.Add32 Atomic.Exchange32 Atomic.CompareExchange32 Atomic.CountAdd32 Atomic.CountCompareExchange32 "
             + "Atomic.Store64 Atomic.Add64 Atomic.Exchange64 Atomic.CompareExchange64"),
-        (Waits, "Atomic.Wait32"),
+        (Waits, "Atomic.Wait32 Rt.StateSafePoint Rt.StateWorkerEnter Rt.StateWorkerExit"),
         // ---- Il2WasmArrays (6): copies and clears release the old elements of an array of any element type
         (Pure, "Il2WasmArrays.RankOf Il2WasmArrays.ElementSize Il2WasmArrays.HasCountedElements Il2WasmArrays.BoxesElements"),
         (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements Rt.MoveStructs"),

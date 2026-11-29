@@ -1289,11 +1289,11 @@ public sealed partial class IlCompiler
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
             case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
-            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": e.I32(0); break;
+            case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": case "Rt.StateWanted": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
             case "Rt.ThreadId": e.I32(1); break;
-            case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
+            case "Rt.StateSafePoint": case "Rt.StateWorkerEnter": case "Rt.StateWorkerExit": case "Rt.BulkEnter": case "Rt.BulkExit": case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": case "Rt.RuntimeLock": case "Rt.RuntimeUnlock": case "Rt.MemStatsGrow": break;
             case "Rt.PartWeak": e.Op(WOp.Drop); break;
             // (no groups: a dependent is a plain counted reference, Runtime.cs's dependents)
             case "Rt.LinkDependent": e.Op(WOp.Drop); e.Op(WOp.Drop); break;

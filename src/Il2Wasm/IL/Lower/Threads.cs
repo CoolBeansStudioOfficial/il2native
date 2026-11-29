@@ -194,6 +194,10 @@ public sealed partial class IlCompiler
             case "Rt.BulkEnter": e.Call(BulkEnterFn); return true;
             case "Rt.BulkExit": e.Call(BulkExitFn); return true;
             case "Rt.ReleaseThreadStatics": e.Call(ReleaseThreadStaticsFn); return true;
+            case "Rt.StateWanted": e.I32(WantsState ? 1 : 0); return true;
+            case "Rt.StateSafePoint": if (WantsState) { StateFns(); e.Call(SafePointFn!); } return true;
+            case "Rt.StateWorkerEnter": if (WantsState) { StateFns(); e.Call(WorkerEnter!); } return true;
+            case "Rt.StateWorkerExit": if (WantsState) { StateFns(); e.Call(WorkerExit!); } return true;
             case "Atomic.Wait32": e.Load(WOp.MemoryAtomicWait32); return true;
             case "Atomic.Notify": e.Load(WOp.MemoryAtomicNotify); return true;
             // (every count is atomic: a hand-off marks nothing)
@@ -598,7 +602,7 @@ public sealed partial class IlCompiler
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(3); e.Call(run);
         // (the thread's stack and thread-local block are not used any more: Threads can reuse them)
-        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore);
+        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore); if (WantsState) { StateFns(); e.Call(WorkerExit!); }
         e.Op(WOp.Return);
         e.End();
         e.Op(WOp.Unreachable);
@@ -606,7 +610,7 @@ public sealed partial class IlCompiler
         int ex = e.AddLocal(ValType.I32);
         e.Set(ex);
         if (TryCoreMethod("Il2Wasm.Runtime", "Rt", "ReportUnhandled") is { } report) { e.Get(ex); e.Call(FunctionFor(report)); }
-        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore);
+        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore); if (WantsState) { StateFns(); e.Call(WorkerExit!); }
     }
 
     /// <summary>GenerateLate's end, the threaded build: the counts made atomic (after the groups' rewrite, whose member
