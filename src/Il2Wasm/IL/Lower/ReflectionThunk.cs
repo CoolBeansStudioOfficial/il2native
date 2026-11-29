@@ -18,7 +18,7 @@ namespace Il2Wasm.IL.Lower;
 /// constructed uninitialized); a literal field's is its constant.</summary>
 sealed class ReflectionThunk : ILStubMethod
 {
-    public enum Kind { Field, Literal, Ctor }
+    public enum Kind { Field, Literal, Ctor, Method }
 
     readonly TypeDesc _owner;
     readonly MethodSignature _sig;
@@ -44,6 +44,12 @@ sealed class ReflectionThunk : ILStubMethod
         lock (made) { if (!made.ByMember.TryGetValue(f, out var t)) made.ByMember[f] = t = new(f.IsLiteral ? Kind.Literal : Kind.Field, f.OwningType, f, null); return t; }
     }
 
+    public static ReflectionThunk ForMethod(MethodDesc m)
+    {
+        var made = s_made.GetOrCreateValue(m.Context);
+        lock (made) { if (!made.ByMember.TryGetValue(m, out var t)) made.ByMember[m] = t = new(Kind.Method, m.OwningType, null, m); return t; }
+    }
+
     public static ReflectionThunk ForCtor(MethodDesc c)
     {
         var made = s_made.GetOrCreateValue(c.Context);
@@ -62,7 +68,7 @@ sealed class ReflectionThunk : ILStubMethod
         return Field != null ? comparer.Compare(Field, o.Field!) : comparer.Compare(Ctor!, o.Ctor!);
     }
     public override string DiagnosticName => ToString();
-    public override string ToString() => What switch { Kind.Ctor => "reflect " + Ctor, _ => "reflect " + Field };
+    public override string ToString() => What switch { Kind.Ctor or Kind.Method => "reflect " + Ctor, _ => "reflect " + Field };
 
     /// <summary>A field the thunk can reach: not a pointer, a function pointer or a ref-like value (which no object can
     /// box), nor an open generic's.</summary>
@@ -82,6 +88,7 @@ sealed class ReflectionThunk : ILStubMethod
         {
             case Kind.Field: Field_(e, c, Field!); break;
             case Kind.Literal: Literal(e, c, Field!); break;
+            case Kind.Method: Method_(e, c, Ctor!); break;
             default: Ctor_(e, c, Ctor!); break;
         }
         return e.Link(this);
@@ -172,6 +179,33 @@ sealed class ReflectionThunk : ILStubMethod
         var k = md.GetConstant(h);
         var r = md.GetBlobReader(k.Value);
         return (k.TypeCode, k.TypeCode == ConstantTypeCode.NullReference ? null! : r.ReadConstant(k.TypeCode)!);
+    }
+
+    /// <summary>A method's call: the target, the arguments unboxed from the array (a by-ref value's box is passed by
+    /// address and written in place; a by-ref reference through a local, stored back into the array), the result boxed.</summary>
+    static void Method_(ILEmitter e, ILCodeStream c, MethodDesc m)
+    {
+        var sig = m.Signature;
+        var owner = m.OwningType;
+        var back = new List<(int Index, Internal.IL.Stubs.ILLocalVariable Local)>();
+        if (!sig.IsStatic) Target(e, c, owner);
+        for (int i = 0; i < sig.Length; i++)
+        {
+            if (sig[i] is not ByRefType br) { LoadArg(e, c, i, sig[i]); continue; }
+            var et = br.ParameterType;
+            if (et.IsValueType) { c.EmitLdArg(1); c.EmitLdc(i); c.Emit(ILOpcode.ldelem_ref); c.Emit(ILOpcode.unbox, e.NewToken(et)); continue; }
+            var local = e.NewLocal(et);
+            LoadArg(e, c, i, et);
+            c.EmitStLoc(local);
+            c.EmitLdLoca(local);
+            back.Add((i, local));
+        }
+        c.Emit(!sig.IsStatic && !owner.IsValueType ? ILOpcode.callvirt : ILOpcode.call, e.NewToken(m));
+        var rt = sig.ReturnType;
+        if (rt.IsVoid) c.Emit(ILOpcode.ldnull);
+        else if (rt.IsValueType) c.Emit(ILOpcode.box, e.NewToken(rt));
+        foreach (var (i, local) in back) { c.EmitLdArg(1); c.EmitLdc(i); c.EmitLdLoc(local); c.Emit(ILOpcode.stelem_ref); }
+        c.Emit(ILOpcode.ret);
     }
 
     static void Ctor_(ILEmitter e, ILCodeStream c, MethodDesc ctor)

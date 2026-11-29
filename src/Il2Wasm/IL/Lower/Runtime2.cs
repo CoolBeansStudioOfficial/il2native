@@ -391,6 +391,12 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<string, WasmFunction> _typeTables = new();
 
+    Blob? _instances;
+    /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
+    /// [count] then per instance of a type the program names [definition id, instance id, argument count, argument ids...].
+    /// Filled when the ids are final (EmitTypeTables); the definitions are made reflectable with their instances.</summary>
+    internal Blob InstancesTable => _instances ??= DataBlob(new byte[4], 4);
+
     /// <summary>A table by type id, filled when the module's types are known.</summary>
     internal WasmFunction TypeTable(string kind) =>
         _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new FuncType([ValType.I32], [ValType.I32]));
@@ -432,6 +438,7 @@ public sealed partial class IlCompiler
             if (_typeTables.ContainsKey("element") && t is ParameterizedType p) Add(p.ParameterType);
             if (_typeTables.ContainsKey("interfaces")) foreach (var it in t.RuntimeInterfaces) Add(it);
             if (_typeTables.ContainsKey("generic_args")) foreach (var a in t.Instantiation) Add(a);
+            if (_instances != null && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) Add(gi.GetTypeDefinition());
             if (_typeTables.ContainsKey("declaring") && t is MetadataType { ContainingType: { } ct }) Add(ct);
             if (_typeTables.ContainsKey("array_of") && !all) foreach (var x in _types.ToList()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) Add(x);
         }
@@ -539,6 +546,21 @@ public sealed partial class IlCompiler
             return a;
         }
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
+        if (_instances != null)
+        {
+            var ib = new List<byte>();
+            int made = 0;
+            foreach (var t in _types)
+            {
+                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } it || it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !IsReflectable(t)) continue;
+                var def = it.GetTypeDefinition();
+                if (!_typeIds.ContainsKey(def) || Enumerable.Range(0, it.Instantiation.Length).Any(i => !_typeIds.ContainsKey(it.Instantiation[i]))) continue;
+                ib.AddRange(BitConverter.GetBytes(final(def))); ib.AddRange(BitConverter.GetBytes(final(t))); ib.AddRange(BitConverter.GetBytes(it.Instantiation.Length));
+                for (int i = 0; i < it.Instantiation.Length; i++) ib.AddRange(BitConverter.GetBytes(final(it.Instantiation[i])));
+                made++;
+            }
+            _instances.Bytes = [.. BitConverter.GetBytes(made), .. ib];
+        }
         foreach (var (kind, fn) in _typeTables)
         {
             // (no type has a record: the table is not made, and Meta reads 0)

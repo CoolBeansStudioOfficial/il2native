@@ -314,7 +314,7 @@ public sealed partial class IlCompiler
         WasmFunction? thunk = null;
         if (RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic))
         {
-            if (!_methodThunks.TryGetValue(m, out thunk)) { thunk = MethodInvokeThunk(m); _methodThunks[m] = thunk; }
+            if (!_methodThunks.TryGetValue(m, out thunk)) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
         return new MethodRecord(m, m.GetName(), pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
@@ -418,15 +418,13 @@ public sealed partial class IlCompiler
         return list;
     }
 
-    // ------------------------------------------------------------------------------------------------ method thunks
-
     /// <summary>A method whose signature the thunk can call: no by-ref, pointer or ref-like parameter or result, no
     /// signature variables (the same as a delegate's Invoke: DelegateThunks.cs).</summary>
     static bool RecordableSignature(MethodDesc m)
     {
         if (m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) || m.Signature.ReturnType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         if (m.OwningType is DefType { IsByRefLike: true } && !m.Signature.IsStatic) return false;
-        foreach (var p in m.Signature) if (!Plain(p) || p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
+        foreach (var p in m.Signature) if (!Plain(p is ByRefType br ? br.ParameterType : p) || p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         return Plain(m.Signature.ReturnType) || m.Signature.ReturnType.IsVoid;
     }
 
@@ -463,74 +461,6 @@ public sealed partial class IlCompiler
             if (acc.Adder == em.Handle || acc.Remover == em.Handle) return true;
         }
         return false;
-    }
-
-    /// <summary>The invoke thunk of a method: (target, args: object[]) -> the result boxed (null for void). Like the
-    /// delegate's dynamic thunk (DelegateThunks.cs DynamicThunk): the target first (a value type's box data for an
-    /// instance method), then the arguments unboxed from the array, the struct result's buffer last. A static method
-    /// runs its class constructor first; a virtual one is called through its dispatch.</summary>
-    WasmFunction MethodInvokeThunk(MethodDesc m)
-    {
-        var sig = m.Signature;
-        var f = Module.AddFunction("method invoke thunk " + m, ThunkType);
-        f.TableRoot = true; // (called through the table: the record names its slot)
-        var e = new Emitter(f);
-        int n = sig.Length;
-        var rt = sig.ReturnType;
-        bool isStatic = sig.IsStatic;
-        Constructed(m.OwningType);
-        if (isStatic) CctorCheckForCall(e, m);
-        if (!isStatic)
-        {
-            e.Get(0);
-            if (m.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); }
-        }
-        var copies = new List<int>();
-        for (int i = 0; i < n; i++)
-        {
-            var pt = sig[i];
-            e.Get(1); e.Load(WOp.I32Load, ElemDataOffset + 4 * i);
-            if (Kinds.Of(pt) == VK.Ref) continue;
-            e.Call(UnboxFn(pt));
-            e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add);
-            if (Kinds.Of(pt) != VK.Struct) { LoadTyped(e, pt, 0); continue; }
-            // (a struct argument: a copy, so the callee's own writes stay off the boxed value)
-            Constructed(pt);
-            int src = e.AddLocal(ValType.I32), copy = e.AddLocal(ValType.I32);
-            e.Set(src);
-            e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(pt))); e.Tid(TypeId(pt)); e.Call(Rt.AllocObject); e.Set(copy);
-            e.Get(copy); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Get(src); e.I32(SizeOfStructOf(pt)); e.Emit(WOp.MemoryCopy);
-            if (Kinds.Counted(pt)) { e.Get(copy); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(pt)); }
-            copies.Add(copy);
-            e.Get(copy); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add);
-        }
-        int resBox = -1;
-        if (Kinds.Of(rt) == VK.Struct && !rt.IsVoid)
-        {
-            Constructed(rt);
-            resBox = e.AddLocal(ValType.I32);
-            e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(rt))); e.Tid(TypeId(rt)); e.Call(Rt.AllocObject); e.Set(resBox);
-            e.Get(resBox); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add);
-        }
-        e.Call(!isStatic && m.IsVirtual && !m.IsFinal ? DispatchFor(m) : FunctionFor(m));
-        int res = -1;
-        if (rt.IsVoid || resBox >= 0) { }
-        else if (Kinds.Of(rt) == VK.Ref) { res = e.AddLocal(ValType.I32); e.Set(res); }
-        else
-        {
-            int v = e.AddLocal(FunctionLowering.ValOf(Kinds.Of(rt)));
-            e.Set(v);
-            Constructed(rt);
-            res = e.AddLocal(ValType.I32);
-            e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(rt))); e.Tid(TypeId(rt)); e.Call(Rt.AllocObject); e.Set(res);
-            e.Get(res); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Get(v); StoreTyped(e, rt, 0);
-        }
-        foreach (int c in copies) { e.Get(c); e.Call(Rt.Release); }
-        if (rt.IsVoid) e.I32(0);
-        else if (resBox >= 0) e.Get(resBox);
-        else e.Get(res);
-        e.Op(WOp.Return);
-        return f;
     }
 
     // ------------------------------------------------------------------------------------------------ the tables

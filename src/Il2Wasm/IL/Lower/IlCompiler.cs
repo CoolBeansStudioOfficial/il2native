@@ -940,7 +940,8 @@ public sealed partial class IlCompiler
                 e.Emit(WOp.CallIndirect, 0, 0, ThunkType);
                 fl.SetResult(n); return true;
             }
-            case "TypeInfo.NameTable": case "TypeInfo.Instances": case "TypeInfo.ProgramTypes":
+            case "TypeInfo.Instances": e.I32Addr(InstancesTable); fl.SetResult(n); return true;
+            case "TypeInfo.NameTable": case "TypeInfo.ProgramTypes":
                 e.I32Addr(EmptyTable); fl.SetResult(n); return true;
             case "TypeInfo.Nested": case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
             case "TypeInfo.GenericParam": e.Op(WOp.Drop); e.I32(-1); fl.SetResult(n); return true;

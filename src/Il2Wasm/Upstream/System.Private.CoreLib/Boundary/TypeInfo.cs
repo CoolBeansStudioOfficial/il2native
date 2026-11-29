@@ -159,6 +159,14 @@ namespace Il2Wasm.Runtime
         public static bool IsAssignable(int to, int from)
         {
             if (to == from) return true;
+            // (a Nullable<T> is assigned from a T: a boxed T is one)
+            if ((Flags2(to) & 4) != 0 && !IsGenericTypeDefinition(to) && Nullable.GetUnderlyingType(Type(to)) is RuntimeType under && under.TypeId == from) return true;
+            // (arrays of references are covariant, with the same rank)
+            if ((Flags(to) & 4) != 0 && (Flags(from) & 4) != 0 && Rank(to) == Rank(from))
+            {
+                int te = ElementId(to), fe = ElementId(from);
+                if (te >= 0 && fe >= 0 && (Flags(te) & 1) == 0 && (Flags(fe) & 1) == 0 && te != fe) return IsAssignable(te, fe);
+            }
             if ((Flags(to) & 8) != 0)
             {
                 int blob = Interfaces(from), n = Mem.LoadI32(blob);

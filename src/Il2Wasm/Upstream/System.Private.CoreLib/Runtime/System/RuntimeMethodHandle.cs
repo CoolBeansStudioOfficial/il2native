@@ -96,9 +96,9 @@ namespace System
             return value == IntPtr.Zero;
         }
 
-                private static void ReboxFromNullable(object? src, ObjectHandleOnStack res) => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's ReboxFromNullable): il2wasm's reflection reads the compiler's metadata");
+                private static void ReboxFromNullable(object? src, ObjectHandleOnStack res) => Il2Wasm.Runtime.TypeInfo.Set(res, src); // (a boxed Nullable<T> is a boxed T or null here, as in IL)
 
-                private static void ReboxToNullable(object? src, QCallTypeHandle destNullableType, ObjectHandleOnStack res) => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's ReboxToNullable): il2wasm's reflection reads the compiler's metadata");
+                private static void ReboxToNullable(object? src, QCallTypeHandle destNullableType, ObjectHandleOnStack res) => Il2Wasm.Runtime.TypeInfo.Set(res, src);
 
         internal static object ReboxFromNullable(object? src)
         {
