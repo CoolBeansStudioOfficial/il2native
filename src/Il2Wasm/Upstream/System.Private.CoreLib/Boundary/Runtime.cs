@@ -5888,17 +5888,17 @@ namespace Il2Wasm.Runtime
 
         // (the checked build's ring of the last deferrals and runs: kind (1 push, 2 pop), first, link, thread, the queue's length after)
         static int s_defLog, s_defLogN;
-        static void DefNote(int kind, int first, int link, int left)
+        static void DefNote(int kind, int first, int link, int left, int at2 = 0)
         {
             if (!Checked()) return;
             if (s_defLog == 0) s_defLog = Alloc(32 * 20);
             int at = s_defLog + 20 * (s_defLogN++ & 31);
-            Mem.StoreI32(at, kind); Mem.StoreI32(at + 4, first); Mem.StoreI32(at + 8, link); Mem.StoreI32(at + 12, ThreadId()); Mem.StoreI32(at + 16, left);
+            Mem.StoreI32(at, kind); Mem.StoreI32(at + 4, first); Mem.StoreI32(at + 8, link); Mem.StoreI32(at + 12, at2); Mem.StoreI32(at + 16, left);
         }
         static string DefLogText()
         {
             string t = "";
-            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : Mem.LoadI32(at) == 2 ? "pop" : "grow") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " thread " + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
+            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : Mem.LoadI32(at) == 2 ? "pop" : "grow") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " entry @" + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
             return t;
         }
 
@@ -5918,6 +5918,11 @@ namespace Il2Wasm.Runtime
             int n = s_cutN - cutBase, cuts = 0;
             if (n > 0) { cuts = Alloc(n * 8); Mem.Copy(cuts, s_cutQ + 8 * cutBase, n * 8); }
             s_cutN = cutBase;
+            // (the references the finalizers see, put back now, while the lock is held. Before the queue is looked at: putting a
+            // reference back counts it, which can end another destruction, and that one is deferred here, taking the slot this
+            // one would have had: an entry written over, a queue grown under the pointer held; seen as a spin and a corrupt list
+            // in the self-hosted compiler)
+            if (fin) FinPrepare(first, link, cuts, 0, n);
             if (t_defN == t_defCap)
             {
                 int cap = t_defCap == 0 ? 8 : t_defCap * 2;
@@ -5928,15 +5933,14 @@ namespace Il2Wasm.Runtime
             }
             if (Checked() && t_defN >= t_defCap) { ChkSay("checked: the queue of deferred destructions is full: left " + t_defN + " cap " + t_defCap + " queue @" + t_defQ + " thread " + ThreadId() + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
             int e = t_defQ + DefEntry * t_defN;
-            // (the references the finalizers see, put back now, while the lock is held)
-            if (fin) FinPrepare(first, link, cuts, 0, n);
             Mem.StoreI32(e, first); Mem.StoreI32(e + 4, link); Mem.StoreI32(e + 8, ar); Mem.StoreI32(e + 12, fin ? 1 : 0);
             Mem.StoreI32(e + 16, cuts); Mem.StoreI32(e + 20, n);
             int walked = Checked() ? DefWalk(first, link) : 0;
             if (walked < 0) { ChkSay("checked: a destruction deferred with a member that is no block of the heap: first @" + first + " link " + link + " step " + (-1 - walked)); Mem.StoreI32(-4, 0); }
             Mem.StoreI32(e + 24, walked);
             t_defN++;
-            DefNote(1, first, link, t_defN);
+            DefNote(1, first, link, t_defN, e);
+            if (Checked() && (Mem.LoadI32(e) != first || t_defQ + DefEntry * (t_defN - 1) != e)) { ChkSay("checked: a deferral's entry is not where it was written: e @" + e + " queue @" + t_defQ + " left " + t_defN + " first " + first + " read back " + Mem.LoadI32(e) + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
         }
 
         /// <summary>Called by the outermost RuntimeUnlock (threads): the destructions this thread left for then.</summary>
@@ -5951,7 +5955,7 @@ namespace Il2Wasm.Runtime
                 int first = Mem.LoadI32(e), link = Mem.LoadI32(e + 4), ar = Mem.LoadI32(e + 8), cuts = Mem.LoadI32(e + 16), n = Mem.LoadI32(e + 20);
                 bool fin = Mem.LoadI32(e + 12) != 0;
                 int end = link == 12 ? first : 0;
-                DefNote(2, first, link, t_defN);
+                DefNote(2, first, link, t_defN, e);
                 if (Checked())
                 {
                     int was = Mem.LoadI32(e + 24), now = DefWalk(first, link);
