@@ -373,3 +373,8 @@ and the port.
 
 The SystemNative_* methods themselves call host imports, so they are not run under .NET. They are compiled into
 CoreLib and their bindings are checked by `BuildCoreLib bindings`.
+
+## Known gaps (library cases of the NetWasm suite)
+
+- **System.Security.Cryptography**: no native crypto provider is bound, so `AesGcm.IsSupported` and `AesCcm.IsSupported` are false (desktop: true); NetWasm ships managed AES-GCM and AES-CCM. A managed implementation (and the hash and asymmetric fixtures that follow from it) is a feature to build, not a compiler bug. Skipped for now (2026-11-29).
+- **System.Data.Common** schema output (`DataSet.GetXmlSchema` writes `msdata:MinimumCapacity` and the like through `TypeDescriptor.GetProperties(table)`): the stock library reads the properties through reflection on the table object, which the type flow cannot name, and `RequiresUnreferencedCode` code is not followed by ILLink either. NetWasm replaces that code with reflection-free property tables (its `DataSchemaProperties.cs`). A project that needs it sets `Il2WasmKeepMetadata` for System.Data.Common; the suite does not.
