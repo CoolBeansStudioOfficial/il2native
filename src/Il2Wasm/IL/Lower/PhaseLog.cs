@@ -15,6 +15,8 @@ public static class PhaseLog
 {
     static readonly int s_level = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IL_PHASES"), out var l) ? l : 0;
     public static bool On => s_level > 0;
+    /// <summary>Seconds since the compiler started (the rounds trace's stamp).</summary>
+    public static string Stamp => s_clock.Elapsed.TotalSeconds.ToString("F1");
     static readonly Stopwatch s_clock = Stopwatch.StartNew();
     static long s_last;
     static Timer? s_watch;

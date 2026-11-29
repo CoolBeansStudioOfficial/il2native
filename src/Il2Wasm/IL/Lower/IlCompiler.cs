@@ -229,7 +229,7 @@ public sealed partial class IlCompiler
         bool stable = nf.SameAs(facts) || next._functions.Count == before && nf.ToString() == facts.ToString();
         // (a round whose solve turned out too optimistic, Solver.NeedsAnotherRound, is never the last)
         if (next._solver?.NeedsAnotherRound == true) stable = false;
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: {next._functions.Count} methods, {nf}{(stable ? " (stable)" : "")}{CacheText()}");
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: at {PhaseLog.Stamp} s, {next._functions.Count} methods, {nf}{(stable ? " (stable)" : "")}{CacheText()}");
         h.Facts = nf;
         return stable;
     }
@@ -241,7 +241,7 @@ public sealed partial class IlCompiler
         Advance(h, r, true);
         var last = h.C!;
         last._main = last.Reach(entry);
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: {last._functions.Count} methods (final, after stable)");
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: at {PhaseLog.Stamp} s, {last._functions.Count} methods (final, after stable)");
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
