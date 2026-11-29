@@ -195,6 +195,8 @@ public sealed class MethodSummary
         // (a generic method over a class is shared: its argument is the canonical form, which names no one type)
         if (target == null || target.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || target.IsCanonicalSubtype(CanonicalFormKind.Any)) MarshalUnknown = true;
         else MarshalTargets.Add(target);
+    }
+
     static readonly HashSet<string> s_methodQueries = ["GetMethod", "GetMethods"];
 
     /// <summary>A method reflection query (Type.GetMethod(name, ...), Type.GetMethods(...)): the Type object it asks of (its
