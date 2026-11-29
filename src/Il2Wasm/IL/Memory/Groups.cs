@@ -1816,7 +1816,7 @@ public sealed partial class ProgramSolution
             if (Groups.Trace is "2" or "3")
                 foreach (var (c, types) in capable)
                 {
-                    sb.Append($"group {types.Count} types: {string.Join(", ", types.Take(30).Select(t => StableKey.Of(_all[t])))}{(types.Count > 30 ? ", ..." : "")}\n");
+                    sb.Append($"group {types.Count} types: {string.Join(", ", types.Take(Groups.Trace == "3" ? 100000 : 30).Select(t => StableKey.Of(_all[t])))}{(types.Count > 30 ? ", ..." : "")}\n");
                     foreach (var h in _members[c].Select(m => _hubOfNode[m]).Where(h => h is { Closing: true }).Take(40))
                         sb.Append($"  closing {h!.Name}: {h.Why} ({h.Proven}/{h.Stores} stores proven)\n");
                     // (IL2WASM_GROUPS_TRACE=3: each hub of the component and the types of it that it reaches through
