@@ -51,7 +51,7 @@ public sealed partial class IlCompiler
     /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
     /// <summary>No preinitialization: switched off, or a build with plugins (a plugin reads and instruments the program as
     /// written, its static constructors' writes included, SPEC 11.1: preinitialization is an optimization after it).</summary>
-    internal bool PreinitOff => PreinitManager.Off || Plugins.Count > 0 || _pluginAnalysis;
+    internal bool PreinitOff => PreinitManager.Off || Plugins.Count > 0 || _pluginAnalysis || ThreadBuild;   // (threads: the escape analysis sees statics by their stores, which preinit moves to compile time: t281)
 
     internal TypeResult? Preinit(TypeDesc t)
     {
