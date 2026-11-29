@@ -32,6 +32,8 @@ public sealed partial class IlCompiler
     internal readonly WasmGlobal StackPointer = new("__stack_pointer", ValType.I32, true, 0) { Export = "__stack_pointer" };
     /// <summary>The shadow stack's size (the operation-tree front end's default).</summary>
     public int StackSize = 1 << 20;
+    /// <summary>The module's largest memory in pages (0: the default, 1 GiB); a compiler that compiles large programs asks for up to 65536 (4 GiB).</summary>
+    public int MaxPages;
     readonly Dictionary<MethodDesc, WasmFunction> _functions = new();
     readonly Queue<(MethodDesc, WasmFunction)> _queue = new();
     readonly Dictionary<TypeDesc, int> _typeIds = new();
@@ -174,7 +176,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
@@ -271,7 +273,7 @@ public sealed partial class IlCompiler
         _solver = null; Solution = null;
         IlCompiler Fresh(int r, bool final)
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
+            var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = r, FinalRound = final };
             CarryOver(x);
             x.Facts.Previous = facts;
             x.Facts.Cache = Facts.Cache;
@@ -469,6 +471,7 @@ public sealed partial class IlCompiler
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIdMap = id => _finalIds[id];
         Module.ValidateAlways = true;
+        if (MaxPages > 0) Module.MemoryMaxPages = MaxPages;
         Module.PosShown = p => p >= 0 && p < _positions.Count; // il-runtime: positions are the program's own (DebugInfo.cs)
         // (IL2WASM_IL_BODY=name: the WASM bodies of the functions whose name contains it, before the back end's passes)
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_BODY") is { Length: > 0 } wb)
@@ -1417,6 +1420,9 @@ public sealed partial class IlCompiler
         _finalIds[_typeIds[_ctx.GetWellKnownType(WellKnownType.String)]] = 1;
         for (int i = 0; i < order.Count; i++) _finalIds[_typeIds[order[i]]] = i + 2;
         int Final(TypeDesc t) => _finalIds[_typeIds[t]];
+        // (IL2WASM_IL_TYPE_IDS=file: each type's id in the module, to read a dispatch trace's type id)
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_TYPE_IDS") is { Length: > 0 } idsFile)
+            System.IO.File.WriteAllLines(idsFile, _types.Select((t, i) => $"{_finalIds[i]}\t{t}").OrderBy(l => int.Parse(l.AsSpan(0, l.IndexOf('\t')))));
 
         // dispatch stubs: a switch on the receiver's type id over the constructed types
         foreach (var (slot, f) in _stubs)
