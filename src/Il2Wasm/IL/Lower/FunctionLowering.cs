@@ -903,6 +903,8 @@ sealed partial class FunctionLowering
                     if (C.PinsStaticElements(f)) { E.I32(IlCompiler.ArrayDataOffset((ArrayType)f.FieldType)); E.Call(C.ArenaPinElementsFn); }
                     E.Op(WOp.Drop);
                 }
+                // (the threaded build's one empty array of a static: immortal, so no thread's counts on it write, Memory/Threads.cs)
+                if (IlCompiler.ThreadBuild && C.Solution is { } immortalSol && immortalSol.ThreadEscape.ImmortalEmptyStatic(f)) { Get(n.A[0]); E.I32(-1); E.Store(WOp.I32Store); }
                 C.EmitStaticAddr(E, f); E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);

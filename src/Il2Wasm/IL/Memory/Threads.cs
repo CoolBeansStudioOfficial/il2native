@@ -34,6 +34,7 @@ public sealed class ThreadEscape
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_ESCAPE") == "1";
     static readonly bool s_noFreshTakes = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_TAKES") == "1";
     static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_ARRAY_STATICS") == "1";
+    static readonly bool s_noImmortalEmpty = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_EMPTY") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_TRACE") == "1";
 
     /// <summary>Every object may be shared and every static is a worker's (no precision).</summary>
@@ -233,6 +234,9 @@ public sealed class ThreadEscape
                 if (f.IsLiteral || f.HasRva || !Kinds.Counted(f.FieldType)) continue;
                 if (Kinds.Of(f.FieldType) == VK.Ref && EmptyArrayStatic(f))
                 {
+                    // (immortal in the threaded build: its count word is never written, so every thread may count it plainly and
+                    // its type is not shared for that; ImmortalEmptyStatic, the store's lowering)
+                    if (!s_noImmortalEmpty) continue;
                     // (the one empty array a static readonly holds: counted by every thread, but it has no elements to share)
                     foreach (var t in _sol.FieldHolds(f) ?? Cone(f.FieldType)) if (_shared.Add(t)) { _open.Add(t); if (s_trace) _why[t] = "empty array of " + f; }
                     continue;
@@ -319,6 +323,11 @@ public sealed class ThreadEscape
         }
         return true;
     }
+
+    /// <summary>The static holds the one empty array its type's static constructor makes (List's, Dictionary's, Array.Empty's):
+    /// the threaded build makes that array immortal (count -1) where it stores it, so counting it takes no lock or atomic
+    /// instruction on any thread. IL2WASM_NO_IMMORTAL_EMPTY=1: its type is shared for counts instead.</summary>
+    public bool ImmortalEmptyStatic(FieldDesc f) => _sol.Threaded && !s_noImmortalEmpty && EmptyArrayStatic(f);
 
     /// <summary>A static readonly array whose every store, in its type's static constructor, is a new array of length 0
     /// (Array.Empty's, List's and Dictionary's shared empty arrays): the object has no element another thread could reach.
