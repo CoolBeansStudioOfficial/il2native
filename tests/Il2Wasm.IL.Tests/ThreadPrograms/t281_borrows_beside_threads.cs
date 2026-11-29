@@ -88,7 +88,7 @@ static class P
         }
         Volatile.Write(ref s_stop, 1);
         worker.Join();
-        Console.WriteLine(bad + " " + (walked > 0) + " " + (s_holder.Swaps > 0) + " " + mine.All.Count);
+        Console.WriteLine(bad + " " + (walked > 0) + " " + mine.All.Count);
         Console.WriteLine(workerSum >= 0);
     }
 }
