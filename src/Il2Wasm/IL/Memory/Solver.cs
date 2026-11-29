@@ -790,7 +790,10 @@ public sealed partial class ProgramSolution
 
     /// <summary>The program can start a thread: Rt.SpawnCore is reached (6.1, 6.2). Without it every abstract object is
     /// Local and no atomic is emitted.</summary>
-    public bool Threaded => _threaded ??= _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime");
+    /// (Threads.SpawnCore in the runtime; IL2WASM_NO_THREADS=1, a module for an engine without threads, starts none:
+    /// SpawnCore throws there, Rt.NoThreads)
+    public bool Threaded => _threaded ??= !Il2Wasm.IL.Lower.IlCompiler.NoThreads
+        && _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Threads" && t.GetNamespace() == "Il2Wasm.Runtime");
     bool? _threaded;
 
     /// <summary>The method's facts come from the solve (it was reached by the reach phase).</summary>

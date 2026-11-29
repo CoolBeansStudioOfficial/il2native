@@ -110,7 +110,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the whole program
 
-    public byte[] Compile(MethodDesc entry)
+    byte[] CompileOnce(MethodDesc entry)
     {
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
@@ -328,6 +328,7 @@ public sealed partial class IlCompiler
     void SolvePhase()
     {
         Solution = _solver!.Solve();
+        CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         // (IL2WASM_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
         if (Il2Wasm.IL.Memory.Pipeline.Planned || Il2Wasm.IL.Memory.Borrows.Stats) { Il2Wasm.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
     }
@@ -947,6 +948,8 @@ public sealed partial class IlCompiler
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
         if (TryGroupIntrinsic(e, key)) { fl.SetResult(n); return true; }
+        // (the threaded build's thread intrinsics: Lower/Threads.cs)
+        if (TryThreadIntrinsic(e, key)) { fl.SetResult(n); return true; }
         switch (key)
         {
             case "Rt.Sqrt": e.Op(WOp.F64Sqrt); break;
@@ -1230,6 +1233,7 @@ public sealed partial class IlCompiler
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
         _ = Rt.NonNull;
         _ = ThrowHook; _ = OnCatchFn; // il-runtime: throws the generated parts make (Filters.cs, DebugInfo.cs)
+        EmitThreadEntry(); // (the threaded build: __thread_entry, Threads.cs)
         // (the names, for TypeNameById: made in GenerateLate, once the reflectable types are known)
     }
 
@@ -1389,6 +1393,7 @@ public sealed partial class IlCompiler
         EmitArrayFns(Final);
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
+        EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
@@ -1418,6 +1423,7 @@ public sealed partial class IlCompiler
     /// free lists, then the heap.</summary>
     void Layout()
     {
+        PrepareThreadLayout(); // (the main thread's thread statics, Threads.cs)
         var data = new List<byte>();
         const int dataBase = 16;
         int stringId = 1;
@@ -1476,6 +1482,7 @@ public sealed partial class IlCompiler
         init.Exports.Add("init");
         var e = new Emitter(init);
         e.I32(stackTop); e.GSet(StackPointer);
+        EmitThreadInit(e);
         if (packed != null)
         {
             // the packed bytes to the heap's start, which nothing uses yet, expanded into place, and that memory zeroed

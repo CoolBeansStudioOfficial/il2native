@@ -130,7 +130,12 @@ static class EndToEnd
     public static void RunCycles(Checks c) =>
         RunPrograms(c, "CyclePrograms", "cycle groups: CyclePrograms (the old suite's cycle tests) against .NET", all: true);
 
-    static void RunPrograms(Checks c, string dirName, string section, bool all)
+    /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md S3), run like FrameworkPrograms, by
+    /// the filter "threads" (all) or a program's name.</summary>
+    public static void RunThreads(Checks c, string only) =>
+        RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only);
+
+    static void RunPrograms(Checks c, string dirName, string section, bool all, string only = "")
     {
         c.Section(section);
         var fw = FrameworkDir();
@@ -139,6 +144,7 @@ static class EndToEnd
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (!all && !c.WantsProgram(name)) continue;
+            if (only.Length > 0 && !name.StartsWith(only)) continue;
             var src = File.ReadAllText(file);
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
             // (IL2WASM_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)

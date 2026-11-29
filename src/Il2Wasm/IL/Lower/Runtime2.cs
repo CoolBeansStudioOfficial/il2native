@@ -272,7 +272,8 @@ public sealed partial class IlCompiler
             case "System.Threading.Interlocked.MemoryBarrier":
             case "System.Threading.Volatile.ReadBarrier":
             case "System.Threading.Volatile.WriteBarrier":
-                break; // (one thread)
+                if (ThreadBuild) e.Emit(WOp.AtomicFence); // (one thread: nothing; threads: Threads.cs)
+                break;
             case "System.Runtime.CompilerServices.RuntimeHelpers.GetRawData": fl.PushArgs(n); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); break;
             case "System.Runtime.CompilerServices.RuntimeHelpers.IsBitwiseEquatable":
                 e.I32(T0() is { } bt && (bt.IsPrimitive || bt.IsEnum || bt.IsPointer) && bt.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0); break;
