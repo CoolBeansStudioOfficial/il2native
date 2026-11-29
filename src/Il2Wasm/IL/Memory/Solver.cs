@@ -224,6 +224,9 @@ public sealed class Solver
         // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
         // object, imported late in the last round. A method it calls that is new is imported late itself)
         if (_typeSets && !RefFree(u)) NeedsAnotherRound = true;
+        // (a threaded build: the analysis decided its statics' and counts' plainness before this function was known; the next round
+        // has it as a seed, with the edges from its requesters, so its statics and the covered functions' on the same statics agree)
+        if (Il2Wasm.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) NeedsAnotherRound = true;
         if (ProgramState.IsDependentSetter(u.Method))
         {
             // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
@@ -382,6 +385,9 @@ public sealed partial class ProgramSolution
     bool _frozen;
 
     internal ProgramSolution(IReachHost host) { _host = host; }
+
+    /// <summary>The late-imported seeds with their requesters (IReachHost.SeedNeeds).</summary>
+    internal Dictionary<MethodDesc, MethodDesc[]?>? SeedNeeds => _host.SeedNeeds;
 
     internal void SetReleased(MethodDesc m, TypeDesc[]? released, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning)
     {

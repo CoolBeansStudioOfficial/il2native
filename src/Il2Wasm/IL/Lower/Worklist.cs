@@ -235,6 +235,7 @@ public sealed partial class IlCompiler
         Dictionary<MethodDesc, MethodDesc[]> seedWhy = new();
         Dictionary<TypeDesc, MethodDesc[]> typeWhy = new();
         HashSet<MethodDesc> seedIndirect = [];
+        Dictionary<MethodDesc, MethodDesc[]?> seedNeeds = new();
         Il2Wasm.IL.Reach.RoundFacts facts = null!, finalFacts = null!;
         HashSet<MethodDesc>? taken = null, reachedBefore = null;
         int round = 0;
@@ -271,7 +272,7 @@ public sealed partial class IlCompiler
             // (the seeds that count: those tied to a method the facts' reach does not have are not)
             jSeeds = seeds.Where(m => !s_justified || !seedWhy.TryGetValue(m, out var sw2) || sw2.Any(wl.Sv.IsReached)).ToList();
             jTypes = seedTypes.Where(t => !s_justified || !typeWhy.TryGetValue(t, out var tw2) || tw2.Any(wl.Sv.IsReached)).ToList();
-            w.Facts.Previous = facts; w._seedMethods = jSeeds; w._seedTypes = jTypes;
+            w.Facts.Previous = facts; w._seedMethods = jSeeds; w._seedTypes = jTypes; w._seedNeeds = seedNeeds;
             w.Reach(entry);
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
             var s2 = Capture(w, wf);
@@ -295,6 +296,7 @@ public sealed partial class IlCompiler
             if (settled && !newSeeds || iter >= ConvergeWholeBound) break;
             if (sameLowered && !newSeeds) { facts = wf; break; }
             seedIndirect.UnionWith(s2.Indirect);
+            foreach (var (k, v) in s2.Needs) seedNeeds[k] = v;
             foreach (var (k, v) in s2.SeedWhy) seedWhy[k] = v;
             foreach (var (k, v) in s2.TypeWhy) typeWhy[k] = v;
             if (s_seedReplace) { seeds = s2.Seeds; seedTypes = s2.SeedTypes; }
@@ -313,7 +315,7 @@ public sealed partial class IlCompiler
         for (int extra = 0; ; extra++)
         {
             last = FreshRound(round, true);
-            last.Facts.Previous = finalFacts ?? facts; last._seedMethods = gate ? jSeeds : seeds; last._seedTypes = gate ? jTypes : seedTypes;
+            last.Facts.Previous = finalFacts ?? facts; last._seedMethods = gate ? jSeeds : seeds; last._seedTypes = gate ? jTypes : seedTypes; last._seedNeeds = seedNeeds;
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_NOSEEDTYPES") == "1") last._seedTypes = [];
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FINAL_NOSEEDMETHODS") == "1") last._seedMethods = [];
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") foreach (var m in last._seedMethods) Console.Error.WriteLine("final seed method " + m);
@@ -335,7 +337,7 @@ public sealed partial class IlCompiler
 
     /// <summary>What a whole round's lowering added that the IR's summaries do not show: the methods it imported late or
     /// kept from the seeds, and the types it constructed.</summary>
-    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; public Dictionary<MethodDesc, MethodDesc[]> SeedWhy = new(); public Dictionary<TypeDesc, MethodDesc[]> TypeWhy = new(); public HashSet<MethodDesc> Indirect = []; }
+    sealed class WholeState { public List<MethodDesc> Seeds = []; public List<TypeDesc> SeedTypes = []; public Dictionary<MethodDesc, MethodDesc[]> SeedWhy = new(); public Dictionary<TypeDesc, MethodDesc[]> TypeWhy = new(); public HashSet<MethodDesc> Indirect = []; public Dictionary<MethodDesc, MethodDesc[]?> Needs = new(); }
 
     static readonly bool s_seedIndirectAll = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDINDIRECT") == "1";
 
@@ -356,6 +358,7 @@ public sealed partial class IlCompiler
         // (a seed its lowering reached from code the IR does not call it from is a root of unknown callers: its arguments are not known)
         foreach (var m in st.Seeds) if (!s_seedIndirectAll && !c.Facts.IsIndirect(m)) { } else st.Indirect.Add(m);
         foreach (var t in st.SeedTypes) if (c.Needs.TypeRequesters(t) is { } wt && wt.All(sv.IsReached)) st.TypeWhy[t] = wt;
+        st.Needs = c.NeedsOfSeeds(st.Seeds);
         return st;
     }
 

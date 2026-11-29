@@ -86,6 +86,8 @@ public sealed partial class IlCompiler : IReachHost
         return ot.GetName() == "RuntimeType" && ot.GetNamespace() == "System" && m.GetName() is "CreateInstanceOfT" or "CreateInstanceMono" or "CallDefaultStructConstructor";
     }
 
+    Dictionary<MethodDesc, MethodDesc[]?>? IReachHost.SeedNeeds => _seedNeeds;
+
     MethodDesc IReachHost.ConstructorTarget(MethodDesc ctor)
     {
         if (ctor.OwningType is not DefType { IsString: true } t) return ctor;

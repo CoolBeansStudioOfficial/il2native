@@ -419,13 +419,29 @@ public sealed partial class IlCompiler
     }
 
     List<MethodDesc>? _seedMethods;
+    /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
+    internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
     List<TypeDesc>? _seedTypes;
+
+    /// <summary>Each seed's requesters: this round's record of the late ones, and the earlier rounds' for a seed carried on.</summary>
+    internal Dictionary<MethodDesc, MethodDesc[]?> NeedsOfSeeds(IEnumerable<MethodDesc> seeds)
+    {
+        var r = new Dictionary<MethodDesc, MethodDesc[]?>();
+        foreach (var m in seeds)
+        {
+            var now = Needs.MethodRequesters(m);
+            if (_seedNeeds != null && _seedNeeds.TryGetValue(m, out var before) && !_lateWhy.ContainsKey(m)) r[m] = before;
+            else r[m] = now;
+        }
+        return r;
+    }
 
     /// <summary>The next round's seeds from this round: the methods lowering imported itself and this round's seeds
     /// that were lowered, and the types lowering constructed that the reach phase did not see in the IR.</summary>
     void SeedNext(IlCompiler next)
     {
         next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
+        next._seedNeeds = NeedsOfSeeds(next._seedMethods);
         CarryQueries(next);
         next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
         // (this round's solve is done with: its summaries go)
