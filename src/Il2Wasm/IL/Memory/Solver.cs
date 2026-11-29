@@ -1227,6 +1227,8 @@ public sealed partial class ProgramSolution
     TypeDesc[]? _all;
     Dictionary<TypeDesc, List<int>>? _byBase;
     readonly Dictionary<TypeDesc, int[]> _cones = new();
+    Il2Wasm.IL.Lower.DispatchIndex? _coneIndex;
+    List<TypeDesc>? _allList;
     readonly Dictionary<TypeDesc, ulong[]> _below = new();
     bool _belowFinal;
 
@@ -1238,7 +1240,14 @@ public sealed partial class ProgramSolution
         if (t.IsObject) r = Enumerable.Range(0, _all!.Length).ToArray();
         // (a generic delegate type can be variant: CanCastTo below)
         else if (t is DefType { IsInterface: false } && !t.IsArray && !(t.IsDelegate && t.HasInstantiation)) r = _byBase!.TryGetValue(t, out var l) ? [.. l] : [];
-        else r = Enumerable.Range(0, _all!.Length).Where(i => _all[i].CanCastTo(t)).ToArray();
+        else
+        {
+            // (an interface, an array, a variant delegate: the types whose base types or interfaces include the owner's definition
+            // are the candidates, DispatchIndex; each is asked the cast itself)
+            _coneIndex ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
+            _allList ??= [.. _all!];
+            r = _coneIndex.Candidates(_allList, t, 0, _allList.Count).Where(i => _all![i].CanCastTo(t)).ToArray();
+        }
         _cones[t] = r;
         return r;
     }
