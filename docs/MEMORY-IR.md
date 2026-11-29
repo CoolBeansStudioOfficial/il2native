@@ -1384,6 +1384,18 @@ suites green and a merge to main. The bars apply to each slice in addition to th
     last outside reference take the fast paths a program without threads has (`ArenaRetain`, `ArenaRelease`). `IL2WASM_NO_LOCAL_GROUPS=1`:
     every component locked. t285, t286. idle tree on the desk machine 2.48x to 2.02x the no-threads build.
 
+- **Status, threaded counts and strings (2026-11-29, `claude/threaded-parts`, `claude/threaded-counts`)**: part pairs and lists are taken in a
+  threaded build for the types the escape analysis proves local (`PartsThreadLocal`, `Memory/Groups.cs`), the threaded counts' slow paths
+  tell a part from a member (`PartSlow`, `Lower/Threads.cs`), and the plain retain and release bodies dispatch to the part hold inline: idle
+  tree 0.83 to 0.29 ms against 0.21 ms without threads. Measured and dropped: the per-thread base as a plain global (no change, the base is
+  already one mutable wasm global), the part hold bypassed (the module traps: an owner dies under a held part; by count the hold is 144M of
+  219M count operations on the tree, the same in the no-threads build), a straight atomic retain and release (no gain, `IL2WASM_STRAIGHT_ATOMIC=1`).
+  With every escape query answering "not shared" (unsound, an upper bound) idle tree is 0.27 ms, so 0.03 of the 0.09 ms gap is the proof and
+  0.06 ms is the threaded build itself. Strings: local strings would give threaded `strings` 0.017 ms against 0.026 (0.010 without
+  threads), but a site token per `FastAllocateString` call does not make them local: `Exception._capturedTrace` and `_remoteStackTraceString`
+  take `Concat` results, `Concat` returns its argument when the other is empty, and the solve is context-insensitive, so every string any
+  caller gives `Concat` is shared through a shared exception. It needs the 1-call-site context of 6.3 for pass-through helpers.
+
 ### S4. Parallel work
 
 - **Threads**: context-sensitive sites widened where 9.1 shows misclassified hot sites; `Parallel.For`/PLINQ shapes;
