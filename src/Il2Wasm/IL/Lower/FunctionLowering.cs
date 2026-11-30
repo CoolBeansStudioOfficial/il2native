@@ -111,6 +111,10 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>A struct's counts: the references in it, each retained or released.</summary>
+    HashSet<Node>? _nonNullAccess;
+    /// <summary>The access's operand is known not to be null here (NullFacts): no check.</summary>
+    bool NonNullAccess(Node n) => (_nonNullAccess ??= NullFacts.Compute(_body)).Contains(n);
+
     void StructCounts(TypeDesc t, bool retain) { if (Kinds.Counted(t)) E.Call(retain ? C.Rt.RetainStruct(t) : C.Rt.ReleaseStruct(t)); else E.Op(WOp.Drop); }
 
     /// <summary>The struct at the address on the stack copied into n's own copy, with counts of its own.</summary>
@@ -781,6 +785,7 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.Bin: Binary(n); Set(n); return;
+            case Opc.Select: Get(n.A[1]); Get(n.A[2]); Get(n.A[0]); E.Op(WOp.Select); Set(n); return; // (IfConversion.cs)
             case Opc.Un:
                 if ((UnOp)n.Sub == UnOp.Neg)
                 {
@@ -812,7 +817,7 @@ sealed partial class FunctionLowering
             case Opc.LdLen:
                 // (a new array of constant length: its length, as the program wrote it)
                 if (!BoundsFacts.Off && BoundsFacts.ConstLength(n.A[0]) is var cl and >= 0) { E.I32(cl); Set(n); return; }
-                Get(n.A[0]); E.Call(C.Rt.NonNull); E.Load(WOp.I32Load, 12); Set(n); return;
+                Get(n.A[0]); if (!NonNullAccess(n)) E.Call(C.Rt.NonNull); E.Load(WOp.I32Load, 12); Set(n); return;
             case Opc.LdElem:
             {
                 var et = (TypeDesc)n.X!;
@@ -855,7 +860,7 @@ sealed partial class FunctionLowering
             {
                 var f = (FieldDesc)n.X!;
                 Get(n.A[0]);
-                if (n.A[0].Kind == VK.Ref) E.Call(C.Rt.NonNull);
+                if (n.A[0].Kind == VK.Ref && !NonNullAccess(n)) E.Call(C.Rt.NonNull);
                 // (the owner of a part list, kept for the wrapper of the call that uses the list: its variable may be let go by then)
                 if (C.Parts && n.Kind == VK.Ref && C.Groups.PartListOfSlot(f) != null) { int ot = E.AddLocal(ValType.I32); E.Tee(ot); _partOwner[n] = ot; }
                 if (n.Kind == VK.Struct) { E.I32(IlContext.FieldOffset(f)); E.Op(WOp.I32Add); LoadStruct(n); return; }
@@ -868,7 +873,7 @@ sealed partial class FunctionLowering
                 var f = (FieldDesc)n.X!;
                 int addr = Temp(ValType.I32);
                 Get(n.A[0]);
-                if (n.A[0].Kind == VK.Ref) E.Call(C.Rt.NonNull);
+                if (n.A[0].Kind == VK.Ref && !NonNullAccess(n)) E.Call(C.Rt.NonNull);
                 E.Set(addr);
                 StoreAt(addr, IlContext.FieldOffset(f), n.A[1], f.FieldType, (n.Moves & 2) != 0, n);
                 MovedOut(n);
@@ -878,7 +883,7 @@ sealed partial class FunctionLowering
             {
                 var f = (FieldDesc)n.X!;
                 Get(n.A[0]);
-                if (n.A[0].Kind == VK.Ref) E.Call(C.Rt.NonNull);
+                if (n.A[0].Kind == VK.Ref && !NonNullAccess(n)) E.Call(C.Rt.NonNull);
                 E.I32(IlContext.FieldOffset(f)); E.Op(WOp.I32Add);
                 Set(n);
                 return;
