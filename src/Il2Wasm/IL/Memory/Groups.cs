@@ -2255,10 +2255,79 @@ public sealed partial class ProgramSolution
             return sb.ToString();
         }
 
+        /// <summary>IL2WASM_GROUPS_MINCUT=1 (a diagnosis): the fewest edges of the type graph whose removal leaves no path from one side to
+        /// the other (max flow, one unit per edge), both directions, between the type-system types (IL2WASM_GROUPS_MINCUT_SIDES, default
+        /// "EcmaType,EcmaMethod,EcmaModule,FieldDesc;IlCompiler,Il2Wasm.IL.Ir.Body,Memory.Analyzer,ProgramSolution": names a type's key contains)
+        /// and the round's. A cycle through both sides needs a path each way, so the smaller cut is what splits them. Prints the size
+        /// first, then each cut edge with the hub at its end, and why that hub can close a cycle.</summary>
+        string MinCutReport()
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT") != "1") return "";
+            string spec = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT_SIDES") is { Length: > 0 } e ? e : "EcmaType,EcmaMethod,EcmaModule,FieldDesc;IlCompiler,Il2Wasm.IL.Ir.Body,Memory.Analyzer,ProgramSolution";
+            var parts = spec.Split(';');
+            HashSet<int> Side(string names) { var ns = names.Split(','); return Enumerable.Range(0, N).Where(i => { var k = StableKey.Of(_all[i]); return ns.Any(x => k.Contains(x, StringComparison.Ordinal)); }).ToHashSet(); }
+            var a = Side(parts[0]); var b = Side(parts[1]);
+            var both = a.Intersect(b).ToList();
+            foreach (int x in both) { a.Remove(x); b.Remove(x); }
+            string Lbl(int x) => x < N ? "type " + StableKey.Of(_all[x]) : _hubOfNode[x] is { } h ? "hub " + h.Name + (h.Closing ? " [closing: " + h.Why + "; " + h.Proven + "/" + h.Stores + " stores proven]" : " [not closing]") : "set#" + x;
+            var sb = new StringBuilder();
+            int total = _adj.Count;
+            var best = (flow: int.MaxValue, dir: "", cut: new List<(int u, int v)>());
+            foreach (var (from, to, name) in new[] { (a, b, "type-system to round"), (b, a, "round to type-system") })
+            {
+                int sN = total, tN = total + 1, n = total + 2;
+                var head = new int[n]; Array.Fill(head, -1);
+                var nxt = new List<int>(); var dst = new List<int>(); var cap = new List<int>();
+                void Add(int u, int v, int c) { dst.Add(v); cap.Add(c); nxt.Add(head[u]); head[u] = dst.Count - 1; dst.Add(u); cap.Add(0); nxt.Add(head[v]); head[v] = dst.Count - 1; }
+                const int Inf = 1 << 28;
+                for (int u = 0; u < total; u++) foreach (int v in _adj[u].Distinct()) if (u != v) Add(u, v, 1);
+                foreach (int x in from) Add(sN, x, Inf);
+                foreach (int x in to) Add(x, tN, Inf);
+                var level = new int[n]; var it = new int[n];
+                bool Bfs()
+                {
+                    Array.Fill(level, -1); level[sN] = 0; var q = new Queue<int>(); q.Enqueue(sN);
+                    while (q.Count > 0) { int u = q.Dequeue(); for (int ed = head[u]; ed != -1; ed = nxt[ed]) if (cap[ed] > 0 && level[dst[ed]] < 0) { level[dst[ed]] = level[u] + 1; q.Enqueue(dst[ed]); } }
+                    return level[tN] >= 0;
+                }
+                int Augment()
+                {
+                    var path = new List<int>(); int u = sN;
+                    while (true)
+                    {
+                        if (u == tN) { foreach (int ed in path) { cap[ed]--; cap[ed ^ 1]++; } return 1; }
+                        bool adv = false;
+                        for (; it[u] != -1; it[u] = nxt[it[u]]) { int ed = it[u]; if (cap[ed] > 0 && level[dst[ed]] == level[u] + 1) { path.Add(ed); u = dst[ed]; adv = true; break; } }
+                        if (!adv)
+                        {
+                            if (u == sN) return 0;
+                            level[u] = -1;
+                            int ed = path[^1]; path.RemoveAt(path.Count - 1); u = dst[ed ^ 1]; it[u] = nxt[it[u]];
+                        }
+                    }
+                }
+                int flow = 0;
+                while (Bfs()) { Array.Copy(head, it, n); int g; while ((g = Augment()) > 0) flow += g; }
+                // (the cut: edges from what the source still reaches to what it does not)
+                var seen = new bool[n]; var st = new Stack<int>(); st.Push(sN); seen[sN] = true;
+                while (st.Count > 0) { int u = st.Pop(); for (int ed = head[u]; ed != -1; ed = nxt[ed]) if (cap[ed] > 0 && !seen[dst[ed]]) { seen[dst[ed]] = true; st.Push(dst[ed]); } }
+                var cut = new List<(int, int)>();
+                for (int u = 0; u < total; u++) if (seen[u]) for (int ed = head[u]; ed != -1; ed = nxt[ed]) if ((ed & 1) == 0 && dst[ed] < total && !seen[dst[ed]] && cap[ed] == 0) cut.Add((u, dst[ed]));
+                sb.Append($"mincut: {name}: {flow} edges ({from.Count} source types, {to.Count} sink types{(both.Count > 0 ? ", " + both.Count + " in both sides left out" : "")})\n");
+                if (flow < best.flow) best = (flow, name, cut);
+            }
+            sb.Append($"mincut: the smaller cut is {best.flow} edges ({best.dir})\n");
+            foreach (var (u, v) in best.cut.Take(120)) sb.Append("  cut " + Lbl(u) + "  ->  " + Lbl(v) + "\n");
+            var byHub = best.cut.GroupBy(c => _hubOfNode[c.u] is { } hu ? hu : _hubOfNode[c.v]).OrderByDescending(g => g.Count()).Select(g => (g.Key == null ? "(type to type or set)" : g.Key.Name + (g.Key.Closing ? " closing: " + g.Key.Why : " not closing")) + " x" + g.Count());
+            sb.Append("mincut: by hub: " + string.Join("; ", byHub.Take(60)) + "\n");
+            return sb.ToString();
+        }
+
         string Report(List<(int c, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
         {
             var sb = new StringBuilder();
             sb.Append(PathReport());
+            sb.Append(MinCutReport());
             int closing = _hubs.Count(h => h.Closing);
             sb.Append($"groups: graph {N} types, {_hubs.Count} hubs ({closing} can close a cycle), {_adj.Count} nodes, {_edges} edges; {_bodies} bodies ({_skippedBodies} past the flow's budget); {graphMs} ms graph, {scanMs} ms proofs, {sccMs} ms components\n");
             var sizes = capable.Select(x => x.types.Count).OrderByDescending(x => x).ToList();
