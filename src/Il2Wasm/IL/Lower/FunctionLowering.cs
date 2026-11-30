@@ -1258,6 +1258,8 @@ sealed partial class FunctionLowering
             && (op is BinOp.DivUn or BinOp.RemUn || (i64 ? b.I : (int)b.I) != -1))
         {
             // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
+            // (a 32-bit one is a multiplication and shifts: ConstDivide.cs)
+            if (!i64 && TryConstDivide(op, a, (int)b.I)) return;
             Get(a); Get(b);
             E.Op(op switch
             {
