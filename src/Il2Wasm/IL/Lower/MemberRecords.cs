@@ -621,6 +621,8 @@ public sealed partial class IlCompiler
     /// signature variables (the same as a delegate's Invoke: DelegateThunks.cs).</summary>
     static bool RecordableSignature(MethodDesc m)
     {
+        // (a static method of a template runs for an instance it is told by its caller (the context global), which a reflection call does not know)
+        if (m.Signature.IsStatic && IlContext.IsCanonTemplate(m.OwningType)) return false;
         if (m.IsGenericMethodDefinition || !NotCanon(m.OwningType) || m.Signature.ReturnType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         if (m.OwningType is DefType { IsByRefLike: true } && !m.Signature.IsStatic) return false;
         foreach (var p in m.Signature) if (!Plain(p is ByRefType br ? br.ParameterType : p) || p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;

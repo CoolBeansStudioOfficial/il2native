@@ -641,6 +641,7 @@ sealed partial class FunctionLowering
             case Opc.NewArr: return n.X is TypeDesc t3 && Canon(t3) ? "newarr of a type that depends on a type argument" : null;
             case Opc.NewObj: return n.X is MethodDesc c && Canon(c.OwningType) ? "newobj of a type that depends on a type argument" : null;
             case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA: return n.X is FieldDesc f && Canon(f.OwningType) ? "a static field of a generic type" : null;
+            case Opc.LdFtn: case Opc.LdVirtFtn: return n.X is MethodDesc lm && lm.Signature.IsStatic && Canon(lm.OwningType) ? "a delegate or function pointer to a static method of a generic type" : null;
             case Opc.Call:
                 if (n.X is MethodDesc m)
                 {
@@ -1574,6 +1575,12 @@ sealed partial class FunctionLowering
             // a delegate: its target and the function it calls with it (an instance method's target must not be
             // null: ArgumentException, as the CLR's delegate constructor throws; ldvirtftn already threw for it)
             var fm0 = (MethodDesc)n.A[1].X!;
+            // (a delegate to a static method of a template would run it for whatever instance the context global last named)
+            if (IlContext.CanonEnabled && fm0.Signature.IsStatic && fm0.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && _body.Method is not Internal.IL.Stubs.ILStubMethod)
+            {
+                E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.Op(WOp.Unreachable);
+                return;
+            }
             if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn)
             {
                 Get(n.A[0]); E.Op(WOp.I32Eqz); E.If(); E.Call(C.DelegateNullThis()); E.End();

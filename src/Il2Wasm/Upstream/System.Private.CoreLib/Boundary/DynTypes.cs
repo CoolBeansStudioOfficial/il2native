@@ -242,6 +242,11 @@ namespace Il2Wasm.Runtime
         [Intrinsic] static extern void RunCctor(int template, int tid);
         /// <summary>The statics block of an instance the program makes itself (the compiler's: its static initializer has run).</summary>
         [Intrinsic] static extern int ProgramStatics(int tid, int kind);
+        /// <summary>The initialization protocol of ordinary static constructors (Lower/Statics.cs, Threads.cs: rt.cctor_enter and rt.cctor_exit) over a state word:
+        /// InitEnter 1: this thread runs it; 0: done, this thread's own, or waiting would close a cycle; 2: it failed before.</summary>
+        [Intrinsic] static extern int InitEnter(int flag);
+        [Intrinsic] static extern void InitExit(int flag);
+        [Intrinsic] static extern void InitFail(int flag);
 
         static int TemplateRow(int template)
         {
@@ -254,15 +259,24 @@ namespace Il2Wasm.Runtime
         public static void EnsureStatics(int tid)
         {
             if (!IsDynamic(tid)) return;
-            int r = Rec(tid);
-            if (Mem.LoadI32(r + RInit) != 0) return;
-            Mem.StoreI32(r + RInit, 1);
-            int template = Mem.LoadI32(r + RTemplate), row = TemplateRow(template);
-            if (row == 0) return;
-            int plain = Mem.LoadI32(row + 12), refs = Mem.LoadI32(row + 16);
-            if (plain > 0) { int b = Rt.Alloc(plain); Mem.Fill(b, 0, plain); Mem.StoreI32(r + RStatic0, b); }
-            if (refs > 0) { int b = Rt.Alloc(refs); Mem.Fill(b, 0, refs); Mem.StoreI32(r + RStatic1, b); }
-            if (Mem.LoadI32(row + 20) != 0) RunCctor(template, tid);
+            int r = Rec(tid), flag = r + RInit;
+            if (Mem.LoadI32(flag) == -1) return;
+            int state = InitEnter(flag);
+            if (state == 2) throw new TypeInitializationException(TypeInfo.FullName(tid), null);
+            if (state != 1) return;
+            try
+            {
+                int template = Mem.LoadI32(r + RTemplate), row = TemplateRow(template);
+                if (row != 0)
+                {
+                    int plain = Mem.LoadI32(row + 12), refs = Mem.LoadI32(row + 16);
+                    if (plain > 0) { int b = Rt.Alloc(plain); Mem.Fill(b, 0, plain); Mem.StoreI32(r + RStatic0, b); }
+                    if (refs > 0) { int b = Rt.Alloc(refs); Mem.Fill(b, 0, refs); Mem.StoreI32(r + RStatic1, b); }
+                    if (Mem.LoadI32(row + 20) != 0) RunCctor(template, tid);
+                }
+            }
+            catch { InitFail(flag); throw; }
+            InitExit(flag);
         }
 
         /// <summary>The block of statics (0 plain, 1 references) of an instance: a made one's own, or the program's for an instance it makes.</summary>
@@ -270,7 +284,9 @@ namespace Il2Wasm.Runtime
         {
             if (!IsDynamic(tid)) return ProgramStatics(tid, kind);
             EnsureStatics(tid);
-            return Mem.LoadI32(Rec(tid) + (kind == 0 ? RStatic0 : RStatic1));
+            int b = Mem.LoadI32(Rec(tid) + (kind == 0 ? RStatic0 : RStatic1));
+            if (b == 0) throw new PlatformNotSupportedException("shared generic code: the statics of " + TypeInfo.FullName(tid) + " have no shared code");
+            return b;
         }
 
         /// <summary>Lookup for a static method of a template: the context is an instance id, not an object.</summary>

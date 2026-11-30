@@ -1343,6 +1343,23 @@ public sealed partial class IlCompiler
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
+            case "DynTypes.InitEnter":
+                if (ThreadBuild) e.Call(CctorEnterFn);
+                else
+                {
+                    int f = e.AddLocal(ValType.I32);
+                    e.Set(f); e.Get(f); e.Load(WOp.I32Load); e.Op(WOp.I32Eqz);
+                    e.If(ValType.I32); e.Get(f); e.I32(-1); e.Store(WOp.I32Store); e.I32(1); e.Else(); e.I32(0); e.End();
+                }
+                break;
+            case "DynTypes.InitExit": if (ThreadBuild) e.Call(CctorExitFn); else e.Op(WOp.Drop); break;
+            case "DynTypes.InitFail":
+            {
+                int f = e.AddLocal(ValType.I32);
+                e.Set(f); e.Get(f); e.I32(-2); e.Store(ThreadBuild ? WOp.I32AtomicStore : WOp.I32Store);
+                if (ThreadBuild) { e.Get(f); e.I32(-1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop); }
+                break;
+            }
             case "DynTypes.ProgramStatics": e.Call(ProgramStaticsFn); break;
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;

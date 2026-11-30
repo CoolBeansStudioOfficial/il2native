@@ -74,7 +74,8 @@ sealed partial class FunctionLowering
     /// <summary>The address of a static field of an instance a node names: its block of statics for the exact instance, plus the field's offset.</summary>
     bool TryRdStaticAddr(Node n, FieldDesc f)
     {
-        if (n.I == 0 || RdTypeOf(n) is not { } owner || f.IsThreadStatic || f.IsLiteral || f.HasRva) return false;
+        if (n.I == 0 || RdTypeOf(n) is not { } owner || f.IsThreadStatic || f.IsLiteral || f.HasRva || !IlContext.IsCanonTemplate(f.OwningType)) return false;
+        C.Constructed(f.OwningType); // (the owner is a template too: its statics and static constructor exist)
         int tid = RdTid(n, owner);
         E.Get(tid); E.I32(Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType) ? 1 : 0);
         E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")));
