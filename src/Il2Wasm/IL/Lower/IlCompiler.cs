@@ -514,8 +514,11 @@ public sealed partial class IlCompiler
     }
 
 
+    static string Worklist_Alive() => $"{s_weakWl?.IsAlive}/{s_weakHost?.IsAlive}";
+
     byte[] Emit(WasmFunction? main)
     {
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, worklist alive {Worklist_Alive()}, impl cache {_impl.Count}, preinit scans {(_ctx.PreinitState is Il2Wasm.IL.Lower.Preinit.PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
         // (IL2WASM_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
         // analysis does not cover: the lowered functions outside the solution's call graph, and the late seeds the analysis took in)
         if (ThreadBuild && Environment.GetEnvironmentVariable("IL2WASM_THREADS_COMPARE") == "1" && Solution is { } cs)

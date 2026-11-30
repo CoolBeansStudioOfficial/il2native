@@ -246,22 +246,24 @@ public sealed partial class IlCompiler
         // (the worklist goes on across the passes: a seed a whole round found is one more root of the same facts, which only
         // descend, so what was reached stays reached and only what the seed adds is imported; IL2WASM_IL_WORKLIST_FRESH=1: a new one each pass)
         Worklist? wl = null;
+        IlCompiler? host = null;
         var rootedSeeds = new HashSet<MethodDesc>();
         var rootedTypes = new HashSet<TypeDesc>();
+        // (the passes are a local function: the temporaries of the loop stay in its own frame, which is gone when it returns; in this long
+        // frame they were stack slots that kept the worklist alive through the encode, found by a gcroot of a dump)
+        void Passes()
+        {
         for (int iter = 0; ; iter++)
         {
             if (wl == null || s_fresh)
             {
-                var host = FreshRound(round++, false);
+                host = FreshRound(round++, false);
                 host.Facts.Cache = null;
                 wl = host._wl = new Worklist(host, taken, reachedBefore);
+                s_weakWl = new WeakReference(wl); s_weakHost = new WeakReference(host);
                 host._solver = wl.Sv;
                 rootedSeeds.Clear(); rootedTypes.Clear();
-                // (the roots: what code outside the IR calls)
-                if (entry != null) wl.Sv.Root(entry);
-                foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
-                host.RootPluginExports();
-                host.RootStateExports();
+                RootInitial(host, wl, entry);
             }
             foreach (var m in seeds) if (rootedSeeds.Add(m)) { if (s_justified && seedWhy.TryGetValue(m, out var sw)) wl.Defer(sw, m, null, !seedIndirect.Contains(m)); else wl.Sv.Root(m, !seedIndirect.Contains(m)); }
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_SEEDS") == "1") { foreach (var t in seedTypes) Console.Error.WriteLine("seed type " + t + " why " + (typeWhy.TryGetValue(t, out var tyw) ? string.Join(",", tyw.Select(x => x.ToString())) : "-")); foreach (var m in seeds) Console.Error.WriteLine("seed method " + m); }
@@ -323,6 +325,8 @@ public sealed partial class IlCompiler
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_MASK") == "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
             w = null;
         }
+        }
+        Passes();
         // (the idioms, applied once from the settled facts, are in the final round's imports: ProgramFacts.NoIdioms is the live one's alone)
         round++;
         if (!accepted) for (int extra = 0; ; extra++)
@@ -340,7 +344,9 @@ public sealed partial class IlCompiler
         }
         // (the worklist's state, its summaries, reader sets and requeue lists, and the earlier passes' rounds, are not needed from
         // here: collected before the lowering of what is left and the encode, which is where the peak was; IL2WASM_IL_WORKLIST_NOGC=1: not)
-        wl = null; taken = null; reachedBefore = null;
+        // (and the frame's own references: the compiler of the worklist and the iterator the roots made were found alive by a gcroot of a dump
+        // here: a stack slot of this long method's frame; the roots are made in a method of their own now)
+        wl = null; host = null; taken = null; reachedBefore = null;
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_NOGC") != "1")
         {
             GC.Collect(2, GCCollectionMode.Forced, true, true);
@@ -348,6 +354,13 @@ public sealed partial class IlCompiler
         }
         Facts.Cache = null;
         if (ProgramFacts.VerifyLog && ProgramFacts.Rises > 0) throw new InvalidOperationException($"worklist: {ProgramFacts.Rises} facts did not descend (IL2WASM_VERIFY_WORKLIST=log lists them)");
+        // (what the last round holds that encode does not need: the import cache of the passes and the facts it was given)
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DROP") is { Length: > 0 } drop)
+        {
+            if (drop.Contains("cache")) last.Facts.Cache = null;
+            if (drop.Contains("prev")) last.Facts.Previous = null;
+            if (drop.Contains("seeds")) { last._seedMethods = null; last._seedTypes = null; last._seedNeeds = null; }
+        }
         last._solver?.CheckEncodable();
         var bytes = last.Emit(main!);
         Warnings.AddRange(last.Warnings);
@@ -355,7 +368,19 @@ public sealed partial class IlCompiler
         return bytes;
     }
 
+    /// <summary>The roots: what code outside the IR calls (a method of its own, so that its temporaries do not stay in the long
+    /// method's frame, where they kept the whole worklist alive through the encode).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void RootInitial(IlCompiler host, Worklist wl, MethodDesc? entry)
+    {
+        if (entry != null) wl.Sv.Root(entry);
+        foreach (var em in host.ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) wl.Sv.Root(m);
+        host.RootPluginExports();
+        host.RootStateExports();
+    }
+
     const int ConvergeWholeBound = 6;
+    internal static WeakReference? s_weakWl, s_weakHost;
     static readonly bool s_fresh = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FRESH") == "1";
     static readonly bool s_direct = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DIRECT") != "0";
 
