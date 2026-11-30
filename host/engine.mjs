@@ -3,6 +3,7 @@ import { availableParallelism } from 'node:os';
 import { writeSync } from 'node:fs';
 import { fsImports, fsShared } from './fs.mjs';
 import { httpImports, ioShared } from './http.mjs';
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 // Reference implementation of the engine imports il2wasm's library calls (module "il2wasm").
 // An embedder (Bazoodle's engine) supplies the same functions; this one is used by the tests.
 //
@@ -271,6 +272,8 @@ export function il2wasmImports(module, getMemory, out) {
     main_can_block: () => (out.mainCanBlock ? 1 : 0),
     now_ms: () => Date.now(),
     monotonic_ns: () => process.hrtime.bigint(),
+    // sleeps the calling thread (the run loop of a build with one thread waits for its next timer with it)
+    sleep_ms: (ms) => { Atomics.wait(sleepCell, 0, 0, ms); },
     // Console.Clear (Natives/InternalCalls.cs: as Mono's browser runtime, the console's own clear)
     console_clear: () => console.clear(),
     // Mono's JavaScript interop (Natives/InternalCalls.cs): its JavaScript side is not implemented in this host

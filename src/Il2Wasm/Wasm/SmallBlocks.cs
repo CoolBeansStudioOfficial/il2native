@@ -90,6 +90,47 @@ static class SmallBlocks
         void Add(Op op, long imm = 0, long imm2 = 0) => o.Add(new Instr { Op = op, Imm = imm, Imm2 = imm2, Pos = -1 });
         const int d = 0, s = 1, n = 2;
         void Step(int by) { Add(Op.LocalGet, d); Add(Op.I32Const, by); Add(Op.I32Add); Add(Op.LocalSet, d); Add(Op.LocalGet, s); Add(Op.I32Const, by); Add(Op.I32Add); Add(Op.LocalSet, s); }
+        // up to 16 bytes with no loop: the first and the last 8 (4, 2) bytes, both read before either is written, so a copy over its own
+        // source is right as well (the two words overlap in the middle when the size is not a multiple)
+        f.Locals.Add(ValType.I64); f.Locals.Add(ValType.I64); // (3, 4)
+        f.Locals.Add(ValType.I32); f.Locals.Add(ValType.I32); // (5, 6)
+        const int a64 = 3, b64 = 4, a32 = 5, b32 = 6;
+        void Tail(int by) { Add(Op.LocalGet, s); Add(Op.LocalGet, n); Add(Op.I32Const, by); Add(Op.I32Sub); Add(Op.I32Add); }
+        void TailD(int by) { Add(Op.LocalGet, d); Add(Op.LocalGet, n); Add(Op.I32Const, by); Add(Op.I32Sub); Add(Op.I32Add); }
+        Add(Op.LocalGet, n); Add(Op.I32Const, 16); Add(Op.I32LeU);
+        Add(Op.If);
+        {
+            Add(Op.LocalGet, n); Add(Op.I32Const, 8); Add(Op.I32GeU);
+            Add(Op.If);
+            Add(Op.LocalGet, s); Add(Op.I64Load, 0, 0); Add(Op.LocalSet, a64);
+            Tail(8); Add(Op.I64Load, 0, 0); Add(Op.LocalSet, b64);
+            Add(Op.LocalGet, d); Add(Op.LocalGet, a64); Add(Op.I64Store, 0, 0);
+            TailD(8); Add(Op.LocalGet, b64); Add(Op.I64Store, 0, 0);
+            Add(Op.Return);
+            Add(Op.End);
+            Add(Op.LocalGet, n); Add(Op.I32Const, 4); Add(Op.I32GeU);
+            Add(Op.If);
+            Add(Op.LocalGet, s); Add(Op.I32Load, 0, 0); Add(Op.LocalSet, a32);
+            Tail(4); Add(Op.I32Load, 0, 0); Add(Op.LocalSet, b32);
+            Add(Op.LocalGet, d); Add(Op.LocalGet, a32); Add(Op.I32Store, 0, 0);
+            TailD(4); Add(Op.LocalGet, b32); Add(Op.I32Store, 0, 0);
+            Add(Op.Return);
+            Add(Op.End);
+            Add(Op.LocalGet, n); Add(Op.I32Const, 2); Add(Op.I32GeU);
+            Add(Op.If);
+            Add(Op.LocalGet, s); Add(Op.I32Load16U, 0, 0); Add(Op.LocalSet, a32);
+            Tail(2); Add(Op.I32Load16U, 0, 0); Add(Op.LocalSet, b32);
+            Add(Op.LocalGet, d); Add(Op.LocalGet, a32); Add(Op.I32Store16, 0, 0);
+            TailD(2); Add(Op.LocalGet, b32); Add(Op.I32Store16, 0, 0);
+            Add(Op.Return);
+            Add(Op.End);
+            Add(Op.LocalGet, n);
+            Add(Op.If);
+            Add(Op.LocalGet, d); Add(Op.LocalGet, s); Add(Op.I32Load8U, 0, 0); Add(Op.I32Store8, 0, 0);
+            Add(Op.End);
+            Add(Op.Return);
+        }
+        Add(Op.End);
         // large, or to an address inside the source (the words would be read after they were written over)
         Add(Op.LocalGet, n); Add(Op.I32Const, 64); Add(Op.I32GtU);
         Add(Op.LocalGet, d); Add(Op.LocalGet, s); Add(Op.I32Sub); Add(Op.LocalGet, n); Add(Op.I32LtU);

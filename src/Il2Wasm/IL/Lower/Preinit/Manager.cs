@@ -30,6 +30,10 @@ internal sealed class PreinitManager
     /// <summary>IL2WASM_PREINIT_TRACE=file: each type's outcome, appended (the reason for each one left lazy).</summary>
     static readonly string? s_trace = Environment.GetEnvironmentVariable("IL2WASM_PREINIT_TRACE") is { Length: > 0 } t ? t : null;
 
+    /// <summary>IL2WASM_NO_RUNTIME_PREINIT=1: the runtime's own classes (Il2Wasm.Runtime) keep their static constructors lazy, as before; otherwise their
+    /// constructors run at compile time like any type's where the interpreter can run them (the allocator's own statics are then data, and its every
+    /// access is free of the initializer check).</summary>
+    static readonly bool s_noRuntimePreinit = Environment.GetEnvironmentVariable("IL2WASM_NO_RUNTIME_PREINIT") == "1";
     public readonly Substitutions Substitutions;
     readonly Func<TypeDesc, MethodDesc, MethodDesc?> _impl;
     readonly Dictionary<TypeDesc, TypeResult> _results = new();
@@ -113,7 +117,7 @@ internal sealed class PreinitManager
         if (Off) return "switched off";
         if (!t.HasStaticConstructor) return "no static constructor";
         if (t.IsGenericDefinition || t.ContainsSignatureVariables() || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return "open type";
-        if (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal)) return "runtime type";
+        if (s_noRuntimePreinit && t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal)) return "runtime type";
         if (s_only != null && !t.ToString().Contains(s_only, StringComparison.Ordinal)) return "not in IL2WASM_PREINIT_ONLY";
         return null;
     }

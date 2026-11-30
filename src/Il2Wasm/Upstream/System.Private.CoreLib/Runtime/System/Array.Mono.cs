@@ -357,7 +357,7 @@ namespace System
 
         internal object? InternalGetValue(nint index)
         {
-            if (GetType().GetElementType()!.IsPointer)
+            if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
                 throw new NotSupportedException(SR.NotSupported_Type);
 
             // (il2wasm: the array and the value as values, not through handles, so that the type sets follow them)
@@ -366,7 +366,7 @@ namespace System
 
         internal void InternalSetValue(object? value, nint index)
         {
-            if (GetType().GetElementType()!.IsPointer)
+            if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
                 throw new NotSupportedException(SR.NotSupported_Type);
 
             SetValueImpl(this, value, (int)index);
@@ -556,10 +556,32 @@ namespace System
             if (v is null) return null;
             int ve = Il2Wasm.Runtime.Rt.TypeId(v), de = Il2Wasm.Runtime.TypeInfo.ElementId(Il2Wasm.Runtime.Rt.TypeId(a));
             int sk = Il2Wasm.Runtime.Il2WasmArrays.PrimitiveKind(ve), dk = Il2Wasm.Runtime.Il2WasmArrays.PrimitiveKind(de);
+            // (an enum element takes only a value of its own type; an enum widens as its underlying number)
+            if ((Il2Wasm.Runtime.TypeInfo.Flags(de) & 2) != 0 && ve != de) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
             if (sk == 0 || dk == 0 || sk == dk) return v;
+            // (an enum widens as its underlying number: the number is read from the box and boxed anew, so that nothing is passed on
+            // of the object itself)
+            if ((Il2Wasm.Runtime.TypeInfo.Flags(ve) & 2) != 0) v = BoxUnderlying(v, sk);
             sk = WidenKind(sk); dk = WidenKind(dk);
             if (!CanWiden(sk, dk)) throw new ArgumentException(SR.Format(SR.Arg_ObjObjEx, v.GetType(), a.GetType().GetElementType()));
             return WidenValue(v, dk);
+        }
+
+        // (the number in an enum's box, as a box of its underlying type: sk is that type's element kind)
+        static object BoxUnderlying(object v, int sk)
+        {
+            int addr = Il2Wasm.Runtime.Rt.AddressOf(v) + Il2Wasm.Runtime.TypeInfo.BoxOffset(Il2Wasm.Runtime.Rt.TypeId(v));
+            switch (sk)
+            {
+                case 0x04: return (sbyte)Il2Wasm.Runtime.Mem.LoadU8(addr);
+                case 0x05: return (byte)Il2Wasm.Runtime.Mem.LoadU8(addr);
+                case 0x06: return (short)Il2Wasm.Runtime.Mem.LoadU16(addr);
+                case 0x07: return (ushort)Il2Wasm.Runtime.Mem.LoadU16(addr);
+                case 0x08: return Il2Wasm.Runtime.Mem.LoadI32(addr);
+                case 0x09: return (uint)Il2Wasm.Runtime.Mem.LoadI32(addr);
+                case 0x0A: return Il2Wasm.Runtime.Mem.LoadI64(addr);
+                default: return (ulong)Il2Wasm.Runtime.Mem.LoadI64(addr);
+            }
         }
 
         // (the value converted to the element kind d; CanWiden's conversions are exact, rounding only into float and double)

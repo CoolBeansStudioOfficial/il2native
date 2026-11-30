@@ -1,3 +1,5 @@
+// live: 3
+// (what its statics and its lambdas' cache keep: the rest is freed)
 // S3 round 2 (docs/MEMORY-IR.md 6.5, 6.8): in a program with threads the planner borrows a read through memory only when no
 // other thread can write that memory (Borrows.cs: PathMayBeShared); the empty array a list starts with is one immortal object
 // that every thread counts plainly; and the thread's last freed block of a size is kept for its next allocation (Rt.HotTable).

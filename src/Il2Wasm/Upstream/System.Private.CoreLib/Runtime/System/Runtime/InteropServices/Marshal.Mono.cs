@@ -39,7 +39,7 @@ namespace System.Runtime.InteropServices
         {
             ArgumentNullException.ThrowIfNull(structuretype);
             if (structuretype is not RuntimeType rt) throw new ArgumentException(SR.Argument_MustBeRuntimeType, nameof(structuretype));
-            MarshalLayout.Destroy(ptr.ToInt32(), MarshalLayout.RecordOrThrow(rt.TypeId));
+            MarshalLayout.DestroyStructure(ptr.ToInt32(), MarshalLayout.RecordOrThrow(rt.TypeId));
         }
 
                 [EditorBrowsable(EditorBrowsableState.Never)]
@@ -312,7 +312,7 @@ namespace System.Runtime.InteropServices
         const string NoLayoutMessage = "Type cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.";
         const string ArrayLengthMessage = "Type could not be marshaled because the length of an embedded array instance does not match the declared length in the layout.";
         const int FieldWords = 11;
-        const int KBool = 1, KChar = 2, KScalar = 3, KStruct = 4, KString = 5, KFixedArray = 6, KInline = 8, KBase = 9, KDelegate = 10;
+        const int KBool = 1, KChar = 2, KScalar = 3, KStruct = 4, KString = 5, KFixedArray = 6, KInline = 8, KBase = 9, KDelegate = 10, KClass = 11, KSafeHandle = 12, KCriticalHandle = 13;
         const int LayoutSequential = 1, LayoutExplicit = 2;
         const int CharsetAnsi = 0;
         const int NativeBool = 0x02, NativeI1 = 0x03, NativeU1 = 0x04, NativeI2 = 0x05, NativeU2 = 0x06, NativeI4 = 0x07, NativeU4 = 0x08,
@@ -321,7 +321,13 @@ namespace System.Runtime.InteropServices
             NativeVariantBool = 0x25, NativeAnsiBStr = 0x23, NativeTBStr = 0x24;
 
         /// <summary>The record of a type id (0 when the program's marshalling calls cannot name it).</summary>
-        public static int Record(int id) => Il2Wasm.Runtime.TypeInfo.Marshaling(id);
+        public static int Record(int id)
+        {
+            int rec = Il2Wasm.Runtime.TypeInfo.Marshaling(id);
+            // (2: a sequential or explicit class on a base of the automatic layout)
+            if (rec != 0 && W(rec, 0) == 2) throw new TypeLoadException("Could not load type '" + Il2Wasm.Runtime.TypeInfo.Type(id).FullName + "' because a class of a sequential or explicit layout cannot have a base class of the automatic layout.");
+            return rec;
+        }
 
         public static int RecordOrThrow(int id)
         {
@@ -352,6 +358,8 @@ namespace System.Runtime.InteropServices
                     return (s, s);
                 }
                 case KDelegate:
+                case KSafeHandle:
+                case KCriticalHandle:
                     return (4, 4);
                 case KScalar:
                 {
@@ -364,6 +372,7 @@ namespace System.Runtime.InteropServices
                 }
                 case KStruct:
                 case KBase:
+                case KClass:
                 {
                     int rec = Record(tid);
                     if (rec == 0) throw new ArgumentException(NoLayoutMessage);
@@ -483,14 +492,15 @@ namespace System.Runtime.InteropServices
 
         /// <summary>Reads the native value at `ns` (of a member kind) into managed memory at `md`.</summary>
         [Il2Wasm.Runtime.RawStores("fields")]
-        static void ValueFromNative(int kind, int tid, int native, int msize, int charset, int ns, int md)
+        static void ValueFromNative(int kind, int tid, int native, int msize, int charset, int ns, int md, bool widen = false)
         {
             int size = Member(kind, tid, native, msize, 0, 0, 0, -1, charset).Size;
             switch (kind)
             {
                 case KBool: Il2Wasm.Runtime.Mem.StoreU8(md, Get(ns, size) != 0 ? 1 : 0); break;
                 // (a one-byte char decodes as UTF-8 does: a byte past ASCII is U+FFFD)
-                case KChar: Il2Wasm.Runtime.Mem.StoreU16(md, size == 1 ? (Get(ns, 1) < 0x80 ? Get(ns, 1) : 0xFFFD) : Get(ns, size)); break;
+                // (the elements of a ByValArray of ANSI chars are widened byte for byte, as the desktop runtime reads them)
+                case KChar: Il2Wasm.Runtime.Mem.StoreU16(md, size == 1 ? (widen || Get(ns, 1) < 0x80 ? Get(ns, 1) : 0xFFFD) : Get(ns, size)); break;
                 case KScalar: CopyBits(md, msize, ns, size); break;
                 case KStruct: FromNative(ns, Record(tid), md); break;
                 default: throw new ArgumentException(NoLayoutMessage);
@@ -501,8 +511,16 @@ namespace System.Runtime.InteropServices
         public static void ToNative(int src, int rec, int dst)
         {
             // (the structure's bytes are written whole: its padding is zero, as the desktop runtime leaves it)
-            Il2Wasm.Runtime.Mem.Fill(dst, 0, Layout(rec, null).Size);
-            ToNativeFields(src, rec, dst);
+            int size = Layout(rec, null).Size;
+            Il2Wasm.Runtime.Mem.Fill(dst, 0, size);
+            try { ToNativeFields(src, rec, dst); }
+            catch
+            {
+                // (a write that fails leaves nothing of it: what it made is freed and the structure is zero, as the desktop runtime leaves it)
+                try { Destroy(dst, rec); } catch { }
+                Il2Wasm.Runtime.Mem.Fill(dst, 0, size);
+                throw;
+            }
         }
 
         static void ToNativeFields(int src, int rec, int dst)
@@ -556,6 +574,24 @@ namespace System.Runtime.InteropServices
                     case KBase:
                         ToNativeFields(ms, Record(tid), nd);
                         break;
+                    case KSafeHandle:
+                        throw new InvalidOperationException("A SafeHandle in a structure cannot be marshaled to native memory.");
+                    case KCriticalHandle:
+                    {
+                        // (a CriticalHandle: its handle value; none to take from null)
+                        int h = Il2Wasm.Runtime.Mem.LoadI32(ms);
+                        if (h == 0) throw new NullReferenceException();
+                        Put(nd, 4, Il2Wasm.Runtime.Rt.Borrow<CriticalHandle>(h).Il2WasmHandle.ToInt32());
+                        break;
+                    }
+                    case KClass:
+                    {
+                        // (a formatted class is laid out inline; null leaves its bytes zero)
+                        int obj = Il2Wasm.Runtime.Mem.LoadI32(ms);
+                        if (obj == 0) { Il2Wasm.Runtime.Mem.Fill(nd, 0, Layout(Record(tid), null).Size); break; }
+                        ToNativeFields(obj, Record(tid), nd);
+                        break;
+                    }
                     case KDelegate:
                         // (a delegate's function pointer: none is made here; a null delegate is a null pointer)
                         if (Il2Wasm.Runtime.Mem.LoadI32(ms) != 0) throw new PlatformNotSupportedException();
@@ -614,7 +650,7 @@ namespace System.Runtime.InteropServices
                         object arr = Il2Wasm.Runtime.Rt.Take<object>(Il2Wasm.Runtime.Rt.AllocArray(count, msize, tid));
                         Unsafe.AsRef<object?>((void*)md) = arr;
                         int data = Il2Wasm.Runtime.Rt.AddressOf(arr) + 16;
-                        for (int k = 0; k < count; k++) ValueFromNative(W(f, 7), W(f, 9), W(f, 8), msize, charset, ns + k * esize, data + k * msize);
+                        for (int k = 0; k < count; k++) ValueFromNative(W(f, 7), W(f, 9), W(f, 8), msize, charset, ns + k * esize, data + k * msize, true);
                         break;
                     }
                     case KInline:
@@ -628,6 +664,18 @@ namespace System.Runtime.InteropServices
                     case KBase:
                         FromNative(ns, Record(tid), md);
                         break;
+                    case KSafeHandle:
+                    case KCriticalHandle:
+                        throw new NotSupportedException("A SafeHandle or a CriticalHandle in a structure cannot be marshaled from native memory.");
+                    case KClass:
+                    {
+                        // (an embedded class: a new object, made without a constructor, takes the native values, as the desktop runtime does
+                        // even where one is there already)
+                        object made = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(Il2Wasm.Runtime.TypeInfo.Type(tid));
+                        Unsafe.AsRef<object?>((void*)md) = made;
+                        FromNative(ns, Record(tid), Il2Wasm.Runtime.Rt.AddressOf(made));
+                        break;
+                    }
                     case KDelegate:
                         if (Get(ns, 4) != 0) throw new PlatformNotSupportedException();
                         Unsafe.AsRef<object?>((void*)md) = null;
@@ -637,6 +685,29 @@ namespace System.Runtime.InteropServices
                         break;
                 }
             }
+        }
+
+        /// <summary>Marshal.DestroyStructure: the native strings freed (Destroy), and the structure's bytes cleared when it is not
+        /// blittable, as the desktop runtime leaves them (a blittable structure is left as it was).</summary>
+        public static void DestroyStructure(int nat, int rec)
+        {
+            Destroy(nat, rec);
+            if (!Blittable(rec)) Il2Wasm.Runtime.Mem.Fill(nat, 0, Layout(rec, null).Size);
+        }
+
+        /// <summary>Whether a structure holds only numbers and blittable structures (and fixed buffers of numbers).</summary>
+        static bool Blittable(int rec)
+        {
+            int n = FieldCount(rec);
+            for (int i = 0; i < n; i++)
+            {
+                int f = FieldAt(rec, i);
+                int kind = W(f, 2);
+                if (kind is KStruct or KBase) { if (!Blittable(Record(W(f, 3)))) return false; }
+                else if (kind == KInline) { if (W(f, 7) != KScalar) return false; }
+                else if (kind != KScalar) return false;
+            }
+            return true;
         }
 
         /// <summary>DestroyStructure: frees the native strings a structure's fields point to (and its nested structures').</summary>
@@ -654,7 +725,7 @@ namespace System.Runtime.InteropServices
                     int p = Get(nat + offs[i], 4);
                     if (p != 0) Marshal.FreeHGlobal(new IntPtr(p));
                 }
-                else if (kind is KStruct or KBase) Destroy(nat + offs[i], Record(W(f, 3)));
+                else if (kind is KStruct or KBase or KClass) Destroy(nat + offs[i], Record(W(f, 3)));
             }
         }
     }

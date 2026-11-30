@@ -100,7 +100,7 @@ public static class IntrinsicSignatures
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock "
-            + "Rt.ArenaVisitObject Rt.LinkAt Rt.LinkDependent Rt.ObjectArrayDelegate Rt.PartUOff"),
+            + "Rt.ArenaVisitObject Rt.LinkAt Rt.LinkDependent Rt.ObjectArrayDelegate Rt.PartUOff Rt.PartListInfo"),
         (NoReturn, "Rt.Unreachable Rt.Rethrow"),
         // releases: a destroy may run (the release effects of 3.6)
         (Release, "Rt.Release Rt.ReleaseElements Rt.UnlinkAt Rt.UnlinkDependent"),
@@ -131,7 +131,7 @@ public static class IntrinsicSignatures
         (Pure, "TypeInfo.FullName TypeInfo.Name TypeInfo.Namespace TypeInfo.Flags TypeInfo.Flags2 TypeInfo.BaseId TypeInfo.ElementId "
             + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames "
             + "TypeInfo.ManifestResources TypeInfo.DeclaringId TypeInfo.Rank TypeInfo.Attributes TypeInfo.CorElementType TypeInfo.Size "
-            + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Interfaces "
+            + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Variance Rt.GenTrack TypeInfo.Interfaces "
             + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.Nested TypeInfo.Instances"),
         (Raw, "TypeInfo.ResourceInit TypeInfo.ResourceUnpack"),
         (RunsCode, "TypeInfo.Invoke"),
@@ -180,6 +180,8 @@ public static class IntrinsicSignatures
     /// table has no entry (sound: Wild, not cheap).</summary>
     /// <summary>The intrinsic writes only through its first argument, a ref (RefSlot).</summary>
     public static bool WritesThroughFirstRef(MethodDesc m) => Of(m).Writes == IntrinsicWrites.RefSlot;
+    /// <summary>The block moves and fills over bytes (SpanHelpers.Memmove, memmove, memset): they write the memory their first argument names.</summary>
+    public static bool IsRawBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t && t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset";
 
     public static IntrinsicSignature Of(MethodDesc m)
     {

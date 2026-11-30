@@ -110,7 +110,7 @@ namespace Il2Wasm.Runtime
             }
             if (value == null) { if (counted) DropElement(e, addr, size); new Span<byte>((void*)addr, size).Clear(); return; }
             int v = Rt.TypeId(value);
-            if (v != e && (PrimitiveKind(v) == 0 || PrimitiveKind(v) != PrimitiveKind(e))) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
+            if (v != e && ((TypeInfo.Flags(e) & 2) != 0 || PrimitiveKind(v) == 0 || PrimitiveKind(v) != PrimitiveKind(e))) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement); // (an enum element takes only a value of its own type)
             if (counted) { Rt.RetainContents(value); DropElement(e, addr, size); }
             Mem.Copy(addr, Rt.AddressOf(value) + TypeInfo.BoxOffset(v), size);
         }

@@ -43,6 +43,8 @@ namespace System
         {
             // the induced collections (GC.Collect and what counts as one)
             public static int Gen0, Gen1, Gen2, LastCollected;
+            // the index (in generation 0's count) of the last collection of generation 1 or 2
+            public static int LastHighIndex;
             // the allocation collections there had been at the last induced one, the index of the last allocation
             // collection before it, the last induced ephemeral collection's index and generation, the last full one's
             public static int TicksAtInduced;
@@ -109,7 +111,7 @@ namespace System
             if (ticks > CollectionCounts.TicksAtInduced) CollectionCounts.LastTickIndex = before;
             CollectionCounts.TicksAtInduced = ticks;
             if (top >= 0) System.Threading.Interlocked.Increment(ref CollectionCounts.Gen0);
-            if (top >= 1) System.Threading.Interlocked.Increment(ref CollectionCounts.Gen1);
+            if (top >= 1) { CollectionCounts.LastHighIndex = (int)before + 1; System.Threading.Interlocked.Increment(ref CollectionCounts.Gen1); }
             if (top >= 2) System.Threading.Interlocked.Increment(ref CollectionCounts.Gen2);
             if (top < 2) { CollectionCounts.LastEphemeralIndex = before + 1; CollectionCounts.LastEphemeralGen = top; }
             else { CollectionCounts.LastFullIndex = before + 1; CollectionCounts.CompactOnce = 0; }
@@ -182,10 +184,24 @@ namespace System
         {
             ArgumentNullException.ThrowIfNull(obj);
             const long LohThreshold = 85000;
-            if (obj is Array a) return 12 + (long)a.Length * a.GetElementSize() >= LohThreshold ? MaxGen : 0;
-            if (obj is string s) return 14 + 2L * s.Length >= LohThreshold ? MaxGen : 0;
+            if (obj is Array a && 12 + (long)a.Length * a.GetElementSize() >= LohThreshold) return MaxGen;
+            if (obj is string s && 14 + 2L * s.Length >= LohThreshold) return MaxGen;
+            // (a program that asks: the allocator recorded when each object was made, Rt.GenTable)
+            if (Il2Wasm.Runtime.Rt.GenTrack())
+            {
+                int stamp = Il2Wasm.Runtime.Rt.GenStampOf(Il2Wasm.Runtime.Rt.AddressOf(obj));
+                if (stamp >= 0)
+                {
+                    // (none since: generation 0; the first collection makes it 1; a collection of generation 1 or 2 after that one, 2)
+                    if (GetCollectionCount(0) == stamp) return 0;
+                    return CollectionCounts.LastHighIndex >= stamp + 2 ? MaxGen : 1;
+                }
+            }
             return 0;
         }
+
+        /// <summary>The collections made so far (generation 0's count: every collection counts in it).</summary>
+        internal static int CollectionsSoFar => GetCollectionCount(0);
 
         public static void Collect(int generation)
         {

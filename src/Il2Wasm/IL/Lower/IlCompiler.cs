@@ -36,6 +36,9 @@ public sealed partial class IlCompiler
     public int MaxPages;
     readonly Dictionary<MethodDesc, WasmFunction> _functions = new();
     readonly Queue<(MethodDesc, WasmFunction)> _queue = new();
+    /// <summary>Set once the last compile of what was reached is done (Emit): a method asked for after it would be made and queued but never compiled, its call left to a function with no body, so it is a build error (LateRequest).</summary>
+    bool _lateClosed;
+
     readonly Dictionary<TypeDesc, int> _typeIds = new();
     readonly List<TypeDesc> _types = [];
     readonly HashSet<TypeDesc> _constructed = [];
@@ -454,6 +457,7 @@ public sealed partial class IlCompiler
     {
         Solution = _solver!.Solve();
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
+        CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);
         // (IL2WASM_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
         if (Il2Wasm.IL.Memory.Pipeline.Planned || Il2Wasm.IL.Memory.Borrows.Stats) { Il2Wasm.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
@@ -474,6 +478,7 @@ public sealed partial class IlCompiler
     /// <summary>Phase 3: every method reached from main lowered (and the generated parts, and what they reach).</summary>
     WasmFunction? LowerPhase(MethodDesc? entry)
     {
+        _lateClosed = false;
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var em in ExportModulesOf(entry)) RootExports(em);
@@ -520,6 +525,7 @@ public sealed partial class IlCompiler
             foreach (var o in outside) Console.Error.WriteLine("threads-compare:   outside: " + o);
         }
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));
+        _lateClosed = true;
         GenerateLate();
         AddPluginSections();
         ReportPreinit();
@@ -551,6 +557,9 @@ public sealed partial class IlCompiler
                     if (ins.Op is WOp.Block or WOp.Loop or WOp.If or WOp.TryTable or WOp.Else) depth++;
                 }
             }
+        // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
+        Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2WASM_IL_THREAD_PASSES") == "1";
+        Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2WASM_IL_WATCH") is not { Length: > 0 };
         WasmModule.Encoded enc;
         try { enc = Module.Encode(optimize: Environment.GetEnvironmentVariable("IL2WASM_IL_NO_OPT") != "1"); }
         catch when (Environment.GetEnvironmentVariable("IL2WASM_IL_BODY") is { Length: > 0 } wb2)
@@ -575,6 +584,12 @@ public sealed partial class IlCompiler
     }
 
     static readonly string? s_fnTrace = Environment.GetEnvironmentVariable("IL2WASM_FN_TRACE") is { Length: > 0 } ft ? ft : null;
+    /// <summary>A method first asked for once everything reached is compiled (the parts GenerateLate makes call it) would have no body: the module is wrong, silently (a call to it is dropped), so the build fails. The runtime function the generated code calls is asked for earlier (Finish, or where its call is first lowered).</summary>
+    void LateRequest(MethodDesc m)
+    {
+        if (_lateClosed) throw new InvalidOperationException($"{m} was first asked for after the last compile (GenerateLate): it would never be compiled; ask for it in Finish");
+    }
+
     internal WasmFunction FunctionFor(MethodDesc m)
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
@@ -615,12 +630,15 @@ public sealed partial class IlCompiler
                 e.Set(tid);
                 e.Get(tid); e.I32(LiveTypeSlots - 1); e.Get(tid); e.I32(LiveTypeSlots); e.Op(WOp.I32LtU); e.Op(WOp.Select);
                 e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(_liveTypes); e.Op(WOp.I32Add); e.Set(tid);
-                e.Get(tid); e.Get(tid); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+                // (threads: the counts are atomic, or the leak check reads what two threads' updates lost)
+                if (ThreadBuild) { e.Get(tid); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop); }
+                else { e.Get(tid); e.Get(tid); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); }
             }
             for (int i = 0; i < inner.Type.Params.Length; i++) e.Get(i);
             e.Call(inner);
             if (m.GetName() == "AllocObject") { int res = e.AddLocal(ValType.I32); e.Tee(res); e.Set(res); WatchEvent(e, 3, res); e.Get(res); }
-            e.I32Addr(_counted); e.I32Addr(_counted); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+            if (ThreadBuild) { e.I32Addr(_counted); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop); }
+            else { e.I32Addr(_counted); e.I32Addr(_counted); e.Load(WOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); }
             return w;
         }
         // a P/Invoke or an internal call: the runtime's method that serves it (or what .NET throws)
@@ -632,6 +650,7 @@ public sealed partial class IlCompiler
         f = Module.AddFunction(m.ToString(), Sig(m));
         SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
         _functions[m] = f;
+        LateRequest(m);
         _queue.Enqueue((m, f));
         _why[m] = _compiling;
         if (_dispatchWhy.slot != null) _whyDispatch[m] = _dispatchWhy;
@@ -665,6 +684,7 @@ public sealed partial class IlCompiler
         SetFrame(f, m);
         _variantFns[(m, v)] = f;
         _variantOf[f] = v;
+        LateRequest(m);
         _queue.Enqueue((m, f));
         if (!_why.ContainsKey(m)) _why[m] = _compiling;
         return f;
@@ -804,6 +824,7 @@ public sealed partial class IlCompiler
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
             var body = u.TakeBody()!;
+            Il2Wasm.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
             var plan = PlanMethod(m, body, variant);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
             new FunctionLowering(this, body, plan, f).Run();
@@ -947,6 +968,8 @@ public sealed partial class IlCompiler
         if (RequestFinalizers()) any = true;
         if (RequestGroupRuntime()) any = true;
         if (RequestActivation()) any = true;
+        if (RequestDynamicCastables()) any = true;
+        if (s_rcDiagOn && _rcDiag == null && Rt.RetainContentsIfMade != null) { _rcDiag = FunctionFor(CoreMethod("Il2Wasm.Runtime", "RcDiag", "Report")); any = true; }
         return any || _queue.Count > 0;
     }
 
@@ -1265,6 +1288,7 @@ public sealed partial class IlCompiler
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
             case "Rt.SccOf": case "Rt.GroupLocalType": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
+            case "Rt.PartListInfo": if (Parts) e.Call(PartListInfoFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
             case "Rt.ArrayMoveMode": e.I32(0); break;
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
@@ -1481,6 +1505,12 @@ public sealed partial class IlCompiler
         }
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
+        // (the part protocol's calls the generated destroys make, asked for before the last compile: a call asked for later has no body)
+        if (Parts)
+        {
+            if (Groups.PartTypes.Count > 0) _ = PartDetachFn;
+            if (Groups.PartListTypes.Any()) _ = PartListSlotDetachFn;
+        }
         _ = Rt.NonNull;
         _ = ThrowHook; _ = OnCatchFn; // il-runtime: throws the generated parts make (Filters.cs, DebugInfo.cs)
         EmitThreadEntry(); // (the threaded build: __thread_entry, Threads.cs)
@@ -1496,6 +1526,7 @@ public sealed partial class IlCompiler
         // (an object of a cycle-capable type gets the arena prefix, Lower/Groups.cs: before the counters RcStats puts at
         // Rt.AllocObject's start, which count it as any)
         if (_groups is { Any: true }) PrefixAlloc();
+        AllocClasses();
         RcStats?.EmitLate();
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
@@ -1537,6 +1568,8 @@ public sealed partial class IlCompiler
                 e.Op(WOp.Return);
                 e.End();
             }
+            // (a receiver that implements IDynamicInterfaceCastable and no more of the interface: DynamicCasts.cs)
+            if (_dynamicCasts) EmitDynamicDispatch(e, f, slot, tid, DynamicTypes().Select(Final).ToList(), Final);
             // (IL2WASM_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(WOp.I32Load); e.Get(0); e.Call(TraceImport); }
             e.Op(WOp.Unreachable);
@@ -1547,12 +1580,23 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
             e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
-            if (ids.Count == 0) { e.I32(0); continue; }
+            // (an interface, with objects that implement IDynamicInterfaceCastable about: DynamicCasts.cs)
+            bool dynamic = !unbox && _dynamicCasts && t.IsInterface;
+            if (ids.Count == 0 && !dynamic) { e.I32(0); continue; }
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
+            if (dynamic)
+            {
+                if (ids.Count > 0) { EmitIdTest(e, tid, ids); e.If(); e.Get(0); e.Op(WOp.Return); e.End(); }
+                EmitIdTest(e, tid, DynamicTypes().Select(Final));
+                e.If(ValType.I32); e.Get(0); e.I32(Final(t)); e.I32(0); e.Call(_dynamicHelper!); e.If(ValType.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Else(); e.I32(0); e.End();
+                continue;
+            }
             EmitIdTest(e, tid, ids);
             e.If(ValType.I32); e.Get(0); e.Else(); e.I32(0); e.End();
         }
+        EmitDynamicCasts(Final);
+        EmitDynamicStoreCheck(Final);
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
         // prologue and epilogue (DestroyDepth.cs)
         {
@@ -1562,7 +1606,6 @@ public sealed partial class IlCompiler
             void Case(TypeDesc x)
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
-                EmitPartListEscape(e, x);
                 EmitFinalizeStep(e, x);
                 if (x is ArrayType at)
                 {
@@ -1633,7 +1676,21 @@ public sealed partial class IlCompiler
                 e.Get(tid); e.I32(Final(x)); e.Op(WOp.I32Eq); e.If();
                 foreach (var fd in refs)
                 {
-                    if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Retain); e.Op(WOp.Drop); }
+                    if (Kinds.Of(fd.FieldType) == VK.Ref)
+                    {
+                        // (IL2WASM_RC_DIAG=1: a reference that is not a pointer is reported before it is counted: Boundary/RcDiag.cs)
+                        if (_rcDiag != null)
+                        {
+                            int rv = e.AddLocal(ValType.I32);
+                            e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Set(rv);
+                            e.Get(rv); e.If();
+                            e.Get(rv); e.I32(3); e.Op(WOp.I32And); e.Get(rv); e.I32(0x20000000); e.Op(WOp.I32GeU); e.Op(WOp.I32Or);
+                            e.If(); e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Get(rv); e.Call(_rcDiag); e.End();
+                            e.End();
+                            e.Get(rv); e.Call(Rt.Retain); e.Op(WOp.Drop);
+                        }
+                        else { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Retain); e.Op(WOp.Drop); }
+                    }
                     else { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(fd.FieldType)); }
                 }
                 e.Op(WOp.Return); e.End();

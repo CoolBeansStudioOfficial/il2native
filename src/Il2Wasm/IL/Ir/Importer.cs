@@ -115,6 +115,7 @@ public sealed partial class Importer
         Fill();
         RemoveTrivialPhis();
         _body.Blocks.RemoveAll(b => !_filled.Contains(b));
+        BoolThreading.Run(_body); // (a condition materialized as 0 or 1 and branched on, as a Debug build writes it: BoolThreading.cs)
         ForeachList.Run(_body); // (`foreach` over a List without its enumerator: ForeachList.cs)
         foreach (var b in _body.Blocks) b.Region.Blocks.Add(b);
         for (int i = 0; i < _body.Blocks.Count; i++) _body.Blocks[i].Id = i;

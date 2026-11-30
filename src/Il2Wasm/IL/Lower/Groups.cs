@@ -673,6 +673,7 @@ public sealed partial class IlCompiler
         if (CountObjects || RcStats != null || s_noAllocRedirect) { alloc.Body.InsertRange(0, tmp.Body); return; }
         var plain = Module.AddFunction(alloc.Name + " [plain]", alloc.Type);
         plain.Body = [.. alloc.Body]; plain.Locals = [.. alloc.Locals]; plain.IsObjectAlloc = alloc.IsObjectAlloc;
+        _plainAlloc = plain;
         alloc.Body.InsertRange(0, tmp.Body);
         var arena = ArenaRt("AllocObjectArena");
         var g = Groups;

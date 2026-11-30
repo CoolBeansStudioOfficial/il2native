@@ -1,3 +1,5 @@
+// live: 1
+// (what its statics and its lambdas' cache keep: the rest is freed)
 // What the thread escape analysis (docs/MEMORY-IR.md 6.2, 6.5, 6.6) proves local beside what a thread is handed, and that the
 // work on the local part (counts, a list and its enumerator, Interlocked and lock on a private object, Array.Copy, SetValue
 // and GetValue between arrays of different element types, a private box) gives .NET's answers while another thread runs.

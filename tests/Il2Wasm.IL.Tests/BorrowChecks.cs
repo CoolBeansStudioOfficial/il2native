@@ -42,6 +42,11 @@ static class BorrowChecks
             public static object Static() { var v = s_o; Use(v); return v; }
             public static object StaticStore(object w) { var v = s_o; s_o = w; Use(v); return v; }
             public static object SelfStore(Node n, Node m) { var v = n.Val; m.Val = v; Use(v); return v; }
+            // (Volatile.Write<T> of a reference type writes through a ref reinterpreted as a struct with the field: the memory is the original ref's)
+            public struct Cell { public object V; }
+            static void Put(ref object loc, object w) { System.Runtime.CompilerServices.Unsafe.As<object, Cell>(ref loc).V = w; }
+            public static object ReinterpretInBody(object w) { var v = s_o; System.Runtime.CompilerServices.Unsafe.As<object, Cell>(ref s_o).V = w; Use(v); return v; }
+            public static object ReinterpretViaCall(object w) { var v = s_o; Put(ref s_o, w); Use(v); return v; }
             public static object Elem(object[] a) { var v = a[0]; Use(v); return v; }
             public static object ElemCovariant(object[] a, string[] s, string w) { var v = a[0]; s[1] = w; Use(v); return v; }
             public static object RootDies() { var v = Make().Val; Use(v); return v; }
@@ -54,7 +59,7 @@ static class BorrowChecks
             {
                 var n = new Node("r"); n.Next = n; var a = new object[2]; Act act = () => { };
                 B.Field(n); B.AcrossCall(n); B.AcrossStore(n, "w"); B.Nested(n); B.TooLong(n); B.Loop(n); B.LoopFromField(n); B.LoopWrite(n);
-                B.ReadOnly(n, act); B.Wild(n, act); B.Static(); B.StaticStore("x"); B.SelfStore(n, n); B.Elem(a); B.ElemCovariant(a, new string[2], "s");
+                B.ReadOnly(n, act); B.Wild(n, act); B.Static(); B.StaticStore("x"); B.SelfStore(n, n); B.ReinterpretInBody("y"); B.ReinterpretViaCall("z"); B.Elem(a); B.ElemCovariant(a, new string[2], "s");
                 B.RootDies(); B.RootLives(); B.Cast(n);
             }
         }
@@ -115,6 +120,8 @@ static class BorrowChecks
             c.True("a static read: borrowed", AllBorrowed("Static"));
             c.True("a static stored while borrowed: flips", AnyFlipped("StaticStore"));
             c.True("a store of the borrowed value itself: still borrowed (IL2WASM_NO_SELF_STORES flips it)", AllBorrowed("SelfStore"));
+            c.True("a static written through a ref reinterpreted as another type (Unsafe.As), in the body: flips", AnyFlipped("ReinterpretInBody"));
+            c.True("a static written through a reinterpreted ref in a callee: flips", AnyFlipped("ReinterpretViaCall"));
             c.True("an element read: borrowed", AllBorrowed("Elem"));
             c.True("a store into a string[] while an object[] element is borrowed: flips (array covariance)", AnyFlipped("ElemCovariant"));
             // (the plan keeps the root alive to the borrow's last use: borrowed; IL2WASM_NO_ROOT_EXTEND=1: flips, the root dies)

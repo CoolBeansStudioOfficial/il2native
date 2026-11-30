@@ -95,7 +95,7 @@ public sealed partial class IlCompiler
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
         foreach (var t in Facts.ArrayElementTypes.Concat(attributeArrays).ToList())
         {
-            if (t.IsByRef || t.IsPointer || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
+            if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;
@@ -143,7 +143,7 @@ public sealed partial class IlCompiler
             foreach (var h in md.GetTypeDefinition(et.Handle).GetCustomAttributes())
             {
                 var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
+                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warnings.Add($"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
                 var at = ctor.OwningType;
                 bool wanted = anyType || KeptWhole(t);
                 for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.AttributeQueryTypes.Contains(b)) wanted = true;
@@ -223,7 +223,12 @@ public sealed partial class IlCompiler
     {
         CustomAttributeValue<TypeDesc> v;
         try { v = ca.DecodeValue(new CustomAttributeTypeProvider(m)); }
-        catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { Warnings.Add($"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded: not kept"); return null; }
+        catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException)
+        {
+            // (the library's decoder does not read an enum nested in a generic class: the blob is read from the constructor's signature)
+            try { v = AttributeBlob.Decode(m, ca, ctor); }
+            catch (Exception ex2) when (ex2 is BadImageFormatException or TypeSystemException) { Warnings.Add($"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({ex2.GetType().Name}): not kept"); return null; }
+        }
         var t = (DefType)ctor.OwningType;
         var f = Module.AddFunction($"attribute {t} of {m.Assembly.GetName().Name}", ThunkType);
         f.TableRoot = true;
@@ -239,7 +244,7 @@ public sealed partial class IlCompiler
         CctorCheckForCall(e, ctor);
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
         e.Get(o);
-        for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value);
+        for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value, v.FixedArguments[i].Type);
         if (ok) { e.Call(FunctionFor(ctor)); ReleaseAttributeTemps(e); }
         foreach (var na in v.NamedArguments)
         {
@@ -250,7 +255,7 @@ public sealed partial class IlCompiler
                 for (TypeDesc? b = t; b != null && fd == null; b = b.BaseType) fd = b.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == na.Name);
                 if (fd == null || Il2Wasm.IL.Ir.Kinds.Of(fd.FieldType) is Il2Wasm.IL.Ir.VK.Struct) { ok = false; break; }
                 e.Get(o);
-                ok = AttributeValue(e, fd.FieldType, na.Value);
+                ok = AttributeValue(e, fd.FieldType, na.Value, na.Type);
                 if (!ok) break;
                 var k = Il2Wasm.IL.Ir.Kinds.Of(fd.FieldType);
                 if (k == Il2Wasm.IL.Ir.VK.Ref) e.Call(Rt.Retain);
@@ -272,8 +277,9 @@ public sealed partial class IlCompiler
                 for (TypeDesc? b = t; b != null && setter == null; b = b.BaseType) setter = b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + na.Name);
                 if (setter == null) { ok = false; break; }
                 e.Get(o);
-                ok = AttributeValue(e, setter.Signature[0], na.Value);
-                if (ok) { e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
+                ok = AttributeValue(e, setter.Signature[0], na.Value, na.Type);
+                // (an exception out of the setter is wrapped by the query: Meta.Attributes)
+                if (ok) { e.I32Addr(StringLiteral(na.Name)); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Meta", "AttributeSetter"))); e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
             }
         }
         if (!ok)
@@ -287,8 +293,35 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A constructor argument or named value of the attribute blob, as the parameter takes it.</summary>
-    bool AttributeValue(Emitter e, TypeDesc pt, object? value)
+    bool AttributeValue(Emitter e, TypeDesc pt, object? value, TypeDesc? valueType = null, bool intoArray = false)
     {
+        // (an object parameter takes what the blob says: a value is boxed as the type the blob names (an enum's too), a string, a
+        // Type or an array is made as for a parameter of that type)
+        if (pt.IsObject && value != null && valueType != null && !valueType.IsObject)
+        {
+            if (valueType.IsValueType && valueType.Category != TypeFlags.Nullable)
+            {
+                Boxed(valueType);
+                int size = Kinds.SizeOf(valueType), b = e.AddLocal(ValType.I32);
+                e.I32(IlContext.ObjectHeader + Math.Max(4, size)); e.Tid(TypeId(valueType)); e.Call(Rt.AllocObject); e.Set(b);
+                e.Get(b);
+                if (!AttributeValue(e, valueType, value)) return false;
+                var k = Kinds.Of(valueType.IsEnum ? valueType.UnderlyingType : valueType);
+                switch (size, k)
+                {
+                    case (1, _): e.Store(WOp.I32Store8, IlContext.ObjectHeader); break;
+                    case (2, _): e.Store(WOp.I32Store16, IlContext.ObjectHeader); break;
+                    case (_, VK.I64): e.Store(WOp.I64Store, IlContext.ObjectHeader); break;
+                    case (_, VK.F32): e.Store(WOp.F32Store, IlContext.ObjectHeader); break;
+                    case (_, VK.F64): e.Store(WOp.F64Store, IlContext.ObjectHeader); break;
+                    default: e.Store(WOp.I32Store, IlContext.ObjectHeader); break;
+                }
+                e.Get(b);
+                if (!intoArray) _attributeTemps.Add(b); // (an array element adopts the box)
+                return true;
+            }
+            return AttributeValue(e, valueType, value, null, intoArray);
+        }
         var t = pt.IsEnum ? pt.UnderlyingType : pt;
         switch (t.Category)
         {
@@ -322,7 +355,7 @@ public sealed partial class IlCompiler
             for (int i = 0; i < items.Length; i++)
             {
                 e.Get(arr);
-                if (!AttributeValue(e, et, items[i].Value)) return false;
+                if (!AttributeValue(e, et, items[i].Value, items[i].Type, intoArray: true)) return false;
                 int off = data + i * size;
                 switch (size, Kinds.Of(et))
                 {
@@ -335,7 +368,7 @@ public sealed partial class IlCompiler
                 }
             }
             e.Get(arr);
-            _attributeTemps.Add(arr);
+            if (!intoArray) _attributeTemps.Add(arr); // (an element of an outer array is adopted by it)
             return true;
         }
         if (value == null && !t.IsValueType) { e.I32(0); return true; }

@@ -607,7 +607,12 @@ public sealed partial class ProgramSolution
     {
         if (s_noElementAddresses) return null;
         if (IsArrayDataReference(cm) is { } et) return Pool.Of(Keys.Intern(MemKey.Elem(et)));
-        if (!s_noElementArithmetic && ElementArithmetic(m, cm) && a.A.Length > 0 && IsRef(a.A[0]) && AddrOf(m, a.A[0], st, addrs) is { } inner && OnlyElements(inner)) return inner;
+        if (!s_noElementArithmetic && ElementArithmetic(m, cm) && a.A.Length > 0 && IsRef(a.A[0]) && AddrOf(m, a.A[0], st, addrs) is { } inner)
+        {
+            // (the address of an [InlineArray] struct field moved on to one of its elements, which the compiler writes as
+            // Unsafe.Add(ref Unsafe.As<TBuffer, TElement>(ref buffer), i): the struct's one declared field, whichever element)
+            if (!s_noInlineArrays && InlineElements(inner) is { } ie) return ie;
+        }
         return null;
     }
 
@@ -618,6 +623,28 @@ public sealed partial class ProgramSolution
     /// another field's, so only elements). IL2WASM_NO_ELEMENT_ARITHMETIC=1: unknown, as before.</summary>
     bool ElementArithmetic(MethodDesc m, MethodDesc cm) => cm.OwningType is MetadataType { } ut && ut.GetName() == "Unsafe" && ut.GetNamespace() == "System.Runtime.CompilerServices"
         && cm.GetName() is "Add" or "Subtract" or "AddByteOffset" or "SubtractByteOffset" && cm.Signature.Length == 2 && cm.Signature[0] is ByRefType;
+
+    static readonly bool s_noInlineArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_ARRAY_KEYS") == "1";
+
+    /// <summary>Every key of the set is an array element or the field of a struct marked [InlineArray] (one declared field, repeated
+    /// Length times): the keys of the elements they name (an element's own; the struct's declared field for the field), else null.</summary>
+    IdSet? InlineElements(IdSet keys)
+    {
+        if (keys.IsEmpty) return null;
+        var ids = new List<int>();
+        foreach (int k in keys.Items)
+        {
+            if (k == LocalKey) return null;
+            var key = Keys[k];
+            if (key.Kind == KeyKind.Elem) { ids.Add(k); continue; }
+            if (key.Kind != KeyKind.Field || key.Target is not FieldDesc f || f.IsStatic || f.FieldType is not MetadataType { IsValueType: true, IsInlineArray: true } st) return null;
+            FieldDesc? only = null;
+            foreach (var x in st.GetFields()) { if (x.IsStatic) continue; if (only != null) return null; only = x; }
+            if (only == null || Kinds.Of(only.FieldType) != VK.Ref) return null;
+            ids.Add(Keys.Intern(FKey(only)));
+        }
+        return Pool.Of(ids);
+    }
 
     bool OnlyElements(IdSet s)
     {

@@ -522,12 +522,26 @@ public sealed partial class ProgramSolution
             }
         }
 
+        /// <summary>A reference field inside the struct (its own fields, its struct fields' too) was stored through an address: the type sets
+        /// record it under the field's own key (an [InlineArray] struct's element, whose address is the struct field's moved on:
+        /// TypeSets.InlineElements), which no hub of the struct-typed slot names, so the slot's hub is closed by it.</summary>
+        bool LeafWrittenThrough(TypeDesc st, int depth)
+        {
+            if (depth > 8 || !Il2Wasm.IL.Ir.Kinds.IsStruct(st)) return false;
+            foreach (var f in InstanceFields(st))
+            {
+                if (!Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
+                if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? LeafWrittenThrough(f.FieldType, depth + 1) : S.KeyWrittenThrough(FKey(f))) return true;
+            }
+            return false;
+        }
+
         void ScanBodies()
         {
             _reflectionSets = S.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
             if (_reflectionSets)
                 foreach (var h in _fieldHubs.Values) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
-            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!))) Close(h, "a store through an address");
+            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!)) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
             foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType))) Close(h, "a store through an address");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
@@ -2246,6 +2260,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
     public FieldDesc? SlotOfUp(FieldDesc up) => _g.UpPart.GetValueOrDefault(up);
     public IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes => _g.PartTypes;
     public (FieldDesc Up, TypeDesc ListType)? PartListOfSlot(FieldDesc slot) => _g.PartLists.TryGetValue(slot, out var r) ? r : null;
+    public IEnumerable<(TypeDesc ListType, FieldDesc Up)> PartListTypes => _g.PartLists.Values.Select(v => (v.ListType, v.Up)).Distinct();
     public bool IsListUp(FieldDesc up) => _g.ListUps.Contains(up);
     public bool IsPartListMethod(MethodDesc m) => _g.PartListTypes.Contains(m.OwningType) && PartListNames.Wrapped.Contains(m.GetName());
     public bool AnyArray { get; }

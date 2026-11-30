@@ -419,7 +419,7 @@ public sealed partial class IlCompiler
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
             "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
-            "Marshaling" => "marshal", "NullableInfo" => "nullable_info", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
+            "Marshaling" => "marshal", "NullableInfo" => "nullable_info", "Variance" => "variance", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
             "DelegateArity" => "delegate_arity",
             _ => null,
         };
@@ -492,6 +492,28 @@ public sealed partial class IlCompiler
         return a;
     }
 
+    readonly Dictionary<TypeDesc, int> _varianceKeys = new();
+
+    /// <summary>An instance of a generic type with variant parameters: [the definition's key, the count, each parameter's variance
+    /// (0 none, 1 covariant, 2 contravariant)] (null for any other type): what the run-time assignability follows
+    /// (TypeInfo.IsAssignable).</summary>
+    Blob? VarianceBlob(TypeDesc t)
+    {
+        if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
+        var def = t.GetTypeDefinition();
+        var vs = new int[def.Instantiation.Length];
+        bool any = false;
+        for (int i = 0; i < vs.Length; i++)
+        {
+            var v = ((GenericParameterDesc)def.Instantiation[i]).Variance;
+            vs[i] = (v & GenericVariance.Covariant) != 0 ? 1 : (v & GenericVariance.Contravariant) != 0 ? 2 : 0;
+            any |= vs[i] != 0;
+        }
+        if (!any) return null;
+        if (!_varianceKeys.TryGetValue(def, out var key)) _varianceKeys[def] = key = _varianceKeys.Count + 1;
+        return DataBlob([.. BitConverter.GetBytes(key), .. BitConverter.GetBytes(vs.Length), .. vs.SelectMany(BitConverter.GetBytes)], 4);
+    }
+
     /// <summary>A Nullable layout: hasValue offset | value offset &lt;&lt; 16 (0: not one).</summary>
     static int NullableInfoOf(TypeDesc t)
     {
@@ -558,6 +580,8 @@ public sealed partial class IlCompiler
         if (t.IsPointer) f |= 32;
         if (t.IsGenericDefinition) f |= 64;
         if (t.IsNullable) f |= 128;
+        // (a function pointer of an unmanaged calling convention: delegate* unmanaged<...>)
+        if (t is FunctionPointerType fp && (fp.Signature.Flags & MethodSignatureFlags.UnmanagedCallingConventionMask) != 0) f |= 256;
         return f;
     }
 
@@ -665,6 +689,7 @@ public sealed partial class IlCompiler
                 "meta" => t => (TypeRecord(t, final), 0),
                 "marshal" => t => (MarshalRecord(t, final), 0),
                 "nullable_info" => t => (null, NullableInfoOf(t)),
+                "variance" => t => (VarianceBlob(t), 0),
                 "nested" => t => (Ids(_nested.TryGetValue(t, out var nl) ? nl : []), 0),
                 "delegate_arity" => t => (null, t.IsDelegate && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) ? DelegateInvokeOf(t).Signature.Length : -1),
                 _ => throw new NotSupportedException("type table " + kind),
@@ -746,6 +771,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ arrays (Il2WasmArrays.*)
 
+    static readonly bool s_noSameArrayMove = Environment.GetEnvironmentVariable("IL2WASM_NO_SAME_ARRAY_MOVE") == "1";
     readonly Dictionary<string, WasmFunction> _arrayFns = new();
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear.</summary>
@@ -795,6 +821,44 @@ public sealed partial class IlCompiler
                     case "copy":
                         // (src, si, dst, di, length, size): the source's elements counted, the destination's old ones
                         // released, then the bytes moved (overlapping ranges are fine)
+                        if (Kinds.Counted(et) && !s_noSameArrayMove)
+                        {
+                            // (a move within one array, the ranges overlapping (List.RemoveAt, RemoveRange, Insert): each object that goes from a
+                            // slot of the source range to a slot of the destination range keeps its count (it gains the copy and loses the
+                            // overwritten slot's, the same object by position), so only the ends count: the slots the move overwrites
+                            // that nothing is moved from lose theirs, and the slots it vacates that something is moved to are still
+                            // there, one more. Retained before released, as for any copy, both before the bytes move)
+                            int ab = e.AddLocal(ValType.I32), ix = e.AddLocal(ValType.I32);
+                            e.Get(0); e.Get(2); e.Op(WOp.I32Eq); e.If();
+                            {
+                                // (onto itself: nothing changes)
+                                e.Get(1); e.Get(3); e.Op(WOp.I32Eq); e.If(); e.Op(WOp.Return); e.End();
+                                e.Get(1); e.Get(3); e.Op(WOp.I32Sub); e.Set(ab);
+                                e.Get(ab); e.I32(0); e.Op(WOp.I32LtS); e.If(); e.I32(0); e.Get(ab); e.Op(WOp.I32Sub); e.Set(ab); e.End();
+                                e.Get(ab); e.Get(4); e.Op(WOp.I32LtU); e.If();
+                                {
+                                    e.Get(3); e.Get(1); e.Op(WOp.I32LtS); e.If();
+                                    {
+                                        // (to the left: [d, d + k) overwritten, [d + n, s + n) vacated)
+                                        e.Get(3); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
+                                        Elem(e, 0, ix, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, true));
+                                        Elem(e, 2, 3, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, false));
+                                    }
+                                    e.Else();
+                                    {
+                                        // (to the right: [s, s + k) vacated, [s + n, d + n) overwritten)
+                                        e.Get(1); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
+                                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, true));
+                                        Elem(e, 2, ix, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, false));
+                                    }
+                                    e.End();
+                                    Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
+                                    e.Op(WOp.Return);
+                                }
+                                e.End();
+                            }
+                            e.End();
+                        }
                         if (Kinds.Counted(et))
                         {
                             Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.Call(Rt.Range(et, true));
@@ -904,6 +968,8 @@ public sealed partial class IlCompiler
         f = Module.AddFunction("delegate thunk " + m, new FuncType(ps.ToArray(), inner.Results));
         _thunks[m] = f;
         var e = new Emitter(f);
+        // (the first call through the delegate runs the declaring type's static constructor, as the call of the method itself does)
+        CctorCheckForCall(e, m);
         for (int p = m.Signature.IsStatic ? 1 : 0; p < ps.Count; p++)
         {
             e.Get(p);

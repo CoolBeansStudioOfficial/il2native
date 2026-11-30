@@ -39,6 +39,12 @@ public sealed partial class IlCompiler
     internal WasmFunction EhPop => _ehPop ??= Module.AddFunction("rt.eh_pop", new FuncType([I], []));
     internal WasmFunction FirstPass => _firstPass ??= Module.AddFunction("rt.first_pass", new FuncType([I], []));
     internal WasmFunction EhDecide => _ehDecide ??= Module.AddFunction("rt.eh_decide", new FuncType([I, I], [I]));
+    // (a finally block that runs during an unwind keeps the first pass's decision for the exception in flight: what is thrown and caught
+    // inside it decides for itself, and the decision comes back when the block ends and the unwind goes on)
+    WasmFunction? _ehSaveRecord, _ehSaveClause, _ehRestore;
+    internal WasmFunction EhSaveRecord => _ehSaveRecord ??= Module.AddFunction("rt.eh_save_record", new FuncType([], [I]));
+    internal WasmFunction EhSaveClause => _ehSaveClause ??= Module.AddFunction("rt.eh_save_clause", new FuncType([], [I]));
+    internal WasmFunction EhRestore => _ehRestore ??= Module.AddFunction("rt.eh_restore", new FuncType([I, I], []));
     /// <summary>(ex): before a throw, the exception's trace and the first pass.</summary>
     internal WasmFunction ThrowHook
     {
@@ -67,6 +73,9 @@ public sealed partial class IlCompiler
         {
             if (_ehPush != null) new Emitter(_ehPush).I32(0);
             if (_ehDecide != null) new Emitter(_ehDecide).I32(0);
+            if (_ehSaveRecord != null) new Emitter(_ehSaveRecord).I32(0);
+            if (_ehSaveClause != null) new Emitter(_ehSaveClause).I32(0);
+            if (_ehRestore != null) { var er = new Emitter(_ehRestore); }
             if (_throwHook != null) EmitThrowHookBody();
             return;
         }
@@ -74,7 +83,10 @@ public sealed partial class IlCompiler
         var record = EhGlobal(ref _ehRecord, "__eh_record");
         var clauseG = EhGlobal(ref _ehClause, "__eh_clause");
         var records = NamedStatic("rt.eh.records", EhRecordsSize, 8);
-        _ = EhPush; _ = EhPop; _ = FirstPass; _ = EhDecide;
+        _ = EhPush; _ = EhPop; _ = FirstPass; _ = EhDecide; _ = EhSaveRecord; _ = EhSaveClause; _ = EhRestore;
+        new Emitter(_ehSaveRecord!).GGet(record);
+        new Emitter(_ehSaveClause!).GGet(clauseG);
+        { var er = new Emitter(_ehRestore!); er.Get(0); er.GSet(record); er.Get(1); er.GSet(clauseG); }
         _ehTest = Module.AddFunction("rt.eh_test", new FuncType([I, I, I], [I]));
         _firstPassFrom = Module.AddFunction("rt.first_pass_from", new FuncType([I, I], []));
         {

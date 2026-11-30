@@ -84,6 +84,9 @@ namespace Il2Wasm.Runtime
         [Import("il2wasm", "now_ms")] public static extern double NowMs();
         /// <summary>Monotonic time in nanoseconds.</summary>
         [Import("il2wasm", "monotonic_ns")] public static extern long MonotonicNs();
+        /// <summary>Sleeps the calling thread for at least this many milliseconds (the one sleep every host gives a module: the run loop of a build
+        /// with one thread waits for its next timer with it, EventLoop.cs).</summary>
+        [Import("il2wasm", "sleep_ms")] public static extern void SleepMs(int ms);
         /// <summary>
         /// Writes the C# stack trace of the calling thread (.NET format, one "   at ..." line per visible frame, newest first)
         /// into the buffer as UTF-16 and returns its length in chars (at most capacity).
@@ -1411,10 +1414,12 @@ namespace Il2Wasm.Runtime
         /// since 64 MB, and at 3 GB, so a long run shows its heap's make-up as it grows.</summary>
         public static void MsGrow()
         {
-            MsWalk();
+            // (a walk goes through the whole heap: only at the doublings, not at every growth)
             int pages = Mem.Size();
-            if (pages >= s_msNextFull) { MsFull("grow-full"); s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2; }
-            else MsLine("grow");
+            if (pages < s_msNextFull) return;
+            MsWalk();
+            MsFull("grow-full");
+            s_msNextFull = pages >= 49152 ? int.MaxValue : pages >= 32768 ? 49152 : s_msNextFull * 2;
         }
         public static void MsRecord(int delta) => s_msRec += delta;
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsHash with the argument (1: the object's first); else nothing.</summary>
@@ -1646,6 +1651,89 @@ namespace Il2Wasm.Runtime
             for (int i = 0; i < MsTypes; i++) { int e = MsTypeAt(i); if (Mem.LoadI32(e) < 0) Mem.StoreI32(e, -Mem.LoadI32(e)); }
         }
 
+
+        // IL2WASM_MEMSTATS=1: who refers to the objects of a type (the report at the end: every IlCompiler, the objects with a word
+        // that is its address, and the objects that refer to those). The heap is walked as MsWalk does, the blocks' words read.
+        // Mode 0: collect the addresses of the objects whose type name is `name` into MsRefList; mode 1: print the
+        // objects (type, address, word offset) with a word equal to one of the list's.
+        static int s_msList, s_msListN;
+        static void MsEach(int mode, string name, int level)
+        {
+            int top = s_top;
+            for (int a = s_runLo; (uint)a < (uint)top;)
+            {
+                int e = MapGet(a), k = e & 7;
+                if (k == 1 || k == 4)
+                {
+                    int pg = e & ~7;
+                    if (pg != a) { a += Granule; continue; }
+                    int fl = Mem.LoadI32(pg + 20), c = fl >> 1, size = c << 2;
+                    int used = k == 1 ? Mem.LoadI32(pg + 16) : Mem.LoadI32(pg + 16) >> 1;
+                    if (size == 0 || (k == 1 && used == -1) || (uint)c >= Classes) { a += PageSize; continue; }
+                    int bump = k == 1 ? 0 : Mem.LoadI32(pg + 12), last = bump != 0 ? bump : pg + PageSize;
+                    for (int b = pg + PageHead; b + size <= last; b += size) MsEachObject(mode, name, level, b, size);
+                    a += PageSize;
+                }
+                else if (k == 2)
+                {
+                    int n = 0;
+                    while ((uint)(a + (n << GShift)) < (uint)top && MapGet(a + (n << GShift)) == e) n++;
+                    MsEachObject(mode, name, level, a, n << GShift);
+                    a += n << GShift;
+                }
+                else if (k == 3) a += (int)((uint)e >> 3) << GShift;
+                else a += Granule;
+            }
+        }
+
+        static void MsEachObject(int mode, string name, int level, int b, int size)
+        {
+            int w = Mem.LoadI32(b);
+            if (w == 0) return;
+            int o = w <= PrefixMark ? b + ArenaPrefix : b;
+            if (mode == 0)
+            {
+                string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
+                if (tn == name && s_msListN < 64)
+                {
+                    Mem.StoreI32(s_msList + 4 * s_msListN, o); s_msListN++;
+                    int ar = w <= PrefixMark ? ArenaOf(o) : 0;
+                    MsText("memstats compiler @"); MsNum(o); MsText(" count "); MsNum(Mem.LoadI32(o)); MsText(" inside "); MsNum(w <= PrefixMark ? PL(o, 4) : -1);
+                    if (ar != 0) { MsText(" arena words"); for (int q = 0; q < 32; q += 4) { MsText(" "); MsNum(Mem.LoadI32(ar + q)); } }
+                    MsEnd();
+                }
+                return;
+            }
+            for (int off = 0; off + 4 <= size; off += 4)
+            {
+                int v = Mem.LoadI32(b + off);
+                if (v == 0) continue;
+                for (int i = 0; i < s_msListN; i++)
+                    if (v == Mem.LoadI32(s_msList + 4 * i))
+                    {
+                        MsText("memstats refs level " + level + ": object @" + o + " type "); MsText(TypeInfo.FullName(Mem.LoadI32(o + 4)) ?? "?");
+                        MsText(" word at +"); MsNum(b + off - o); MsText(" holds @"); MsNum(v); MsText(" count "); MsNum(Mem.LoadI32(o)); MsEnd();
+                    }
+            }
+        }
+
+        /// <summary>IL2WASM_MEMSTATS=1: a drop check that walked 2000 members or more: the top's type, the members it owns, all walked,
+        /// whether it was dead, inside (no reference from outside), the members code holds and the references from outside.</summary>
+        static void MsDropNote(int x, int own, bool dead, bool inside, int held, int outside)
+        {
+            MsText("memstats drop top @"); MsNum(x); MsText(" "); MsText(TypeInfo.FullName(Mem.LoadI32(x + 4)) ?? "?");
+            MsText(" owned "); MsNum(own); MsText(" walked "); MsNum(s_trN); MsText(" dead "); MsNum(dead ? 1 : 0);
+            MsText(" inside "); MsNum(inside ? 1 : 0); MsText(" held "); MsNum(held); MsText(" outside "); MsNum(outside); MsEnd();
+        }
+
+        static void MsRefs(string name)
+        {
+            s_msList = Alloc(64 * 4); s_msListN = 0;
+            MsEach(0, name, 0);
+            MsText("memstats refs: "); MsNum(s_msListN); MsText(" objects of "); MsText(name); MsEnd();
+            MsEach(1, name, 1);
+        }
+
         /// <summary>The export il2wasm_memstats: the last growth's state (still in the records), then the state now.</summary>
         public static void MemStatsReport()
         {
@@ -1654,6 +1742,7 @@ namespace Il2Wasm.Runtime
             s_msFinal = true;
             MsWalk();
             MsFull("now");
+            MsRefs("Il2Wasm.IL.Lower.IlCompiler");
         }
 
         // Blocks above MaxSmall: their sizes are rounded up to one of eight steps per power of two (an eighth more at
@@ -1753,6 +1842,7 @@ namespace Il2Wasm.Runtime
         [DeclaredEffects]
         public static void FreeObject(int addr, int size)
         {
+            if (GenTrack()) GenForget(addr);
             // The usual case in one small piece (an engine puts a small function into its callers, a large one it
             // calls): the block is kept aside for the next allocation of its size; the one that was there goes on.
             if (SingleThreaded() && !ShareCheck() && !Checked())
@@ -1843,9 +1933,46 @@ namespace Il2Wasm.Runtime
                 Mem.StoreI32(addr, SingleThreaded() ? 0x0EAD0000 : 0);
                 Mem.StoreI32(addr + 4, 0x7EAD0000);
                 if (whole > 8) Mem.Fill(addr + 8, 0xDD, whole - 8);
+                // (the block waits in the thread's quarantine, so a reference used soon after the free still traps, and goes back to the
+                // heap when it is the oldest of more than QuarantineBytes: a checked run that frees without end must not run out of memory
+                // (f25: 400,000 exceptions). A block written to while it waited is a write after the free: it traps there)
+                QuarantinePush(addr, size, kind);
                 return;
             }
             if (ShareCheck() && size >= 8) { Mem.StoreI32(addr, 0x0EAD0000 | (ThreadId() & 0xFFFF)); Mem.StoreI32(addr + 4, 0x7EAD0000); return; }
+            if (!SingleThreaded() && size <= MaxSmall) { FreeLocal(addr, size, kind); return; }
+            HeapLock();
+            FreeCore(addr, size, kind);
+            HeapUnlock();
+        }
+
+        // The checked build's quarantine of freed blocks (each thread's own): a ring of (block, size, kind), the oldest let go when the
+        // bytes in it pass the limit or the ring is full.
+        const int QuarantineBytes = 16 * 1024 * 1024, QuarantineSlots = 1 << 14;
+        [System.ThreadStatic] static int t_qRing, t_qHead, t_qCount, t_qBytes;
+
+        static void QuarantinePush(int addr, int size, int kind)
+        {
+            if (t_qRing == 0) t_qRing = Alloc(QuarantineSlots * 12);
+            while (t_qCount > 0 && (t_qBytes + size > QuarantineBytes || t_qCount == QuarantineSlots)) QuarantineRelease();
+            int at = t_qRing + ((t_qHead + t_qCount) & (QuarantineSlots - 1)) * 12;
+            Mem.StoreI32(at, addr); Mem.StoreI32(at + 4, size); Mem.StoreI32(at + 8, kind);
+            t_qCount++;
+            t_qBytes += size;
+        }
+
+        static void QuarantineRelease()
+        {
+            int at = t_qRing + t_qHead * 12;
+            int addr = Mem.LoadI32(at), size = Mem.LoadI32(at + 4), kind = Mem.LoadI32(at + 8);
+            t_qHead = (t_qHead + 1) & (QuarantineSlots - 1);
+            t_qCount--;
+            t_qBytes -= size;
+            // (still as the free left it: its count word and type word, and the fill)
+            int whole = RoundSmall(size);
+            // (with threads a dead object's count word stays zero, FreeBlock)
+            if (Mem.LoadI32(addr) != (SingleThreaded() ? 0x0EAD0000 : 0) || Mem.LoadI32(addr + 4) != 0x7EAD0000 || whole > 8 && (Mem.LoadI32(addr + 8) != unchecked((int)0xDDDDDDDD) || Mem.LoadI32(addr + whole - 4) != unchecked((int)0xDDDDDDDD)))
+                Mem.StoreI32(-4, 0);
             if (!SingleThreaded() && size <= MaxSmall) { FreeLocal(addr, size, kind); return; }
             HeapLock();
             FreeCore(addr, size, kind);
@@ -1936,6 +2063,8 @@ namespace Il2Wasm.Runtime
         [DeclaredEffects]
         public static int AllocObject(int size, int typeId)
         {
+            // (a program that asks GC.GetGeneration: the object's birth is recorded, GenTable.cs; folded away for any other)
+            if (GenTrack() && GenState.Busy == 0) { GenState.Busy = 1; int g = AllocObject(size, typeId); GenState.Busy = 0; GenStamp(g, GenCollections()); return g; }
             s_allocated += size;
             if (GcStress()) CountAllocation();
             // The usual case in one small piece, without a call (an engine puts a small function into its callers, a
@@ -2428,6 +2557,7 @@ namespace Il2Wasm.Runtime
         /// sends AllocObject here for such a type).</summary>
         public static int AllocObjectArena(int size, int typeId)
         {
+            if (GenTrack() && GenState.Busy == 0) { GenState.Busy = 1; int g = AllocObjectArena(size, typeId); GenState.Busy = 0; GenStamp(g, GenCollections()); return g; }
             s_allocated += size;
             if (GcStress()) CountAllocation();
             // (the usual case in one piece, as AllocObject: a freed block of the size, cleared, its header set)
@@ -2502,6 +2632,7 @@ namespace Il2Wasm.Runtime
         /// <summary>Frees such an object (the destroy functions of cycle-capable types).</summary>
         public static void FreeObjectArena(int addr, int size)
         {
+            if (GenTrack()) GenForget(addr);
             // (its count word reads as dead from here on, wherever the block goes)
             Mem.StoreI32(addr, 0);
             // (its words need no clearing, a block is cleared when it is allocated; its side words go)
@@ -3753,6 +3884,7 @@ namespace Il2Wasm.Runtime
                 s_trExt = 0;
             }
             s_trExt = 0;
+            if (MemStatsOn() && s_trN >= 2000) MsDropNote(x, own, dead, inside, held, outside);
             if (DropStats())
             {
                 s_dsCalls++; s_dsWalked += s_trN; if (s_trN > s_dsMax) s_dsMax = s_trN;
@@ -5141,7 +5273,10 @@ namespace Il2Wasm.Runtime
         public static void PartRetainSlow(int p)
         {
             Mem.StoreI32(p, -3);
-            int u = PartUOff(Mem.LoadI32(p + 4));
+            int t = Mem.LoadI32(p + 4);
+            int u = PartUOff(t);
+            int info = PartListInfo(t);
+            if (info != 0) { PartListHold(p, info, u); return; }
             if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Retain(Borrow<object>(o)); }
         }
 
@@ -5151,7 +5286,16 @@ namespace Il2Wasm.Runtime
         public static void PartReleaseSlow(int p)
         {
             int w = Mem.LoadI32(p);
-            int u = PartUOff(Mem.LoadI32(p + 4));
+            int t = Mem.LoadI32(p + 4);
+            int u = PartUOff(t);
+            if (PartListInfo(t) != 0)
+            {
+                // (a part list: its hold on the owner, if it took one, goes with the last outside reference; the slot's own
+                // release goes through PartListSlotDetach, so a release at -2 is one too many)
+                if (w == -3) { Mem.StoreI32(p, -2); PartListUnhold(p); return; }
+                if (w == -2) { Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
+                return;
+            }
             if (w == -3)
             {
                 Mem.StoreI32(p, -2);
@@ -5242,8 +5386,9 @@ namespace Il2Wasm.Runtime
         {
             if (list == 0) return;
             if (idx < 0) idx = Mem.LoadI32(list + sizeOff) - 1;
-            if (idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
-            PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+            if (idx >= 0 && idx < Mem.LoadI32(list + sizeOff)) PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+            // (a list somebody holds, count below -2, holds the owner while it has an element)
+            if (Mem.LoadI32(list) < -2) PartListFixTo(c, list, Mem.LoadI32(list + sizeOff) > 0);
         }
 
         /// <summary>Before c.F.RemoveAt(idx) or F[idx] = other: the element at idx goes detached.</summary>
@@ -5251,6 +5396,8 @@ namespace Il2Wasm.Runtime
         {
             if (list == 0 || idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
             PartToDetached(c, ListElement(list, idx, itemsOff, dataOff), uOff, false);
+            // (the removal that follows leaves one element fewer)
+            if (Mem.LoadI32(list) < -2) PartListFixTo(c, list, Mem.LoadI32(list + sizeOff) > 1);
         }
 
         /// <summary>Before c.F.Clear(): every element goes detached.</summary>
@@ -5259,19 +5406,165 @@ namespace Il2Wasm.Runtime
             if (list == 0) return;
             int n = Mem.LoadI32(list + sizeOff);
             for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, false);
+            if (Mem.LoadI32(list) < -2) PartListFixTo(c, list, false);
         }
 
-        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached.</summary>
-        public static void PartListDetachItem(int c, int p, int uOff) => PartToDetached(c, p, uOff, false);
-
-        /// <summary>The owner c is being destroyed (count 0) and its list is held from outside (an enumerator, a copy of
-        /// the reference): the list outlives it, with elements whose U would dangle. Each attached element goes detached,
-        /// U counted, and c is counted by each: it lives on (the destroy leaves when its count is no longer 0).</summary>
-        public static void PartListEscape(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached; a held list whose only element it is stops holding c.</summary>
+        public static void PartListDetachItem(int c, int list, int p, int uOff, int itemsOff, int sizeOff, int dataOff)
         {
-            if (list == 0 || Mem.LoadI32(list) <= 1) return;
-            int n = Mem.LoadI32(list + sizeOff);
-            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, true);
+            PartToDetached(c, p, uOff, false);
+            if (list != 0 && Mem.LoadI32(list) < -2 && Mem.LoadI32(list + sizeOff) == 1 && ListElement(list, 0, itemsOff, dataOff) == p) PartListFixTo(c, list, false);
+        }
+
+        // ---- the list's hold on its owner (docs/MEMORY-IR.md 5.2, parts held by a List<P>). The list, held by its owner's
+        // slot, is a part of the owner as any: its count is -(k + 2), k the references from outside (the slot's is not
+        // counted). While k > 0 and the list has an element, it holds the owner (a counted reference, recorded in a table
+        // keyed by the list, the thread's own: the objects of a part pair are no other thread's), so that an owner never dies under a list somebody holds, whose elements' U it is. The hold
+        // goes with the last outside reference, or when the list's last element goes; it is taken with the first one, or
+        // when the first element comes. So no state is left behind when the holder lets go: owner, list and elements are
+        // what they were, and what nothing refers to goes at once. A list nobody holds costs nothing but the slot's
+        // attach and detach.
+
+        /// <summary>The type's list layout, packed: its _items field's offset, its _size's and its array's data offset (each
+        /// below 256); 0 for a type that is no part list.</summary>
+        [Intrinsic] static extern int PartListInfo(int typeId);
+
+        [System.ThreadStatic] static int t_phTab, t_phCap, t_phLive, t_phUsed;
+
+
+        /// <summary>The table's slot of the key (its index), or the complement of where it goes.</summary>
+        static int PhSlot(int key)
+        {
+            int m = t_phCap - 1;
+            int i = (int)(((uint)key * 2654435761u) >> 4) & m;
+            int tomb = -1;
+            while (true)
+            {
+                int k = Mem.LoadI32(t_phTab + 8 * i);
+                if (k == key) return i;
+                if (k == 0) return tomb >= 0 ? ~tomb : ~i;
+                if (k == -1 && tomb < 0) tomb = i;
+                i = (i + 1) & m;
+            }
+        }
+
+        static void PhGrow()
+        {
+            int oldTab = t_phTab, oldCap = t_phCap;
+            int want = t_phLive * 4;
+            int c = 64;
+            while (c < want) c <<= 1;
+            t_phTab = Alloc(8 * c); t_phCap = c; t_phUsed = 0; t_phLive = 0;
+            for (int i = 0; i < c; i++) { Mem.StoreI32(t_phTab + 8 * i, 0); Mem.StoreI32(t_phTab + 8 * i + 4, 0); }
+            for (int i = 0; i < oldCap; i++)
+            {
+                int k = Mem.LoadI32(oldTab + 8 * i);
+                if (k != 0 && k != -1) PhPut(k, Mem.LoadI32(oldTab + 8 * i + 4));
+            }
+        }
+
+        static void PhPut(int key, int owner)
+        {
+            if (t_phCap == 0 || (t_phUsed + 1) * 2 > t_phCap) PhGrow();
+            int i = PhSlot(key);
+            if (i >= 0) { Mem.StoreI32(t_phTab + 8 * i + 4, owner); return; }
+            i = ~i;
+            if (Mem.LoadI32(t_phTab + 8 * i) == 0) t_phUsed++;
+            Mem.StoreI32(t_phTab + 8 * i, key); Mem.StoreI32(t_phTab + 8 * i + 4, owner);
+            t_phLive++;
+        }
+
+        /// <summary>The owner a list holds (0 for none), taken out of the table.</summary>
+        static int PhTake(int key)
+        {
+            if (t_phCap == 0) return 0;
+            int i = PhSlot(key);
+            if (i < 0) return 0;
+            int o = Mem.LoadI32(t_phTab + 8 * i + 4);
+            Mem.StoreI32(t_phTab + 8 * i, -1); Mem.StoreI32(t_phTab + 8 * i + 4, 0);
+            t_phLive--;
+            return o;
+        }
+
+        static int PhHas(int key)
+        {
+            if (t_phCap == 0) return 0;
+            int i = PhSlot(key);
+            return i < 0 ? 0 : Mem.LoadI32(t_phTab + 8 * i + 4);
+        }
+
+        /// <summary>The owner of the list's first element (its U), 0 for an empty list.</summary>
+        static int PartListFirst(int list, int info, int uOff)
+        {
+            if (Mem.LoadI32(list + ((info >> 8) & 0xFF)) <= 0) return 0;
+            int e = Mem.LoadI32(Mem.LoadI32(list + (info & 0xFF)) + ((info >> 16) & 0xFF));
+            return e == 0 ? 0 : Mem.LoadI32(e + uOff);
+        }
+
+        /// <summary>The list got its first outside reference: with an element, its owner is held.</summary>
+        static void PartListHold(int list, int info, int uOff)
+        {
+            int o = PartListFirst(list, info, uOff);
+            if (o == 0) return;
+            PhPut(list, o);
+            Retain(Borrow<object>(o));
+        }
+
+        /// <summary>The list lost its last outside reference: the hold goes.</summary>
+        static void PartListUnhold(int list)
+        {
+            int o = PhTake(list);
+            if (o != 0) Release(Borrow<object>(o));
+        }
+
+        /// <summary>After an element came or went through c's list (a call the owner's code wrapped): a list somebody holds
+        /// (k > 0) holds c while it has an element, and does not when it has none.</summary>
+        public static void PartListFix(int c, int list)
+        {
+            if (list == 0 || Mem.LoadI32(list) >= -2) return;
+            int info = PartListInfo(Mem.LoadI32(list + 4));
+            if (info == 0) return;
+            PartListFixTo(c, list, Mem.LoadI32(list + ((info >> 8) & 0xFF)) > 0);
+        }
+
+        /// <summary>The held list (count below -2) holds c exactly when `want`.</summary>
+        static void PartListFixTo(int c, int list, bool want)
+        {
+            int have = PhHas(list);
+            if (want && have == 0) PhPut(list, c);
+            else if (!want && have != 0) PhTake(list);
+            if (want && have == 0) Retain(Borrow<object>(c));
+            else if (!want && have != 0) Release(Borrow<object>(have));
+        }
+
+        /// <summary>The list was stored into its owner's slot (the counted store is done): it becomes attached, as a part (the
+        /// slot's reference not counted); with outside references and an element, it holds the owner.</summary>
+        public static void PartListSlotAttach(int c, int list)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list);
+            if (n <= 0) return;
+            int k = n - 1;
+            Mem.StoreI32(list, -(k + 2));
+            if (k > 0) PartListFix(c, list);
+        }
+
+        /// <summary>The slot's list goes (a store over it, or the owner's destruction): an attached list with no outside
+        /// reference is let go; one somebody holds stays with its holders, counted as any object, and no longer holds the owner.</summary>
+        public static void PartListSlotDetach(int c, int list)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list);
+            if (n <= -2)
+            {
+                int k = -n - 2;
+                if (k == 0) { Mem.StoreI32(list, 1); Release(Borrow<object>(list)); return; }
+                Mem.StoreI32(list, k);
+                int o = PhTake(list);
+                if (o != 0) Release(Borrow<object>(o));
+                return;
+            }
+            Release(Borrow<object>(list));
         }
 
         // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
@@ -5985,26 +6278,63 @@ namespace Il2Wasm.Runtime
         // destruction once the members are taken out (the finalizers, the clears, the frees) waits in a list of the
         // thread's own and runs when its outermost RuntimeUnlock gives the lock back; the cut references go with it.
         [System.ThreadStatic] static int t_defQ, t_defN, t_defCap, t_defRunning;
-        const int DefEntry = 24;
+        const int DefEntry = 28;
+
+        // (the checked build's ring of the last deferrals and runs: kind (1 push, 2 pop), first, link, thread, the queue's length after)
+        static int s_defLog, s_defLogN;
+        static void DefNote(int kind, int first, int link, int left, int at2 = 0)
+        {
+            if (!Checked()) return;
+            if (s_defLog == 0) s_defLog = Alloc(32 * 20);
+            int at = s_defLog + 20 * (s_defLogN++ & 31);
+            Mem.StoreI32(at, kind); Mem.StoreI32(at + 4, first); Mem.StoreI32(at + 8, link); Mem.StoreI32(at + 12, at2); Mem.StoreI32(at + 16, left);
+        }
+        static string DefLogText()
+        {
+            string t = "";
+            for (int i = 31; i >= 0; i--) { int k = s_defLogN - 1 - (31 - i); if (k < 0) continue; int at = s_defLog + 20 * (k & 31); t += " [" + k + ": " + (Mem.LoadI32(at) == 1 ? "push" : Mem.LoadI32(at) == 2 ? "pop" : "grow") + " @" + Mem.LoadI32(at + 4) + " link " + Mem.LoadI32(at + 8) + " entry @" + Mem.LoadI32(at + 12) + " left " + Mem.LoadI32(at + 16) + "]"; }
+            return t;
+        }
+
+        /// <summary>The checked build's walk of a deferred destruction's member list (through the word `link`): its length, or -1 - the step
+        /// at which a member is no block of the heap.</summary>
+        static int DefWalk(int first, int link)
+        {
+            int n = 0;
+            int end = link == 12 ? first : 0;
+            for (int m = first; m != 0; m = FinNext(m, end, link), n++)
+                if ((m & 3) != 0 || (uint)m < (uint)s_runLo || (uint)m >= (uint)s_top || n > 100000000) return -1 - n;
+            return n;
+        }
 
         static void Defer(int first, int link, int ar, bool fin, int cutBase)
         {
             int n = s_cutN - cutBase, cuts = 0;
             if (n > 0) { cuts = Alloc(n * 8); Mem.Copy(cuts, s_cutQ + 8 * cutBase, n * 8); }
             s_cutN = cutBase;
+            // (the references the finalizers see, put back now, while the lock is held. Before the queue is looked at: putting a
+            // reference back counts it, which can end another destruction, and that one is deferred here, taking the slot this
+            // one would have had: an entry written over, a queue grown under the pointer held; seen as a spin and a corrupt list
+            // in the self-hosted compiler)
+            if (fin) FinPrepare(first, link, cuts, 0, n);
             if (t_defN == t_defCap)
             {
                 int cap = t_defCap == 0 ? 8 : t_defCap * 2;
                 int nq = Alloc(cap * DefEntry);
                 if (t_defQ != 0) { Mem.Copy(nq, t_defQ, t_defN * DefEntry); Free(t_defQ, t_defCap * DefEntry); }
                 t_defQ = nq; t_defCap = cap;
+                DefNote(3, nq, cap, t_defN);
             }
+            if (Checked() && t_defN >= t_defCap) { ChkSay("checked: the queue of deferred destructions is full: left " + t_defN + " cap " + t_defCap + " queue @" + t_defQ + " thread " + ThreadId() + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
             int e = t_defQ + DefEntry * t_defN;
-            // (the references the finalizers see, put back now, while the lock is held)
-            if (fin) FinPrepare(first, link, cuts, 0, n);
             Mem.StoreI32(e, first); Mem.StoreI32(e + 4, link); Mem.StoreI32(e + 8, ar); Mem.StoreI32(e + 12, fin ? 1 : 0);
             Mem.StoreI32(e + 16, cuts); Mem.StoreI32(e + 20, n);
+            int walked = Checked() ? DefWalk(first, link) : 0;
+            if (walked < 0) { ChkSay("checked: a destruction deferred with a member that is no block of the heap: first @" + first + " link " + link + " step " + (-1 - walked)); Mem.StoreI32(-4, 0); }
+            Mem.StoreI32(e + 24, walked);
             t_defN++;
+            DefNote(1, first, link, t_defN, e);
+            if (Checked() && (Mem.LoadI32(e) != first || t_defQ + DefEntry * (t_defN - 1) != e)) { ChkSay("checked: a deferral's entry is not where it was written: e @" + e + " queue @" + t_defQ + " left " + t_defN + " first " + first + " read back " + Mem.LoadI32(e) + " log" + DefLogText()); Mem.StoreI32(-4, 0); }
         }
 
         /// <summary>Called by the outermost RuntimeUnlock (threads): the destructions this thread left for then.</summary>
@@ -6019,6 +6349,16 @@ namespace Il2Wasm.Runtime
                 int first = Mem.LoadI32(e), link = Mem.LoadI32(e + 4), ar = Mem.LoadI32(e + 8), cuts = Mem.LoadI32(e + 16), n = Mem.LoadI32(e + 20);
                 bool fin = Mem.LoadI32(e + 12) != 0;
                 int end = link == 12 ? first : 0;
+                DefNote(2, first, link, t_defN, e);
+                if (Checked())
+                {
+                    int was = Mem.LoadI32(e + 24), now = DefWalk(first, link);
+                    if (was != now)
+                    {
+                        ChkSay("checked: a deferred destruction's members changed between the deferral and its run: first @" + first + " link " + link + " fin " + fin + " length then " + was + " now " + now + " (negative: the step - 1 at which a member is no block); queue @" + t_defQ + " cap " + t_defCap + " left " + t_defN + " entry @" + e + " thread " + ThreadId() + " words " + Mem.LoadI32(e) + " " + Mem.LoadI32(e + 4) + " " + Mem.LoadI32(e + 8) + " " + Mem.LoadI32(e + 12) + " " + Mem.LoadI32(e + 16) + " " + Mem.LoadI32(e + 20) + " " + Mem.LoadI32(e + 24) + " log" + DefLogText());
+                        Mem.StoreI32(-4, 0);
+                    }
+                }
                 bool back = fin && FinPhaseCuts(first, link, cuts, 0, n, true, prepared: true);
                 if (cuts != 0) Free(cuts, n * 8);
                 if (!back)
@@ -6907,7 +7247,8 @@ namespace Il2Wasm.Runtime
         /// <summary>Block without becoming quiescent (a lock's wait).</summary>
         internal static void BlockHolding(ref int word, int expected, long ns)
         {
-            if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
+            if (Rt.SingleThreaded()) EventLoop.Wait32(ref word, expected, ns);
+            else if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
             else
             {
                 long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;
@@ -6930,7 +7271,8 @@ namespace Il2Wasm.Runtime
         /// may not block spins.</summary>
         internal static void Block(ref int word, int expected, long ns)
         {
-            if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
+            if (Rt.SingleThreaded()) EventLoop.Wait32(ref word, expected, ns);
+            else if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
             else
             {
                 long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;

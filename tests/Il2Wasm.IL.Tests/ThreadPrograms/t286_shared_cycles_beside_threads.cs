@@ -1,3 +1,5 @@
+// live: 1
+// (what its statics and its lambdas' cache keep: the rest is freed)
 // S3 round 3, step 3: the same parent-linked chains, but the main thread leaves one in a static for the worker to walk and cut
 // (the worker's last reference to its nodes goes there). Objects of the type may be reached by two threads: the groups keep
 // their locks (their stripe is a real one; IL2WASM_NO_LOCAL_GROUPS=1 makes every program like this one).

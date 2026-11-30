@@ -19,6 +19,9 @@ public static class Constants
     /// compiled in (Rt.ThreadMode 1, Rt.SingleThreaded 0) and whether the runtime lock is held is asked at run time.
     /// Set by IlCompiler.Compile's restart once a round's reach finds Threads.SpawnCore.</summary>
     public static bool Threads;
+    /// <summary>The program asks GC.GetGeneration (a program assembly refers to it): the allocator records each object's birth (Rt.GenTrack,
+    /// Boundary/GenTable.cs). Set by IlCompiler.Compile.</summary>
+    public static bool Generations;
     /// <summary>IL2WASM_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
     public static readonly bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1";
 
@@ -37,6 +40,7 @@ public static class Constants
             }
         switch (name)
         {
+            case "GenTrack": return Generations ? 1 : 0; // GC.GetGeneration is asked (Boundary/GenTable.cs)
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2WASM_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
@@ -79,6 +83,8 @@ public static class Constants
     {
         static string Snake(string s) => string.Concat(s.Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + c : char.ToUpperInvariant(c).ToString()));
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2WASM_" + s);
+        // (the same answer as the solver's: IL2WASM_NO_THREADS=1, or what a test set before the compile)
+        if (name == "NoThreads") return Il2Wasm.IL.Lower.IlCompiler.NoThreads ? 1 : 0;
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
         // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 13, Q1-Q3: the drop check stays, the run-time

@@ -36,6 +36,9 @@ public static class Canon
         if (s_trace) Console.Error.WriteLine($"canon: {ctx.Method} counts {before} -> {CountOps(plan)}");
     }
 
+    /// <summary>The plan made again over a body that changed since it was made (RedundantLoads took loads out).</summary>
+    public static void Replan(PlanContext ctx, MethodPlan plan) { var fresh = Plan.Build(ctx); CopyInto(fresh, plan); }
+
     /// <summary>The planned count operations in the body (lowering's own load retains and store releases are not nodes).</summary>
     static int CountOps(MethodPlan plan) => plan.Body.Blocks.Sum(b => b.Code.Count(n => n.Op is Opc.Retain or Opc.Release));
 
