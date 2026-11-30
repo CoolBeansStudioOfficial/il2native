@@ -284,6 +284,8 @@ public sealed partial class ProgramSolution
             /// <summary>The field (instantiated) of a field hub; the element type of an element hub; the struct of a box.</summary>
             public FieldDesc? Field;
             public TypeDesc? Type;
+            /// <summary>The delegate type of a per-delegate-type target or list hub.</summary>
+            public TypeDesc? DelegateType;
             /// <summary>Its slot type holds a struct (the struct's references are its targets).</summary>
             public bool Struct;
             /// <summary>Some store into it is not proven (or one the analysis cannot see): it can close a cycle.</summary>
@@ -439,7 +441,8 @@ public sealed partial class ProgramSolution
                         if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_TARGET") != "1" && S.DelegateTargetSet(t) is { } dts)
                         {
                             var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
-                            dh.Field = f; dh.Type = f.FieldType;
+                            dh.Field = f; dh.Type = f.FieldType; dh.DelegateType = t;
+                            (_delegateFieldHubs.TryGetValue(f, out var dhl) ? dhl : _delegateFieldHubs[f] = []).Add(dh);
                             // (WithList stores a copy of another delegate's target, a store no rule shows cannot close a cycle)
                             // (the stores into a delegate's _target are the creation sites' and WithList's, all into a delegate just allocated, which
                             // nothing yet reaches: no such store closes a cycle. The cycle a delegate makes is closed where it is stored into its target's
@@ -456,7 +459,8 @@ public sealed partial class ProgramSolution
                         if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LIST") != "1" && ListArrayIndex(t) is int listIndex && listIndex >= 0)
                         {
                             var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
-                            lh.Field = f; lh.Type = f.FieldType;
+                            lh.Field = f; lh.Type = f.FieldType; lh.DelegateType = t;
+                            (_delegateFieldHubs.TryGetValue(f, out var lhl) ? lhl : _delegateFieldHubs[f] = []).Add(lh);
                             if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(lh, "a delegate's list set by WithList");
                             Edge(i, lh.Node);
                             continue;
@@ -530,6 +534,16 @@ public sealed partial class ProgramSolution
 
         Hub? FieldHub(FieldDesc f) => _fieldHubs.GetValueOrDefault(f);
 
+        /// <summary>The per-delegate-type hubs of Delegate._target and _list: a store into the field is a store into the hub of each delegate
+        /// type the container can be (the whole list when its static type says none).</summary>
+        readonly Dictionary<FieldDesc, List<Hub>> _delegateFieldHubs = new();
+        Hub[] FieldHubs(FieldDesc f, TypeDesc? container)
+        {
+            if (FieldHub(f) is { } h) return [h];
+            if (!_delegateFieldHubs.TryGetValue(f, out var l)) return [];
+            return container is { IsDelegate: true } c && c is MetadataType { } cm && !(cm.GetNamespace() == "System" && cm.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
+        }
+
         /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a
         /// frame variable (no heap store), or nothing the analysis can place.</summary>
         readonly record struct Origin(int Kind, Hub[] Hubs, Node? Base)
@@ -545,7 +559,7 @@ public sealed partial class ProgramSolution
             {
                 case Opc.LocA: return new Origin(Origin.Frame, [], null);
                 case Opc.LdFldA when a.X is FieldDesc f && !f.IsStatic && a.A.Length > 0:
-                    if (a.A[0].Kind == VK.Ref) return FieldHub(f) is { } h ? new Origin(Origin.Heap, [h], a.A[0]) : new Origin(Origin.Heap, [], a.A[0]);
+                    if (a.A[0].Kind == VK.Ref) return new Origin(Origin.Heap, FieldHubs(f, a.A[0].Type), a.A[0]);
                     // (a field of a struct the address points at: the same slot as the struct's)
                     return OriginOf(a.A[0], depth + 1);
                 case Opc.LdSFldA: return new Origin(Origin.Frame, [], null); // (a static: a root, not an object's slot)
@@ -957,7 +971,7 @@ public sealed partial class ProgramSolution
                         switch (n.Op)
                         {
                             case Opc.StFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && Counted(f.FieldType):
-                                if (n.A[0].Kind == VK.Ref) Add(n, Shape.Direct, G.FieldHub(f) is { } h ? [h] : [], n.A[0], n.A[1], f.FieldType);
+                                if (n.A[0].Kind == VK.Ref) Add(n, Shape.Direct, G.FieldHubs(f, n.A[0].Type), n.A[0], n.A[1], f.FieldType);
                                 else Through(n, n.A[0], n.A[1], f.FieldType, f.OwningType);
                                 break;
                             case Opc.StElem when n.A.Length > 2 && n.X is TypeDesc et && Counted(et):

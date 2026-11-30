@@ -95,7 +95,7 @@ public sealed partial class IlCompiler
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
         // (each delegate type's invocation lists are arrays of the type itself, Delegate.NewList: the type sets then see that a delegate's
         // list holds delegates of its own type and no other)
-        if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is { } newList && _functions.ContainsKey(newList))
+        if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is not null)
             foreach (var dt in _constructedOrder.ToList())
             {
                 if (dt is ArrayType || !dt.IsDelegate || dt.IsGenericDefinition || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
