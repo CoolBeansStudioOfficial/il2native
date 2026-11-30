@@ -788,6 +788,10 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.Bin: Binary(n); Set(n); return;
+            case Opc.TypeIs when n.I == 1:
+                // (the value is known not null: the type id alone)
+                Get(n.A[0]); E.Load(WOp.I32Load, 4); E.Tid(C.TypeId((TypeDesc)n.X!)); E.Op(WOp.I32Eq); Set(n);
+                return;
             case Opc.TypeIs:
             {
                 // (an exact type: not null, and its header's type id is the class's)
@@ -1395,7 +1399,7 @@ sealed partial class FunctionLowering
         Action? afterWrapped = C.Parts && C.Groups.IsPartListMethod(m) && _body.Method.OwningType != m.OwningType ? PartListWrap(n, m) : null;
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
-        E.Call(kind == CallKind.Direct ? Direct(n, m) : C.DispatchFor(m));
+        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? C.GuardFallback(m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);

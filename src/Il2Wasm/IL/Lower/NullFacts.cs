@@ -73,6 +73,8 @@ static class NullFacts
     {
         if (p.Term is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1] || t.A.Length != 1) return null;
         var c = t.A[0];
+        // (an exact type test that passed: the value is an object, not null; Ir/GuardedDevirt.cs)
+        if (c.Op == Opc.TypeIs && c.A.Length == 1 && c.A[0].Kind == VK.Ref) return p.Succs[0] == b ? c.A[0] : null;
         if (c.Op != Opc.Cmp || c.A.Length != 2) return null;
         Node? v = c.A[1].Op == Opc.LdNull ? c.A[0] : c.A[0].Op == Opc.LdNull ? c.A[1] : null;
         if (v == null || v.Kind != VK.Ref) return null;

@@ -30,15 +30,18 @@ static class GuardedDevirt
     const int MaxSitesPerBody = 16;
 
     public static int Sites;
+    /// <summary>The classes tested before the call that is the last case (the node itself: a copy of it elsewhere has no entry, and is the stub's call).</summary>
+    public static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, TypeDesc[]> Tested = new();
 
     public static void Run(Body body, ProgramSolution? sol)
     {
         if (s_off || sol == null || !sol.Covers(body.Method)) return;
         int done = 0;
-        // (the blocks as they were: the ones made are not looked at)
-        foreach (var b in body.Blocks.ToList())
+        // (the blocks as they were, and the tail of each block that was split: it may hold more sites)
+        var work = new Queue<Block>(body.Blocks);
+        while (work.Count > 0 && done < MaxSitesPerBody)
         {
-            if (done >= MaxSitesPerBody) break;
+            var b = work.Dequeue();
             if (InFilter(b.Region)) continue;
             for (int k = 0; k < b.Code.Count; k++)
             {
@@ -47,14 +50,14 @@ static class GuardedDevirt
                 if (!Eligible(n)) continue;
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
                 if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
-                Rewrite(body, b, k, targets);
+                var join = Rewrite(body, b, k, targets);
                 done++;
                 Sites++;
                 if (s_trace) Console.Error.WriteLine($"guarded devirt: {body.Method}: {n.X} over {string.Join(", ", targets.Select(t => t.Type))}");
-                break; // (this block's tail is a block of its own now: the loop reaches it by its place in the list)
+                work.Enqueue(join);
+                break;
             }
         }
-        // (the tails of split blocks may hold more sites)
         if (done > 0) Renumber(body);
     }
 
@@ -85,7 +88,7 @@ static class GuardedDevirt
         return il.GetILBytes().Length <= 6 * limit;
     }
 
-    static void Rewrite(Body body, Block b, int k, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
+    static Block Rewrite(Body body, Block b, int k, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
     {
         var call = b.Code[k];
         var recv = call.A[0];
@@ -99,15 +102,20 @@ static class GuardedDevirt
         foreach (var s in b.Succs) { for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == b) s.Preds[i] = join; join.Succs.Add(s); }
         b.Succs.Clear();
 
-        var tests = new List<Block> { b };
-        for (int i = 1; i < n; i++) tests.Add(NewBlock(body, b));
+        // (null first, once: it takes the fallback, whose dispatch throws; then the exact tests need only the header's type id)
+        var nullTest = new Node { Op = Opc.Cmp, Kind = VK.I32, SType = StackType.Int32, Sub = (byte)CmpOp.Ne, A = [recv, new Node { Op = Opc.LdNull, Kind = VK.Ref, SType = StackType.ObjRef, Block = b, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl }], Block = b, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl };
+        b.Code.Add(nullTest.A[1]); b.Code.Add(nullTest);
+        b.Code.Add(new Node { Op = Opc.BrIf, Kind = VK.Void, A = [nullTest], Block = b, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
+        var tests = new List<Block>();
+        for (int i = 0; i < n; i++) tests.Add(NewBlock(body, b));
         var direct = new List<Block>();
         var fall = NewBlock(body, b);
+        Link(b, tests[0]); Link(b, fall);
         var phiIn = new List<Node>();
         for (int i = 0; i < n; i++)
         {
             var t = tests[i];
-            var cond = new Node { Op = Opc.TypeIs, Kind = VK.I32, SType = StackType.Int32, A = [recv], X = targets[i].Type, Block = t, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl };
+            var cond = new Node { Op = Opc.TypeIs, Kind = VK.I32, SType = StackType.Int32, A = [recv], X = targets[i].Type, I = 1, Block = t, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl };
             t.Code.Add(cond);
             var d = NewBlock(body, b);
             direct.Add(d);
@@ -125,6 +133,7 @@ static class GuardedDevirt
             Link(d, join);
         }
         // the call as it was: the last case
+        Tested.AddOrUpdate(call, targets.Select(t => t.Type).ToArray());
         call.Block = fall;
         fall.Code.Add(call);
         if (hasResult) phiIn.Add(call);
@@ -145,7 +154,8 @@ static class GuardedDevirt
         }
         // (the new blocks, in order after b: tests, directs, the fallback, the join)
         int at = body.Blocks.IndexOf(b) + 1;
-        foreach (var x in tests.Skip(1).Concat(direct).Append(fall).Append(join)) { body.Blocks.Remove(x); body.Blocks.Insert(at++, x); }
+        foreach (var x in tests.Concat(direct).Append(fall).Append(join)) { body.Blocks.Remove(x); body.Blocks.Insert(at++, x); }
+        return join;
     }
 
     static void Replace(Node x, Node from, Node to, List<Node> keep)
