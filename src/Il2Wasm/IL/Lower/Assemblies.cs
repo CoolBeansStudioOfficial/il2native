@@ -104,7 +104,13 @@ public sealed partial class IlCompiler
                 Constructed(da);
                 any = true;
             }
-        foreach (var t in Facts.ArrayElementTypes.Concat(attributeArrays).ToList())
+        IEnumerable<TypeDesc> elements = Facts.ArrayElementTypes.Concat(attributeArrays);
+        // (an array made of a Type that comes from elsewhere (Facts.ArrayElementUnknown): code can use it only as an object or through the
+        // generic collection interfaces of its element type, so each T an instance of those names has its array: the array Microsoft.Extensions.
+        // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
+        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays)
+            elements = elements.Concat(_types.Concat(_stubs.Keys.Select(m => m.OwningType)).ToList().OfType<MetadataType>().Where(IsCollectionInterfaceInstance).Select(x => x.Instantiation[0]));
+        foreach (var t in elements.ToList())
         {
             if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
@@ -118,6 +124,13 @@ public sealed partial class IlCompiler
     }
 
     static readonly bool s_noDelegateLists = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
+    static bool IsCollectionInterfaceInstance(MetadataType t) => t is { IsInterface: true, HasInstantiation: true, IsGenericDefinition: false } && t.Instantiation.Length == 1
+        && t.GetTypeDefinition() is MetadataType d && d.GetNamespace() == "System.Collections.Generic"
+        && d.GetName() is "IEnumerable`1" or "ICollection`1" or "IList`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1";
+
+    /// <summary>IL2WASM_NO_UNKNOWN_ARRAYS=1: no arrays for the element types of Type flows the analysis cannot name, and TypeInfo.ArrayOf answers with any array type that has an id.</summary>
+    internal static readonly bool s_noUnknownArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_UNKNOWN_ARRAYS") == "1";
+
     static readonly bool s_noReflectedArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECTED_ARRAYS") == "1";
 
     static bool IsSubclassOf(TypeDesc t, TypeDesc baseType)

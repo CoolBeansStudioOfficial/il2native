@@ -88,6 +88,9 @@ public sealed class MethodSummary
     public readonly List<TypeDesc> TypeObjects = [];
     public readonly List<MethodDesc> FunctionPointers = [];
     public readonly List<TypeDesc> ArrayElementTypes = [];
+    /// <summary>Array.CreateInstance or MakeArrayType of a Type that is not a typeof here (a Type from elsewhere: Microsoft.Extensions.DependencyInjection
+    /// makes the array of an IEnumerable&lt;T&gt; it is asked for from T's Type): any element type may be wanted.</summary>
+    public bool ArrayElementUnknown;
     public readonly List<TypeDesc> AttributeQueryTargets = [];
     public readonly List<TypeDesc> AttributeQueryTypes = [];
     public bool AttributeQueryUnknownTarget, AttributeQueryUnknownType;
@@ -211,6 +214,15 @@ public sealed class MethodSummary
         else MarshalTargets.Add(target);
     }
 
+    /// <summary>Array.CreateInstance(Type, ...) and Type.MakeArrayType of a Type that is not a typeof here: the element type is any.</summary>
+    void NoteArrayQuery(MethodDesc m, Node n)
+    {
+        if (m.GetName() is not ("CreateInstance" or "MakeArrayType") || n.A.Length == 0 || n.A[0].Op == Opc.TypeOf) return;
+        if (m.OwningType is not MetadataType { Name: var _ } mt || mt.GetNamespace() != "System") return;
+        if (mt.GetName() == "Array" && m.GetName() == "CreateInstance" && m.Signature.Length > 0 && m.Signature[0] is MetadataType pt0 && pt0.GetName() == "Type"
+            || mt.GetName() is "Type" or "RuntimeType" && m.GetName() == "MakeArrayType") ArrayElementUnknown = true;
+    }
+
     static readonly bool s_noFlow = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_FLOW") == "1";
 
     void ConstantFacts(Body body, Sccp s)
@@ -220,7 +232,7 @@ public sealed class MethodSummary
         foreach (var b in s.ExecutableBlocks)
             foreach (var n in b.Code)
             {
-                if (n.Op == Opc.Call && n.X is MethodDesc qm) { NoteAttributeQuery(qm, n, body.Method); NoteMarshalQuery(qm, n, body.Method); }
+                if (n.Op == Opc.Call && n.X is MethodDesc qm) { NoteAttributeQuery(qm, n, body.Method); NoteMarshalQuery(qm, n, body.Method); NoteArrayQuery(qm, n); }
                 switch (n.Op)
                 {
                     case Opc.StFld when n.X is FieldDesc sf:
