@@ -5183,7 +5183,10 @@ namespace Il2Wasm.Runtime
         public static void PartRetainSlow(int p)
         {
             Mem.StoreI32(p, -3);
-            int u = PartUOff(Mem.LoadI32(p + 4));
+            int t = Mem.LoadI32(p + 4);
+            int u = PartUOff(t);
+            int info = PartListInfo(t);
+            if (info != 0) { PartListHold(p, info, u); return; }
             if (u != 0) { int o = Mem.LoadI32(p + u); if (o != 0) Retain(Borrow<object>(o)); }
         }
 
@@ -5193,7 +5196,16 @@ namespace Il2Wasm.Runtime
         public static void PartReleaseSlow(int p)
         {
             int w = Mem.LoadI32(p);
-            int u = PartUOff(Mem.LoadI32(p + 4));
+            int t = Mem.LoadI32(p + 4);
+            int u = PartUOff(t);
+            if (PartListInfo(t) != 0)
+            {
+                // (a part list: its hold on the owner, if it took one, goes with the last outside reference; the slot's own
+                // release goes through PartListSlotDetach, so a release at -2 is one too many)
+                if (w == -3) { Mem.StoreI32(p, -2); PartListUnhold(p); return; }
+                if (w == -2) { Mem.StoreI32(p, 1); Release(Borrow<object>(p)); }
+                return;
+            }
             if (w == -3)
             {
                 Mem.StoreI32(p, -2);
@@ -5306,14 +5318,150 @@ namespace Il2Wasm.Runtime
         /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached.</summary>
         public static void PartListDetachItem(int c, int p, int uOff) => PartToDetached(c, p, uOff, false);
 
-        /// <summary>The owner c is being destroyed (count 0) and its list is held from outside (an enumerator, a copy of
-        /// the reference): the list outlives it, with elements whose U would dangle. Each attached element goes detached,
-        /// U counted, and c is counted by each: it lives on (the destroy leaves when its count is no longer 0).</summary>
-        public static void PartListEscape(int c, int list, int uOff, int itemsOff, int sizeOff, int dataOff)
+        // ---- the list's hold on its owner (docs/MEMORY-IR.md 5.2, parts held by a List<P>). The list, held by its owner's
+        // slot, is a part of the owner as any: its count is -(k + 2), k the references from outside (the slot's is not
+        // counted). While k > 0 and the list has an element, it holds the owner (a counted reference, recorded in a table
+        // keyed by the list, the thread's own: the objects of a part pair are no other thread's), so that an owner never dies under a list somebody holds, whose elements' U it is. The hold
+        // goes with the last outside reference, or when the list's last element goes; it is taken with the first one, or
+        // when the first element comes. So no state is left behind when the holder lets go: owner, list and elements are
+        // what they were, and what nothing refers to goes at once. A list nobody holds costs nothing but the slot's
+        // attach and detach.
+
+        /// <summary>The type's list layout, packed: its _items field's offset, its _size's and its array's data offset (each
+        /// below 256); 0 for a type that is no part list.</summary>
+        [Intrinsic] static extern int PartListInfo(int typeId);
+
+        [System.ThreadStatic] static int t_phTab, t_phCap, t_phLive, t_phUsed;
+
+
+        /// <summary>The table's slot of the key (its index), or the complement of where it goes.</summary>
+        static int PhSlot(int key)
         {
-            if (list == 0 || Mem.LoadI32(list) <= 1) return;
-            int n = Mem.LoadI32(list + sizeOff);
-            for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, true);
+            int m = t_phCap - 1;
+            int i = (int)(((uint)key * 2654435761u) >> 4) & m;
+            int tomb = -1;
+            while (true)
+            {
+                int k = Mem.LoadI32(t_phTab + 8 * i);
+                if (k == key) return i;
+                if (k == 0) return tomb >= 0 ? ~tomb : ~i;
+                if (k == -1 && tomb < 0) tomb = i;
+                i = (i + 1) & m;
+            }
+        }
+
+        static void PhGrow()
+        {
+            int oldTab = t_phTab, oldCap = t_phCap;
+            int want = t_phLive * 4;
+            int c = 64;
+            while (c < want) c <<= 1;
+            t_phTab = Alloc(8 * c); t_phCap = c; t_phUsed = 0; t_phLive = 0;
+            for (int i = 0; i < c; i++) { Mem.StoreI32(t_phTab + 8 * i, 0); Mem.StoreI32(t_phTab + 8 * i + 4, 0); }
+            for (int i = 0; i < oldCap; i++)
+            {
+                int k = Mem.LoadI32(oldTab + 8 * i);
+                if (k != 0 && k != -1) PhPut(k, Mem.LoadI32(oldTab + 8 * i + 4));
+            }
+        }
+
+        static void PhPut(int key, int owner)
+        {
+            if (t_phCap == 0 || (t_phUsed + 1) * 2 > t_phCap) PhGrow();
+            int i = PhSlot(key);
+            if (i >= 0) { Mem.StoreI32(t_phTab + 8 * i + 4, owner); return; }
+            i = ~i;
+            if (Mem.LoadI32(t_phTab + 8 * i) == 0) t_phUsed++;
+            Mem.StoreI32(t_phTab + 8 * i, key); Mem.StoreI32(t_phTab + 8 * i + 4, owner);
+            t_phLive++;
+        }
+
+        /// <summary>The owner a list holds (0 for none), taken out of the table.</summary>
+        static int PhTake(int key)
+        {
+            if (t_phCap == 0) return 0;
+            int i = PhSlot(key);
+            if (i < 0) return 0;
+            int o = Mem.LoadI32(t_phTab + 8 * i + 4);
+            Mem.StoreI32(t_phTab + 8 * i, -1); Mem.StoreI32(t_phTab + 8 * i + 4, 0);
+            t_phLive--;
+            return o;
+        }
+
+        static int PhHas(int key)
+        {
+            if (t_phCap == 0) return 0;
+            int i = PhSlot(key);
+            return i < 0 ? 0 : Mem.LoadI32(t_phTab + 8 * i + 4);
+        }
+
+        /// <summary>The owner of the list's first element (its U), 0 for an empty list.</summary>
+        static int PartListFirst(int list, int info, int uOff)
+        {
+            if (Mem.LoadI32(list + ((info >> 8) & 0xFF)) <= 0) return 0;
+            int e = Mem.LoadI32(Mem.LoadI32(list + (info & 0xFF)) + ((info >> 16) & 0xFF));
+            return e == 0 ? 0 : Mem.LoadI32(e + uOff);
+        }
+
+        /// <summary>The list got its first outside reference: with an element, its owner is held.</summary>
+        static void PartListHold(int list, int info, int uOff)
+        {
+            int o = PartListFirst(list, info, uOff);
+            if (o == 0) return;
+            PhPut(list, o);
+            Retain(Borrow<object>(o));
+        }
+
+        /// <summary>The list lost its last outside reference: the hold goes.</summary>
+        static void PartListUnhold(int list)
+        {
+            int o = PhTake(list);
+            if (o != 0) Release(Borrow<object>(o));
+        }
+
+        /// <summary>After an element came or went through c's list (a call the owner's code wrapped): a list somebody holds
+        /// (k > 0) holds c while it has an element, and does not when it has none.</summary>
+        public static void PartListFix(int c, int list)
+        {
+            if (list == 0 || Mem.LoadI32(list) >= -2) return;
+            int info = PartListInfo(Mem.LoadI32(list + 4));
+            if (info == 0) return;
+            bool want = Mem.LoadI32(list + ((info >> 8) & 0xFF)) > 0;
+            int have = PhHas(list);
+            if (want && have == 0) PhPut(list, c);
+            else if (!want && have != 0) PhTake(list);
+            if (want && have == 0) Retain(Borrow<object>(c));
+            else if (!want && have != 0) Release(Borrow<object>(have));
+        }
+
+        /// <summary>The list was stored into its owner's slot (the counted store is done): it becomes attached, as a part (the
+        /// slot's reference not counted); with outside references and an element, it holds the owner.</summary>
+        public static void PartListSlotAttach(int c, int list)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list);
+            if (n <= 0) return;
+            int k = n - 1;
+            Mem.StoreI32(list, -(k + 2));
+            if (k > 0) PartListFix(c, list);
+        }
+
+        /// <summary>The slot's list goes (a store over it, or the owner's destruction): an attached list with no outside
+        /// reference is let go; one somebody holds stays with its holders, counted as any object, and no longer holds the owner.</summary>
+        public static void PartListSlotDetach(int c, int list)
+        {
+            if (list == 0) return;
+            int n = Mem.LoadI32(list);
+            if (n <= -2)
+            {
+                int k = -n - 2;
+                if (k == 0) { Mem.StoreI32(list, 1); Release(Borrow<object>(list)); return; }
+                Mem.StoreI32(list, k);
+                int o = PhTake(list);
+                if (o != 0) Release(Borrow<object>(o));
+                return;
+            }
+            Release(Borrow<object>(list));
         }
 
         // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)

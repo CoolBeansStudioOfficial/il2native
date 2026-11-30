@@ -1,3 +1,4 @@
+// live: 0
 // Ported from tests/Conformance/277_empty_arrays_every_thread_reads.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
 // Threads (section 4.5): an array made with no element can be reached by every thread (List<T>'s empty array is a
 // static each list starts with) and nothing can be reached through it: each worker below fills a list of its own

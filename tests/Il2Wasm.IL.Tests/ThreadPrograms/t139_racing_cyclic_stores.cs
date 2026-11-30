@@ -1,3 +1,5 @@
+// live: 1
+// (what its statics and its lambdas' cache keep: the rest is freed)
 // Ported from tests/Conformance/139_racing_cyclic_stores.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
 // Threads storing into the same slots of shared objects of a cycle-capable type, unsynchronized (as Roslyn's caches
 // do: racy stores, which .NET keeps memory-safe): a shared array of nodes and a shared node's fields, each thread with

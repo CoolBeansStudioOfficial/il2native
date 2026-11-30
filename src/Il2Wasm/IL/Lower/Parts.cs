@@ -32,6 +32,11 @@ public sealed partial class IlCompiler
     internal bool Parts => Groups.AnyParts;
 
     internal WasmFunction PartUOffFn => LateFn(ref _partUOffFn, "rt.part_uoff", s_i_i);
+    WasmFunction? _partListInfoFn;
+    internal WasmFunction PartListInfoFn => LateFn(ref _partListInfoFn, "rt.part_list_info", s_i_i);
+    internal WasmFunction PartListSlotAttachFn => PartRt("PartListSlotAttach");
+    internal WasmFunction PartListSlotDetachFn => PartRt("PartListSlotDetach");
+    internal WasmFunction PartListFixFn => PartRt("PartListFix");
     internal WasmFunction PartRt(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", name));
     internal WasmFunction PartAttachFn => PartRt("PartAttach");
     internal WasmFunction PartDetachFn => PartRt("PartDetach");
@@ -43,6 +48,18 @@ public sealed partial class IlCompiler
     /// the release of the old value.</summary>
     internal void ReleaseField(Emitter e, Action obj, FieldDesc fd)
     {
+        if (Groups.AnyParts && Groups.PartListOfSlot(fd) != null)
+        {
+            // (an attached list nobody holds, count -2: let go as any, inline; any other, the call)
+            int l = e.AddLocal(ValType.I32);
+            obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Set(l);
+            e.Get(l); e.If();
+            e.Get(l); e.Load(WOp.I32Load); e.I32(-2); e.Op(WOp.I32Eq);
+            e.If(); e.Get(l); e.I32(1); e.Store(WOp.I32Store); e.Get(l); e.Call(ReleaseOfHeldField(fd));
+            e.Else(); obj(); e.Get(l); e.Call(PartListSlotDetachFn); e.End();
+            e.End();
+            return;
+        }
         if (Groups.AnyParts && Groups.UpOfSlot(fd) is { } up)
         {
             obj(); obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.I32(IlContext.FieldOffset(up)); e.Call(PartDetachFn);
@@ -51,36 +68,27 @@ public sealed partial class IlCompiler
         obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeldField(fd));
     }
 
-    /// <summary>In a destroy function (the object in local 0): a part list of the object held from outside keeps the owner
-    /// (Rt.PartListEscape: its attached elements go detached, counting the owner), and the destruction is left.</summary>
-    void EmitPartListEscape(Emitter e, TypeDesc x)
-    {
-        if (!Groups.AnyParts) return;
-        bool any = false;
-        for (TypeDesc? t = x; t != null && !t.IsValueType; t = t.BaseType)
-            foreach (var fd in t.GetFields())
-            {
-                if (fd.IsStatic || Groups.PartListOfSlot(fd) is not { } info) continue;
-                var lt = (MetadataType)info.ListType;
-                int itemsOff = IlContext.FieldOffset(lt.GetFields().Single(y => !y.IsStatic && y.GetName() == "_items"));
-                int sizeOff = IlContext.FieldOffset(lt.GetFields().Single(y => !y.IsStatic && y.GetName() == "_size"));
-                int dataOff = ArrayDataOffset((ArrayType)lt.Instantiation[0].MakeArrayType());
-                e.Get(0); e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd));
-                e.I32(IlContext.FieldOffset(info.Up)); e.I32(itemsOff); e.I32(sizeOff); e.I32(dataOff);
-                e.Call(PartRt("PartListEscape"));
-                any = true;
-            }
-        if (any) { e.Get(0); e.Load(WOp.I32Load); e.If(); EmitDestroyLeave(e); e.End(); }
-    }
-
     /// <summary>Rt.PartUOff's table (by final type id): the Up field's offset of each part type.</summary>
     void EmitPartsLate(Func<TypeDesc, int> final, int idCount)
     {
         if (_partUOffFn == null) return;
         var offs = new Dictionary<TypeDesc, int>();
         foreach (var (t, up) in Groups.PartTypes) offs[t] = IlContext.FieldOffset(up);
+        // (a part list: its U offset is its elements', and its layout is packed in the second table)
+        var lists = new Dictionary<TypeDesc, int>();
+        foreach (var (lt, up) in Groups.PartListTypes)
+        {
+            var mt = (MetadataType)lt;
+            int itemsOff = IlContext.FieldOffset(mt.GetFields().Single(y => !y.IsStatic && y.GetName() == "_items"));
+            int sizeOff = IlContext.FieldOffset(mt.GetFields().Single(y => !y.IsStatic && y.GetName() == "_size"));
+            int dataOff = ArrayDataOffset((ArrayType)mt.Instantiation[0].MakeArrayType());
+            if (itemsOff > 255 || sizeOff > 255 || dataOff > 255) throw new InvalidOperationException("a part list's layout does not fit its table");
+            offs[lt] = IlContext.FieldOffset(up);
+            lists[lt] = itemsOff | (sizeOff << 8) | (dataOff << 16);
+        }
         var types = _constructedOrder.Where(offs.ContainsKey).ToList();
         IdTable(_partUOffFn, idCount, final, types, x => offs[x]);
+        if (_partListInfoFn != null) IdTable(_partListInfoFn, idCount, final, _constructedOrder.Where(lists.ContainsKey).ToList(), x => lists[x]);
     }
 
     /// <summary>In rt.retain's and rt.release's slow branches (a count below -2 or -1): the part's or the member's.</summary>

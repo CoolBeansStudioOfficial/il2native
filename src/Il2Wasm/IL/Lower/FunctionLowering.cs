@@ -1105,6 +1105,7 @@ sealed partial class FunctionLowering
             if (site.Op == Opc.StFld && site.A[0].Kind == VK.Ref && site.X is FieldDesc pf && C.Parts)
             {
                 if (C.Groups.UpOfSlot(pf) is { } up) { StorePartSlot(addr, offset, v, moved, site, IlContext.FieldOffset(up)); return; }
+                if (C.Groups.PartListOfSlot(pf) != null) { StorePartListSlot(addr, offset, v, moved, site); return; }
                 if (C.Groups.SlotOfUp(pf) is { } slot) { StoreUpField(addr, offset, v, moved, site, IlContext.FieldOffset(slot)); return; }
                 if (C.Groups.IsListUp(pf)) { StoreUpField(addr, offset, v, moved, site, -1); return; }
             }
@@ -1133,6 +1134,25 @@ sealed partial class FunctionLowering
         E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
         E.Get(addr); E.Get(addr); E.Load(WOp.I32Load, offset); E.I32(upOff); E.Call(C.PartAttachFn);
         if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.I32(upOff); E.Call(C.PartDetachFn); }
+    }
+
+    /// <summary>A store into a part list slot (the list is a part of its owner): the plain counted store, then the new list
+    /// attached (the slot's reference no longer counted) and the old one detached (Rt.PartListSlotAttach, PartListSlotDetach).</summary>
+    void StorePartListSlot(int addr, int offset, Node v, bool moved, Node site)
+    {
+        bool oldGoes = OldReleased(site);
+        int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
+        if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
+        E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
+        // (a list nobody else holds, count 1: attached, the slot's reference not counted, inline; any other, the call)
+        int nl = E.AddLocal(ValType.I32);
+        E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(nl);
+        E.Get(nl); E.If();
+        E.Get(nl); E.Load(WOp.I32Load); E.I32(1); E.Op(WOp.I32Eq);
+        E.If(); E.Get(nl); E.I32(-2); E.Store(WOp.I32Store);
+        E.Else(); E.Get(addr); E.Get(nl); E.Call(C.PartListSlotAttachFn); E.End();
+        E.End();
+        if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.Call(C.PartListSlotDetachFn); }
     }
 
     /// <summary>A store into a part's Up field: the value counted as any store's, then Rt.UpStore decides how it is held
@@ -1384,29 +1404,41 @@ sealed partial class FunctionLowering
         Get(recv); E.Set(list);
         void Args() { E.Get(c); E.Get(list); }
         void Tail() { E.I32(uOff); E.I32(itemsOff); E.I32(sizeOff); E.I32(dataOff); }
+        Action? attach = null;
         switch (name)
         {
             case "Add":
-                return () => { Args(); E.I32(-1); Tail(); E.Call(C.PartRt("PartListAttach")); };
+                attach = () => { Args(); E.I32(-1); Tail(); E.Call(C.PartRt("PartListAttach")); };
+                break;
             case "Insert":
                 Get(n.A[1]); E.Set(idx);
-                return () => { Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListAttach")); };
+                attach = () => { Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListAttach")); };
+                break;
             case "set_Item":
                 Get(n.A[1]); E.Set(idx);
                 Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListDetachAt"));
-                return () => { Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListAttach")); };
+                attach = () => { Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListAttach")); };
+                break;
             case "RemoveAt":
                 Get(n.A[1]); E.Set(idx);
                 Args(); E.Get(idx); Tail(); E.Call(C.PartRt("PartListDetachAt"));
-                return null;
+                break;
             case "Clear":
                 Args(); E.I32(uOff); E.I32(itemsOff); E.I32(sizeOff); E.I32(dataOff); E.Call(C.PartRt("PartListDetachAll"));
-                return null;
+                break;
             case "Remove":
                 E.Get(c); Get(n.A[1]); E.I32(uOff); E.Call(C.PartRt("PartListDetachItem"));
-                return null;
+                break;
+            default:
+                throw new NotSupportedException("part list method " + name);
         }
-        throw new NotSupportedException("part list method " + name);
+        // (a list somebody holds, count below -2, holds the owner while it has an element: after the call, Rt.PartListFix sees to it)
+        return () =>
+        {
+            attach?.Invoke();
+            E.Get(list); E.Load(WOp.I32Load); E.I32(-2); E.Op(WOp.I32LtS);
+            E.If(); E.Get(c); E.Get(list); E.Call(C.PartListFixFn); E.End();
+        };
     }
 
     /// <summary>A static System.Threading.Interlocked or Volatile method whose first parameter is a location (a reference).</summary>

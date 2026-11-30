@@ -1,3 +1,5 @@
+// live: 2
+// (what its statics and its lambdas' cache keep: the rest is freed)
 // S3 round 3 (6.3): objects of one type made on the main thread and on a worker. The worker makes one Entity and leaves it in a
 // static for the main thread; the main thread makes two of its own, which no thread but it reaches. By site only the worker's
 // entity is shared (by type, all three). (What an object's field holds is told apart by field, not by object: an entity with a
