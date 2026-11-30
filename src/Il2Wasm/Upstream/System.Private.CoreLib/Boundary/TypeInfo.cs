@@ -62,6 +62,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int Marshaling(int id);
         /// <summary>A Nullable&lt;T&gt;'s layout: the offset of hasValue in the low 16 bits, of value above (0 for other types).</summary>
         [Intrinsic] public static extern int NullableInfo(int id);
+        /// <summary>An instance of a generic type with variant parameters: a blob [key of the definition, count, variances]; 0 for any other.</summary>
+        [Intrinsic] public static extern int Variance(int id);
         /// <summary>Calls a reflection thunk or attribute factory by its table index + 1.</summary>
         [Intrinsic] public static extern object? Invoke(int thunk, object? target, object?[]? args);
         /// <summary>[count, ids...]: all the interfaces the type implements.</summary>
@@ -157,8 +159,38 @@ namespace Il2Wasm.Runtime
             return r;
         }
 
-        /// <summary>Whether a value of type `from` is a `to`: the same type, a base, or an implemented interface.</summary>
+        /// <summary>Whether a value of type `from` is a `to`: the same type, a base, an implemented interface, or (a variant generic
+        /// type) one that its arguments' variance allows.</summary>
         public static bool IsAssignable(int to, int from)
+        {
+            if (IsAssignablePlain(to, from)) return true;
+            int tv = Variance(to);
+            if (tv == 0) return false;
+            if (VarianceFits(to, tv, from)) return true;
+            for (int b = BaseId(from); b >= 0; b = BaseId(b)) if (VarianceFits(to, tv, b)) return true;
+            int blob = Interfaces(from), n = Mem.LoadI32(blob);
+            for (int i = 0; i < n; i++) if (VarianceFits(to, tv, Mem.LoadI32(blob + 4 + 4 * i))) return true;
+            return false;
+        }
+
+        // (c an instance of the same generic definition as `to`, each argument as the parameter's variance allows)
+        static bool VarianceFits(int to, int tv, int c)
+        {
+            if (c == to) return true;
+            int cv = Variance(c);
+            if (cv == 0 || Mem.LoadI32(cv) != Mem.LoadI32(tv)) return false;
+            int n = Mem.LoadI32(tv + 4), ta = GenericArgs(to), ca = GenericArgs(c);
+            for (int i = 0; i < n; i++)
+            {
+                int v = Mem.LoadI32(tv + 8 + 4 * i), x = Mem.LoadI32(ta + 4 + 4 * i), y = Mem.LoadI32(ca + 4 + 4 * i);
+                if (x == y) continue;
+                if (v == 0 || (Flags(x) & 1) != 0 || (Flags(y) & 1) != 0) return false;
+                if (v == 1 ? !IsAssignable(x, y) : !IsAssignable(y, x)) return false;
+            }
+            return true;
+        }
+
+        static bool IsAssignablePlain(int to, int from)
         {
             if (to == from) return true;
             if ((Flags(to) & 8) != 0)

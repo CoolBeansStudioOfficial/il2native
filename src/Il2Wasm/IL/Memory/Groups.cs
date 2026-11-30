@@ -2260,6 +2260,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
     public FieldDesc? SlotOfUp(FieldDesc up) => _g.UpPart.GetValueOrDefault(up);
     public IReadOnlyList<(TypeDesc Type, FieldDesc Up)> PartTypes => _g.PartTypes;
     public (FieldDesc Up, TypeDesc ListType)? PartListOfSlot(FieldDesc slot) => _g.PartLists.TryGetValue(slot, out var r) ? r : null;
+    public IEnumerable<(TypeDesc ListType, FieldDesc Up)> PartListTypes => _g.PartLists.Values.Select(v => (v.ListType, v.Up)).Distinct();
     public bool IsListUp(FieldDesc up) => _g.ListUps.Contains(up);
     public bool IsPartListMethod(MethodDesc m) => _g.PartListTypes.Contains(m.OwningType) && PartListNames.Wrapped.Contains(m.GetName());
     public bool AnyArray { get; }

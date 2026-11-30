@@ -100,7 +100,7 @@ public static class IntrinsicSignatures
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock "
-            + "Rt.ArenaVisitObject Rt.LinkAt Rt.LinkDependent Rt.ObjectArrayDelegate Rt.PartUOff"),
+            + "Rt.ArenaVisitObject Rt.LinkAt Rt.LinkDependent Rt.ObjectArrayDelegate Rt.PartUOff Rt.PartListInfo"),
         (NoReturn, "Rt.Unreachable Rt.Rethrow"),
         // releases: a destroy may run (the release effects of 3.6)
         (Release, "Rt.Release Rt.ReleaseElements Rt.UnlinkAt Rt.UnlinkDependent"),
@@ -131,7 +131,7 @@ public static class IntrinsicSignatures
         (Pure, "TypeInfo.FullName TypeInfo.Name TypeInfo.Namespace TypeInfo.Flags TypeInfo.Flags2 TypeInfo.BaseId TypeInfo.ElementId "
             + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames "
             + "TypeInfo.ManifestResources TypeInfo.DeclaringId TypeInfo.Rank TypeInfo.Attributes TypeInfo.CorElementType TypeInfo.Size "
-            + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Interfaces "
+            + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Variance Rt.GenTrack TypeInfo.Interfaces "
             + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.Nested TypeInfo.Instances"),
         (Raw, "TypeInfo.ResourceInit TypeInfo.ResourceUnpack"),
         (RunsCode, "TypeInfo.Invoke"),

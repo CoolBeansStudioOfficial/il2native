@@ -561,6 +561,11 @@ sealed class Analyzer
         _cause = null;
     }
 
+    /// <summary>The group reads a list out of a field (a list slot, init-only by the rule above): its root is not kept alive past its own
+    /// last use for the sake of the borrow, as other roots are (root extend): the list, held by a local after its owner is let go, is a
+    /// counted reference, as it was, and the owner goes when .NET's goes (a weak reference to it, or a finalizer, would tell).</summary>
+    bool ListSlotPath(Group g) => g.Keys.Any(k => k.Kind == KeyKind.Field && k.Target is FieldDesc kf && ProgramBorrows.IsListField(kf));
+
     void Decide(Group g)
     {
         g.Decided = true;
@@ -602,7 +607,7 @@ sealed class Analyzer
         if (g.Path.Root == RootKind.Val)
         {
             var rootNode = g.RootNode;
-            if (rootNode == null || (Borrows.NoRootExtend || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode == null || (Borrows.NoRootExtend || ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
@@ -950,7 +955,10 @@ sealed class ProgramBorrows
     /// no loop, in a constructor that does not chain to another of its type that stores it too.</summary>
     bool ComputeInitOnly(FieldDesc f)
     {
-        if (!f.IsInitOnly || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
+        // (a field of a list, `Children = new()`: not declared initonly, but stored by nothing except the constructors of its own
+        // type, once each on `this` (the checks below), it never changes once the object is made, as an initonly field never does: a
+        // part list's slot is such a field. IL2WASM_NO_INIT_ONLY_LISTS=1: initonly fields only, as before)
+        if (!(f.IsInitOnly || IsListField(f)) || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
         _initOnlyOff ??= Reach.ProgramFacts.Off || _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
         if (_initOnlyOff == true) return false;
         var own = f.OwningType.GetTypeDefinition();
@@ -968,6 +976,10 @@ sealed class ProgramBorrows
         foreach (var w in writers) if (!OnceOnThis(w, key, writers)) return false;
         return true;
     }
+
+
+    static readonly bool s_noInitOnlyLists = Environment.GetEnvironmentVariable("IL2WASM_NO_INIT_ONLY_LISTS") == "1";
+    internal static bool IsListField(FieldDesc f) => !s_noInitOnlyLists && f.FieldType is MetadataType { IsInterface: false } lt && lt.GetName() == "List`1" && lt.GetNamespace() == "System.Collections.Generic";
 
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
     {

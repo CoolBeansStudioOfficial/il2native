@@ -239,16 +239,35 @@ namespace Il2Wasm.Runtime
                     System.Runtime.CompilerServices.Unsafe.AsRef<object?>((void*)args[i]) = r[i];
         }
 
+        // (the property an attribute factory is setting, while it does: an exception out of a setter is wrapped as the desktop runtime
+        // wraps it, a CustomAttributeFormatException over a TargetInvocationException; the constructor's goes as it is)
+        [ThreadStatic] static string? t_setter;
+
+        /// <summary>Called by an attribute factory before it calls the setter of a named property.</summary>
+        public static void AttributeSetter(string name) => t_setter = name;
+
         /// <summary>The attributes of an attribute list that are a `filter` (all when null).</summary>
         public static Attribute[] Attributes(int count, int addr, Type? filter)
         {
             var list = new List<Attribute>();
-            for (int i = 0; i < count; i++)
+            string? saved = t_setter;
+            try
             {
-                var at = TypeInfo.Type(I(addr, 2 * i));
-                if (filter != null && !filter.IsAssignableFrom(at)) continue;
-                list.Add((Attribute)TypeInfo.Invoke(I(addr, 2 * i + 1), null, null)!);
+                for (int i = 0; i < count; i++)
+                {
+                    var at = TypeInfo.Type(I(addr, 2 * i));
+                    if (filter != null && !filter.IsAssignableFrom(at)) continue;
+                    t_setter = null;
+                    try { list.Add((Attribute)TypeInfo.Invoke(I(addr, 2 * i + 1), null, null)!); }
+                    catch (Exception e) when (t_setter != null)
+                    {
+                        string name = t_setter;
+                        t_setter = null;
+                        throw new CustomAttributeFormatException("'" + name + "' property specified was not found.", new TargetInvocationException(e));
+                    }
+                }
             }
+            finally { t_setter = saved; }
             return list.ToArray();
         }
 
