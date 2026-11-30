@@ -441,7 +441,10 @@ public sealed partial class ProgramSolution
                             var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
                             dh.Field = f; dh.Type = f.FieldType;
                             // (WithList stores a copy of another delegate's target, a store no rule shows cannot close a cycle)
-                            Close(dh, "a delegate's target copied by WithList");
+                            // (the stores into a delegate's _target are the creation sites' and WithList's, all into a delegate just allocated, which
+                            // nothing yet reaches: no such store closes a cycle. The cycle a delegate makes is closed where it is stored into its target's
+                            // fields or an event field, hubs of their own. IL2WASM_CLOSE_DELEGATE_FIELDS=1: closing, as before)
+                            if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(dh, "a delegate's target copied by WithList");
                             Edge(i, dh.Node);
                             continue;
                         }
@@ -454,7 +457,7 @@ public sealed partial class ProgramSolution
                         {
                             var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
                             lh.Field = f; lh.Type = f.FieldType;
-                            Close(lh, "a delegate's list set by WithList");
+                            if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(lh, "a delegate's list set by WithList");
                             Edge(i, lh.Node);
                             continue;
                         }
@@ -2257,19 +2260,21 @@ public sealed partial class ProgramSolution
 
         /// <summary>IL2WASM_GROUPS_MINCUT=1 (a diagnosis): the fewest edges of the type graph whose removal leaves no path from one side to
         /// the other (max flow, one unit per edge), both directions, between the type-system types (IL2WASM_GROUPS_MINCUT_SIDES, default
-        /// "EcmaType,EcmaMethod,EcmaModule,FieldDesc;IlCompiler,Il2Wasm.IL.Ir.Body,Memory.Analyzer,ProgramSolution": names a type's key contains)
+        /// "]Internal.TypeSystem.Ecma.EcmaType,]Internal.TypeSystem.Ecma.EcmaMethod,]Internal.TypeSystem.Ecma.EcmaModule,]Internal.TypeSystem.FieldDesc,]Internal.TypeSystem.Ecma.EcmaField;]Il2Wasm.IL.Lower.IlCompiler,]Il2Wasm.IL.Ir.Body,]Il2Wasm.IL.Memory.Analyzer,]Il2Wasm.IL.Memory.ProgramSolution": names a type's key contains)
         /// and the round's. A cycle through both sides needs a path each way, so the smaller cut is what splits them. Prints the size
         /// first, then each cut edge with the hub at its end, and why that hub can close a cycle.</summary>
         string MinCutReport()
         {
             if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT") != "1") return "";
-            string spec = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT_SIDES") is { Length: > 0 } e ? e : "EcmaType,EcmaMethod,EcmaModule,FieldDesc;IlCompiler,Il2Wasm.IL.Ir.Body,Memory.Analyzer,ProgramSolution";
+            string spec = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT_SIDES") is { Length: > 0 } e ? e : "]Internal.TypeSystem.Ecma.EcmaType,]Internal.TypeSystem.Ecma.EcmaMethod,]Internal.TypeSystem.Ecma.EcmaModule,]Internal.TypeSystem.FieldDesc,]Internal.TypeSystem.Ecma.EcmaField;]Il2Wasm.IL.Lower.IlCompiler,]Il2Wasm.IL.Ir.Body,]Il2Wasm.IL.Memory.Analyzer,]Il2Wasm.IL.Memory.ProgramSolution";
             var parts = spec.Split(';');
             HashSet<int> Side(string names) { var ns = names.Split(','); return Enumerable.Range(0, N).Where(i => { var k = StableKey.Of(_all[i]); return ns.Any(x => k.Contains(x, StringComparison.Ordinal)); }).ToHashSet(); }
             var a = Side(parts[0]); var b = Side(parts[1]);
             var both = a.Intersect(b).ToList();
             foreach (int x in both) { a.Remove(x); b.Remove(x); }
-            string Lbl(int x) => x < N ? "type " + StableKey.Of(_all[x]) : _hubOfNode[x] is { } h ? "hub " + h.Name + (h.Closing ? " [closing: " + h.Why + "; " + h.Proven + "/" + h.Stores + " stores proven]" : " [not closing]") : "set#" + x;
+            var preds = Enumerable.Range(0, _adj.Count).Select(_ => new List<int>()).ToArray();
+            for (int u0 = 0; u0 < _adj.Count; u0++) foreach (int v0 in _adj[u0]) preds[v0].Add(u0);
+            string Lbl(int x) => x < N ? "type " + StableKey.Of(_all[x]) : _hubOfNode[x] is { } h ? "hub " + h.Name + (h.Closing ? " [closing: " + h.Why + "; " + h.Proven + "/" + h.Stores + " stores proven]" : " [not closing]") : "set#" + x + " (from " + string.Join(" | ", preds[x].Take(3).Select(p => p < N ? "type " + StableKey.Of(_all[p]) : _hubOfNode[p] is { } ph ? "hub " + ph.Name : "set#" + p)) + (preds[x].Count > 3 ? " +" + (preds[x].Count - 3) : "") + "; to " + string.Join(", ", _adj[x].Take(4).Select(y => y < N ? StableKey.Of(_all[y]) : "node" + y)) + (_adj[x].Count > 4 ? ", +" + (_adj[x].Count - 4) : "") + ")";
             var sb = new StringBuilder();
             int total = _adj.Count;
             var best = (flow: int.MaxValue, dir: "", cut: new List<(int u, int v)>());
@@ -2319,6 +2324,13 @@ public sealed partial class ProgramSolution
             sb.Append($"mincut: the smaller cut is {best.flow} edges ({best.dir})\n");
             foreach (var (u, v) in best.cut.Take(120)) sb.Append("  cut " + Lbl(u) + "  ->  " + Lbl(v) + "\n");
             var byHub = best.cut.GroupBy(c => _hubOfNode[c.u] is { } hu ? hu : _hubOfNode[c.v]).OrderByDescending(g => g.Count()).Select(g => (g.Key == null ? "(type to type or set)" : g.Key.Name + (g.Key.Closing ? " closing: " + g.Key.Why : " not closing")) + " x" + g.Count());
+            // (each closing hub of the cut: its stores no proof covers, where they are and what they store)
+            foreach (var ch in best.cut.Select(c => _hubOfNode[c.u] ?? _hubOfNode[c.v]).Where(h => h is { Closing: true }).Distinct())
+            {
+                var bad = _sites.Where(x => x.Reason == StoreReason.Fallback && x.Hubs.Contains(ch!)).ToList();
+                sb.Append($"mincut: unproven stores of {ch!.Name}: {bad.Count}\n");
+                foreach (var x in bad.Take(8)) sb.Append($"    in {StableKey.Of(x.M)}: {x.N.Op} {x.N.X} of {(x.Value != null ? x.Value.Op + " " + x.Value.X + " : " + x.Value.Type : "?")}{(x.BaseFresh ? " [container fresh]" : "")}{(x.ValueFresh ? " [value fresh]" : "")}\n");
+            }
             sb.Append("mincut: by hub: " + string.Join("; ", byHub.Take(60)) + "\n");
             return sb.ToString();
         }
