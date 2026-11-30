@@ -46,8 +46,8 @@ static class ShareConstants
     {
         var sb = new StringBuilder();
         foreach (var p in f.Type.Params) sb.Append((char)p);
-        sb.Append('|'); foreach (var r in f.Type.Results) sb.Append((char)r);
-        sb.Append('|'); foreach (var l in f.Locals) sb.Append((char)l);
+        sb.Append('\u0001'); foreach (var r in f.Type.Results) sb.Append((char)r);
+        sb.Append('\u0002'); foreach (var l in f.Locals) sb.Append((char)l);
         // (a frame of a trace keeps its name and lines: the members share the lines a trace shows; their names too,
         // unless their frames lend: then each member stays a frame, a stub calling the shared body)
         bool framed = f.FrameName != null && mayThrow.Contains(f) && !s_ignoreFrames;

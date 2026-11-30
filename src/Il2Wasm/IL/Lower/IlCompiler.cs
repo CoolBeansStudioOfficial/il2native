@@ -807,6 +807,7 @@ public sealed partial class IlCompiler
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
             var body = u.TakeBody()!;
+            Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Wasm.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
             var plan = PlanMethod(m, body, variant);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
@@ -853,6 +854,21 @@ public sealed partial class IlCompiler
         f = Module.AddFunction("dispatch " + slot, Sig(slot));
         _stubs[slot] = f;
         _whyStub[slot] = _compiling;
+        return f;
+    }
+
+    readonly Dictionary<string, (WasmFunction F, MethodDesc Slot, HashSet<TypeDesc> Tested)> _guardFallbacks = new();
+    /// <summary>The last case of a guarded devirtualization (Ir/GuardedDevirt.cs): the dispatch of the call. Where every constructed class that
+    /// has an implementation of the slot is among the ones tested before it (known once the types are final: GenerateLate), the case can only
+    /// be reached by null, and is the null check and a trap: nothing returns to the loop, whose values the engine then keeps in registers
+    /// across it (a call that returns, in a loop, costs three times the loop in the engine's optimizing tier). Otherwise it is the stub.</summary>
+    internal WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested)
+    {
+        var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
+        if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
+        DispatchFor(slot);
+        var f = Module.AddFunction("guard fallback " + slot, Sig(slot));
+        _guardFallbacks[key] = (f, slot, tested.ToHashSet());
         return f;
     }
 
@@ -1551,6 +1567,15 @@ public sealed partial class IlCompiler
             // (IL2WASM_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(WOp.I32Load); e.Get(0); e.Call(TraceImport); }
             e.Op(WOp.Unreachable);
+        }
+        // the guarded devirtualizations' last cases (GuardFallback)
+        foreach (var (f, slot, tested) in _guardFallbacks.Values)
+        {
+            var e = new Emitter(f);
+            bool reachable = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Any(x => !tested.Contains(x) && Implementation(x, slot) != null);
+            if (reachable) { for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
+            else { e.Get(0); e.Call(Rt.NonNull); e.Op(WOp.Drop); e.Op(WOp.Unreachable); }
+            if (Environment.GetEnvironmentVariable("IL2WASM_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Type.Params)}] results [{string.Join(",", f.Type.Results)}] body {f.Body.Count} reachable {reachable}");
         }
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
         foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())
