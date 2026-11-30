@@ -405,6 +405,14 @@ public sealed partial class ProgramSolution
                     if (!Counted(e)) continue;
                     bool md = !at.IsSzArray;
                     int target = Il2Wasm.IL.Ir.Kinds.IsStruct(e) ? StructNode(e) : md ? ConeNode(e) : TargetsNode(MemKey.Elem(e), e);
+                    // (a delegate type's array: the invocation lists Delegate.NewList makes hold delegates of exactly that type, Combine and
+                    // Remove throw for any other; a variant delegate stored in such an array by other code is a store the analysis misses,
+                    // a cycle through it is not collected: IL2WASM_NO_EXACT_LISTS=1 keeps the type's whole cone)
+                    if (!md && e.IsDelegate && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_LISTS") != "1")
+                    {
+                        int ei = Array.IndexOf(_all, e);
+                        if (ei >= 0) target = SetNode(S.Pool.Of(ei));
+                    }
                     var h = NewHub(md ? HubKind.MdElem : HubKind.Elem, "elements of " + StableKey.Of(at), target);
                     h.Type = at; h.Struct = Il2Wasm.IL.Ir.Kinds.IsStruct(e);
                     // (a multi-dimensional array's elements are stored by its accessor calls, which lowering expands)
@@ -1578,9 +1586,15 @@ public sealed partial class ProgramSolution
         /// the dependent), else anything.</summary>
         void AddDependents()
         {
+            if (Groups.Trace != null && Environment.GetEnvironmentVariable("IL2WASM_GROUPS_KEYS") is { Length: > 0 } keyNames)
+                foreach (var kv in _all.Where(t => t.IsValueType && t is MetadataType).SelectMany(t => ((MetadataType)t).GetFields().Where(f => !f.IsStatic && Counted(f.FieldType)).Select(f => new KeyValuePair<FieldDesc, int>(f, 0))).Where(h => keyNames.Split(';').Any(k => StableKey.Of(h.Key).Contains(k, StringComparison.Ordinal))))
+                    Console.Error.WriteLine($"groups: key {StableKey.Of(kv.Key)}: " + (S.HoldsIds(FKey(kv.Key)) is { } ks ? ks.Items.Length + " types: " + string.Join(", ", ks.Items.ToArray().Take(8).Select(i => StableKey.Of(_all[i]))) : "Top"));
             if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_NO_DEPENDENT") == "1") return; // (measurement only: unsound)
             if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
             IdSet? values = IdSet.Empty;
+            // (the targets: the types DependentHandle's constructor is given as the target, Rt.LinkDependent's second argument there; the
+            // setter reads the target back from the slot the constructor filled. Null when a constructor's target is unknown: every type)
+            IdSet? targets = IdSet.Empty;
             foreach (var m in S.Methods.Items)
             {
                 if (S.HeldBody(m) is not { } body) continue;
@@ -1597,6 +1611,14 @@ public sealed partial class ProgramSolution
                         int arg = cm.GetName() == "ExchangeDependent" && ProgramState.IsDependentSetter(cm) ? 1
                             : cm.GetName() == "LinkDependent" && cm.OwningType is MetadataType rt && rt.GetName() == "Rt" && rt.GetNamespace() == "Il2Wasm.Runtime" ? 0 : -1;
                         if (arg < 0) continue;
+                        if (arg == 0 && m.IsConstructor && m.OwningType is MetadataType { } dhc && dhc.GetName() == "DependentHandle")
+                        {
+                            IdSet? tv = null;
+                            if (n.A.Length > 1 && AddressOfArg(n.A[1]) is { } tobj && S.ExactTypes(m, tobj) is { } tex)
+                                tv = S.Pool.Of(tex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
+                            targets = targets is { } ta && tv is { } tc ? S.Pool.Join(ta, tc) : null;
+                            if (tv == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent target unknown at {m}");
+                        }
                         IdSet? v = null;
                         if (n.A.Length > arg && AddressOfArg(n.A[arg]) is { } obj && S.ExactTypes(m, obj) is { } ex)
                             v = S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
@@ -1609,7 +1631,8 @@ public sealed partial class ProgramSolution
             Close(h, "a dependent handle's value (held for its target)");
             // (each object can be a target: an edge from each type to the hub. An edge from the cone node, which points
             // to the types and from which no type points, left the hub unreached: a value that held its key, c200)
-            foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
+            if (targets is { } tgs && Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_TARGETS") != "1") foreach (int x in tgs.Items) Edge(x, h.Node);
+            else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
         }
 
         /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
