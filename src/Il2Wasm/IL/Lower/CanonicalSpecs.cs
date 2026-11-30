@@ -83,6 +83,14 @@ public sealed partial class IlCompiler
             TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType);
             any = true;
         }
+        // (the arrays of the reference types the program can name (typeof, Type.GetType): a made instance's `new T[n]` of such an argument finds the array type, as
+        // NativeAOT's type loader would make it; an argument the program never names has none, a clear PlatformNotSupportedException)
+        foreach (var t in _typeOfOrder.Concat(Facts.TypeObjects).ToList())
+            if (t is MetadataType { IsValueType: false, IsInterface: false, IsGenericDefinition: false } && IsReferenceArgument(t) && !t.IsString && !t.IsObject)
+            {
+                var at = t.MakeArrayType();
+                if (!_constructed.Contains(at)) { Constructed(at); Reflectable(at); any = true; }
+            }
         // (the static constructors the generated parts call: a template's, and those of the instances of its definition the program makes)
         foreach (var t in _canonTemplateList)
             if (t.GetStaticConstructor() is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
