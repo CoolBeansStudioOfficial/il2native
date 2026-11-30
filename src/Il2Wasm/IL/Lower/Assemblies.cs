@@ -278,7 +278,8 @@ public sealed partial class IlCompiler
                 if (setter == null) { ok = false; break; }
                 e.Get(o);
                 ok = AttributeValue(e, setter.Signature[0], na.Value, na.Type);
-                if (ok) { e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
+                // (an exception out of the setter is wrapped by the query: Meta.Attributes)
+                if (ok) { e.I32Addr(StringLiteral(na.Name)); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Meta", "AttributeSetter"))); e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
             }
         }
         if (!ok)

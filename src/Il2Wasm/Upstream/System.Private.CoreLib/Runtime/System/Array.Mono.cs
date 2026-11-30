@@ -556,7 +556,10 @@ namespace System
             if (v is null) return null;
             int ve = Il2Wasm.Runtime.Rt.TypeId(v), de = Il2Wasm.Runtime.TypeInfo.ElementId(Il2Wasm.Runtime.Rt.TypeId(a));
             int sk = Il2Wasm.Runtime.Il2WasmArrays.PrimitiveKind(ve), dk = Il2Wasm.Runtime.Il2WasmArrays.PrimitiveKind(de);
+            // (an enum element takes only a value of its own type; an enum widens as its underlying number)
+            if ((Il2Wasm.Runtime.TypeInfo.Flags(de) & 2) != 0 && ve != de) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
             if (sk == 0 || dk == 0 || sk == dk) return v;
+            if (v is Enum) v = Convert.ChangeType(v, Enum.GetUnderlyingType(v.GetType()));
             sk = WidenKind(sk); dk = WidenKind(dk);
             if (!CanWiden(sk, dk)) throw new ArgumentException(SR.Format(SR.Arg_ObjObjEx, v.GetType(), a.GetType().GetElementType()));
             return WidenValue(v, dk);
