@@ -101,38 +101,49 @@ static class GuardedDevirt
     static int FindPartner(Body body, ProgramSolution sol, Block b, int k, Node a, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
     {
         var recv = a.A[0];
+        // (the slots of locals written from where the first receiver was made up to the second call: a read of one before and after is not the same value)
+        var stored = new HashSet<long>();
+        int from = b.Code.IndexOf(recv); if (from < 0) from = k;
+        for (int j = from; j < k; j++) if (b.Code[j].Op == Opc.VarSt) stored.Add(b.Code[j].I);
         for (int j = k + 1; j < b.Code.Count && j - k <= MaxBetween; j++)
         {
             var x = b.Code[j];
             if (x.Op == Opc.Call && x.A.Length > 0 && (CallKind)x.Sub != CallKind.Direct && x.A[0].Kind == VK.Ref && Eligible(x) && x.X is MethodDesc mb)
             {
-                if (!SameReceiver(body, sol, a, recv, x.A[0])) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
+                if (!SameReceiver(body, sol, a, recv, x.A[0], stored)) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
                 // (every class of the first call answers the second slot with a method the inliner will take)
                 foreach (var (t, _) in targets)
                     if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) { if (s_trace) Console.Error.WriteLine("  no partner: impl not usable"); return -1; }
                 return j;
             }
             // (between the two: operations that read and compute, nothing that writes, throws, or calls)
-            if (x.IsTerminator || x.Op is not (Opc.Const or Opc.Arg or Opc.Bin or Opc.Un or Opc.Cmp or Opc.Conv or Opc.Select or Opc.LdNull or Opc.LdLen or Opc.LdElem or Opc.LdFld) || x.Volatile || x.Ovf)
+            if (x.Op == Opc.VarSt && x.A.Length == 1 && x.A[0].Kind != VK.Struct) { stored.Add(x.I); continue; }
+            if (x.IsTerminator || x.Op is not (Opc.Const or Opc.Arg or Opc.Bin or Opc.Un or Opc.Cmp or Opc.Conv or Opc.Select or Opc.LdNull or Opc.LdLen or Opc.LdElem or Opc.LdFld or Opc.VarLd) || x.Volatile || x.Ovf || x.Kind == VK.Struct)
                 { if (s_trace) Console.Error.WriteLine("  no partner: between " + x.Op); return -1; }
         }
         return -1;
     }
     const int MaxBetween = 12;
 
-    static bool SameReceiver(Body body, ProgramSolution sol, Node call, Node r1, Node r2)
+    /// <summary>The same value: one node, or reads of one local (not written between), the same constant or argument.</summary>
+    static bool SameValue(Node x, Node y, HashSet<long> stored) =>
+        ReferenceEquals(x, y)
+        || x.Op == Opc.VarLd && y.Op == Opc.VarLd && x.I == y.I && x.Kind == y.Kind && x.Kind != VK.Struct && !stored.Contains(x.I)
+        || x.Op == Opc.Const && y.Op == Opc.Const && x.I == y.I && x.D.Equals(y.D) && x.Kind == y.Kind
+        || x.Op == Opc.Arg && y.Op == Opc.Arg && x.I == y.I && x.Kind == y.Kind;
+
+    static bool SameReceiver(Body body, ProgramSolution sol, Node call, Node r1, Node r2, HashSet<long> stored)
     {
-        if (ReferenceEquals(r1, r2)) return true;
+        if (SameValue(r1, r2, stored)) return true;
         // (two loads of one element, the array and the index the same values, and nothing the first call runs writes elements of its type)
         if (r1.Op != Opc.LdElem || r2.Op != Opc.LdElem || r1.A.Length != 2 || r2.A.Length != 2 || r1.Kind != VK.Ref || r2.Kind != VK.Ref) return false;
-        if (!ReferenceEquals(r1.A[0], r2.A[0]) || !SameIndex(r1.A[1], r2.A[1])) return false;
+        if (!SameValue(r1.A[0], r2.A[0], stored) || !SameValue(r1.A[1], r2.A[1], stored)) return false;
         if (r1.A[0].Type is not ArrayType at) return false;
         var pb = ProgramBorrows.Of(sol);
         var eff = pb.CallEffects(call, true, body.Method);
         return !pb.Aliases([MemKey.Elem(at.ElementType)]).Hits(eff);
     }
 
-    static bool SameIndex(Node x, Node y) => ReferenceEquals(x, y) || x.Op == Opc.Const && y.Op == Opc.Const && x.I == y.I && x.Kind == y.Kind;
 
     static Node Copy(Body body, Node x, Block into) => new Node
     {
