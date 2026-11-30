@@ -215,3 +215,21 @@ The same code on both sides (five classes of 24 to 136 bytes mixed), ns per oper
   page is picked from the ring's back (freed last, in cache), then up to 8 from the front for one nearly empty (1/8 used) or no longer being emptied (a quarter free
   and no block lost over 4 takes), else an empty page unless memory would have to grow. The loop runs once a page (60 to 170 blocks), not once an object. No change made.
 - Not measured: the page-choice loop's share in a fragmented run, worst frames after hours (tools/frames.mjs), a mix of many more size classes.
+
+## Tree: the counts per node, the free path, the exception scaffold (2026-11-30, claude/linkedlist-speed; scratch tests/out/ll/Ll3.cs, Fp.cs)
+
+- The final plan of the bench's tree has no count work to remove (IL2WASM_NO_INLINE_SCOPES=1): Build per node is one AllocObject, the counter, three field stores (the
+  owned result of each recursive call moved into the field, `moves=2`, the fresh field's old value known null) and two calls; Walk's loads are borrowed (no retain,
+  no release). The plan dumps that show `Release` after a Walk call are the first round's naive plans (the first solve has recursive readers Wild through
+  ObjectMarks.OnDestroy; later rounds do not: IL2WASM_MEM_WHY shows both). The only count work is the free: rt.destroy per node.
+- The free path, ns per node freed (3000-node-class scratch, 131k nodes): a right-only chain 1.6 (the sealed tail loop: SealedTail picks the last field of the own
+  type, Right, and loops on it; Left is the recursion), a balanced tree 3.3, a left-only chain 4.6 (recursion past the depth counter's 48 into the deferred list). The
+  loop is already the generalised list tail loop. A destroy function of its own for the node type, called straight from the Left release (no dispatch on the type id; the
+  rt.destroy case a leaf-like call), and a small rt.destroy_done (the drain in a function of its own): tree 3.3 to 3.27, within the noise; not kept. The rest of the
+  3.3 is the memory traffic (the child's count word, its block's link, the hot slot and the page's list), not the dispatch or the counter.
+- c219_deep_tree_chains: a million-node chain growing only Left, only Right, a zigzag, a balanced tree of 2^18 and a comb of 300k, each let go in one release, normal
+  and checked: no stack overflow (the depth counter and the deferred list), live 0.
+- For whoever tunes V8's inlining of recursion (the speed agent): every function that holds a counted value, even only borrowed ones, gets a `try_table (catch_all_ref)`
+  scaffold and an exnref local; Walk's handler is empty. Without it (FunctionLowering.Run: `hasRefs` only where a value holds a count of its own) the tree scratch's build
+  went 2.8 to 2.35 ms and its walk 1.50 to 1.66, because V8 then inlines the recursive Walk differently; the bench's tree did not move (11.6 against 11.9 ms). The
+  change is small (a one-line condition) and was not kept; the empty try_table is a switch on what V8 inlines, in both directions.
