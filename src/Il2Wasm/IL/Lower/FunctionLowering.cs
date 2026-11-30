@@ -1605,7 +1605,13 @@ sealed partial class FunctionLowering
             EntryOnly(n);
             // (the target is stored: its count moves in at its last use, else it is counted again)
             bool tMoves = target.Kind == VK.Ref && ArgMoves(n, 0);
-            if (n.A[1].Op == Opc.LdFtn && fm0.Signature.IsStatic && RdTypeOf(n.A[1]) is { } rdOwner)
+            if (n.A[1].Op == Opc.LdFtn && !fm0.Signature.IsStatic && fm0.HasInstantiation && RdTypeOf(n.A[1]) != null)
+            {
+                // (an instance generic method of shared code: the delegate's target is a closure of the real target and the instantiation's record; its thunk unpacks it)
+                E.Get(L(n)); Get(target); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MakeClosure"))); E.Store(WOp.I32Store, tOff);
+                if (tMoves) { Get(target); E.Call(C.Rt.Release); }
+            }
+            else if (n.A[1].Op == Opc.LdFtn && fm0.Signature.IsStatic && RdTypeOf(n.A[1]) is { } rdOwner)
             {
                 // (a delegate to a static method of a template: its target is the Type of the instance it runs for, which the delegate's thunk puts in the context global: NativeAOT's instantiating stub)
                 E.Get(L(n)); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", RdRegistry.Get(n.A[1].I) is MethodDesc { HasInstantiation: true } ? "ContextObject" : "ContextFor"))); E.Store(WOp.I32Store, tOff);

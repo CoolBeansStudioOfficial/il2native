@@ -437,7 +437,7 @@ namespace Il2Wasm.Runtime
 
         /// <summary>The interned record of a generic method's instantiation (and, for a static method of a made instance, the instance: -1 otherwise); its address is what
         /// the caller leaves in the context global.</summary>
-        public static int MethodContext(int owner, int n, int a, int b, int c)
+        public static int MethodContext(int owner, int n, int a, int b, int c, int more)
         {
             Lock();
             try
@@ -445,7 +445,7 @@ namespace Il2Wasm.Runtime
                 for (int i = 0; i < s_mrecCount; i++)
                 {
                     int r = s_mrec![i];
-                    if (Mem.LoadI32(r) == owner && Mem.LoadI32(r + 4) == n && Mem.LoadI32(r + 8) == a && Mem.LoadI32(r + 12) == b && Mem.LoadI32(r + 16) == c) return r;
+                    if (Mem.LoadI32(r) == owner && Mem.LoadI32(r + 4) == n && Mem.LoadI32(r + 8) == a && Mem.LoadI32(r + 12) == b && Mem.LoadI32(r + 16) == c && Mem.LoadI32(r + 20) == more) return r;
                 }
                 if (s_mrec == null || s_mrecCount == s_mrec.Length)
                 {
@@ -453,8 +453,8 @@ namespace Il2Wasm.Runtime
                     if (s_mrec != null) for (int k = 0; k < s_mrec.Length; k++) bigger[k] = s_mrec[k];
                     s_mrec = bigger;
                 }
-                int rec = Rt.Alloc(20);
-                Mem.StoreI32(rec, owner); Mem.StoreI32(rec + 4, n); Mem.StoreI32(rec + 8, a); Mem.StoreI32(rec + 12, b); Mem.StoreI32(rec + 16, c);
+                int rec = Rt.Alloc(24);
+                Mem.StoreI32(rec, owner); Mem.StoreI32(rec + 4, n); Mem.StoreI32(rec + 8, a); Mem.StoreI32(rec + 12, b); Mem.StoreI32(rec + 16, c); Mem.StoreI32(rec + 20, more);
                 s_mrec[s_mrecCount++] = rec;
                 return rec;
             }
@@ -467,7 +467,12 @@ namespace Il2Wasm.Runtime
         {
             int n = Mem.LoadI32(rec + 4);
             var margs = new int[n];
-            for (int i = 0; i < n; i++) margs[i] = Mem.LoadI32(rec + 8 + 4 * i);
+            for (int i = 0; i < n; i++)
+            {
+                int chunk = rec;
+                for (int k = i / 3; k > 0; k--) chunk = Mem.LoadI32(chunk + 20);
+                margs[i] = Mem.LoadI32(chunk + 8 + 4 * (i % 3));
+            }
             var args = new int[0];
             if (ownerDef >= 0)
             {
@@ -491,10 +496,45 @@ namespace Il2Wasm.Runtime
         /// <summary>Puts the context a made generic method's body reads in the global (a reflection call of it: the instantiation, and for a static method of a made
         /// instance the instance).</summary>
         public static void SetMethodContext(int owner, int[] args)
-            => SetCtx(MethodContext(owner, args.Length, args.Length > 0 ? args[0] : -1, args.Length > 1 ? args[1] : -1, args.Length > 2 ? args[2] : -1));
+        {
+            int total = args.Length, more = 0;
+            int chunks = total == 0 ? 1 : (total + 2) / 3;
+            for (int k = chunks - 1; k >= 0; k--)
+            {
+                int a = 3 * k < total ? args[3 * k] : -1, b = 3 * k + 1 < total ? args[3 * k + 1] : -1, c = 3 * k + 2 < total ? args[3 * k + 2] : -1;
+                more = MethodContext(k == 0 ? owner : -1, k == 0 ? total : total - 3 * k, a, b, c, more);
+            }
+            SetCtx(more);
+        }
 
         /// <summary>The id of the canonical-argument id (__Canon): what the compiler's generic instance entry of a method made for any reference arguments names.</summary>
         public static int CanonTypeId => CanonId;
+
+        /// <summary>The target of a delegate over an instance generic method of shared code: the real target and the instantiation's context record (NativeAOT's instantiating stub holds
+        /// the dictionary beside the target).</summary>
+        public sealed class DynClosure
+        {
+            internal readonly object? Target;
+            internal readonly int Ctx;
+            internal DynClosure(object? target, int ctx) { Target = target; Ctx = ctx; }
+        }
+
+        public static object MakeClosure(object? target, int ctx) => new DynClosure(target, ctx);
+        public static int ClosureTarget(object closure) => Rt.AddressOf(((DynClosure)closure).Target);
+        public static int ClosureContext(object closure) => ((DynClosure)closure).Ctx;
+
+        /// <summary>A delegate's target as the program sees it: a closure's own target, nothing for a made instance's context.</summary>
+        public static object? VisibleTarget(object? t) => t is DynClosure c ? c.Target : t is DynContext ? null : t;
+
+        /// <summary>Whether two delegates' targets are the same: a closure is its target and its context.</summary>
+        public static bool SameTarget(object? x, object? y)
+        {
+            if (x is DynClosure cx) return y is DynClosure cy && Rt.AddressOf(cx.Target) == Rt.AddressOf(cy.Target) && cx.Ctx == cy.Ctx;
+            if (y is DynClosure) return false;
+            return Rt.AddressOf(x) == Rt.AddressOf(y);
+        }
+
+        public static int TargetHash(object? t) => t == null ? 0 : t is DynClosure c ? (c.Target == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(c.Target)) ^ c.Ctx : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(t);
 
         /// <summary>The instance a static generic method of a made type runs for (-1: no instance: an instance method takes it from its object, a method of a plain type has none).</summary>
         public static int StaticOwnerId(Type declaring, Type? reflected, bool isStatic)

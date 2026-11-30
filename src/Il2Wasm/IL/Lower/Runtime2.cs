@@ -966,6 +966,20 @@ public sealed partial class IlCompiler
 
     WasmFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
     {
+        // (an instance generic method over type arguments, shared code: a thunk unpacks the closure that is the delegate's target (DynTypes.DynClosure))
+        if (!m.Signature.IsStatic && !m.OwningType.IsValueType && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any) && !virtualCall)
+        {
+            if (_thunks.TryGetValue(m, out var gf)) return gf;
+            var gin = Sig(m);
+            gf = Module.AddFunction("delegate thunk " + m, new FuncType(gin.Params, gin.Results));
+            _thunks[m] = gf;
+            var ge = new Emitter(gf);
+            ge.Get(0); ge.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ClosureContext"))); ge.GSet(CanonCtxGlobal());
+            ge.Get(0); ge.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ClosureTarget")));
+            for (int p = 1; p < gin.Params.Length; p++) ge.Get(p);
+            ge.Call(FunctionFor(m));
+            return gf;
+        }
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType) { if (virtualCall && m.IsVirtual && !m.IsFinal) { var ds = DispatchFor(m); _delegateVirtual.Add(ds); return ds; } return FunctionFor(m); }
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv

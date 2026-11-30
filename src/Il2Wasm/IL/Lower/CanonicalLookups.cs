@@ -27,7 +27,7 @@ sealed partial class FunctionLowering
         if (!(IlContext.IsCanonTemplate(m.OwningType) || GenericCtx) || m.IsGenericMethodDefinition) return null;
         var rd = RdRegistry.Get(n.I);
         // (a call of a generic method over type arguments: every argument must have an expression; the first stands for them)
-        if ((n.Op == Opc.Call || n.Op == Opc.LdFtn && rd is MethodDesc { Signature.IsStatic: true }) && rd is MethodDesc { HasInstantiation: true } gcall)
+        if ((n.Op == Opc.Call || n.Op == Opc.LdFtn) && rd is MethodDesc { HasInstantiation: true } gcall)
         {
             TypeDesc? first = null;
             for (int i = 0; i < gcall.Instantiation.Length; i++)
@@ -133,23 +133,37 @@ sealed partial class FunctionLowering
         if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gm)
         {
             // (a generic method over type arguments: the record of its instantiation, with the instance a static method of a made instance runs for)
-            if (gm.Instantiation.Length > 3) { E.I32Addr(C.StringLiteral("a generic method over more than three type arguments")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.I32(-1); return; }
-            if (gm.Signature.IsStatic && gm.OwningType.IsRuntimeDeterminedSubtype)
+            int total = gm.Instantiation.Length, chunks = (total + 2) / 3;
+            int more = E.AddLocal(ValType.I32);
+            E.I32(0); E.Set(more);
+            void Id(int i)
             {
-                int ot = RdTid(n, gm.OwningType);
-                E.Get(ot); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")));
-                E.Get(ot);
-            }
-            else E.I32(-1);
-            E.I32(gm.Instantiation.Length);
-            for (int i = 0; i < 3; i++)
-            {
-                if (i >= gm.Instantiation.Length) { E.I32(-1); continue; }
+                if (i >= total) { E.I32(-1); return; }
                 var a = gm.Instantiation[i];
                 if (a.IsRuntimeDeterminedSubtype) E.Get(RdTid(n, a));
                 else { C.TypeId(a); C.Reflectable(a); E.Tid(C.TypeId(a)); }
             }
-            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MethodContext")));
+            // (the record is a chain of three ids a link, made from the last link back)
+            for (int k = chunks - 1; k >= 0; k--)
+            {
+                if (k == 0)
+                {
+                    if (gm.Signature.IsStatic && gm.OwningType.IsRuntimeDeterminedSubtype)
+                    {
+                        int ot = RdTid(n, gm.OwningType);
+                        E.Get(ot); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")));
+                        E.Get(ot);
+                    }
+                    else E.I32(-1);
+                    E.I32(total);
+                }
+                else { E.I32(-1); E.I32(total - 3 * k); }
+                Id(3 * k); Id(3 * k + 1); Id(3 * k + 2);
+                E.Get(more);
+                E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MethodContext")));
+                E.Set(more);
+            }
+            E.Get(more);
             return;
         }
         int tid = RdTid(n, owner);
@@ -161,6 +175,12 @@ sealed partial class FunctionLowering
     bool TryRdOp(Node n)
     {
         if (n.Op is not (Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr or Opc.LdFtn) || n.Op == Opc.LdFtn && _delegateLdFtns.Contains(n) || RdTypeOf(n) is not { } rdType) return false;
+        if (n.Op == Opc.LdFtn && n.X is MethodDesc { Signature.IsStatic: false })
+        {
+            E.I32Addr(C.StringLiteral("a function pointer to an instance generic method over a type argument")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            E.I32(0); Set(n);
+            return true;
+        }
         int tid = RdTid(n, rdType);
         switch (n.Op)
         {

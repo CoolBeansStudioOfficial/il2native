@@ -84,7 +84,7 @@ public sealed partial class IlCompiler
         if (!CanonActive || Facts.Flow.OpenMethodDefs.Count == 0) return made;
         foreach (var def in Facts.Flow.OpenMethodDefs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
-            if (def.Instantiation.Length is < 1 or > 3 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             try
             {
                 var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(Enumerable.Repeat<TypeDesc>(def.Context.CanonType, def.Instantiation.Length).ToArray()));

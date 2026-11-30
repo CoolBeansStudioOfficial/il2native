@@ -1180,7 +1180,7 @@ public sealed partial class Importer
                 {
                     int ftk = rd.ReadILToken();
                     var fm = (MethodDesc)I._il.GetObject(ftk);
-                    if (fm.Signature.IsStatic && _constrained == null) _rdPending = I.RdIndexOf(ftk);
+                    if ((fm.Signature.IsStatic || fm.HasInstantiation) && _constrained == null) _rdPending = I.RdIndexOf(ftk);
                     if (_constrained != null)
                     {
                         // constrained. T ldftn: a static virtual's implementation on T (a delegate of T.M)
