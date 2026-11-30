@@ -289,7 +289,18 @@ public sealed class MethodSummary
                             if (IntrinsicSignatures.WritesThroughFirstRef(m))
                             {
                                 if (n.A.Length > 0 && AddressKey(n.A[0]) is { } ak) { Stores.Add(ak); if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m); }
+                                else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
                                 if (n.A.Length > 0 && !Borrows.NoProvenance) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
+                            }
+                            else if (IntrinsicSignatures.IsRawBlockWrite(m))
+                            {
+                                // (a block move or fill of memory that holds no reference (Buffer.Memmove<char>: `Unsafe.As<char, byte>(ref destination)`):
+                                // it writes what the ref names and no reference, so the summary says that, not every key)
+                                if (n.A.Length > 0 && !Borrows.NoProvenance && !Borrows.NoRawBlock && WritesNoReferences(n.A[0]))
+                                {
+                                    foreach (var pk in WrittenKeys(n.A[0])) Stores.Add(pk);
+                                    if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
+                                }
                                 else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
                             }
                             // (Generics.New<T..>("Name`n"): lowering allocates Name<T..> and calls its default
@@ -440,6 +451,24 @@ public sealed class MethodSummary
                 break;
             }
         }
+    }
+
+    /// <summary>The keys the memory at an address is: the key its own shape names (a static's, a field's, an element's) and its provenance's.</summary>
+    internal static IEnumerable<MemKey> WrittenKeys(Node addr) { if (AddressKey(addr) is { } k) yield return k; foreach (var p in Provenance(addr)) yield return p; }
+
+    /// <summary>The address is of memory that holds no reference: a ref made from a ref to a type with no references by a reinterpreting
+    /// call, the address of such a field, the address of an element of an array of such.</summary>
+    internal static bool WritesNoReferences(Node addr, int depth = 0)
+    {
+        if (depth > 8) return false;
+        switch (addr.Op)
+        {
+            case Opc.LdFldA when addr.X is FieldDesc f: return !Kinds.Counted(f.FieldType);
+            case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType at: return !Kinds.Counted(at.ElementType);
+            case Opc.Call when addr.X is MethodDesc m && IsReinterpret(m) && addr.A.Length > 0:
+                return addr.A[0].Type is ByRefType br && !Kinds.Counted(br.ParameterType) || WritesNoReferences(addr.A[0], depth + 1);
+        }
+        return false;
     }
 
     /// <summary>A store through an address: the key it names (RefStores' rule: a field's, an element's or a static's

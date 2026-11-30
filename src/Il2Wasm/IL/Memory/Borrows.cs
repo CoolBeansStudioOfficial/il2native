@@ -71,6 +71,8 @@ public static class Borrows
     internal static readonly bool NoSelfStores = Env("IL2WASM_NO_SELF_STORES");
     /// <summary>IL2WASM_NO_PROVENANCE=1: a store through a reinterpreted ref names only its own shape's key, as before.</summary>
     internal static readonly bool NoProvenance = Env("IL2WASM_NO_PROVENANCE");
+    /// <summary>IL2WASM_NO_RAW_BLOCK_EFFECTS=1: a byte block move (SpanHelpers.Memmove, memset) is Wild again, whatever it writes over.</summary>
+    internal static readonly bool NoRawBlock = Env("IL2WASM_NO_RAW_BLOCK_EFFECTS");
     internal static readonly bool NoReturnMods = Env("IL2WASM_NO_RETURN_MODS");
     internal static readonly bool BreakSpec = Env("IL2WASM_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2WASM_INIT_ONLY_BREAK");
@@ -795,6 +797,9 @@ sealed class Analyzer
             // (Interlocked.Exchange(ref this._f, v) and the like: the key of the address, as Summary records it)
             if (IntrinsicSignatures.WritesThroughFirstRef(m) && n.A.Length > 0 && MethodSummary.AddressKey(n.A[0]) is { } ak)
                 return (new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ak)), false), true);
+            // (a block move of memory that holds no reference: what its ref names, and no reference)
+            if (!Borrows.NoProvenance && !Borrows.NoRawBlock && IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
+                return (new KeySet(_ctx.Solution.Pool.Of(MethodSummary.WrittenKeys(n.A[0]).Select(pk => _pb.Id(pk)).Distinct().ToList()), false), true);
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
         bool full = Borrows.NoReturnMods || Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));

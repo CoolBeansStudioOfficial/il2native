@@ -113,6 +113,8 @@ public static class RedundantLoads
                         Kill(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A.Length > 2 && n.A[2].Type is { } et ? et : ctx.Method.Context.GetWellKnownType(WellKnownType.Object)));
                         break;
                     case Opc.Call or Opc.NewObj or Opc.CallI:
+                        if (n.Op == Opc.Call && n.X is MethodDesc bm && !Borrows.NoRawBlock && IntrinsicSignatures.IsRawBlockWrite(bm) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
+                        { foreach (var pk in MethodSummary.WrittenKeys(n.A[0])) Kill(pk); break; }
                         if (n.Op == Opc.Call && n.X is MethodDesc cm && (intrinsics.Contains(cm) || IntrinsicSignatures.Known(cm))) { KillAll(); break; }
                         KillSet(pb.CallEffects(n, true, ctx.Method));
                         break;
