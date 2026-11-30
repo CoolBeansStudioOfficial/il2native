@@ -401,6 +401,8 @@ public sealed partial class ProgramSolution
             for (int i = 0; i < N; i++)
             {
                 var t = _all[i];
+                // (an immortal root is never garbage: no cycle through it is one, Immortals.cs)
+                if (S.IsImmortalType(t)) continue;
                 if (t is ArrayType at)
                 {
                     var e = at.ElementType;

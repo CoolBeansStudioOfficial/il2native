@@ -406,8 +406,11 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Phase 1: the program reached from its roots (the entry and the exports), each method imported.</summary>
+    MethodDesc? _entryMethod;
+
     void ReachPhase(MethodDesc? entry)
     {
+        _entryMethod = entry;
         _solver = new Il2Wasm.IL.Memory.Solver(this);
         if (entry != null) _solver.Root(entry);
         foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
@@ -440,6 +443,7 @@ public sealed partial class IlCompiler
     void SolvePhase()
     {
         Solution = _solver!.Solve();
+        Solution.Entry = _entryMethod;
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);
