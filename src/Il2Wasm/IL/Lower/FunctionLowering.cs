@@ -1383,6 +1383,13 @@ sealed partial class FunctionLowering
     /// <summary>ECMA's conv.u8 zero-extends; conv.i8 sign-extends an int32 (an unsigned native int is zero-extended too).</summary>
     static bool IsUnsignedSource(Node src) => src.Kind == VK.Ptr && src.Type?.Category == TypeFlags.UIntPtr;
 
+    WasmFunction GuardFallbackChecked(Node n, MethodDesc m, TypeDesc[] tested)
+    {
+        var f = C.GuardFallback(m, tested);
+        if (f.Type.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Type.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
+        return f;
+    }
+
     void Call(Node n)
     {
         var m = (MethodDesc)n.X!;
@@ -1408,7 +1415,7 @@ sealed partial class FunctionLowering
         Action? afterWrapped = C.Parts && C.Groups.IsPartListMethod(m) && _body.Method.OwningType != m.OwningType ? PartListWrap(n, m) : null;
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
-        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? C.GuardFallback(m, tested) : C.DispatchFor(m));
+        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);
