@@ -347,7 +347,7 @@ public sealed partial class Importer
         if (!_rdTried)
         {
             _rdTried = true;
-            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
+            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || Il2Wasm.IL.Types.IlContext.IsCanonStruct(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
                 && Internal.IL.EcmaMethodIL.Create(em) is { } typicalIl)
                 _rdIl = new InstantiatedMethodIL(_method.GetSharedRuntimeFormMethodTarget(), typicalIl);
         }
@@ -360,6 +360,15 @@ public sealed partial class Importer
             return any ? RdRegistry.Add(o) : 0;
         }
         return o is TypeDesc { IsRuntimeDeterminedSubtype: true } or MethodDesc { OwningType.IsRuntimeDeterminedSubtype: true } or FieldDesc { OwningType.IsRuntimeDeterminedSubtype: true } ? RdRegistry.Add(o) : 0;
+    }
+
+    /// <summary>In shared code, a callee whose owner or instantiation is partly canonical (Span&lt;Holder&lt;__Canon&gt;&gt;.get_Item) is the canonical form's (Span&lt;__Canon&gt;'s), as NativeAOT's
+    /// dependency graph keys on canonical forms; the lookups keep the runtime-determined form.</summary>
+    internal MethodDesc CanonicalCallee(MethodDesc m)
+    {
+        if (_rdIl == null || m.IsGenericMethodDefinition || !m.IsCanonicalMethod(CanonicalFormKind.Any)) return m;
+        var c = m.GetCanonMethodTarget(CanonicalFormKind.Specific);
+        return c;
     }
 
     /// <summary>The value of a call at this offset to a constant getter, or null.</summary>
@@ -946,7 +955,7 @@ public sealed partial class Importer
                 case ILOpcode.endfinally: S.Clear(); Terminate(Opc.EndFinally); return false;
                 case ILOpcode.endfilter: Terminate(Opc.EndFilter, Pop()); return false;
 
-                case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); if ((km.Signature.IsStatic && op == ILOpcode.call) || km.HasInstantiation) _rdPending = I.RdIndexOf(ktok); Call(km, op == ILOpcode.callvirt); return true; }
+                case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); _rdPending = I.RdIndexOf(ktok); Call(I.CanonicalCallee(km), op == ILOpcode.callvirt); return true; }
                 case ILOpcode.newobj:
                 {
                     int ntok = rd.ReadILToken();
@@ -961,7 +970,7 @@ public sealed partial class Importer
                         Push(ftn);
                     }
                     _rdPending = I.RdIndexOf(ntok);
-                    NewObj(nctor);
+                    NewObj(I.CanonicalCallee(nctor));
                     return true;
                 }
                 case ILOpcode.newarr:

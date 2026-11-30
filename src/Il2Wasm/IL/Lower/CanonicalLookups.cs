@@ -24,8 +24,20 @@ sealed partial class FunctionLowering
     {
         if (n.I == 0 || !IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
         var m = _body.Method;
-        if (!(IlContext.IsCanonTemplate(m.OwningType) || GenericCtx) || m.IsGenericMethodDefinition) return null;
+        if (!(IlContext.IsCanonTemplate(m.OwningType) || StructCtx || GenericCtx) || m.IsGenericMethodDefinition) return null;
+        if (StructCtx && m.HasInstantiation) return null; // (a generic method of a shared struct: two contexts, not made yet)
         var rd = RdRegistry.Get(n.I);
+        // (a method or constructor of a shared generic struct: the arguments of the struct must have expressions; the first stands for them)
+        if ((n.Op == Opc.Call || n.Op == Opc.NewObj) && rd is MethodDesc { HasInstantiation: false } sm0 && sm0.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } so)
+        {
+            TypeDesc? first = null;
+            for (int i = 0; i < so.Instantiation.Length; i++)
+            {
+                var a = so.Instantiation[i];
+                if (a.IsRuntimeDeterminedSubtype) { if (C.RdExpression(a) == null) return null; first ??= a; }
+            }
+            return first;
+        }
         // (a call of a generic method over type arguments: every argument must have an expression; the first stands for them)
         if ((n.Op == Opc.Call || n.Op == Opc.LdFtn) && rd is MethodDesc { HasInstantiation: true } gcall)
         {
@@ -41,7 +53,7 @@ sealed partial class FunctionLowering
         TypeDesc? t = n.Op switch
         {
             Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr => rd as TypeDesc,
-            Opc.NewObj => (rd as MethodDesc)?.OwningType,
+            Opc.NewObj => (rd as MethodDesc)?.OwningType is { IsValueType: false } nt ? nt : null,
             Opc.LdSFld or Opc.StSFld or Opc.LdSFldA => (rd as FieldDesc)?.OwningType,
             Opc.Call or Opc.LdFtn => rd is MethodDesc { Signature.IsStatic: true } sm ? sm.OwningType : null,
             _ => null,
@@ -54,6 +66,8 @@ sealed partial class FunctionLowering
     /// <summary>The lookups of the method's nodes, made once on entry: the plan lets go of `this` after its last use in the IR, which these are not.</summary>
     int _rdCtx = -1;
     /// <summary>The method is a generic method over type arguments, shared code: its caller left the context record of its instantiation in the context global.</summary>
+    /// <summary>The method is one of a shared generic struct (Span&lt;__Canon&gt;): its caller left the record of the struct's type arguments in the context global.</summary>
+    bool StructCtx => IlContext.IsCanonStruct(_body.Method.OwningType);
     bool GenericCtx => _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition && _body.Method.IsCanonicalMethod(CanonicalFormKind.Any);
     /// <summary>The ldftn nodes a delegate's creation consumes (their instance is its target: the delegate's thunk sets the context).</summary>
     readonly System.Collections.Generic.HashSet<Node> _delegateLdFtns = new();
@@ -61,7 +75,7 @@ sealed partial class FunctionLowering
     void PrepareRdLookups()
     {
         if (!IlContext.CanonEnabled) return;
-        if ((_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) || GenericCtx) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
+        if ((_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) || GenericCtx || StructCtx) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
         {
             // (a static method of a template: the instance it runs for is in the context global the caller set)
             _rdCtx = E.AddLocal(ValType.I32);
@@ -72,6 +86,9 @@ sealed partial class FunctionLowering
             {
                 if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
                 if (n.I != 0 && RdTypeOf(n) is { } t && !_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
+                if (n.I != 0 && n.Op is Opc.Call or Opc.NewObj && RdTypeOf(n) != null && RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: false, OwningType: { IsValueType: true, IsRuntimeDeterminedSubtype: true } } sc)
+                    for (int i = 0; i < sc.OwningType.Instantiation.Length; i++)
+                        if (sc.OwningType.Instantiation[i].IsRuntimeDeterminedSubtype && !_rdTids.ContainsKey(sc.OwningType.Instantiation[i])) _rdTids[sc.OwningType.Instantiation[i]] = RdTidNow(sc.OwningType.Instantiation[i]);
                 if (n.I != 0 && n.Op is Opc.Call or Opc.LdFtn && RdTypeOf(n) != null && RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gc)
                     for (int i = 0; i < gc.Instantiation.Length; i++)
                         if (gc.Instantiation[i].IsRuntimeDeterminedSubtype && !_rdTids.ContainsKey(gc.Instantiation[i])) _rdTids[gc.Instantiation[i]] = RdTidNow(gc.Instantiation[i]);
@@ -87,7 +104,13 @@ sealed partial class FunctionLowering
         var def = m.OwningType.GetTypeDefinition();
         C.Reflectable(def);
         int tid = E.AddLocal(ValType.I32);
-        if (GenericCtx)
+        if (StructCtx)
+        {
+            // (a shared generic struct's method: the record the caller left holds the struct's own type arguments)
+            E.I32(0); E.Get(_rdCtx); E.I32(-3); E.I32Addr(C.RdExpression(rdType)!);
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupGM")));
+        }
+        else if (GenericCtx)
         {
             // (a generic method: its own parameters from the context record, the owner's from this or the record's instance)
             if (m.Signature.IsStatic) E.I32(0); else E.Get(0);
@@ -130,6 +153,30 @@ sealed partial class FunctionLowering
     void PushContextValue(Node n)
     {
         var owner = RdTypeOf(n)!;
+        if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: false } smm && smm.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } sowner)
+        {
+            // (a shared generic struct's method: the record of the struct's type arguments, chained like a generic method's)
+            int stotal = sowner.Instantiation.Length, schunks = (stotal + 2) / 3;
+            int smore = E.AddLocal(ValType.I32);
+            E.I32(0); E.Set(smore);
+            for (int k = schunks - 1; k >= 0; k--)
+            {
+                E.I32(-1); E.I32(k == 0 ? stotal : stotal - 3 * k);
+                for (int j = 0; j < 3; j++)
+                {
+                    int i = 3 * k + j;
+                    if (i >= stotal) { E.I32(-1); continue; }
+                    var a = sowner.Instantiation[i];
+                    if (a.IsRuntimeDeterminedSubtype) E.Get(RdTid(n, a));
+                    else { C.TypeId(a); C.Reflectable(a); E.Tid(C.TypeId(a)); }
+                }
+                E.Get(smore);
+                E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MethodContext")));
+                E.Set(smore);
+            }
+            E.Get(smore);
+            return;
+        }
         if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gm)
         {
             // (a generic method over type arguments: the record of its instantiation, with the instance a static method of a made instance runs for)

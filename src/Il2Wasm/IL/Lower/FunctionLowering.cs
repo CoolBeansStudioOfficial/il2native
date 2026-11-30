@@ -1647,6 +1647,7 @@ sealed partial class FunctionLowering
             Get(n); E.I32(0); E.I32(SizeOfStruct(t)); E.Emit(WOp.MemoryFill);
             Get(n);
             PushCallArgs(n);
+            if (n.I != 0 && RdTypeOf(n) != null) RdStaticCallContext(n);
             E.Call(Direct(n, ctor));
             AfterCall(n);
             return;

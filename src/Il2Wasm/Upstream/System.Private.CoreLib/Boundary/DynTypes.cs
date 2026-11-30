@@ -475,7 +475,8 @@ namespace Il2Wasm.Runtime
                 margs[i] = Mem.LoadI32(chunk + 8 + 4 * (i % 3));
             }
             var args = new int[0];
-            if (ownerDef >= 0)
+            if (ownerDef == -3) args = margs; // (a shared generic struct's method: the record holds the struct's own arguments)
+            else if (ownerDef >= 0)
             {
                 int exact = o != null ? ExactTypeId(o) : Mem.LoadI32(rec);
                 bool found = false;

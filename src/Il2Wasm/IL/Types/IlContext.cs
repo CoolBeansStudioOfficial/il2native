@@ -106,6 +106,15 @@ public sealed class IlContext : MetadataTypeSystemContext
         return true;
     }
 
+    /// <summary>A generic struct instance over __Canon alone (Span&lt;__Canon&gt;, List&lt;__Canon&gt;.Enumerator): its methods are shared by every reference-type instantiation, told which
+    /// one by their caller through the context global (a struct has no header or hidden word to ask).</summary>
+    public static bool IsCanonStruct(TypeDesc t)
+    {
+        if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: true } mt) return false;
+        foreach (var a in mt.Instantiation) if (a is not CanonBaseType) return false;
+        return true;
+    }
+
     /// <summary>Where a canonical template's objects keep the id of their exact type.</summary>
     public static int HiddenIdOffset(DefType t) => t.InstanceByteCountUnaligned.AsInt - 4;
 
