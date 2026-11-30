@@ -1,0 +1,6 @@
+using System; using System.Threading; using System.Threading.Tasks; using System.Collections.Concurrent; using System.Collections.Generic;
+class T { static int counter; static volatile bool flag; static readonly object gate = new(); static readonly SemaphoreSlim sem = new(2); static readonly ConcurrentDictionary<int, int> cd = new();
+  static void Main() { var ts = new List<Thread>(); for (int i = 0; i < 4; i++) { int id = i; var t = new Thread(() => { for (int j = 0; j < 1000; j++) { Interlocked.Increment(ref counter); lock (gate) { cd.AddOrUpdate(id, 1, (_, v) => v + 1); } } }); ts.Add(t); t.Start(); } foreach (var t in ts) t.Join(); Console.WriteLine(counter + cd.Count);
+    var tl = new ThreadLocal<int>(() => 7); Console.WriteLine(tl.Value); var ev = new ManualResetEventSlim(); var th = new Thread(() => { ev.Wait(); flag = true; }); th.Start(); ev.Set(); th.Join(); Console.WriteLine(flag);
+    var r = Parallel.For(0, 10, i => { sem.Wait(); try { Interlocked.Add(ref counter, i); } finally { sem.Release(); } }); Console.WriteLine(r.IsCompleted + " " + counter);
+    var bc = new BlockingCollection<int>(); var prod = Task.Run(() => { for (int i = 0; i < 5; i++) bc.Add(i); bc.CompleteAdding(); }); int s = 0; foreach (var x in bc.GetConsumingEnumerable()) s += x; prod.Wait(); Console.WriteLine(s); Monitor.Enter(gate); Monitor.Exit(gate); } }

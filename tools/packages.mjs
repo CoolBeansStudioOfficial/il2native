@@ -1,7 +1,7 @@
 // Proof 2 (SPEC 13): a .NET project with NuGet packages and a P/Invoke into a native library shipped in a package
 // as WASM, compiled by il2wasm-il from the project file; its output must equal .NET's, checked and as shipped.
 //   node tools/packages.mjs [native|managed] [--checked-only]
-// Probes: native (PInvokeProbe: the native library), managed (PackagesProbe: System.Collections.Immutable), json (JsonProbe: Newtonsoft.Json; opt-in, its compile needs over 8 GB today).
+// Probes: stj (SysJsonProbe: System.Text.Json with its source generator), native (PInvokeProbe: the native library), managed (PackagesProbe: System.Collections.Immutable), json (JsonProbe: Newtonsoft.Json; opt-in, its compile needs over 8 GB today).
 // Steps: the native library (tests/Packages/NativeLib/nativelib.c) built twice with Emscripten's clang: a WASM side
 // module (shared memory) and, for the .NET oracle, a Windows DLL; packed with its managed wrapper into a local feed
 // at a version from the sources' hash; the probe (tests/Packages/PInvokeProbe) built and run under .NET; then
@@ -19,7 +19,7 @@ const libDir = join(root, 'tests', 'Packages', 'NativeLib');
 const emsdk = process.env.EMSDK ?? 'C:/tools/emsdk';
 const bin = join(emsdk, 'upstream', 'bin');
 const exe = (n) => join(bin, process.platform === 'win32' ? n + '.exe' : n);
-const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
+const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_ROLL_FORWARD: process.env.DOTNET_ROLL_FORWARD ?? 'Major', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', env, timeout: 900_000, ...opts });
@@ -38,28 +38,30 @@ function framework() {
 }
 
 mkdirSync(join(out, 'native'), { recursive: true });
+// (the native library needs Emscripten's clang: only the native probe builds it, the managed probes run without it)
+const needNative = process.argv.slice(2).filter((x) => !x.startsWith('--')).length === 0 || process.argv.includes('native');
 // 1. the native library, both builds
 const src = join(libDir, 'nativelib.c');
-must(exe('clang'), ['--target=wasm32', '-O2', '-fPIC', '-nostdlib', '-matomics', '-mbulk-memory', '-fvisibility=hidden',
+if (needNative) must(exe('clang'), ['--target=wasm32', '-O2', '-fPIC', '-nostdlib', '-matomics', '-mbulk-memory', '-fvisibility=hidden',
   '-Wl,-shared', '-Wl,--shared-memory', '-Wl,--no-entry', '-Wl,--export-dynamic', '-o', join(out, 'native', 'nativelib.wasm'), src]);
-must(exe('clang'), ['--target=x86_64-pc-windows-msvc', '-O2', '-c', '-o', join(out, 'native', 'nativelib.obj'), src]);
-must(exe('lld'), ['-flavor', 'link', '-dll', '-noentry', '-nodefaultlib', '-out:' + join(out, 'native', 'nativelib.dll'), join(out, 'native', 'nativelib.obj')]);
+if (needNative) must(exe('clang'), ['--target=x86_64-pc-windows-msvc', '-O2', '-c', '-o', join(out, 'native', 'nativelib.obj'), src]);
+if (needNative) must(exe('lld'), ['-flavor', 'link', '-dll', '-noentry', '-nodefaultlib', '-out:' + join(out, 'native', 'nativelib.dll'), join(out, 'native', 'nativelib.obj')]);
 // 2. the package, at a version from what is in it
 const hash = createHash('sha256');
 for (const f of ['nativelib.c', 'NativeLib.cs', 'NativeLib.csproj']) hash.update(readFileSync(join(libDir, f)));
 const version = '1.0.0-h' + hash.digest('hex').slice(0, 10);
 const feed = join(out, 'feed');
 const props = [`-p:NativeLibVersion=${version}`, `-p:NativeLibFeed=${feed}`, `-p:NativeOut=${join(out, 'native')}`];
-if (!existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
+if (needNative && !existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
   must('dotnet', ['pack', join(libDir, 'NativeLib.csproj'), '-c', 'Release', '-o', feed, '-nologo', '-v', 'q', ...props]);
 // 3. the probes: the oracle under .NET, then il2wasm-il from the project file, checked and as shipped
 const lines = (t) => t.replaceAll('\r\n', '\n');
 const which = process.argv.slice(2).filter((a) => !a.startsWith('--'));
-const probes = (which.length ? which : ['native', 'managed']).filter((p) => ['native', 'managed', 'json'].includes(p));
+const probes = (which.length ? which : ['native', 'managed']).filter((p) => ['native', 'managed', 'json', 'stj', 'markdig', 'di'].includes(p));
 const only = process.argv.includes('--checked-only') ? ['checked'] : process.argv.includes('--shipped-only') ? ['shipped'] : ['shipped', 'checked'];
 let failed = 0;
 for (const name of probes) {
-  const proj = { native: 'PInvokeProbe', managed: 'PackagesProbe', json: 'JsonProbe' }[name];
+  const proj = { native: 'PInvokeProbe', managed: 'PackagesProbe', json: 'JsonProbe', stj: 'SysJsonProbe', markdig: 'MarkdigProbe', di: 'DiProbe' }[name];
   const probe = join(root, 'tests', 'Packages', proj);
   const dir = join(out, 'run-' + name);
   mkdirSync(dir, { recursive: true });
