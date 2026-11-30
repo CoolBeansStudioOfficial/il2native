@@ -678,7 +678,7 @@ public sealed partial class Importer
         Node Add(Opc op, VK k, StackType st, TypeDesc? t, params Node[] a)
         {
             var n = I.NewNode(op, k, B, a);
-            if (_rdPending != 0 && op is Opc.CastClass or Opc.IsInst or Opc.TypeOf or Opc.NewArr or Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call) { n.I = _rdPending; _rdPending = 0; }
+            if (_rdPending != 0 && op is Opc.CastClass or Opc.IsInst or Opc.TypeOf or Opc.NewArr or Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call or Opc.LdFtn) { n.I = _rdPending; _rdPending = 0; }
             n.SType = st; n.Type = t; n.ILOffset = _at;
             // (the volatile. prefix: on the access it prefixes)
             if (_volatile && op is Opc.LdFld or Opc.StFld or Opc.LdSFld or Opc.StSFld or Opc.LdInd or Opc.StInd or Opc.LdObj) { n.Volatile = true; _volatile = false; }
@@ -1156,7 +1156,9 @@ public sealed partial class Importer
                 }
                 case ILOpcode.ldftn:
                 {
-                    var fm = (MethodDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftk = rd.ReadILToken();
+                    var fm = (MethodDesc)I._il.GetObject(ftk);
+                    if (fm.Signature.IsStatic && _constrained == null) _rdPending = I.RdIndexOf(ftk);
                     if (_constrained != null)
                     {
                         // constrained. T ldftn: a static virtual's implementation on T (a delegate of T.M)

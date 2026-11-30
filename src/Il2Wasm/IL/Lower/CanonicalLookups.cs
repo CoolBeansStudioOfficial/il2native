@@ -31,7 +31,7 @@ sealed partial class FunctionLowering
             Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr => rd as TypeDesc,
             Opc.NewObj => (rd as MethodDesc)?.OwningType,
             Opc.LdSFld or Opc.StSFld or Opc.LdSFldA => (rd as FieldDesc)?.OwningType,
-            Opc.Call => rd is MethodDesc { Signature.IsStatic: true } sm ? sm.OwningType : null,
+            Opc.Call or Opc.LdFtn => rd is MethodDesc { Signature.IsStatic: true } sm ? sm.OwningType : null,
             _ => null,
         };
         return t != null && C.RdExpression(t) != null ? t : null;
@@ -41,6 +41,8 @@ sealed partial class FunctionLowering
 
     /// <summary>The lookups of the method's nodes, made once on entry: the plan lets go of `this` after its last use in the IR, which these are not.</summary>
     int _rdCtx = -1;
+    /// <summary>The ldftn nodes a delegate's creation consumes (their instance is its target: the delegate's thunk sets the context).</summary>
+    readonly System.Collections.Generic.HashSet<Node> _delegateLdFtns = new();
 
     void PrepareRdLookups()
     {
@@ -53,7 +55,10 @@ sealed partial class FunctionLowering
         }
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
+            {
+                if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
                 if (n.I != 0 && RdTypeOf(n) is { } t && !_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
+            }
     }
 
     /// <summary>The local holding the exact id of the type a node names.</summary>

@@ -202,6 +202,12 @@ sealed class ReflectionThunk : ILStubMethod
             c.EmitLdLoca(local);
             back.Add((i, local));
         }
+        // (a static method of a template runs for the instance its caller names: the thunk's target is that instance's Type)
+        if (sig.IsStatic && Il2Wasm.IL.Types.IlContext.IsCanonTemplate(owner) && owner.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynTypes"u8, throwIfNotFound: false) is { } dyn)
+        {
+            c.EmitLdArg(0);
+            c.Emit(ILOpcode.call, e.NewToken(dyn.GetMethods().First(x => x.GetName() == "SetContext")));
+        }
         c.Emit(!sig.IsStatic && !owner.IsValueType ? ILOpcode.callvirt : ILOpcode.call, e.NewToken(m));
         var rt = sig.ReturnType;
         if (rt.IsVoid) c.Emit(ILOpcode.ldnull);

@@ -641,7 +641,7 @@ sealed partial class FunctionLowering
             case Opc.NewArr: return n.X is TypeDesc t3 && Canon(t3) ? "newarr of a type that depends on a type argument" : null;
             case Opc.NewObj: return n.X is MethodDesc c && Canon(c.OwningType) ? "newobj of a type that depends on a type argument" : null;
             case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA: return n.X is FieldDesc f && Canon(f.OwningType) ? "a static field of a generic type" : null;
-            case Opc.LdFtn: case Opc.LdVirtFtn: return n.X is MethodDesc lm && lm.Signature.IsStatic && Canon(lm.OwningType) ? "a delegate or function pointer to a static method of a generic type" : null;
+            case Opc.LdFtn: case Opc.LdVirtFtn: return n.X is MethodDesc lm && lm.Signature.IsStatic && Canon(lm.OwningType) && !(n.Op == Opc.LdFtn && _delegateLdFtns.Contains(n) && RdTypeOf(n) != null) ? "a function pointer to a static method of a generic type" : null;
             case Opc.Call:
                 if (n.X is MethodDesc m)
                 {
@@ -1576,7 +1576,7 @@ sealed partial class FunctionLowering
             // null: ArgumentException, as the CLR's delegate constructor throws; ldvirtftn already threw for it)
             var fm0 = (MethodDesc)n.A[1].X!;
             // (a delegate to a static method of a template would run it for whatever instance the context global last named)
-            if (IlContext.CanonEnabled && fm0.Signature.IsStatic && fm0.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && _body.Method is not Internal.IL.Stubs.ILStubMethod)
+            if (IlContext.CanonEnabled && fm0.Signature.IsStatic && fm0.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && _body.Method is not Internal.IL.Stubs.ILStubMethod && !(n.A[1].Op == Opc.LdFtn && RdTypeOf(n.A[1]) != null))
             {
                 E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.Op(WOp.Unreachable);
                 return;
@@ -1593,7 +1593,15 @@ sealed partial class FunctionLowering
             EntryOnly(n);
             // (the target is stored: its count moves in at its last use, else it is counted again)
             bool tMoves = target.Kind == VK.Ref && ArgMoves(n, 0);
-            E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(StoreRetainFn(target)); } E.Store(WOp.I32Store, tOff);
+            if (n.A[1].Op == Opc.LdFtn && fm0.Signature.IsStatic && RdTypeOf(n.A[1]) is { } rdOwner)
+            {
+                // (a delegate to a static method of a template: its target is the Type of the instance it runs for, which the delegate's thunk puts in the context global: NativeAOT's instantiating stub)
+                E.Get(L(n)); E.Get(RdTid(n.A[1], rdOwner)); E.Call(C.FunctionFor(C.CoreMethod("System", "Type", "FromId"))); E.Store(WOp.I32Store, tOff);
+            }
+            else
+            {
+                E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(StoreRetainFn(target)); } E.Store(WOp.I32Store, tOff);
+            }
             if (tMoves) Clear(target);
             var fm = (MethodDesc)n.A[1].X!;
             E.Get(L(n)); E.I32Fn(C.Module, C.DelegateTargetFn(fm, n.A[1].Op == Opc.LdVirtFtn, t)); E.Store(WOp.I32Store, fOff);

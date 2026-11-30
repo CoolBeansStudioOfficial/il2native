@@ -438,6 +438,8 @@ namespace System.Reflection
             int thunk = Il2Wasm.Runtime.Meta.I((int)mhandle, 3);
             if (thunk == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("invoking " + Name + " (the compiler kept no call for it)");
             var a = Il2Wasm.Runtime.Meta.ArgsFrom(args, ArgumentTypes);
+            // (a static method of a made instance: its thunk is told the instance, as a delegate's is)
+            if (obj == null && (Il2Wasm.Runtime.Meta.I((int)mhandle, 2) & Il2Wasm.Runtime.Meta.FStatic) != 0) obj = Il2Wasm.Runtime.DynTypes.StaticTarget(DeclaringType, reftype);
             var r = Il2Wasm.Runtime.TypeInfo.Invoke(thunk, obj, a);
             Il2Wasm.Runtime.Meta.CopyBack(args, ArgumentTypes, a);
             return r;

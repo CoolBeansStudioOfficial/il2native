@@ -246,6 +246,25 @@ namespace Il2Wasm.Runtime
         /// InitEnter 1: this thread runs it; 0: done, this thread's own, or waiting would close a cycle; 2: it failed before.</summary>
         [Intrinsic] static extern int InitEnter(int flag);
         [Intrinsic] static extern void InitExit(int flag);
+        /// <summary>Sets the context global a static method of a template reads at entry (the compiler's).</summary>
+        [Intrinsic] static extern void SetCtx(int tid);
+
+        /// <summary>The instance a Type names, as the context of the static method a reflection thunk calls.</summary>
+        public static void SetContext(object? type) { if (type is RuntimeType rt) SetCtx(rt.TypeId);  }
+
+        /// <summary>The id a delegate's target (the Type of the instance it was made for) names.</summary>
+        public static int ContextOf(object? type) => type is RuntimeType rt ? rt.TypeId : -1;
+
+        /// <summary>Whether a member recorded as declared by `declaringId` is declared by the type reflected (a made instance declares what its template does).</summary>
+        public static bool Declares(int declaringId, int reflectedId) => declaringId == reflectedId || Rt.CanonOn() && IsDynamic(reflectedId) && Forward(reflectedId) == declaringId;
+
+        /// <summary>The target a reflection call of a static method gets: the Type of the made instance that declares it.</summary>
+        public static object? StaticTarget(Type? declaring, Type? reflected)
+        {
+            if (!Rt.CanonOn() || reflected is not RuntimeType rr || declaring is not RuntimeType rd) return null;
+            var d = AsDeclaring(rd, rr);
+            return d is RuntimeType dr && IsDynamic(dr.TypeId) ? d : null;
+        }
         [Intrinsic] static extern void InitFail(int flag);
 
         static int TemplateRow(int template)

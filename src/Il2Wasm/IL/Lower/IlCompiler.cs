@@ -1343,6 +1343,7 @@ public sealed partial class IlCompiler
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
+            case "DynTypes.SetCtx": e.GSet(CanonCtxGlobal()); break;
             case "DynTypes.InitEnter":
                 if (ThreadBuild) e.Call(CctorEnterFn);
                 else
