@@ -16,6 +16,7 @@ namespace Il2Wasm.IL.Lower;
 /// </summary>
 public sealed partial class IlCompiler
 {
+    static readonly bool s_noOpenWide = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_WIDE") == "1";
     static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -34,18 +35,26 @@ public sealed partial class IlCompiler
                 || g.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
             named.Add(g);
             foreach (var a in g.Instantiation)
-                if (IsReferenceArgument(a) && seenArg.Add(a)) args.Add(a);
+                if (IsReferenceArgument(a) && !(a is MetadataType { HasInstantiation: true } ai && defs.Contains(ai.GetTypeDefinition())) && seenArg.Add(a)) args.Add(a);
         }
+        // (a program that looks types up by name (Type.GetType(string), Assembly.GetType) can make a service type from a string: no instance of
+        // the interface need be named anywhere, so every reference type of the program is a candidate argument too, with no naming rule)
+        var wide = new List<TypeDesc>();
+        if (_typeNames != null && !s_noOpenWide)
+            foreach (var t in _types.Concat(Facts.TypeObjects).ToList())
+                if (t is MetadataType { IsGenericDefinition: false, HasInstantiation: false } pt && !pt.IsInterface && IsReferenceArgument(t) && AssemblyIndexOf(t) == 0 && !wide.Contains(t) && !seenArg.Contains(t)) wide.Add(t);
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
             if (def is not MetadataType md || !md.IsGenericDefinition || md.Instantiation.Length is < 1 or > 2 || md.IsValueType) continue;
             var combos = md.Instantiation.Length == 1 ? args.Select(a => new[] { a }) : args.SelectMany(a => args.Select(b => new[] { a, b }));
+            if (md.Instantiation.Length == 1) combos = combos.Concat(wide.Select(a => new[] { a }));
             foreach (var combo in combos)
             {
                 TypeDesc? inst;
                 try { inst = md.Context.GetInstantiatedType(md, new Instantiation(combo)); if (!inst.CheckConstraints()) continue; }
                 catch (TypeSystemException) { continue; }
-                bool wanted = inst.BaseType is { } bt && bt.HasInstantiation && named.Contains(bt);
+                bool wanted = combo.Length == 1 && wide.Contains(combo[0]);
+                if (!wanted) wanted = inst.BaseType is { } bt && bt.HasInstantiation && named.Contains(bt);
                 if (!wanted) foreach (var it in inst.RuntimeInterfaces) if (it.HasInstantiation && named.Contains(it)) { wanted = true; break; }
                 if (wanted) made.Add(inst);
             }
