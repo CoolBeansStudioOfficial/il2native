@@ -646,7 +646,7 @@ sealed partial class FunctionLowering
                 if (n.X is MethodDesc m)
                 {
                     if (m.Signature.IsStatic && Canon(m.OwningType)) return "a static method of a generic type";
-                    if (m.HasInstantiation && Enumerable.Range(0, m.Instantiation.Length).Any(i => Canon(m.Instantiation[i]))) return "a generic method over a type argument";
+                    if (m.HasInstantiation && Enumerable.Range(0, m.Instantiation.Length).Any(i => Canon(m.Instantiation[i])) && !(n.I != 0 && RdTypeOf(n) != null)) return "a generic method over a type argument";
                 }
                 return null;
         }

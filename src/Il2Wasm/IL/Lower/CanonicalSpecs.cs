@@ -191,8 +191,7 @@ public sealed partial class IlCompiler
         if (t is RuntimeDeterminedType r)
         {
             var d = r.RuntimeDeterminedDetailsType;
-            if (d.Kind != GenericParameterKind.Type) return false;
-            o.Add(0); o.Add(d.Index);
+            o.Add(d.Kind == GenericParameterKind.Type ? 0 : 5); o.Add(d.Index);
             return true;
         }
         if (t.IsRuntimeDeterminedSubtype)

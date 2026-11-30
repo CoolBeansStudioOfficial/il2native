@@ -347,12 +347,18 @@ public sealed partial class Importer
         if (!_rdTried)
         {
             _rdTried = true;
-            if (Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
+            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
                 && Internal.IL.EcmaMethodIL.Create(em) is { } typicalIl)
                 _rdIl = new InstantiatedMethodIL(_method.GetSharedRuntimeFormMethodTarget(), typicalIl);
         }
         if (_rdIl == null) return 0;
         var o = _rdIl.GetObject(token);
+        if (o is MethodDesc { HasInstantiation: true } gm)
+        {
+            bool any = gm.OwningType.IsRuntimeDeterminedSubtype;
+            for (int i = 0; i < gm.Instantiation.Length; i++) any |= gm.Instantiation[i].IsRuntimeDeterminedSubtype;
+            return any ? RdRegistry.Add(o) : 0;
+        }
         return o is TypeDesc { IsRuntimeDeterminedSubtype: true } or MethodDesc { OwningType.IsRuntimeDeterminedSubtype: true } or FieldDesc { OwningType.IsRuntimeDeterminedSubtype: true } ? RdRegistry.Add(o) : 0;
     }
 
@@ -940,7 +946,7 @@ public sealed partial class Importer
                 case ILOpcode.endfinally: S.Clear(); Terminate(Opc.EndFinally); return false;
                 case ILOpcode.endfilter: Terminate(Opc.EndFilter, Pop()); return false;
 
-                case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); if (km.Signature.IsStatic && op == ILOpcode.call) _rdPending = I.RdIndexOf(ktok); Call(km, op == ILOpcode.callvirt); return true; }
+                case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); if ((km.Signature.IsStatic && op == ILOpcode.call) || km.HasInstantiation) _rdPending = I.RdIndexOf(ktok); Call(km, op == ILOpcode.callvirt); return true; }
                 case ILOpcode.newobj:
                 {
                     int ntok = rd.ReadILToken();

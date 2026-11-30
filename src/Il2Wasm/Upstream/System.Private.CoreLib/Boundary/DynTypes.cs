@@ -91,7 +91,7 @@ namespace Il2Wasm.Runtime
             p += 4;
             switch (tag)
             {
-                case 0: case 1: return p + 4;
+                case 0: case 1: case 5: return p + 4;
                 case 2: { p += 4; int n = Mem.LoadI32(p); p += 4; for (int i = 0; i < n; i++) p = SkipExpr(p); return p; }
                 case 3: return SkipExpr(p);
                 default: return p;
@@ -99,26 +99,27 @@ namespace Il2Wasm.Runtime
         }
 
         /// <summary>The id an expression has over the arguments (-1: none, a type that cannot be made); p moves past it.</summary>
-        static int Eval(ref int p, int[] args)
+        static int Eval(ref int p, int[] args, int[]? margs = null)
         {
             int tag = Mem.LoadI32(p);
             p += 4;
             switch (tag)
             {
                 case 0: { int i = Mem.LoadI32(p); p += 4; return args[i]; }
+                case 5: { int i = Mem.LoadI32(p); p += 4; return margs != null && i < margs.Length ? margs[i] : -1; }
                 case 1: { int id = Mem.LoadI32(p); p += 4; return id; }
                 case 2:
                 {
                     int def = Mem.LoadI32(p), n = Mem.LoadI32(p + 4);
                     p += 8;
                     var a = new int[n];
-                    for (int i = 0; i < n; i++) a[i] = Eval(ref p, args);
+                    for (int i = 0; i < n; i++) a[i] = Eval(ref p, args, margs);
                     for (int i = 0; i < n; i++) if (a[i] < 0) return -1;
                     return Intern(def, a, true);
                 }
                 case 3:
                 {
-                    int e = Eval(ref p, args);
+                    int e = Eval(ref p, args, margs);
                     return e < 0 ? -1 : TypeInfo.ArrayOf(e);
                 }
                 default: return -1;
@@ -396,6 +397,64 @@ namespace Il2Wasm.Runtime
                 return id;
             }
             throw new PlatformNotSupportedException("shared generic code: the type arguments of " + TypeInfo.FullName(exact) + " are not known");
+        }
+
+        // ---- generic methods over type arguments (the hidden context: NativeAOT's generic method dictionary): a record {owner instance, count, up to three argument ids}
+
+        static int[]? s_mrec;
+        static int s_mrecCount;
+
+        /// <summary>The interned record of a generic method's instantiation (and, for a static method of a made instance, the instance: -1 otherwise); its address is what
+        /// the caller leaves in the context global.</summary>
+        public static int MethodContext(int owner, int n, int a, int b, int c)
+        {
+            Lock();
+            try
+            {
+                for (int i = 0; i < s_mrecCount; i++)
+                {
+                    int r = s_mrec![i];
+                    if (Mem.LoadI32(r) == owner && Mem.LoadI32(r + 4) == n && Mem.LoadI32(r + 8) == a && Mem.LoadI32(r + 12) == b && Mem.LoadI32(r + 16) == c) return r;
+                }
+                if (s_mrec == null || s_mrecCount == s_mrec.Length)
+                {
+                    var bigger = new int[s_mrec == null ? 16 : s_mrec.Length * 2];
+                    if (s_mrec != null) for (int k = 0; k < s_mrec.Length; k++) bigger[k] = s_mrec[k];
+                    s_mrec = bigger;
+                }
+                int rec = Rt.Alloc(20);
+                Mem.StoreI32(rec, owner); Mem.StoreI32(rec + 4, n); Mem.StoreI32(rec + 8, a); Mem.StoreI32(rec + 12, b); Mem.StoreI32(rec + 16, c);
+                s_mrec[s_mrecCount++] = rec;
+                return rec;
+            }
+            finally { Unlock(); }
+        }
+
+        /// <summary>The id of a type expression inside a generic method over type arguments: the method's own parameters from its context record, the type parameters of its
+        /// definition (ownerDef, -1 when it has none) from `o` (an instance method) or the record's instance (a static one).</summary>
+        public static int LookupGM(object? o, int rec, int ownerDef, int expr)
+        {
+            int n = Mem.LoadI32(rec + 4);
+            var margs = new int[n];
+            for (int i = 0; i < n; i++) margs[i] = Mem.LoadI32(rec + 8 + 4 * i);
+            var args = new int[0];
+            if (ownerDef >= 0)
+            {
+                int exact = o != null ? ExactTypeId(o) : Mem.LoadI32(rec);
+                bool found = false;
+                for (int x = exact; x >= 0 && !found; x = TypeInfo.BaseId(x))
+                {
+                    if (DefOf(x) != ownerDef) continue;
+                    int ga = TypeInfo.GenericArgs(x), m = Mem.LoadI32(ga);
+                    args = new int[m];
+                    for (int i = 0; i < m; i++) args[i] = Mem.LoadI32(ga + 4 + 4 * i);
+                    found = true;
+                }
+                if (!found) throw new PlatformNotSupportedException("shared generic code: the type arguments of the instance a generic method runs for are not known");
+            }
+            int p = expr, id = Eval(ref p, args, margs);
+            if (id < 0) throw new PlatformNotSupportedException("shared generic code: a type over a value-type argument is not supported");
+            return id;
         }
 
         /// <summary>The cast that failed, as a cast throws it.</summary>

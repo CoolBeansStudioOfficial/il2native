@@ -24,8 +24,20 @@ sealed partial class FunctionLowering
     {
         if (n.I == 0 || !IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
         var m = _body.Method;
-        if (!IlContext.IsCanonTemplate(m.OwningType) || m.IsGenericMethodDefinition) return null;
+        if (!(IlContext.IsCanonTemplate(m.OwningType) || GenericCtx) || m.IsGenericMethodDefinition) return null;
         var rd = RdRegistry.Get(n.I);
+        // (a call of a generic method over type arguments: every argument must have an expression; the first stands for them)
+        if (n.Op == Opc.Call && rd is MethodDesc { HasInstantiation: true } gcall)
+        {
+            TypeDesc? first = null;
+            for (int i = 0; i < gcall.Instantiation.Length; i++)
+            {
+                var a = gcall.Instantiation[i];
+                if (a.IsRuntimeDeterminedSubtype) { if (C.RdExpression(a) == null) return null; first ??= a; }
+            }
+            if (gcall.Signature.IsStatic && gcall.OwningType.IsRuntimeDeterminedSubtype) { if (C.RdExpression(gcall.OwningType) == null) return null; first ??= gcall.OwningType; }
+            return first;
+        }
         TypeDesc? t = n.Op switch
         {
             Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr => rd as TypeDesc,
@@ -41,13 +53,15 @@ sealed partial class FunctionLowering
 
     /// <summary>The lookups of the method's nodes, made once on entry: the plan lets go of `this` after its last use in the IR, which these are not.</summary>
     int _rdCtx = -1;
+    /// <summary>The method is a generic method over type arguments, shared code: its caller left the context record of its instantiation in the context global.</summary>
+    bool GenericCtx => _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition && _body.Method.IsCanonicalMethod(CanonicalFormKind.Any);
     /// <summary>The ldftn nodes a delegate's creation consumes (their instance is its target: the delegate's thunk sets the context).</summary>
     readonly System.Collections.Generic.HashSet<Node> _delegateLdFtns = new();
 
     void PrepareRdLookups()
     {
         if (!IlContext.CanonEnabled) return;
-        if (_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
+        if ((_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) || GenericCtx) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
         {
             // (a static method of a template: the instance it runs for is in the context global the caller set)
             _rdCtx = E.AddLocal(ValType.I32);
@@ -58,6 +72,9 @@ sealed partial class FunctionLowering
             {
                 if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
                 if (n.I != 0 && RdTypeOf(n) is { } t && !_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
+                if (n.I != 0 && n.Op == Opc.Call && RdTypeOf(n) != null && RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gc)
+                    for (int i = 0; i < gc.Instantiation.Length; i++)
+                        if (gc.Instantiation[i].IsRuntimeDeterminedSubtype && !_rdTids.ContainsKey(gc.Instantiation[i])) _rdTids[gc.Instantiation[i]] = RdTidNow(gc.Instantiation[i]);
             }
     }
 
@@ -70,8 +87,20 @@ sealed partial class FunctionLowering
         var def = m.OwningType.GetTypeDefinition();
         C.Reflectable(def);
         int tid = E.AddLocal(ValType.I32);
-        E.Get(_rdCtx >= 0 ? _rdCtx : 0); E.Tid(C.TypeId(def)); E.I32Addr(C.RdExpression(rdType)!);
-        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", _rdCtx >= 0 ? "LookupOn" : "Lookup")));
+        if (GenericCtx)
+        {
+            // (a generic method: its own parameters from the context record, the owner's from this or the record's instance)
+            if (m.Signature.IsStatic) E.I32(0); else E.Get(0);
+            E.Get(_rdCtx);
+            if (m.OwningType.HasInstantiation) E.Tid(C.TypeId(def)); else E.I32(-1);
+            E.I32Addr(C.RdExpression(rdType)!);
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupGM")));
+        }
+        else
+        {
+            E.Get(_rdCtx >= 0 ? _rdCtx : 0); E.Tid(C.TypeId(def)); E.I32Addr(C.RdExpression(rdType)!);
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", _rdCtx >= 0 ? "LookupOn" : "Lookup")));
+        }
         E.Set(tid);
         return tid;
     }
@@ -92,6 +121,29 @@ sealed partial class FunctionLowering
     void RdStaticCallContext(Node n)
     {
         if (n.I == 0 || RdTypeOf(n) is not { } owner) return;
+        if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gm)
+        {
+            // (a generic method over type arguments: the record of its instantiation, with the instance a static method of a made instance runs for)
+            if (gm.Instantiation.Length > 3) { E.I32Addr(C.StringLiteral("a generic method over more than three type arguments")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); return; }
+            if (gm.Signature.IsStatic && gm.OwningType.IsRuntimeDeterminedSubtype)
+            {
+                int ot = RdTid(n, gm.OwningType);
+                E.Get(ot); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")));
+                E.Get(ot);
+            }
+            else E.I32(-1);
+            E.I32(gm.Instantiation.Length);
+            for (int i = 0; i < 3; i++)
+            {
+                if (i >= gm.Instantiation.Length) { E.I32(-1); continue; }
+                var a = gm.Instantiation[i];
+                if (a.IsRuntimeDeterminedSubtype) E.Get(RdTid(n, a));
+                else { C.TypeId(a); C.Reflectable(a); E.Tid(C.TypeId(a)); }
+            }
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MethodContext")));
+            E.GSet(C.CanonCtxGlobal());
+            return;
+        }
         int tid = RdTid(n, owner);
         E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")));
         E.Get(tid); E.GSet(C.CanonCtxGlobal());
