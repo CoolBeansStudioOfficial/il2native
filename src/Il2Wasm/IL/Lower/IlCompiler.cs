@@ -1532,6 +1532,7 @@ public sealed partial class IlCompiler
             e.If(ValType.I32); e.Get(0); e.Else(); e.I32(0); e.End();
         }
         EmitDynamicCasts(Final);
+        EmitDynamicStoreCheck(Final);
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
         // prologue and epilogue (DestroyDepth.cs)
         {

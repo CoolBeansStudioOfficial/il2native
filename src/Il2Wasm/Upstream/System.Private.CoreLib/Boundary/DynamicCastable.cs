@@ -12,6 +12,16 @@ namespace Il2Wasm.Runtime
         public static bool IsImplemented(object obj, int interfaceId, bool throwing)
             => ((IDynamicInterfaceCastable)obj).IsInterfaceImplemented(TypeInfo.Type(interfaceId).TypeHandle, throwing);
 
+        /// <summary>A store of val into the array arr (raw addresses, Rt.StoreCheck's) that the element type admits only if the object says
+        /// it implements it: the check as it was first, then IsInterfaceImplemented(element, false) for an interface element type.</summary>
+        public static bool StoreFits(int arr, int val)
+        {
+            int e = TypeInfo.ElementId(Mem.LoadI32(arr + 4));
+            if (e < 0 || (TypeInfo.Flags(e) & 8) == 0) return false;
+            if (Rt.ElementFits(e, Mem.LoadI32(val + 4))) return true;
+            return ((IDynamicInterfaceCastable)Rt.Borrow<object>(val)).IsInterfaceImplemented(TypeInfo.Type(e).TypeHandle, false);
+        }
+
         /// <summary>The implementation interface an object answers for an interface call it has no method for: GetInterfaceImplementation's
         /// answer, checked as NativeAOT does (src/coreclr/nativeaot/System.Private.CoreLib/src/System/Runtime/InteropServices/
         /// IDynamicInterfaceCastable.cs): an interface, marked [DynamicInterfaceCastableImplementation] (its id among `marked`), that

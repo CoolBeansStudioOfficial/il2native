@@ -17,7 +17,7 @@ public sealed partial class IlCompiler
 {
     bool _dynamicCasts;
     int _dynamicScan;
-    WasmFunction? _dynamicHelper, _dynamicThrow, _dynamicGet, _dynamicNotFound;
+    WasmFunction? _dynamicHelper, _dynamicThrow, _dynamicGet, _dynamicNotFound, _dynamicStoreFits;
     // (per interface method called: the implementation interfaces the object may answer with, and their default methods for it)
     readonly Dictionary<MethodDesc, List<(TypeDesc Impl, MethodDesc Method)>> _dynamicImpls = new();
     readonly HashSet<(MethodDesc, TypeDesc)> _dynamicPairs = [];
@@ -42,19 +42,23 @@ public sealed partial class IlCompiler
             _dynamicThrow = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "ThrowInvalidCast"));
             _dynamicGet = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "GetImplementation"));
             _dynamicNotFound = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "ThrowEntryPointNotFound"));
+            _dynamicStoreFits = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "StoreFits"));
             any = true;
         }
-        // the calls through interfaces: each slot's implementation interfaces and their methods (stage 2: no generic methods yet)
+        // the calls through interfaces: each slot's implementation interfaces and their methods 
         var annotated = _types.Where(IsDynamicImplementation).ToList();
         foreach (var slot in _stubs.Keys.ToList())
         {
-            if (!slot.OwningType.IsInterface || slot.HasInstantiation) continue;
+            if (!slot.OwningType.IsInterface || slot.IsGenericMethodDefinition) continue;
             if (_dynamicSlots.Add(slot)) { TypeId(slot.OwningType); Reflectable(slot.OwningType); any = true; }
             foreach (var impl in annotated)
             {
                 if (!impl.CanCastTo(slot.OwningType) || !_dynamicPairs.Add((slot, impl))) continue;
                 any = true;
-                if (_ctx.GetVirtualMethodAlgorithmForType(impl).ResolveInterfaceMethodToDefaultImplementationOnType(slot, impl, out var dim) != DefaultInterfaceMethodResolution.DefaultImplementation || dim.IsAbstract) continue;
+                // (a generic method: the definition's default method, instantiated as the call is)
+                var defSlot = slot.HasInstantiation ? slot.GetMethodDefinition() : slot;
+                if (_ctx.GetVirtualMethodAlgorithmForType(impl).ResolveInterfaceMethodToDefaultImplementationOnType(defSlot, impl, out var dim) != DefaultInterfaceMethodResolution.DefaultImplementation || dim.IsAbstract) continue;
+                if (slot.HasInstantiation) dim = _ctx.GetInstantiatedMethod(dim.GetMethodDefinition(), slot.Instantiation);
                 FunctionFor(dim);
                 if (!_dynamicImpls.TryGetValue(slot, out var list)) _dynamicImpls[slot] = list = [];
                 list.Add((impl, dim));
@@ -77,7 +81,7 @@ public sealed partial class IlCompiler
     /// the receiver; none is EntryPointNotFoundException (NativeAOT: IDynamicInterfaceCastable.GetDynamicInterfaceImplementation).</summary>
     void EmitDynamicDispatch(Emitter e, WasmFunction f, MethodDesc slot, int tid, List<int> dynIds, System.Func<TypeDesc, int> final)
     {
-        if (!_dynamicCasts || !slot.OwningType.IsInterface || slot.HasInstantiation || dynIds.Count == 0) return;
+        if (!_dynamicCasts || !slot.OwningType.IsInterface || slot.IsGenericMethodDefinition || dynIds.Count == 0) return;
         int impl = e.AddLocal(ValType.I32);
         EmitIdTest(e, tid, dynIds);
         e.If();
@@ -98,6 +102,27 @@ public sealed partial class IlCompiler
 
     /// <summary>The constructed types that implement IDynamicInterfaceCastable.</summary>
     List<TypeDesc> DynamicTypes() => _constructedOrder.Where(x => x.IsIDynamicInterfaceCastable).ToList();
+
+    /// <summary>Rt.StoreCheck (a store into an array of a covariant type) asks the object too: before the check as it was, an object whose
+    /// type implements IDynamicInterfaceCastable that the array's element type does not statically admit is asked
+    /// (DynamicCastable.StoreFits; NativeAOT's StelemRef path). The check as it was is kept as a function of its own.</summary>
+    void EmitDynamicStoreCheck(System.Func<TypeDesc, int> final)
+    {
+        if (!_dynamicCasts) return;
+        var m = CoreMethod("Il2Wasm.Runtime", "Rt", "StoreCheck");
+        if (!_functions.TryGetValue(m, out var f)) return;
+        var inner = Module.AddFunction("rt.store_check_static", f.Type);
+        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        int tid = e.AddLocal(ValType.I32);
+        e.Get(1); e.If();
+        e.Get(1); e.Load(WOp.I32Load, 4); e.Set(tid);
+        EmitIdTest(e, tid, DynamicTypes().Select(final));
+        e.If(); e.Get(0); e.Get(1); e.Call(_dynamicStoreFits!); e.If(); e.Op(WOp.Return); e.End(); e.End();
+        e.End();
+        e.Get(0); e.Get(1); e.Call(inner);
+    }
 
     /// <summary>The cast functions of interfaces, written again with the object asked (throwing: a cast that fails is the object's to
     /// refuse): the static test, then IsInterfaceImplemented(interface, true), then InvalidCastException.</summary>
