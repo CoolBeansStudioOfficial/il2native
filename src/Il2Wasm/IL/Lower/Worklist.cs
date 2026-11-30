@@ -92,6 +92,9 @@ public sealed partial class IlCompiler
             foreach (var sf in s.StaticsRead) Init(sf.OwningType);
             foreach (var sf in s.StaticsWritten) Init(sf.OwningType);
             foreach (var t in s.Initializes) Init(t);
+            // (the worklist never solves or lowers a body: the summary is what it keeps, the IR of a reached method goes; this was most of what
+            // the passes held, and the final round imports what it lowers itself)
+            u.Body = null;
         }
 
         void Constructed(TypeDesc t)
