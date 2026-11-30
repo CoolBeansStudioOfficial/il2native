@@ -853,7 +853,7 @@ public sealed partial class IlCompiler
     internal WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested)
     {
         var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
-        if (_guardFallbacks.TryGetValue(key, out var g)) return g.F;
+        if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
         DispatchFor(slot);
         var f = Module.AddFunction("guard fallback " + slot, Sig(slot));
         _guardFallbacks[key] = (f, slot, tested.ToHashSet());
