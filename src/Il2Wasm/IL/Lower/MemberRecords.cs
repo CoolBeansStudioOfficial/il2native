@@ -184,9 +184,10 @@ public sealed partial class IlCompiler
         var queries = ResolveMemberQueries();
         // (MakeGenericType and MakeGenericMethod over what the flow follows: the instances exist and can be found by their Type objects)
         _extraMethods.Clear();
-        foreach (var gt in Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Distinct().ToList())
+        var open = OpenGenericInstances();
+        foreach (var gt in Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList())
             if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
-        _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Distinct().ToList();
+        _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList();
         _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Distinct().ToList();
         if (!hasMeta) return made;
         foreach (var mm in _madeMethods)
@@ -201,6 +202,12 @@ public sealed partial class IlCompiler
         TokenQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
+        // (the data of the attributes the program reads (Lower/AttributeData.cs): the attribute types' constructors and named members, which
+        // CustomAttributeData.Constructor and NamedArguments find by name)
+        if (_attributeData != null)
+            foreach (var (af, (actor, _)) in _attributeValues)
+                if (_attributeDataIds.Contains(af) && actor.OwningType is MetadataType amt && !amt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+                { Reflectable(amt); NoteTypeOf(amt); queries.Add(new MemberQuery(amt, QKind.Member, null, QInstance | QPublic | QNonPublic)); }
         if (queries.Count == 0) return made;
         _ = 0;
         if (s_traceMembers && (_memberQueries == null || _memberQueries.Count != queries.Count))
@@ -211,7 +218,7 @@ public sealed partial class IlCompiler
         // (a type a query reaches through a base type or a name is a Type object the program can get)
         foreach (var q in queries) if (q.Target is MetadataType qt && q.Kind != QKind.Array && !qt.IsGenericDefinition && !qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_typeIds.ContainsKey(qt)) { Reflectable(qt); NoteTypeOf(qt); made = true; }
         var candidates = new List<TypeDesc>(_types);
-        var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects));
+        var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects).Concat(open));
         // (queries that make the array type of an enum, Enum.GetValues: not members; an unknown Type is any enum the program names)
         foreach (var aq in queries.Where(q => q.Kind == QKind.Array).ToList())
         {
