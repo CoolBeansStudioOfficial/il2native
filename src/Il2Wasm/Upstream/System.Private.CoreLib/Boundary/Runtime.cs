@@ -5386,8 +5386,9 @@ namespace Il2Wasm.Runtime
         {
             if (list == 0) return;
             if (idx < 0) idx = Mem.LoadI32(list + sizeOff) - 1;
-            if (idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
-            PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+            if (idx >= 0 && idx < Mem.LoadI32(list + sizeOff)) PartAttach(c, ListElement(list, idx, itemsOff, dataOff), uOff);
+            // (a list somebody holds, count below -2, holds the owner while it has an element)
+            if (Mem.LoadI32(list) < -2) PartListFixTo(c, list, Mem.LoadI32(list + sizeOff) > 0);
         }
 
         /// <summary>Before c.F.RemoveAt(idx) or F[idx] = other: the element at idx goes detached.</summary>
@@ -5395,6 +5396,8 @@ namespace Il2Wasm.Runtime
         {
             if (list == 0 || idx < 0 || idx >= Mem.LoadI32(list + sizeOff)) return;
             PartToDetached(c, ListElement(list, idx, itemsOff, dataOff), uOff, false);
+            // (the removal that follows leaves one element fewer)
+            if (Mem.LoadI32(list) < -2) PartListFixTo(c, list, Mem.LoadI32(list + sizeOff) > 1);
         }
 
         /// <summary>Before c.F.Clear(): every element goes detached.</summary>
@@ -5403,10 +5406,15 @@ namespace Il2Wasm.Runtime
             if (list == 0) return;
             int n = Mem.LoadI32(list + sizeOff);
             for (int i = 0; i < n; i++) PartToDetached(c, ListElement(list, i, itemsOff, dataOff), uOff, false);
+            if (Mem.LoadI32(list) < -2) PartListFixTo(c, list, false);
         }
 
-        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached.</summary>
-        public static void PartListDetachItem(int c, int p, int uOff) => PartToDetached(c, p, uOff, false);
+        /// <summary>Before c.F.Remove(p): p, when it is attached to c, goes detached; a held list whose only element it is stops holding c.</summary>
+        public static void PartListDetachItem(int c, int list, int p, int uOff, int itemsOff, int sizeOff, int dataOff)
+        {
+            PartToDetached(c, p, uOff, false);
+            if (list != 0 && Mem.LoadI32(list) < -2 && Mem.LoadI32(list + sizeOff) == 1 && ListElement(list, 0, itemsOff, dataOff) == p) PartListFixTo(c, list, false);
+        }
 
         // ---- the list's hold on its owner (docs/MEMORY-IR.md 5.2, parts held by a List<P>). The list, held by its owner's
         // slot, is a part of the owner as any: its count is -(k + 2), k the references from outside (the slot's is not
@@ -5516,7 +5524,12 @@ namespace Il2Wasm.Runtime
             if (list == 0 || Mem.LoadI32(list) >= -2) return;
             int info = PartListInfo(Mem.LoadI32(list + 4));
             if (info == 0) return;
-            bool want = Mem.LoadI32(list + ((info >> 8) & 0xFF)) > 0;
+            PartListFixTo(c, list, Mem.LoadI32(list + ((info >> 8) & 0xFF)) > 0);
+        }
+
+        /// <summary>The held list (count below -2) holds c exactly when `want`.</summary>
+        static void PartListFixTo(int c, int list, bool want)
+        {
             int have = PhHas(list);
             if (want && have == 0) PhPut(list, c);
             else if (!want && have != 0) PhTake(list);

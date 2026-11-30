@@ -36,7 +36,6 @@ public sealed partial class IlCompiler
     internal WasmFunction PartListInfoFn => LateFn(ref _partListInfoFn, "rt.part_list_info", s_i_i);
     internal WasmFunction PartListSlotAttachFn => PartRt("PartListSlotAttach");
     internal WasmFunction PartListSlotDetachFn => PartRt("PartListSlotDetach");
-    internal WasmFunction PartListFixFn => PartRt("PartListFix");
     internal WasmFunction PartRt(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", name));
     internal WasmFunction PartAttachFn => PartRt("PartAttach");
     internal WasmFunction PartDetachFn => PartRt("PartDetach");
