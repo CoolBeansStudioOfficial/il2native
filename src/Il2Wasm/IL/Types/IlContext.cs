@@ -102,8 +102,19 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static bool IsCanonTemplate(TypeDesc t)
     {
         if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false, IsInterface: false } mt) return false;
-        foreach (var a in mt.Instantiation) if (a is not CanonBaseType) return false;
-        return true;
+        return CanonShape(mt);
+    }
+
+    /// <summary>An instance with at least one __Canon argument whose other arguments are concrete types (Dictionary&lt;__Canon,int&gt;): a canonical form, as NativeAOT's specific canonical forms are.</summary>
+    static bool CanonShape(MetadataType mt)
+    {
+        bool any = false;
+        foreach (var a in mt.Instantiation)
+        {
+            if (a is CanonBaseType) any = true;
+            else if (a.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        }
+        return any;
     }
 
     /// <summary>A generic struct instance over __Canon alone (Span&lt;__Canon&gt;, List&lt;__Canon&gt;.Enumerator): its methods are shared by every reference-type instantiation, told which
@@ -111,8 +122,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static bool IsCanonStruct(TypeDesc t)
     {
         if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: true } mt) return false;
-        foreach (var a in mt.Instantiation) if (a is not CanonBaseType) return false;
-        return true;
+        return CanonShape(mt);
     }
 
     /// <summary>Where a canonical template's objects keep the id of their exact type.</summary>

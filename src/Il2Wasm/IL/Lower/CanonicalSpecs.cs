@@ -75,6 +75,7 @@ public sealed partial class IlCompiler
             var t = _constructedOrder[_canonScan];
             if (!IlContext.IsCanonTemplate(t)) continue;
             _canonTemplateList.Add(t);
+            Reflectable(t);
             any = true;
         }
         // (a generic method made over __Canon: the argument ids of its entry name __Canon)
@@ -114,6 +115,9 @@ public sealed partial class IlCompiler
                 if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition())
                     && t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
         }
+        // (the shared generic structs the program has types of: a made instance's record finds its template among them)
+        foreach (var t in _types.ToList())
+            if (IlContext.IsCanonStruct(t) && !_canonStructList.Contains(t)) { _canonStructList.Add(t); Reflectable(t); TypeId(t.GetTypeDefinition()); Reflectable(t.GetTypeDefinition()); any = true; }
         // (the instances the program makes of a definition with a template are types a made instance can be asked to be: they have names and arguments)
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } mi && !mi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
@@ -229,12 +233,12 @@ public sealed partial class IlCompiler
         void W(int v) => b.AddRange(System.BitConverter.GetBytes(v));
         W(count);
         W(_typeIds.ContainsKey(_ctx.CanonType) ? final(_ctx.CanonType) : -1);
-        var templates = CanonTemplates.Where(t => _typeIds.ContainsKey(t) && _typeIds.ContainsKey(t.GetTypeDefinition())).ToList();
+        var templates = CanonTemplates.Concat(_canonStructList).Where(t => _typeIds.ContainsKey(t) && _typeIds.ContainsKey(t.GetTypeDefinition())).ToList();
         W(templates.Count);
         foreach (var t in templates)
         {
             var dt = (DefType)t;
-            W(final(t.GetTypeDefinition())); W(final(t)); W(IlContext.HiddenIdOffset(dt));
+            W(final(t.GetTypeDefinition())); W(final(t)); W(t.IsValueType ? 0 : IlContext.HiddenIdOffset(dt));
             W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0);
         }
         W(_specDefs.Count);
@@ -348,10 +352,10 @@ public sealed partial class IlCompiler
             e.End();
         }
         // (a made array: its exact id is the word after its elements)
-        if (_canonArrayType != null && _typeIds.ContainsKey(_canonArrayType))
+        foreach (var (cat, es) in CanonArrayTemplates())
         {
-            e.Get(tid); e.I32(final(_canonArrayType)); e.Op(WOp.I32Eq); e.If();
-            e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
+            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
+            e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
             e.End();
         }
         e.Get(tid);
@@ -362,6 +366,23 @@ public sealed partial class IlCompiler
 
     /// <summary>The program's array of __Canon: the template of the arrays of made instances and of reference types the program makes no arrays of.</summary>
     TypeDesc? _canonArrayType;
+    readonly List<ArrayType> _canonStructArrays = [];
+    readonly List<TypeDesc> _canonStructList = [];
+
+    /// <summary>The program's arrays of shared generic structs (Entry&lt;__Canon,int&gt;[]): template arrays like the array of __Canon, with their elements' own size.</summary>
+    internal void NoteCanonStructArray(ArrayType at)
+    {
+        if (_canonStructArrays.Contains(at)) return;
+        _canonStructArrays.Add(at);
+        Constructed(at); Reflectable(at);
+    }
+
+    /// <summary>Every template array: the array of __Canon (a reference's size), and the arrays of shared generic structs.</summary>
+    IEnumerable<(ArrayType At, int Size)> CanonArrayTemplates()
+    {
+        if (_canonArrayType is ArrayType ca && _typeIds.ContainsKey(ca)) yield return (ca, 4);
+        foreach (var at in _canonStructArrays) if (_typeIds.ContainsKey(at)) yield return (at, SizeOfAny(at.ElementType));
+    }
     WasmFunction? _arrayStore;
 
     /// <summary>Wraps Rt.StoreCheck: a store into a made array is checked against its exact element type.</summary>

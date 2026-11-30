@@ -45,6 +45,28 @@ namespace Il2Wasm.Runtime
         static void Unlock() { Atomic.Store32(ref s_lock, 0); }
 
         /// <summary>The template a canonical instance of the definition is made from (-1: the definition has none, as an interface).</summary>
+        /// <summary>The template an instance of the definition over these arguments is made from: the canonical form whose concrete arguments are equal and whose __Canon
+        /// positions are reference types (-1: none).</summary>
+        public static int TemplateFor(int def, int[] args)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 8), canon = CanonId;
+            for (int i = 0; i < n; i++)
+            {
+                if (Mem.LoadI32(info + 12 + 24 * i) != def) continue;
+                int t = Mem.LoadI32(info + 16 + 24 * i), ga = TypeInfo.GenericArgs(t);
+                if (Mem.LoadI32(ga) != args.Length) continue;
+                bool fits = true;
+                for (int k = 0; k < args.Length && fits; k++)
+                {
+                    int ta = Mem.LoadI32(ga + 4 + 4 * k);
+                    if (ta == canon) fits = (TypeInfo.Flags(args[k]) & 1) == 0 && (TypeInfo.Flags2(args[k]) & 32) == 0;
+                    else fits = ta == args[k];
+                }
+                if (fits) return t;
+            }
+            return -1;
+        }
+
         public static int TemplateOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
@@ -154,10 +176,10 @@ namespace Il2Wasm.Runtime
                     for (int k = 0; k < args.Length && same; k++) same = Mem.LoadI32(r + RFixed + 4 * k) == args[k];
                     if (same) return Base + i;
                 }
-                int template = def == ArrayDef ? CanonArrayId : TemplateOf(def);
+                int template = def == ArrayDef ? ArrayTemplateFor(args[0]) : TemplateFor(def, args);
                 if (def == ArrayDef && template < 0) return -1;
                 if (template < 0 && SpecOf(def) == 0 && (TypeInfo.Flags(def) & 8) == 0) return -1;
-                if (template >= 0) for (int k = 0; k < args.Length; k++) if (args[k] < 0 || (TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0) return -1;
+                for (int k = 0; k < args.Length; k++) if (args[k] < 0) return -1;
                 if (!create) return -1;
                 int rec = Rt.Alloc(RFixed + 4 * args.Length);
                 Mem.StoreI32(rec + RDef, def); Mem.StoreI32(rec + RTemplate, template); Mem.StoreI32(rec + RCount, args.Length);
@@ -183,9 +205,10 @@ namespace Il2Wasm.Runtime
         public static int MakeGeneric(int def, int[] args)
         {
             if (TemplateOf(def) < 0) return -1;
-            for (int k = 0; k < args.Length; k++)
-                if ((TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0)
-                    throw new PlatformNotSupportedException("il2wasm: " + TypeInfo.FullName(def) + " over the value type " + TypeInfo.FullName(args[k]) + " is not a type the program makes (no code exists for it)");
+            if (TemplateFor(def, args) < 0)
+                for (int k = 0; k < args.Length; k++)
+                    if ((TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0)
+                        throw new PlatformNotSupportedException("il2wasm: " + TypeInfo.FullName(def) + " over the value type " + TypeInfo.FullName(args[k]) + " is not a type the program makes (no code exists for it)");
             return Intern(def, args, true);
         }
 
@@ -476,6 +499,14 @@ namespace Il2Wasm.Runtime
             }
             var args = new int[0];
             if (ownerDef == -3) args = margs; // (a shared generic struct's method: the record holds the struct's own arguments)
+            else if (ownerDef <= -100)
+            {
+                // (a generic method of a shared generic struct: the struct's arguments, -100 - ownerDef of them, then the method's)
+                int k = -100 - ownerDef;
+                args = new int[k]; for (int i = 0; i < k; i++) args[i] = margs[i];
+                var mm = new int[margs.Length - k]; for (int i = 0; i < mm.Length; i++) mm[i] = margs[k + i];
+                margs = mm;
+            }
             else if (ownerDef >= 0)
             {
                 int exact = o != null ? ExactTypeId(o) : Mem.LoadI32(rec);
@@ -526,20 +557,42 @@ namespace Il2Wasm.Runtime
         {
             int a = IsDynamic(elem) ? -1 : TypeInfo.ArrayOf(elem);
             if (a >= 0 || !Rt.CanonOn() || elem < 0) return a;
-            if ((TypeInfo.Flags(elem) & 1) != 0 || (TypeInfo.Flags2(elem) & 32) != 0 || (TypeInfo.Flags(elem) & 4) != 0 && TypeInfo.Rank(elem) != 1) return -1;
+            if ((TypeInfo.Flags2(elem) & 32) != 0 || (TypeInfo.Flags(elem) & 4) != 0 && TypeInfo.Rank(elem) != 1) return -1;
+            // (a value type: only a made instance of a shared generic struct, whose template has a program array: Entry<__Canon,int>[])
+            if (ArrayTemplateFor(elem) < 0) return -1;
             return Intern(ArrayDef, new[] { elem }, true);
+        }
+
+        /// <summary>The program's array type every array of this element shares: __Canon[] for a reference type, the array of the struct template for a made struct (-1: none).</summary>
+        static int ArrayTemplateFor(int elem)
+        {
+            if (IsDynamic(elem))
+            {
+                int t = Forward(elem);
+                if ((TypeInfo.Flags(t) & 1) != 0) return TypeInfo.ArrayOf(t);
+                return CanonArrayId;
+            }
+            return (TypeInfo.Flags(elem) & 1) != 0 ? -1 : CanonArrayId;
         }
 
         /// <summary>A new array of a made array type (its exact id after its elements).</summary>
         public static int NewDynArray(int length, int arrayId)
         {
             if (length < 0) ThrowHelpers.Overflow();
-            long total = 16L + 4L * length + 4;
+            int es = ElementSizeOf(arrayId);
+            long total = 16L + (long)es * length + 4;
             if (total > 0x7FFF0000L) ThrowHelpers.OutOfMemory();
             int a = Rt.AllocObject((int)total, Forward(arrayId));
             Mem.StoreI32(a + 12, length);
-            Mem.StoreI32(a + 16 + 4 * length, arrayId);
+            Mem.StoreI32(a + 16 + es * length, arrayId);
             return a;
+        }
+
+        /// <summary>The size of an element of a made array type: a reference's, or its struct template's.</summary>
+        static int ElementSizeOf(int arrayId)
+        {
+            int el = TypeInfo.ElementId(Forward(arrayId));
+            return (TypeInfo.Flags(el) & 1) != 0 ? TypeInfo.Size(el) : 4;
         }
 
         /// <summary>The header id a made type's objects have: the template's.</summary>
@@ -559,7 +612,7 @@ namespace Il2Wasm.Runtime
             int exact = ExactTypeId(source);
             int len = ((Array)source).Length;
             int copy = NewDynArray(len, exact);
-            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Take<Array>(copy), 0, len, 4);
+            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Take<Array>(copy), 0, len, ElementSizeOf(exact));
             return copy;
         }
 
@@ -612,7 +665,7 @@ namespace Il2Wasm.Runtime
         {
             int at = ArrayFor(elementId);
             if (at < 0) throw new PlatformNotSupportedException("shared generic code: an array of " + TypeInfo.FullName(elementId) + " is not a type the program makes (no code exists for it)");
-            return IsDynamic(at) ? NewDynArray(length, at) : Rt.AllocArray(length, 4, at);
+            return IsDynamic(at) ? NewDynArray(length, at) : Rt.AllocArray(length, (TypeInfo.Flags(elementId) & 1) != 0 ? TypeInfo.Size(elementId) : 4, at);
         }
 
         /// <summary>The definition of a made instance (-1: not one).</summary>

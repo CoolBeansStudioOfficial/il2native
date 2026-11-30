@@ -1587,7 +1587,7 @@ public sealed partial class IlCompiler
             if (!unbox && (CanonTemplates.Count > 0 || _canonArrayType != null))
             {
                 var tmplIds = CanonTemplates.Where(x => _typeIds.ContainsKey(x)).Select(Final).ToList();
-                if (_canonArrayType != null && _typeIds.ContainsKey(_canonArrayType)) tmplIds.Add(Final(_canonArrayType));
+                foreach (var (cat, _) in CanonArrayTemplates()) tmplIds.Add(Final(cat));
                 int th = e.AddLocal(ValType.I32);
                 e.Get(0); e.Load(WOp.I32Load, 4); e.Set(th);
                 if (!IlContext.IsCanonTemplate(t))
@@ -1639,7 +1639,7 @@ public sealed partial class IlCompiler
                         e.End(); e.End();
                     }
                     else if (Kinds.Counted(at.ElementType)) { e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false)); }
-                    e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at) + (IlContext.CanonEnabled && at.ElementType is CanonBaseType ? 4 : 0)); e.Op(WOp.I32Add);
+                    e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at) + (IlContext.CanonEnabled && (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType)) ? 4 : 0)); e.Op(WOp.I32Add);
                 }
                 else if (x.IsString)
                 {
