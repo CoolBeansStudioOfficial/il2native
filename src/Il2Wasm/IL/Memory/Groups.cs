@@ -1556,13 +1556,18 @@ public sealed partial class ProgramSolution
                     {
                         // (WeakSlots.ExchangeDependent's second argument, Rt.LinkDependent's first: DependentHandle's
                         // constructor and setter)
-                        if (n.Op != Opc.Call || n.X is not MethodDesc cm) continue;
+                        if (n.Op is not (Opc.Call or Opc.NewObj) || n.X is not MethodDesc cm) continue;
+                        if (Groups.Trace != null && n.Op is Opc.Call or Opc.NewObj && cm.OwningType is MetadataType dht && dht.GetName() == "DependentHandle" && dht.GetNamespace() == "System.Runtime" && cm.GetName() is ".ctor" or "UnsafeSetDependent" or "set_Dependent" or "SetDependent")
+                            Console.Error.WriteLine($"groups: dependent caller {m} -> {cm}: args {string.Join(" | ", n.A.Select(a => a.Op + " " + a.Type + " " + (S.ExactTypes(m, a) is { } e ? e.Count().ToString() + " types" : "Top")))}");
+                        if (Groups.Trace != null && n.Op is Opc.Call or Opc.NewObj && cm.OwningType is MetadataType cwt && cwt.GetName() == "ConditionalWeakTable`2" && cwt.Instantiation.Length == 2 && cwt.Instantiation[0].IsObject && cwt.Instantiation[1].IsObject && m.OwningType != cwt && !(m.OwningType is MetadataType mo && mo.ContainingType == cwt))
+                            Console.Error.WriteLine($"groups: CWT<object,object> caller {m} -> {cm.GetName()}: args {string.Join(" | ", n.A.Select(a => a.Op + " " + a.Type + " " + (S.ExactTypes(m, a) is { } e ? e.Count().ToString() + " types" : "Top")))}");
                         int arg = cm.GetName() == "ExchangeDependent" && ProgramState.IsDependentSetter(cm) ? 1
                             : cm.GetName() == "LinkDependent" && cm.OwningType is MetadataType rt && rt.GetName() == "Rt" && rt.GetNamespace() == "Il2Wasm.Runtime" ? 0 : -1;
                         if (arg < 0) continue;
                         IdSet? v = null;
                         if (n.A.Length > arg && AddressOfArg(n.A[arg]) is { } obj && S.ExactTypes(m, obj) is { } ex)
                             v = S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
+                        if (v == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent value unknown at {m}: {n.Op} {cm} arg {(n.A.Length > arg ? n.A[arg].Op + " " + n.A[arg].Type : "-")}");
                         values = values is { } a && v is { } c ? S.Pool.Join(a, c) : null;
                     }
             }
@@ -1578,6 +1583,8 @@ public sealed partial class ProgramSolution
         static Node? AddressOfArg(Node a)
         {
             if (a.Op == Opc.Call && a.X is MethodDesc am && am.GetName() == "AddressOf" && a.A.Length == 1) return a.A[0];
+            // (Rt.LinkDependent returns its first argument: the address it was given)
+            if (a.Op == Opc.Call && a.X is MethodDesc lm && lm.GetName() == "LinkDependent" && lm.OwningType is MetadataType lt && lt.GetName() == "Rt" && a.A.Length > 0) return AddressOfArg(a.A[0]);
             if (a.Op == Opc.Phi)
             {
                 Node? r = null;
