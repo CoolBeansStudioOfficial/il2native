@@ -729,7 +729,7 @@ sealed class Analyzer
         if (Borrows.BreakSpec) return false;
         if (wild && (alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
         if (stored is not { } k) return false;
-        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value));
+        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value));
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         if (hit)
         {
@@ -744,6 +744,22 @@ sealed class Analyzer
         // the old value's release (a counted slot)
         if (oldType != null && Kinds.Counted(oldType) && Release(g, alias, oldType)) return true;
         return false;
+    }
+
+    /// <summary>A self-store puts back what its own slot holds (MEMORY-IR 4.6: the borrowed value stored into the slot it was
+    /// read from, same base): then nothing is displaced. A member value stored into a slot of the same key that it was not read
+    /// from (a list reversed in place, `n.Next = prev` with `prev` a phi of `n`) displaces the old value, which is released and
+    /// may be the very value the group borrows (`next = n.Next`): that is a write to the path, not a self-store.</summary>
+    static bool StoresOwnSlot(Node st, Node value)
+    {
+        while (IsCast(value) && value.A.Length > 0) value = value.A[0];
+        switch (st.Op)
+        {
+            case Opc.StFld: return value.Op == Opc.LdFld && value.X == st.X && value.A.Length > 0 && st.A.Length > 0 && value.A[0] == st.A[0];
+            case Opc.StSFld: return value.Op == Opc.LdSFld && value.X == st.X;
+            case Opc.StElem: return value.Op == Opc.LdElem && value.A.Length > 1 && st.A.Length > 1 && value.A[0] == st.A[0] && value.A[1] == st.A[1];
+            default: return false;
+        }
     }
 
     /// <summary>A call's effects on a group: the callees' whole Mods when the group is live into a handler the call's
