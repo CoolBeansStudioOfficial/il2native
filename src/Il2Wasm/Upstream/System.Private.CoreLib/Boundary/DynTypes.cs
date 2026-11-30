@@ -19,6 +19,9 @@ namespace Il2Wasm.Runtime
         /// <summary>The id of the object's exact type: its header's, or a canonical template's hidden word.</summary>
         [Intrinsic] public static extern int ExactTypeId(object o);
 
+        /// <summary>An operation of shared canonical code that needs the exact type arguments (not lowered yet).</summary>
+        public static void Unsupported(string op) => throw new PlatformNotSupportedException("shared generic code: " + op + " not supported yet");
+
         public static int Base => Mem.LoadI32(Info());
         public static int CanonId => Mem.LoadI32(Info() + 4);
 

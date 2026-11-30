@@ -626,8 +626,40 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ operations
 
+    /// <summary>The operation of shared canonical code (a template's method) whose answer depends on the exact type arguments, which code compiled over
+    /// __Canon cannot give until it has the runtime-determined lookups (Lower/CanonicalSpecs.cs): its name, else null. A reflection thunk is the runtime's own
+    /// (it casts to the template and passes arguments unchecked).</summary>
+    string? CanonDependent(Node n)
+    {
+        if (!IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
+        static bool Canon(TypeDesc? t) => t != null && t.IsCanonicalSubtype(CanonicalFormKind.Any);
+        switch (n.Op)
+        {
+            case Opc.CastClass: case Opc.IsInst: case Opc.UnboxAny: return n.X is TypeDesc t1 && Canon(t1) ? "a cast to a type that depends on a type argument" : null;
+            case Opc.TypeOf: return n.X is TypeDesc t2 && Canon(t2) ? "typeof of a type argument" : null;
+            case Opc.NewArr: return n.X is TypeDesc t3 && Canon(t3) ? "newarr of a type that depends on a type argument" : null;
+            case Opc.NewObj: return n.X is MethodDesc c && Canon(c.OwningType) ? "newobj of a type that depends on a type argument" : null;
+            case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA: return n.X is FieldDesc f && Canon(f.OwningType) ? "a static field of a generic type" : null;
+            case Opc.Call:
+                if (n.X is MethodDesc m)
+                {
+                    if (m.Signature.IsStatic && Canon(m.OwningType)) return "a static method of a generic type";
+                    if (m.HasInstantiation && Enumerable.Range(0, m.Instantiation.Length).Any(i => Canon(m.Instantiation[i]))) return "a generic method over a type argument";
+                }
+                return null;
+        }
+        return null;
+    }
+
     void EmitOp(Node n)
     {
+        if (CanonDependent(n) is { } unsupported)
+        {
+            E.I32Addr(C.StringLiteral(unsupported));
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            E.Op(WOp.Unreachable);
+            return;
+        }
         switch (n.Op)
         {
             case Opc.Arg: case Opc.Phi: return;
