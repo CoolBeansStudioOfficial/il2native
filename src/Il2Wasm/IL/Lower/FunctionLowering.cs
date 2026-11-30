@@ -240,6 +240,7 @@ sealed partial class FunctionLowering
         else if (_spEntry >= 0) { E.GGet(C.StackPointer); E.Set(_spEntry); }
         // (pre-create the locals of the reference values: the cleanup below names them all)
         foreach (var v in _own.CountedValues) if (v.Op != Opc.Const && v.Kind != VK.Struct) L(v);
+        PrepareRdLookups();
         // (the shape the back end's passes know: block $ok, block $c (exnref), try_table, the body, br $ok)
         Label? cleanup = null, ok = null;
         int exn = -1;
@@ -653,7 +654,8 @@ sealed partial class FunctionLowering
 
     void EmitOp(Node n)
     {
-        if (CanonDependent(n) is { } unsupported)
+        if (n.I != 0 && TryRdOp(n)) return;
+        if (CanonDependent(n) is { } unsupported && !(n.Op == Opc.NewObj && RdTypeOf(n) != null))
         {
             E.I32Addr(C.StringLiteral(unsupported));
             E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
@@ -1618,6 +1620,7 @@ sealed partial class FunctionLowering
         C.CctorCheckForCall(E, ctor);
         // (2.3: an object that does not outlive the frame is made in it)
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
+        else if (RdTypeOf(n) is { } rdNew) { int rtid = RdTid(n, rdNew); E.Get(rtid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate"))); Set(n); }
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }
         // (IL2WASM_IMMORTAL_ROOTS: the entry method's one object of a type nothing else makes is never freed, Memory/Immortals.cs)
         if (!_frameObj.ContainsKey(n) && C.Solution is { } immSol && immSol.IsImmortalType(t)) { E.Get(L(n)); E.I32(-1); E.Store(WOp.I32Store); }

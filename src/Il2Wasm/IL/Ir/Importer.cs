@@ -337,6 +337,25 @@ public sealed partial class Importer
         }
     }
 
+    MethodIL? _rdIl;
+    bool _rdTried;
+
+    /// <summary>For a method of a canonical template: the runtime-determined form of what an IL token names, when it differs (it names a type argument of the
+    /// template), as an index for Node.I (RdRegistry); else 0.</summary>
+    internal int RdIndexOf(int token)
+    {
+        if (!_rdTried)
+        {
+            _rdTried = true;
+            if (Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
+                && Internal.IL.EcmaMethodIL.Create(em) is { } typicalIl)
+                _rdIl = new InstantiatedMethodIL(_method.GetSharedRuntimeFormMethodTarget(), typicalIl);
+        }
+        if (_rdIl == null) return 0;
+        var o = _rdIl.GetObject(token);
+        return o is TypeDesc { IsRuntimeDeterminedSubtype: true } or MethodDesc { OwningType.IsRuntimeDeterminedSubtype: true } ? RdRegistry.Add(o) : 0;
+    }
+
     /// <summary>The value of a call at this offset to a constant getter, or null.</summary>
     long? ConstantCallAt(int at)
     {
@@ -655,9 +674,11 @@ public sealed partial class Importer
         }
         int _at;
 
+        int _rdPending;
         Node Add(Opc op, VK k, StackType st, TypeDesc? t, params Node[] a)
         {
             var n = I.NewNode(op, k, B, a);
+            if (_rdPending != 0 && op is Opc.CastClass or Opc.IsInst or Opc.TypeOf or Opc.NewArr or Opc.NewObj) { n.I = _rdPending; _rdPending = 0; }
             n.SType = st; n.Type = t; n.ILOffset = _at;
             // (the volatile. prefix: on the access it prefixes)
             if (_volatile && op is Opc.LdFld or Opc.StFld or Opc.LdSFld or Opc.StSFld or Opc.LdInd or Opc.StInd or Opc.LdObj) { n.Volatile = true; _volatile = false; }
@@ -745,6 +766,7 @@ public sealed partial class Importer
         /// <summary>One instruction; false when it ended the block.</summary>
         bool One(ref ILReader rd, ILOpcode op)
         {
+            _rdPending = 0;
             switch (op)
             {
                 case ILOpcode.nop: case ILOpcode.break_: return true;
@@ -919,10 +941,12 @@ public sealed partial class Importer
                 case ILOpcode.endfilter: Terminate(Opc.EndFilter, Pop()); return false;
 
                 case ILOpcode.call: case ILOpcode.callvirt: Call((MethodDesc)I._il.GetObject(rd.ReadILToken()), op == ILOpcode.callvirt); return true;
-                case ILOpcode.newobj: NewObj((MethodDesc)I._il.GetObject(rd.ReadILToken())); return true;
+                case ILOpcode.newobj: { int ntok = rd.ReadILToken(); _rdPending = I.RdIndexOf(ntok); NewObj((MethodDesc)I._il.GetObject(ntok)); return true; }
                 case ILOpcode.newarr:
                 {
-                    var et = (TypeDesc)I._il.GetObject(rd.ReadILToken());
+                    int atok = rd.ReadILToken();
+                    var et = (TypeDesc)I._il.GetObject(atok);
+                    _rdPending = I.RdIndexOf(atok);
                     var len = Pop();
                     if (len.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("newarr length of a " + len.SType);
                     var at = et.MakeArrayType();
@@ -1049,7 +1073,9 @@ public sealed partial class Importer
 
                 case ILOpcode.castclass: case ILOpcode.isinst:
                 {
-                    var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
+                    int ctok = rd.ReadILToken();
+                    var t = (TypeDesc)I._il.GetObject(ctok);
+                    _rdPending = I.RdIndexOf(ctok);
                     var o = Pop();
                     if (o.Kind != VK.Ref) throw Invalid($"{op} of a {o.Kind}");
                     if (CastOfBox(o, t)) { Push(o); return true; } // (BoxFolds.cs)
@@ -1073,7 +1099,9 @@ public sealed partial class Importer
                 }
                 case ILOpcode.unbox_any:
                 {
-                    var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
+                    int utok = rd.ReadILToken();
+                    var t = (TypeDesc)I._il.GetObject(utok);
+                    _rdPending = I.RdIndexOf(utok);
                     var o = Pop();
                     if (!t.IsValueType) { Push(Add(Opc.CastClass, VK.Ref, StackType.ObjRef, t, o).WithX(t)); return true; }
                     if (UnboxOfBox(o, t) is { } boxed) { Push(boxed); return true; } // (BoxFolds.cs)
@@ -1201,7 +1229,8 @@ public sealed partial class Importer
                 }
                 case ILOpcode.ldtoken:
                 {
-                    var tok = I._il.GetObject(rd.ReadILToken());
+                    int ltok = rd.ReadILToken();
+                    var tok = I._il.GetObject(ltok);
                     // typeof(T): ldtoken T, call Type.GetTypeFromHandle; known types compared with == fold to a constant
                     if (tok is TypeDesc tt && rd.HasNext && rd.PeekILOpcode() == ILOpcode.call)
                     {
@@ -1209,6 +1238,7 @@ public sealed partial class Importer
                         rd.ReadILOpcode();
                         if (I._il.GetObject(rd.ReadILToken()) is MethodDesc gth && gth.GetName() == "GetTypeFromHandle")
                         {
+                            _rdPending = I.RdIndexOf(ltok);
                             Push(Add(Opc.TypeOf, VK.Ref, StackType.ObjRef, Ctx.SystemModule.GetType("System"u8, "Type"u8)).WithX(tt));
                             return true;
                         }

@@ -1,0 +1,102 @@
+#nullable enable
+using System;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Memory;
+using Il2Wasm.IL.Types;
+using Il2Wasm.Wasm;
+using Internal.TypeSystem;
+using WOp = Il2Wasm.Wasm.Op;
+
+namespace Il2Wasm.IL.Lower;
+
+// The lookups of shared canonical code (docs/SPEC.md 6.6), after NativeAOT's generic dictionary lookups (ILCompiler.Compiler GenericDictionaryLookup.cs,
+// GenericLookupResult.cs: a type handle, a cast, an allocator, a type's array, each from the generic context): a node of a template's instance method
+// that names a type argument (typeof(T), `o is T`, (T)o, new List<T>(), new T[n]) is lowered to the exact type's id, found from `this` (the object's
+// exact type, seen as an instance of the method's own definition) by evaluating the node's type expression over that instance's arguments
+// (Boundary/DynTypes.cs: Lookup). The node itself carries the canonical form (X), which every pass sees; Node.I is the index of its runtime-determined
+// form (Ir/RdRegistry.cs). A static method or a generic method has no `this` to ask: its operations still throw (the hidden context parameter is the
+// next step).
+sealed partial class FunctionLowering
+{
+    /// <summary>The runtime-determined type a node of shared code names, when this method can look it up (an instance method of a template).</summary>
+    TypeDesc? RdTypeOf(Node n)
+    {
+        if (n.I == 0 || !IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
+        var m = _body.Method;
+        if (m.Signature.IsStatic || !IlContext.IsCanonTemplate(m.OwningType) || m.IsGenericMethodDefinition) return null;
+        var rd = RdRegistry.Get(n.I);
+        TypeDesc? t = n.Op switch
+        {
+            Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr => rd as TypeDesc,
+            Opc.NewObj => (rd as MethodDesc)?.OwningType,
+            _ => null,
+        };
+        return t != null && C.RdExpression(t) != null ? t : null;
+    }
+
+    readonly System.Collections.Generic.Dictionary<TypeDesc, int> _rdTids = new();
+
+    /// <summary>The lookups of the method's nodes, made once on entry: the plan lets go of `this` after its last use in the IR, which these are not.</summary>
+    void PrepareRdLookups()
+    {
+        if (!IlContext.CanonEnabled) return;
+        foreach (var b in _body.Blocks)
+            foreach (var n in b.Code)
+                if (n.I != 0 && RdTypeOf(n) is { } t && !_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
+    }
+
+    /// <summary>The local holding the exact id of the type a node names.</summary>
+    int RdTid(Node n, TypeDesc rdType) => _rdTids.TryGetValue(rdType, out int l) ? l : RdTidNow(rdType);
+
+    int RdTidNow(TypeDesc rdType)
+    {
+        var m = _body.Method;
+        var def = m.OwningType.GetTypeDefinition();
+        C.Reflectable(def);
+        int tid = E.AddLocal(ValType.I32);
+        E.Get(0); E.Tid(C.TypeId(def)); E.I32Addr(C.RdExpression(rdType)!);
+        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Lookup")));
+        E.Set(tid);
+        return tid;
+    }
+
+    /// <summary>A node of shared code lowered through a lookup (typeof, a cast, a type test, an array); false: it is not one.</summary>
+    bool TryRdOp(Node n)
+    {
+        if (n.Op is not (Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr) || RdTypeOf(n) is not { } rdType) return false;
+        int tid = RdTid(n, rdType);
+        switch (n.Op)
+        {
+            case Opc.TypeOf:
+                E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("System", "Type", "FromId"))); Set(n);
+                return true;
+            case Opc.NewArr:
+                Get(n.A[0]); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "NewRefArray")));
+                Set(n);
+                return true;
+            default:
+            {
+                int o = E.AddLocal(ValType.I32);
+                var isInst = C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "IsInstance"));
+                Get(n.A[0]); E.Set(o);
+                if (n.Op == Opc.CastClass)
+                {
+                    E.Get(o); E.If();
+                    E.Get(o); E.Get(tid); E.Call(isInst); E.Op(WOp.I32Eqz);
+                    E.If(); E.Get(o); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "CastFailed"))); E.End();
+                    E.End();
+                    E.Get(o);
+                }
+                else
+                {
+                    E.Get(o); E.If(ValType.I32);
+                    E.Get(o); E.Get(tid); E.Call(isInst); E.If(ValType.I32); E.Get(o); E.Else(); E.I32(0); E.End();
+                    E.Else(); E.I32(0); E.End();
+                }
+                if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); }
+                Set(n);
+                return true;
+            }
+        }
+    }
+}

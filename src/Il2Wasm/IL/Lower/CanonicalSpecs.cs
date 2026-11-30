@@ -139,9 +139,53 @@ public sealed partial class IlCompiler
         _specs[def] = (w, consts);
     }
 
+    readonly Dictionary<TypeDesc, Blob?> _rdBlobs = new();
+    readonly List<(Blob Blob, List<int> Words, Dictionary<int, TypeDesc> Consts)> _rdPendingBlobs = [];
+
+    /// <summary>The type expression of a runtime-determined type, as a blob the lookup evaluates over the arguments of the instance it is asked of (null: it
+    /// depends on a generic method's parameter, not lowered yet).</summary>
+    internal Blob? RdExpression(TypeDesc t)
+    {
+        if (_rdBlobs.TryGetValue(t, out var b)) return b;
+        var w = new List<int>();
+        var consts = new Dictionary<int, TypeDesc>();
+        Blob? result = null;
+        if (RdExpr(t, w, consts)) { result = DataBlob(new byte[4 * w.Count], 4); _rdPendingBlobs.Add((result, w, consts)); }
+        return _rdBlobs[t] = result;
+    }
+
+    bool RdExpr(TypeDesc t, List<int> o, Dictionary<int, TypeDesc> consts)
+    {
+        if (t is RuntimeDeterminedType r)
+        {
+            var d = r.RuntimeDeterminedDetailsType;
+            if (d.Kind != GenericParameterKind.Type) return false;
+            o.Add(0); o.Add(d.Index);
+            return true;
+        }
+        if (t.IsRuntimeDeterminedSubtype)
+        {
+            if (t is ArrayType { IsSzArray: true } at) { o.Add(3); return RdExpr(at.ElementType, o, consts); }
+            if (t is not MetadataType { HasInstantiation: true } mt) return false;
+            var def = mt.GetTypeDefinition();
+            NoteSpecDef(def);
+            int k = -1 - consts.Count;
+            consts[k] = def;
+            o.Add(2); o.Add(k); o.Add(mt.Instantiation.Length);
+            for (int i = 0; i < mt.Instantiation.Length; i++) if (!RdExpr(mt.Instantiation[i], o, consts)) return false;
+            return true;
+        }
+        TypeId(t); Reflectable(t);
+        int c = -1 - consts.Count;
+        consts[c] = t;
+        o.Add(1); o.Add(c);
+        return true;
+    }
+
     /// <summary>The canonical blob and the spec blob, when the ids are final (EmitTypeTables).</summary>
     void FillCanonInfo(System.Func<TypeDesc, int> final, int count)
     {
+        foreach (var (blob, words, consts) in _rdPendingBlobs) blob.Bytes = [.. words.SelectMany(x => System.BitConverter.GetBytes(x < 0 && consts.TryGetValue(x, out var ct) ? final(ct) : x))];
         if (_canonInfo == null) return;
         var b = new List<byte>();
         void W(int v) => b.AddRange(System.BitConverter.GetBytes(v));

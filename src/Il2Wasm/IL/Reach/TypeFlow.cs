@@ -167,7 +167,7 @@ sealed class FlowBuilder
         if (v.Obj is TypeDesc known && v.State == Val.S.NonNull) return Named(known);
         switch (n.Op)
         {
-            case Opc.TypeOf: return n.X is TypeDesc t ? Named(t) : FlowExpr.UnknownExpr;
+            case Opc.TypeOf: return n.X is TypeDesc t && n.I == 0 ? Named(t) : FlowExpr.UnknownExpr;
             case Opc.LdNull: return new FlowExpr();
             case Opc.Const: return new FlowExpr();
             // (an element of Type.GetInterfaces(): one of the interfaces of the types the receiver can be)

@@ -203,6 +203,59 @@ namespace Il2Wasm.Runtime
             return pos < Mem.LoadI32(args) ? TypeInfo.Type(Mem.LoadI32(args + 4 + 4 * pos)) : t;
         }
 
+        // ---- the lookups of template code (Lower/CanonicalLookups.cs): a type that depends on the instance's type arguments, at run time
+
+        /// <summary>The definition an id is an instance of (-1: not one).</summary>
+        static int DefOf(int id)
+        {
+            if (IsDynamic(id)) return Mem.LoadI32(Rec(id) + RDef);
+            int t = TypeInfo.Instances(), n = Mem.LoadI32(t), p = t + 4;
+            for (int i = 0; i < n; i++)
+            {
+                if (Mem.LoadI32(p + 4) == id) return Mem.LoadI32(p);
+                p += 12 + 4 * Mem.LoadI32(p + 8);
+            }
+            return -1;
+        }
+
+        /// <summary>The id of a type expression (the spec language) over the arguments of the instance `o` is of, seen as an instance of `ownerDef` (the
+        /// definition of the method's own type: the object's exact type or the base of it that is one).</summary>
+        public static int Lookup(object o, int ownerDef, int expr)
+        {
+            for (int x = ExactTypeId(o); x >= 0; x = TypeInfo.BaseId(x))
+            {
+                if (DefOf(x) != ownerDef) continue;
+                int ga = TypeInfo.GenericArgs(x), n = Mem.LoadI32(ga);
+                var args = new int[n];
+                for (int i = 0; i < n; i++) args[i] = Mem.LoadI32(ga + 4 + 4 * i);
+                int p = expr, id = Eval(ref p, args);
+                if (id < 0) throw new PlatformNotSupportedException("shared generic code: a type over a value-type argument is not supported");
+                return id;
+            }
+            throw new PlatformNotSupportedException("shared generic code: the type arguments of " + TypeInfo.FullName(ExactTypeId(o)) + " are not known");
+        }
+
+        /// <summary>The cast that failed, as a cast throws it.</summary>
+        public static void CastFailed(object o, int target)
+            => throw new System.InvalidCastException("Unable to cast object of type '" + TypeInfo.FullName(ExactTypeId(o)) + "' to type '" + TypeInfo.FullName(target) + "'.");
+
+        /// <summary>A new object of the exact type: the program's own type, or a made instance (its template's header id and its own hidden word).</summary>
+        public static int Allocate(int tid)
+        {
+            int header = IsDynamic(tid) ? Forward(tid) : tid;
+            int o = Rt.AllocObject(TypeInfo.Size(tid), header);
+            if (header != tid) Mem.StoreI32(o + HiddenOffset(header), tid);
+            return o;
+        }
+
+        /// <summary>A new array of a reference element type: the array type the program has for it.</summary>
+        public static int NewRefArray(int length, int elementId)
+        {
+            int at = TypeInfo.ArrayOf(elementId);
+            if (at < 0) throw new PlatformNotSupportedException("shared generic code: an array of " + TypeInfo.FullName(elementId) + " is not a type the program makes (no code exists for it)");
+            return Rt.AllocArray(length, 4, at);
+        }
+
         /// <summary>The definition of a made instance (-1: not one).</summary>
         public static int DefinitionOf(int id) => IsDynamic(id) ? Mem.LoadI32(Rec(id) + RDef) : -1;
 

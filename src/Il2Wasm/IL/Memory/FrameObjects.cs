@@ -30,7 +30,7 @@ public static class FrameObjects
         Dictionary<Node, bool>? ok = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.NewObj && n.Kind == VK.Ref && n.X is MethodDesc ctor && Candidate(ctx.Solution, ctor))
+                if (n.Op == Opc.NewObj && n.I == 0 && n.Kind == VK.Ref && n.X is MethodDesc ctor && Candidate(ctx.Solution, ctor))
                     (ok ??= new())[n] = true;
         if (ok == null) return r;
         foreach (var b in body.Blocks)
