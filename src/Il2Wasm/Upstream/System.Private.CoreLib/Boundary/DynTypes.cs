@@ -294,6 +294,34 @@ namespace Il2Wasm.Runtime
 
         static object?[]? s_contexts;
 
+        static int[]? s_ctxValues;
+        static object?[]? s_ctxObjects;
+        static int s_ctxCount;
+
+        /// <summary>The one context object of a context value: an instance id (a type's context) or the address of a generic method's record. What a delegate over a static
+        /// method of shared code holds as its target, and a fat function pointer's record holds as its value.</summary>
+        public static object ContextObject(int value)
+        {
+            Lock();
+            try
+            {
+                for (int i = 0; i < s_ctxCount; i++) if (s_ctxValues![i] == value) return s_ctxObjects![i]!;
+                if (s_ctxValues == null || s_ctxCount == s_ctxValues.Length)
+                {
+                    int cap = s_ctxValues == null ? 16 : s_ctxValues.Length * 2;
+                    var nv = new int[cap]; var no = new object?[cap];
+                    for (int k = 0; k < s_ctxCount; k++) { nv[k] = s_ctxValues![k]; no[k] = s_ctxObjects![k]; }
+                    s_ctxValues = nv; s_ctxObjects = no;
+                }
+                var c = new DynContext(value);
+                Mem.StoreI32(Rt.AddressOf(c), -1);
+                s_ctxValues[s_ctxCount] = value; s_ctxObjects![s_ctxCount] = c;
+                s_ctxCount++;
+                return c;
+            }
+            finally { Unlock(); }
+        }
+
         // ---- fat function pointers (NativeAOT's: a pointer to {function, context} with a tag the calli sites test): `&Next` of a made instance's static method
 
         static int[]? s_fat;

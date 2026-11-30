@@ -1608,7 +1608,7 @@ sealed partial class FunctionLowering
             if (n.A[1].Op == Opc.LdFtn && fm0.Signature.IsStatic && RdTypeOf(n.A[1]) is { } rdOwner)
             {
                 // (a delegate to a static method of a template: its target is the Type of the instance it runs for, which the delegate's thunk puts in the context global: NativeAOT's instantiating stub)
-                E.Get(L(n)); E.Get(RdTid(n.A[1], rdOwner)); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "ContextFor"))); E.Store(WOp.I32Store, tOff);
+                E.Get(L(n)); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", RdRegistry.Get(n.A[1].I) is MethodDesc { HasInstantiation: true } ? "ContextObject" : "ContextFor"))); E.Store(WOp.I32Store, tOff);
             }
             else
             {

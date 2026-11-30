@@ -27,7 +27,7 @@ sealed partial class FunctionLowering
         if (!(IlContext.IsCanonTemplate(m.OwningType) || GenericCtx) || m.IsGenericMethodDefinition) return null;
         var rd = RdRegistry.Get(n.I);
         // (a call of a generic method over type arguments: every argument must have an expression; the first stands for them)
-        if (n.Op == Opc.Call && rd is MethodDesc { HasInstantiation: true } gcall)
+        if ((n.Op == Opc.Call || n.Op == Opc.LdFtn && rd is MethodDesc { Signature.IsStatic: true }) && rd is MethodDesc { HasInstantiation: true } gcall)
         {
             TypeDesc? first = null;
             for (int i = 0; i < gcall.Instantiation.Length; i++)
@@ -72,7 +72,7 @@ sealed partial class FunctionLowering
             {
                 if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
                 if (n.I != 0 && RdTypeOf(n) is { } t && !_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
-                if (n.I != 0 && n.Op == Opc.Call && RdTypeOf(n) != null && RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gc)
+                if (n.I != 0 && n.Op is Opc.Call or Opc.LdFtn && RdTypeOf(n) != null && RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gc)
                     for (int i = 0; i < gc.Instantiation.Length; i++)
                         if (gc.Instantiation[i].IsRuntimeDeterminedSubtype && !_rdTids.ContainsKey(gc.Instantiation[i])) _rdTids[gc.Instantiation[i]] = RdTidNow(gc.Instantiation[i]);
             }
@@ -120,11 +120,20 @@ sealed partial class FunctionLowering
     /// <summary>A call of a static method of an instance: the instance it runs for is put in the context global before the call, and its statics made.</summary>
     void RdStaticCallContext(Node n)
     {
-        if (n.I == 0 || RdTypeOf(n) is not { } owner) return;
+        if (n.I == 0 || RdTypeOf(n) == null) return;
+        PushContextValue(n);
+        E.GSet(C.CanonCtxGlobal());
+    }
+
+    /// <summary>Pushes what a callee of a tagged node reads in the context global: the record of a generic method's instantiation, or the instance a static method of a made instance
+    /// runs for (its statics made first).</summary>
+    void PushContextValue(Node n)
+    {
+        var owner = RdTypeOf(n)!;
         if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gm)
         {
             // (a generic method over type arguments: the record of its instantiation, with the instance a static method of a made instance runs for)
-            if (gm.Instantiation.Length > 3) { E.I32Addr(C.StringLiteral("a generic method over more than three type arguments")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); return; }
+            if (gm.Instantiation.Length > 3) { E.I32Addr(C.StringLiteral("a generic method over more than three type arguments")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.I32(-1); return; }
             if (gm.Signature.IsStatic && gm.OwningType.IsRuntimeDeterminedSubtype)
             {
                 int ot = RdTid(n, gm.OwningType);
@@ -141,12 +150,11 @@ sealed partial class FunctionLowering
                 else { C.TypeId(a); C.Reflectable(a); E.Tid(C.TypeId(a)); }
             }
             E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MethodContext")));
-            E.GSet(C.CanonCtxGlobal());
             return;
         }
         int tid = RdTid(n, owner);
         E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")));
-        E.Get(tid); E.GSet(C.CanonCtxGlobal());
+        E.Get(tid);
     }
 
     /// <summary>A node of shared code lowered through a lookup (typeof, a cast, a type test, an array); false: it is not one.</summary>
@@ -162,7 +170,7 @@ sealed partial class FunctionLowering
             case Opc.LdFtn:
                 // (a function pointer to a static method of a made instance: the fat pointer, which a calli tests: FunctionLowering's CallI)
                 IlCompiler.NoteFatSig(C.FunctionFor((MethodDesc)n.X!).Type);
-                E.I32Fn(C.Module, C.FunctionFor((MethodDesc)n.X!)); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "FatPointer")));
+                E.I32Fn(C.Module, C.FunctionFor((MethodDesc)n.X!)); PushContextValue(n); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "FatPointer")));
                 Set(n);
                 return true;
             case Opc.NewArr:

@@ -987,7 +987,7 @@ public sealed partial class IlCompiler
             if (p == 0 && !m.Signature.IsStatic) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); }
         }
         // (a static method of a template: the delegate's target is the Type of the instance it was made for)
-        if (m.Signature.IsStatic && IlContext.IsCanonTemplate(m.OwningType)) { e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ContextOf"))); e.GSet(CanonCtxGlobal()); }
+        if (m.Signature.IsStatic && (IlContext.IsCanonTemplate(m.OwningType) || m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any))) { e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ContextOf"))); e.GSet(CanonCtxGlobal()); }
         e.Call(FunctionFor(m));
         return f;
     }
