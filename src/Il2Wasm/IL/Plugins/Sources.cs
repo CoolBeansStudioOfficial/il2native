@@ -188,24 +188,7 @@ sealed class ExpressionWriter(Sources sources, MethodDesc method, Func<Node, str
                 return P(n.A[0]) + " " + op + " " + P(n.A[1]);
             }
             case Opc.Un: return ((UnOp)n.Sub == UnOp.Neg ? "-" : "~") + P(n.A[0]);
-            case Opc.Cmp:
-            {
-                var c = (CmpOp)n.Sub;
-                // (a test against zero or null: as C# writes it)
-                if (n.A[1].Op == Opc.LdNull || n.A[1].Op == Opc.Const && n.A[1].I == 0 && n.A[1].Kind is VK.I32 && IsBool(n.A[0]))
-                {
-                    if (c == CmpOp.Eq && n.A[1].Op == Opc.Const) return "!" + P(n.A[0]);
-                    if (c is CmpOp.Ne or CmpOp.GtUn && n.A[1].Op == Opc.Const) return W(n.A[0]);
-                }
-                var op = c switch
-                {
-                    CmpOp.Eq => "==", CmpOp.Ne => "!=", CmpOp.Gt or CmpOp.GtUn => ">", CmpOp.Ge or CmpOp.GeUn => ">=",
-                    CmpOp.Lt or CmpOp.LtUn => "<", _ => "<=",
-                };
-                bool un = c is CmpOp.GtUn or CmpOp.GeUn or CmpOp.LtUn or CmpOp.LeUn && n.A[0].Kind != VK.Ref;
-                string L(Node x) => un ? "(" + (x.Kind == VK.I64 ? "ulong" : "uint") + ")" + P(x) : P(x);
-                return L(n.A[0]) + " " + op + " " + L(n.A[1]);
-            }
+            case Opc.Cmp: return CmpText(n, (CmpOp)n.Sub, false);
             case Opc.Conv: return W(n.A[0]);
             case Opc.Call or Opc.NewObj:
             {
@@ -227,6 +210,60 @@ sealed class ExpressionWriter(Sources sources, MethodDesc method, Func<Node, str
             case Opc.Phi: return "v" + n.Id;
             default: return n.Op + "(" + string.Join(", ", n.A.Select(a => W(a))) + ")";
         }
+    }
+
+    static CmpOp Inverse(CmpOp c) => c switch
+    {
+        CmpOp.Eq => CmpOp.Ne, CmpOp.Ne => CmpOp.Eq, CmpOp.Gt => CmpOp.Le, CmpOp.Le => CmpOp.Gt, CmpOp.Ge => CmpOp.Lt, CmpOp.Lt => CmpOp.Ge,
+        CmpOp.GtUn => CmpOp.LeUn, CmpOp.LeUn => CmpOp.GtUn, CmpOp.GeUn => CmpOp.LtUn, _ => CmpOp.GeUn,
+    };
+
+    static bool IsZero(Node x) => x.Op == Opc.Const && x.I == 0 && x.Kind is VK.I32;
+
+    /// <summary>A comparison as C# writes it, or its negation (negate): `!(!x)` is x, the negation of an integer comparison is the
+    /// inverse comparison, unsigned `> 0` is `!= 0` (a Debug build materializes a condition as 0 or 1 and tests that, which a plugin
+    /// reads as the same condition a Release build branches on).</summary>
+    string CmpText(Node n, CmpOp c, bool negate)
+    {
+        bool isFloat = n.A[0].Kind is VK.F32 or VK.F64;
+        if (negate)
+        {
+            if (isFloat) return "!(" + CmpText(n, c, false) + ")";
+            c = Inverse(c);
+        }
+        // (unsigned against zero: > is !=, <= is ==)
+        if (n.A[0].Kind is VK.I32 or VK.I64 && IsZero(n.A[1]))
+        {
+            if (c == CmpOp.GtUn) c = CmpOp.Ne;
+            else if (c == CmpOp.LeUn) c = CmpOp.Eq;
+        }
+        // (a test against zero or null: as C# writes it)
+        if (n.A[1].Op == Opc.LdNull || IsZero(n.A[1]) && IsBool(n.A[0]))
+        {
+            if (c == CmpOp.Eq && n.A[1].Op == Opc.Const) return NegatedCondition(n.A[0]);
+            if (c is CmpOp.Ne or CmpOp.GtUn && n.A[1].Op == Opc.Const) return W(n.A[0]);
+        }
+        var op = c switch
+        {
+            CmpOp.Eq => "==", CmpOp.Ne => "!=", CmpOp.Gt or CmpOp.GtUn => ">", CmpOp.Ge or CmpOp.GeUn => ">=",
+            CmpOp.Lt or CmpOp.LtUn => "<", _ => "<=",
+        };
+        bool un = c is CmpOp.GtUn or CmpOp.GeUn or CmpOp.LtUn or CmpOp.LeUn && n.A[0].Kind != VK.Ref;
+        string L(Node x) => un ? "(" + (x.Kind == VK.I64 ? "ulong" : "uint") + ")" + P(x) : P(x);
+        return L(n.A[0]) + " " + op + " " + L(n.A[1]);
+    }
+
+    /// <summary>The negation of a condition node: of a comparison, its inverse (a negated test is its operand again); else `!x`.</summary>
+    string NegatedCondition(Node x)
+    {
+        if (x.Op == Opc.Cmp)
+        {
+            var c = (CmpOp)x.Sub;
+            // (the negation of a negation: the value tested)
+            if (c == CmpOp.Eq && IsZero(x.A[1]) && IsBool(x.A[0])) return W(x.A[0]);
+            return CmpText(x, c, true);
+        }
+        return "!" + P(x);
     }
 
     static bool IsBool(Node n) => n.Type is { } t && t.IsWellKnownType(WellKnownType.Boolean) || n.Op == Opc.Cmp;

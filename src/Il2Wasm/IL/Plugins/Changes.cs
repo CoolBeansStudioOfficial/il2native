@@ -169,7 +169,8 @@ public sealed partial class PluginContext
         options = IgnoringAccessibility(options);
         var tree = CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(code, System.Text.Encoding.UTF8), new CSharpParseOptions(LanguageVersion.Preview), path: name.EndsWith(".cs") ? name : name + ".g.cs");
         var comp = CSharpCompilation.Create(asmName, [tree], refs, options);
-        var dir = Path.Combine(Path.GetTempPath(), "il2wasm-plugins", Environment.ProcessId.ToString());
+        // (a directory of its own for each source: two compilations in one process, the same plugin built twice, must not write over the loaded file)
+        var dir = Path.Combine(Path.GetTempPath(), "il2wasm-plugins", Environment.ProcessId.ToString(), System.Threading.Interlocked.Increment(ref s_sourceDirs).ToString());
         Directory.CreateDirectory(dir);
         var dll = Path.Combine(dir, asmName + ".dll");
         using (var ds = File.Create(dll))
@@ -193,6 +194,7 @@ public sealed partial class PluginContext
     /// <summary>The sources this plugin added, in order.</summary>
     public List<string> GeneratedSources { get; } = [];
 
+    static int s_sourceDirs;
     static string Sanitize(string s) => new(s.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
 
     /// <summary>Roslyn binds a compilation without access checks when its options say so (BinderFlags.IgnoreAccessibility,

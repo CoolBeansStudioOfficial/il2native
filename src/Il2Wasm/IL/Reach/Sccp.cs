@@ -212,7 +212,7 @@ public sealed class Sccp
         foreach (var b in body.Blocks)
         {
             if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
-            if (t.Op is Opc.BrIf or Opc.Switch && s.Taken(b) is int i && b.Succs.Distinct().Count() > 1) f.BranchTo[b.ILStart] = b.Succs[i].ILStart;
+            if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && s.Taken(b) is int i && b.Succs.Distinct().Count() > 1) f.BranchTo[b.ILStart] = b.Succs[i].ILStart;
             foreach (var n in b.Code)
                 if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);

@@ -273,7 +273,9 @@ public sealed partial class PluginContext
         sealed class NotSolved(string why, Node? at) : Exception(why) { public Node? At = at; }
 
         // a symbolic value: an affine function of the state, or a comparison of two (a condition)
-        sealed record Sym(SolverAffine? Lin, CmpOp Cmp = 0, SolverAffine? L = null, SolverAffine? R = null, Node? Test = null, int Width = 32)
+        /// <summary>A value of the path: a number (Lin), or a condition (L Cmp R; Neg: its negation, which a Debug build's `ceq 0` of a
+        /// materialized condition makes).</summary>
+        sealed record Sym(SolverAffine? Lin, CmpOp Cmp = 0, SolverAffine? L = null, SolverAffine? R = null, Node? Test = null, int Width = 32, bool Neg = false)
         {
             public bool IsCond => L != null;
         }
@@ -440,7 +442,7 @@ public sealed partial class PluginContext
                 return new SolverGuard { Test = test, WhenTrue = whenTrue, Invariant = Atom(SolverAtomKind.Expression, c._ctx.GetWellKnownType(WellKnownType.Boolean), "(" + code + ")", test), Width = cond.Width };
             }
             if (cond.Width == 0) _exact = false;
-            return new SolverGuard { Test = test, WhenTrue = whenTrue, Comparison = cond.Cmp, Left = cond.L, Right = cond.R, Width = cond.Width };
+            return new SolverGuard { Test = test, WhenTrue = whenTrue ^ cond.Neg, Comparison = cond.Cmp, Left = cond.L, Right = cond.R, Width = cond.Width };
         }
 
         /// <summary>The C# of an invariant node: parameters by name, `this` as self, fields of this as self.f.</summary>
@@ -505,6 +507,9 @@ public sealed partial class PluginContext
                 }
                 case Opc.Cmp:
                 {
+                    // (a condition compared with 0 or 1: the compiler's `ceq`/`cgt.un` of a bool a Debug build materializes and tests,
+                    // `b == false`, `b != 0`, `(x > y) == true`: the condition itself or its negation)
+                    if (CondTest(env, n) is { } derived) return derived;
                     var a = L(0); var b = L(1);
                     int width = n.A[0].Kind switch { VK.I64 => 64, VK.F32 or VK.F64 => 0, _ => 32 };
                     return new Sym(null, (CmpOp)n.Sub, a.AsFloat(width == 0), b.AsFloat(width == 0), n, width);
@@ -555,6 +560,30 @@ public sealed partial class PluginContext
                 }
                 default: throw new NotSolved($"{n.Op} is not solved", n);
             }
+        }
+
+        /// <summary>Cmp of a condition and a constant 0 or 1 (Eq, Ne; Gt/GtUn against 0 is `!= 0`): the condition or its negation; else null.</summary>
+        Sym? CondTest(Dictionary<Node, Sym> env, Node n)
+        {
+            var c = (CmpOp)n.Sub;
+            for (int side = 0; side < 2; side++)
+            {
+                if (env[n.A[side]] is not { IsCond: true } cs || !env.TryGetValue(n.A[1 - side], out var k) || k.IsCond || k.Lin is not { IsInvariant: true } kl) continue;
+                if (!kl.Constant.IsConstant) continue;
+                long v = kl.Constant.IntegerValue;
+                if (v is not (0 or 1)) continue;
+                // (the condition as a 0/1 number against v: equal means "is the condition v == 1"; the unsigned > 0 is "!= 0")
+                bool? asTrue = c switch
+                {
+                    CmpOp.Eq => v == 1,
+                    CmpOp.Ne => v == 0,
+                    CmpOp.GtUn or CmpOp.Gt when side == 0 && v == 0 => true,
+                    _ => null,
+                };
+                if (asTrue is not { } t) continue;
+                return t ? cs : cs with { Neg = !cs.Neg };
+            }
+            return null;
         }
 
         string Code(SolverAffine a) => a.Constant.Code(x => x.Code);

@@ -133,6 +133,8 @@ public sealed class Block
     public override int GetHashCode() => HashSeq.Off ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this) : _hash;
     public int Id;
     public int ILStart;
+    /// <summary>BoolThreading took a way into this block (its branch decided by the value it was entered with): what the constant propagation finds of its branch holds for the ways left, not for the IL's, so it is no fact for the next import (ImportFacts.BranchTo).</summary>
+    public bool NoBranchFact;
     public Region Region = null!;
     public readonly List<Node> Phis = [];
     public readonly List<Node> Code = [];
