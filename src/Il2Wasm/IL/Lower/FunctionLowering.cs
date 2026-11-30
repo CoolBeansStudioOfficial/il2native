@@ -788,6 +788,17 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.Bin: Binary(n); Set(n); return;
+            case Opc.TypeIs:
+            {
+                // (an exact type: not null, and its header's type id is the class's)
+                int tmp = E.AddLocal(ValType.I32);
+                Get(n.A[0]); E.Set(tmp);
+                E.Get(tmp); E.If(ValType.I32);
+                E.Get(tmp); E.Load(WOp.I32Load, 4); E.Tid(C.TypeId((TypeDesc)n.X!)); E.Op(WOp.I32Eq);
+                E.Else(); E.I32(0); E.End();
+                Set(n);
+                return;
+            }
             case Opc.Select: Get(n.A[1]); Get(n.A[2]); Get(n.A[0]); E.Op(WOp.Select); Set(n); return; // (IfConversion.cs)
             case Opc.Un:
                 if ((UnOp)n.Sub == UnOp.Neg)

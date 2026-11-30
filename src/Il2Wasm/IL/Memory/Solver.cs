@@ -995,6 +995,31 @@ public sealed partial class ProgramSolution
         return set.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
+    /// <summary>The classes a virtual or interface call's receiver may be of and the method each runs, for a guarded devirtualization
+    /// (Ir/GuardedDevirt.cs): from the receiver's solved types where they are known, else the constructed types its static type admits;
+    /// null when there are more than <paramref name="max"/>, the set saturated, or a type has no implementation. A guess only: types
+    /// constructed later are the caller's fallback.</summary>
+    public IReadOnlyList<(TypeDesc Type, MethodDesc Impl)>? GuardTargets(MethodDesc caller, Node call, int max)
+    {
+        if (call.Op != Il2Wasm.IL.Ir.Opc.Call || call.X is not MethodDesc m || (CallKind)call.Sub == CallKind.Direct || call.A.Length == 0) return null;
+        List<TypeDesc> types;
+        if (ExactTypes(caller, call.A[0]) is { } exact) types = exact.ToList();
+        else
+        {
+            var rt = ReceiverTypes(call);
+            if (rt.Saturated) return null;
+            types = rt.Types.Items.ToArray().Select(i => Types[i]).ToList();
+        }
+        if (types.Count == 0 || types.Count > max) return null;
+        var r = new List<(TypeDesc, MethodDesc)>();
+        foreach (var t in types)
+        {
+            if (_host.Resolve(t, m) is not { } impl) return null;
+            r.Add((t, impl));
+        }
+        return r;
+    }
+
     /// <summary>A virtual or interface call's receiver types (2.6): the one type of an object made right there, else
     /// the constructed types the receiver's static type admits, saturated to Cone(declared) past the cap.</summary>
     public TypeSet ReceiverTypes(Node call)

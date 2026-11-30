@@ -226,7 +226,7 @@ public static class Inline
     static (MethodDesc Target, Proto P)? Candidate(ProgramSolution sol, MethodSummary origin, MethodDesc caller, Node n, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
     {
         if (n.Op != Opc.Call || n.X is not MethodDesc m) return null;
-        bool knownNonNull = n.A.Length > 0 && IsKnownNonNull(n.A[0]);
+        bool knownNonNull = n.A.Length > 0 && (IsKnownNonNull(n.A[0]) || n.NonNullThis);
         if ((CallKind)n.Sub != CallKind.Direct)
         {
             // (devirtualized: the receiver is made right here, its type exact)
