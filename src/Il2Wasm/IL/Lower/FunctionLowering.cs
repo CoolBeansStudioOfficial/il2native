@@ -1152,6 +1152,13 @@ sealed partial class FunctionLowering
         int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
         if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
         E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
+        // (a list made here and moved in, count 1: attached, the slot's reference not counted, by the constant)
+        if (moved && v.Op == Opc.NewObj)
+        {
+            E.Get(addr); E.Load(WOp.I32Load, offset); E.I32(-2); E.Store(WOp.I32Store);
+            if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.Call(C.PartListSlotDetachFn); }
+            return;
+        }
         // (a list nobody else holds, count 1: attached, the slot's reference not counted, inline; any other, the call)
         int nl = E.AddLocal(ValType.I32);
         E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(nl);
@@ -1264,6 +1271,8 @@ sealed partial class FunctionLowering
             && (op is BinOp.DivUn or BinOp.RemUn || (i64 ? b.I : (int)b.I) != -1))
         {
             // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
+            // (a 32-bit one is a multiplication and shifts: ConstDivide.cs)
+            if (!i64 && TryConstDivide(op, a, (int)b.I) || i64 && TryConstDivide64(op, a, b.I)) return;
             Get(a); Get(b);
             E.Op(op switch
             {
@@ -1441,18 +1450,13 @@ sealed partial class FunctionLowering
                 Args(); E.I32(uOff); E.I32(itemsOff); E.I32(sizeOff); E.I32(dataOff); E.Call(C.PartRt("PartListDetachAll"));
                 break;
             case "Remove":
-                E.Get(c); Get(n.A[1]); E.I32(uOff); E.Call(C.PartRt("PartListDetachItem"));
+                E.Get(c); E.Get(list); Get(n.A[1]); E.I32(uOff); E.I32(itemsOff); E.I32(sizeOff); E.I32(dataOff); E.Call(C.PartRt("PartListDetachItem"));
                 break;
             default:
                 throw new NotSupportedException("part list method " + name);
         }
-        // (a list somebody holds, count below -2, holds the owner while it has an element: after the call, Rt.PartListFix sees to it)
-        return () =>
-        {
-            attach?.Invoke();
-            E.Get(list); E.Load(WOp.I32Load); E.I32(-2); E.Op(WOp.I32LtS);
-            E.If(); E.Get(c); E.Get(list); E.Call(C.PartListFixFn); E.End();
-        };
+        // (a list somebody holds, count below -2, holds the owner while it has an element: Rt.PartListAttach and the detach calls see to it)
+        return attach;
     }
 
     /// <summary>A static System.Threading.Interlocked or Volatile method whose first parameter is a location (a reference).</summary>
