@@ -177,8 +177,7 @@ namespace System.Reflection
         {
             if (attributeType == null)
                 return true;
-            return attributeType.IsAssignableFrom(attrType) ||
-                (attributeType.IsGenericTypeDefinition && attrType.IsGenericType && attributeType.IsAssignableFrom(attrType.GetGenericTypeDefinition()));
+            return Il2Wasm.Runtime.Meta.MatchesFilter(attributeType, attrType);
         }
 
         internal static object[] GetCustomAttributes(ICustomAttributeProvider obj, Type attributeType, bool inherit)
