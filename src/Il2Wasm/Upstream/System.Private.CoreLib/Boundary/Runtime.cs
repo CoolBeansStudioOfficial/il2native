@@ -1651,6 +1651,89 @@ namespace Il2Wasm.Runtime
             for (int i = 0; i < MsTypes; i++) { int e = MsTypeAt(i); if (Mem.LoadI32(e) < 0) Mem.StoreI32(e, -Mem.LoadI32(e)); }
         }
 
+
+        // IL2WASM_MEMSTATS=1: who refers to the objects of a type (the report at the end: every IlCompiler, the objects with a word
+        // that is its address, and the objects that refer to those). The heap is walked as MsWalk does, the blocks' words read.
+        // Mode 0: collect the addresses of the objects whose type name is `name` into MsRefList; mode 1: print the
+        // objects (type, address, word offset) with a word equal to one of the list's.
+        static int s_msList, s_msListN;
+        static void MsEach(int mode, string name, int level)
+        {
+            int top = s_top;
+            for (int a = s_runLo; (uint)a < (uint)top;)
+            {
+                int e = MapGet(a), k = e & 7;
+                if (k == 1 || k == 4)
+                {
+                    int pg = e & ~7;
+                    if (pg != a) { a += Granule; continue; }
+                    int fl = Mem.LoadI32(pg + 20), c = fl >> 1, size = c << 2;
+                    int used = k == 1 ? Mem.LoadI32(pg + 16) : Mem.LoadI32(pg + 16) >> 1;
+                    if (size == 0 || (k == 1 && used == -1) || (uint)c >= Classes) { a += PageSize; continue; }
+                    int bump = k == 1 ? 0 : Mem.LoadI32(pg + 12), last = bump != 0 ? bump : pg + PageSize;
+                    for (int b = pg + PageHead; b + size <= last; b += size) MsEachObject(mode, name, level, b, size);
+                    a += PageSize;
+                }
+                else if (k == 2)
+                {
+                    int n = 0;
+                    while ((uint)(a + (n << GShift)) < (uint)top && MapGet(a + (n << GShift)) == e) n++;
+                    MsEachObject(mode, name, level, a, n << GShift);
+                    a += n << GShift;
+                }
+                else if (k == 3) a += (int)((uint)e >> 3) << GShift;
+                else a += Granule;
+            }
+        }
+
+        static void MsEachObject(int mode, string name, int level, int b, int size)
+        {
+            int w = Mem.LoadI32(b);
+            if (w == 0) return;
+            int o = w <= PrefixMark ? b + ArenaPrefix : b;
+            if (mode == 0)
+            {
+                string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
+                if (tn == name && s_msListN < 64)
+                {
+                    Mem.StoreI32(s_msList + 4 * s_msListN, o); s_msListN++;
+                    int ar = w <= PrefixMark ? ArenaOf(o) : 0;
+                    MsText("memstats compiler @"); MsNum(o); MsText(" count "); MsNum(Mem.LoadI32(o)); MsText(" inside "); MsNum(w <= PrefixMark ? PL(o, 4) : -1);
+                    if (ar != 0) { MsText(" arena words"); for (int q = 0; q < 32; q += 4) { MsText(" "); MsNum(Mem.LoadI32(ar + q)); } }
+                    MsEnd();
+                }
+                return;
+            }
+            for (int off = 0; off + 4 <= size; off += 4)
+            {
+                int v = Mem.LoadI32(b + off);
+                if (v == 0) continue;
+                for (int i = 0; i < s_msListN; i++)
+                    if (v == Mem.LoadI32(s_msList + 4 * i))
+                    {
+                        MsText("memstats refs level " + level + ": object @" + o + " type "); MsText(TypeInfo.FullName(Mem.LoadI32(o + 4)) ?? "?");
+                        MsText(" word at +"); MsNum(b + off - o); MsText(" holds @"); MsNum(v); MsText(" count "); MsNum(Mem.LoadI32(o)); MsEnd();
+                    }
+            }
+        }
+
+        /// <summary>IL2WASM_MEMSTATS=1: a drop check that walked 2000 members or more: the top's type, the members it owns, all walked,
+        /// whether it was dead, inside (no reference from outside), the members code holds and the references from outside.</summary>
+        static void MsDropNote(int x, int own, bool dead, bool inside, int held, int outside)
+        {
+            MsText("memstats drop top @"); MsNum(x); MsText(" "); MsText(TypeInfo.FullName(Mem.LoadI32(x + 4)) ?? "?");
+            MsText(" owned "); MsNum(own); MsText(" walked "); MsNum(s_trN); MsText(" dead "); MsNum(dead ? 1 : 0);
+            MsText(" inside "); MsNum(inside ? 1 : 0); MsText(" held "); MsNum(held); MsText(" outside "); MsNum(outside); MsEnd();
+        }
+
+        static void MsRefs(string name)
+        {
+            s_msList = Alloc(64 * 4); s_msListN = 0;
+            MsEach(0, name, 0);
+            MsText("memstats refs: "); MsNum(s_msListN); MsText(" objects of "); MsText(name); MsEnd();
+            MsEach(1, name, 1);
+        }
+
         /// <summary>The export il2wasm_memstats: the last growth's state (still in the records), then the state now.</summary>
         public static void MemStatsReport()
         {
@@ -1659,6 +1742,7 @@ namespace Il2Wasm.Runtime
             s_msFinal = true;
             MsWalk();
             MsFull("now");
+            MsRefs("Il2Wasm.IL.Lower.IlCompiler");
         }
 
         // Blocks above MaxSmall: their sizes are rounded up to one of eight steps per power of two (an eighth more at
@@ -3795,6 +3879,7 @@ namespace Il2Wasm.Runtime
                 s_trExt = 0;
             }
             s_trExt = 0;
+            if (MemStatsOn() && s_trN >= 2000) MsDropNote(x, own, dead, inside, held, outside);
             if (DropStats())
             {
                 s_dsCalls++; s_dsWalked += s_trN; if (s_trN > s_dsMax) s_dsMax = s_trN;
