@@ -34,5 +34,5 @@ for (const [k, v] of Object.entries(r)) {
 }
 const rows = [...groups].sort((a, b) => b[1].length - a[1].length);
 let total = 0;
-for (const [c, l] of rows) { total += l.length; console.log(`${String(l.length).padStart(4)}  ${c}\n        ${l.slice(0, 4).join(', ')}${l.length > 4 ? ', ...' : ''}`); }
+for (const [c, l] of rows) { total += l.length; console.log(`${String(l.length).padStart(4)}  ${c}\n        ${l.slice(0, Number(process.env.TRIAGE_ALL ? 999 : 4)).join(', ')}${l.length > 4 ? ', ...' : ''}`); }
 console.log(`total ${total}`);

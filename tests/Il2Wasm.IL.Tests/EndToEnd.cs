@@ -155,7 +155,7 @@ static class EndToEnd
     /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md S3), run like FrameworkPrograms, by
     /// the filter "threads" (all) or a program's name.</summary>
     public static void RunThreads(Checks c, string only) =>
-        RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only);
+        RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only, programTypes: true);
 
     static void RunPrograms(Checks c, string dirName, string section, bool all, string only = "", bool programTypes = false)
     {

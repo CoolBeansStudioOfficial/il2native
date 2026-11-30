@@ -2001,3 +2001,14 @@ file src/libraries/System.Private.CoreLib/src/System/Numerics/ITrigonometricFunc
 file src/libraries/System.Private.CoreLib/src/System/Numerics/IUnaryNegationOperators.cs
 file src/libraries/System.Private.CoreLib/src/System/Numerics/IUnaryPlusOperators.cs
 file src/libraries/System.Private.CoreLib/src/System/Numerics/IUnsignedNumber.cs
+# Scalar<T>.CopySign of the signed integers: the result the hardware-accelerated path (VectorMath.CopySign) gives, as desktop does:
+# the value negated, wrapping, when the signs differ (the types' own CopySign throws for MinValue)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Scalar.cs	short.CopySign((short)(object)value, (short)(object)sign)	unchecked(((short)(object)value ^ (short)(object)sign) < 0 ? (short)(-(short)(object)value) : (short)(object)value)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Scalar.cs	int.CopySign((int)(object)value, (int)(object)sign)	unchecked(((int)(object)value ^ (int)(object)sign) < 0 ? (int)(-(int)(object)value) : (int)(object)value)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Scalar.cs	long.CopySign((long)(object)value, (long)(object)sign)	unchecked(((long)(object)value ^ (long)(object)sign) < 0 ? (long)(-(long)(object)value) : (long)(object)value)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Scalar.cs	nint.CopySign((nint)(object)value, (nint)(object)sign)	unchecked(((nint)(object)value ^ (nint)(object)sign) < 0 ? (nint)(-(nint)(object)value) : (nint)(object)value)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Scalar.cs	sbyte.CopySign((sbyte)(object)value, (sbyte)(object)sign)	unchecked(((sbyte)(object)value ^ (sbyte)(object)sign) < 0 ? (sbyte)(-(sbyte)(object)value) : (sbyte)(object)value)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/InteropServices/CriticalHandle.cs	protected IntPtr handle;	protected IntPtr handle; internal IntPtr Il2WasmHandle => handle; /* (read by the marshaller: Marshal.Mono.cs MarshalLayout) */
+# Vector64.Sum starts from its first element, not from zero: a vector of negative zeros sums to negative zero, as the hardware adds them (0 + -0 is +0)
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Vector64.cs	T sum = default!;	T sum = default!; bool il2wasmFirst = true;
+edit	src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Vector64.cs	sum = Scalar<T>.Add(sum, vector.GetElementUnsafe(index));	sum = il2wasmFirst ? vector.GetElementUnsafe(index) : Scalar<T>.Add(sum, vector.GetElementUnsafe(index)); il2wasmFirst = false;

@@ -40,6 +40,71 @@ public sealed partial class IlCompiler
 
     public byte[] Compile(MethodDesc entry)
     {
+        // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs. A program assembly that
+        // refers to it starts the build with it on; any other way it comes to be reached (a library, a delegate, reflection) is seen by
+        // the solve and the program is compiled again with it on)
+        if (!_keepGenerations) Ir.Constants.Generations = AsksGeneration();
+        try
+        {
+            try { return CompileCore(entry); }
+            catch (GenerationsSeen) when (!_keepGenerations && !Ir.Constants.Generations)
+            {
+                if (s_traceThreads) Console.Error.WriteLine("generations: GC.GetGeneration reached, compiled again with the allocator recording births");
+                Ir.Constants.Generations = true;
+                var again = NewRestart(false);
+                var bytes = again.Compile(entry);
+                Warnings.AddRange(again.Warnings);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                return bytes;
+            }
+        }
+        finally { if (!_keepGenerations) Ir.Constants.Generations = false; }
+    }
+
+    /// <summary>Thrown out of a round's solve when GC.GetGeneration is reached and the build does not record births.</summary>
+    sealed class GenerationsSeen : Exception { }
+    bool _keepGenerations;
+
+    /// <summary>After a round's solve: a build that does not record the objects' births stops when GC.GetGeneration is reached.</summary>
+    void CheckGenerationsSeen()
+    {
+        if (Solution != null && !Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen();
+    }
+
+    /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
+    IlCompiler NewRestart(bool restarted)
+    {
+        var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
+        // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
+        again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
+        again.Plugins.AddRange(Plugins);
+        foreach (var p in _nativePaths) again.LoadNatives(p);
+        return again;
+    }
+
+    /// <summary>Whether a program assembly (not the core library) refers to System.GC.GetGeneration.</summary>
+    bool AsksGeneration()
+    {
+        foreach (var m in _ctx.Modules)
+        {
+            if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
+            var md = em.MetadataReader;
+            foreach (var h in md.MemberReferences)
+            {
+                var mr = md.GetMemberReference(h);
+                if (!md.StringComparer.Equals(mr.Name, "GetGeneration")) continue;
+                if (mr.Parent.Kind == System.Reflection.Metadata.HandleKind.TypeReference)
+                {
+                    var tr = md.GetTypeReference((System.Reflection.Metadata.TypeReferenceHandle)mr.Parent);
+                    if (md.StringComparer.Equals(tr.Name, "GC") && md.StringComparer.Equals(tr.Namespace, "System")) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    byte[] CompileCore(MethodDesc entry)
+    {
         // (a measurement: the threaded build's code and runtime for a program that starts no thread, which then shares nothing)
         if (Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_FORCE_THREAD_BUILD") == "1" && !_restarted) { Ir.Constants.Threads = true; try { return CompileOnce(entry); } finally { Ir.Constants.Threads = false; } }
         if (_round != 0 || _restarted) return CompileOnce(entry);
@@ -51,11 +116,7 @@ public sealed partial class IlCompiler
             Ir.Constants.Threads = true;
             try
             {
-                var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = true };
-                // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
-                again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
-                again.Plugins.AddRange(Plugins);
-                foreach (var p in _nativePaths) again.LoadNatives(p);
+                var again = NewRestart(true);
                 var bytes = again.Compile(entry);
                 Warnings.AddRange(again.Warnings);
                 FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
@@ -728,6 +789,19 @@ public sealed partial class IlCompiler
     static readonly string? s_straightAtomic = System.Environment.GetEnvironmentVariable("IL2WASM_STRAIGHT_ATOMIC");
     static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2WASM_NO_STRAIGHT_PLAIN") == "1";
 
+    /// <summary>The part-or-member branch of the plain counts' slow case as a function of its own: the plain bodies stay as small as the
+    /// unthreaded rt.retain and rt.release, which the engine puts into its callers (a program with a part pair somewhere paid the
+    /// dispatch's code in every count: churn 0.131 against 0.118 ms with no parts).</summary>
+    WasmFunction PartDispatch(string name, WasmFunction part, WasmFunction slow, bool retain)
+    {
+        if (_partDispatch.TryGetValue(name, out var f)) return f;
+        f = Module.AddFunction(name, new FuncType([ValType.I32], []));
+        var e = new Emitter(f);
+        IfPart(e, 0, () => { e.Get(0); e.Call(part); }, () => { e.Get(0); e.Call(slow); if (retain) e.Op(WOp.Drop); });
+        return _partDispatch[name] = f;
+    }
+    readonly Dictionary<string, WasmFunction> _partDispatch = new();
+
     /// <summary>rt.retain_plain without a loop: a plain object's count plus one, a member's outside count one more, anything
     /// else (a member with no outside reference: the group's lock) by the loop's function.</summary>
     void EmitRetainPlain(WasmFunction f, WasmFunction slow)
@@ -748,7 +822,7 @@ public sealed partial class IlCompiler
         e.Else();
         e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
         e.If();
-        if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartRetainSlowFn); }, () => { e.Get(0); e.Call(slow); e.Op(WOp.Drop); });
+        if (Parts) { e.Get(0); e.Call(PartDispatch("rt.retain_dispatch", PartRetainSlowFn, slow, true)); }
         else { e.Get(0); e.Call(slow); e.Op(WOp.Drop); }
         e.End();
         e.End();
@@ -778,7 +852,7 @@ public sealed partial class IlCompiler
         e.Else();
         e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
         e.If();
-        if (Parts) IfPart(e, 0, () => { e.Get(0); e.Call(PartReleaseSlowFn); }, () => { e.Get(0); e.Call(slow); });
+        if (Parts) { e.Get(0); e.Call(PartDispatch("rt.release_dispatch", PartReleaseSlowFn, slow, false)); }
         else { e.Get(0); e.Call(slow); }
         e.End();
         e.End();

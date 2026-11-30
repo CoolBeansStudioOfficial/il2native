@@ -1,8 +1,8 @@
 // live: 0
-// EXPECTED TO FAIL (on record): the ring through elements 2 and 3 is not freed while the program runs (Fin 0, .NET 150). Node is on
-// no cycle-capable component: TypeSets does not give Four.E the types stored through the address of an element (the address of
-// Slots escapes, not the one of its field E), so the graph has no edge from Four to Node. The leaf walkers (ReferenceLeaves) now
-// see all four elements.
+// The ring through elements 2 and 3 is freed while the program runs (Fin 150, as .NET). The element access the compiler writes for an
+// [InlineArray] is Unsafe.Add(ref Unsafe.As<TBuffer, TElement>(ref buffer), i) on the address of the struct-typed field: TypeSets gives that
+// address the keys of the struct's declared field (InlineElements), so the stores through it are the field's stores, and the group graph
+// closes the slot's hub (Groups.LeafWrittenThrough), which makes Node cycle-capable.
 // A cycle that goes through element 2 (and 3) of an [InlineArray] field: the struct has one declared field and four
 // elements, and the group visitor, the slot test and the clearing must see all four (not only the first).
 using System;

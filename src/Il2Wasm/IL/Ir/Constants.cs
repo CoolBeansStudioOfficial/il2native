@@ -19,6 +19,9 @@ public static class Constants
     /// compiled in (Rt.ThreadMode 1, Rt.SingleThreaded 0) and whether the runtime lock is held is asked at run time.
     /// Set by IlCompiler.Compile's restart once a round's reach finds Threads.SpawnCore.</summary>
     public static bool Threads;
+    /// <summary>The program asks GC.GetGeneration (a program assembly refers to it): the allocator records each object's birth (Rt.GenTrack,
+    /// Boundary/GenTable.cs). Set by IlCompiler.Compile.</summary>
+    public static bool Generations;
     /// <summary>IL2WASM_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
     public static readonly bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1";
 
@@ -37,6 +40,7 @@ public static class Constants
             }
         switch (name)
         {
+            case "GenTrack": return Generations ? 1 : 0; // GC.GetGeneration is asked (Boundary/GenTable.cs)
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2WASM_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
