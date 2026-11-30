@@ -59,7 +59,7 @@ public sealed partial class ProgramSolution
                 foreach (var (t, (count, inLoop, node, block)) in sites)
                 {
                     string why = count != 1 ? "made " + count + " times" : inLoop ? "in a loop" : elsewhere.TryGetValue(t, out var em) ? "also made in " + em : t.GetFinalizer() != null ? "has a finalizer"
-                        : !HeldToEnd(body, block!, node!) ? "not held to the end of the entry (no GC.KeepAlive of it before each return)" : "";
+                        : HeldToEnd(body, block!, node!) is { } broken ? "not live to the end of the entry: " + broken : "";
                     if (trace) Console.Error.WriteLine("immortals: site " + t + (why == "" ? " is a root" : ": " + why));
                     if (why == "") { r.Add(t); roots.Add(t); }
                 }
@@ -130,51 +130,89 @@ public sealed partial class ProgramSolution
         return false;
     }
 
-    /// <summary>The object an entry's constructor call made is held to every return reachable from it: the value (or the one variable it
-    /// is stored in, stored once, whose address is not taken) is given to GC.KeepAlive in each block that returns, before the return.
-    /// So it is reachable to the end of the entry, and a weak reference cannot tell the object from one never freed.</summary>
-    static bool HeldToEnd(Body body, Block alloc, Node n)
+    /// <summary>The object an entry's constructor call made is live to the entry's returns, as the planner's last-use liveness has it: at every
+    /// statement that does something (a call, a construction, a store) after the call, the object, or an object made in the entry that holds
+    /// it in an init-only field set from a constructor argument, is used by that statement or on every path from it up to a use. So the last
+    /// uses are the final statements before each return: .NET cannot free it before them either, and not freeing it differs only after the
+    /// program's last statement that touches it. Null when so, else what breaks it.</summary>
+    string? HeldToEnd(Body body, Block alloc, Node n)
     {
-        int slot = -1;
-        foreach (var b in body.Blocks)
-            foreach (var x in b.Code)
-                if (x.Op == Opc.VarSt && x.A.Length > 0 && x.A[0] == n) slot = (int)x.I;
-        if (slot >= 0)
+        var nodes = new HashSet<Node> { n };
+        var slots = new HashSet<int>();
+        // (the variables the holders are stored in: stored once, address not taken)
+        void Slots()
         {
-            int stores = 0;
             foreach (var b in body.Blocks)
                 foreach (var x in b.Code)
-                {
-                    if (x.Op == Opc.VarSt && (int)x.I == slot) stores++;
-                    if (x.Op == Opc.LocA && (int)x.I == slot) return false;
-                }
-            if (stores != 1) return false;
+                    if (x.Op == Opc.VarSt && x.A.Length > 0 && nodes.Contains(x.A[0])) slots.Add((int)x.I);
         }
-        bool Holds(Node a) => a == n || slot >= 0 && a.Op == Opc.VarLd && (int)a.I == slot;
-        // (every way from the call to a return passes a block that gives the value to GC.KeepAlive: a return inside a try is a leave to the
-        // block that returns, so the KeepAlive is before it, not in it)
-        bool KeepsIn(Block blk, int from)
+        bool Holds(Node a) => nodes.Contains(a) || a.Op == Opc.VarLd && slots.Contains((int)a.I);
+        // (an object made in the entry with a holder as a constructor argument that the constructor stores in an init-only field of this)
+        for (bool grew = true; grew;)
         {
-            for (int i = from; i < blk.Code.Count; i++)
-                if (blk.Code[i] is { Op: Opc.Call } c && c.X is MethodDesc km && km.GetName() == "KeepAlive" && km.OwningType is MetadataType { } kt && kt.GetName() == "GC" && c.A.Length == 1 && Holds(c.A[0])) return true;
-            return false;
+            grew = false;
+            Slots();
+            foreach (var b in body.Blocks)
+                foreach (var x in b.Code)
+                    if (x.Op == Opc.NewObj && !nodes.Contains(x) && x.X is MethodDesc c && _summaries.ContainsKey(c))
+                        for (int i = 0; i < x.A.Length; i++)
+                            if (Holds(x.A[i]) && CtorKeepsInInitOnly(c, i + 1)) { nodes.Add(x); grew = true; break; }
         }
-        var seen = new HashSet<Block> { alloc };
+        foreach (var b in body.Blocks)
+        {
+            var stores = new Dictionary<int, int>();
+            foreach (var x in b.Code)
+            {
+                if (x.Op == Opc.VarSt) stores[(int)x.I] = stores.GetValueOrDefault((int)x.I) + 1;
+                if (x.Op == Opc.LocA && slots.Contains((int)x.I)) return "the address of a holder's variable is taken";
+            }
+        }
+        foreach (int sl in slots)
+            if (body.Blocks.Sum(b => b.Code.Count(x => x.Op == Opc.VarSt && (int)x.I == sl)) != 1) return "a holder's variable is stored more than once";
+        static bool Trivial(Node x) => x.Op is not (Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitObj);
+        bool Uses(Node x) { foreach (var a in x.A) if (Holds(a)) return true; return false; }
+        // (the blocks reachable from the call)
+        var reach = new HashSet<Block> { alloc };
         var st = new Stack<Block>();
-        // (the rest of the allocating block after the call)
-        int at = alloc.Code.IndexOf(n);
-        bool anyReturn = false;
-        if (!KeepsIn(alloc, at + 1)) foreach (var s0 in alloc.Succs) { if (seen.Add(s0)) st.Push(s0); }
-        if (alloc.Code.Any(x => x.Op == Opc.Ret) && !KeepsIn(alloc, at + 1)) return false;
-        while (st.Count > 0)
+        st.Push(alloc);
+        while (st.Count > 0) { var b = st.Pop(); foreach (var s in b.Succs) if (reach.Add(s)) st.Push(s); }
+        // (all paths from the start of a block to a use of a holder before any return: greatest fixed point)
+        var mustIn = reach.ToDictionary(b => b, b => true);
+        bool changed = true;
+        while (changed)
         {
-            var b = st.Pop();
-            if (KeepsIn(b, 0)) continue;
-            if (b.Code.Any(x => x.Op == Opc.Ret)) return false;
-            foreach (var s in b.Succs) if (seen.Add(s)) st.Push(s);
+            changed = false;
+            foreach (var b in reach)
+            {
+                bool m = b.Succs.Count > 0 && !b.Code.Any(x => x.Op == Opc.Ret) && b.Succs.Where(reach.Contains).All(s => mustIn[s]);
+                for (int i = b.Code.Count - 1; i >= 0; i--) if (Uses(b.Code[i])) m = true;
+                if (mustIn[b] != m) { mustIn[b] = m; changed = true; }
+            }
         }
-        anyReturn = true;
-        return anyReturn;
+        foreach (var b in reach)
+        {
+            bool after = b.Succs.Count > 0 && !b.Code.Any(x => x.Op == Opc.Ret) && b.Succs.Where(reach.Contains).All(s => mustIn[s]);
+            int stop = b == alloc ? b.Code.IndexOf(n) : -1;
+            for (int i = b.Code.Count - 1; i > stop; i--)
+            {
+                var x = b.Code[i];
+                bool uses = Uses(x);
+                if (!Trivial(x) && !uses && !after) return "a statement after the last use of it: " + x.Op + " " + x.X + " in " + body.Method;
+                if (uses) after = true;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>A constructor stores its parameter (index in its locals' argument numbering, this = 0) into an init-only field of this.</summary>
+    bool CtorKeepsInInitOnly(MethodDesc ctor, int param)
+    {
+        var cb = ImportBody(ctor);
+        if (cb == null) return false;
+        foreach (var b in cb.Blocks)
+            foreach (var x in b.Code)
+                if (x.Op == Opc.StFld && x.A.Length > 1 && x.A[0].Op == Opc.Arg && x.A[0].I == 0 && x.A[1].Op == Opc.Arg && x.A[1].I == param && x.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly) return true;
+        return false;
     }
 
     /// <summary>The blocks that lie on a cycle of the body's flow.</summary>
