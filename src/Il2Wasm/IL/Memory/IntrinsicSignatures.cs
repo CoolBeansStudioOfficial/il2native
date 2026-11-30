@@ -180,6 +180,8 @@ public static class IntrinsicSignatures
     /// table has no entry (sound: Wild, not cheap).</summary>
     /// <summary>The intrinsic writes only through its first argument, a ref (RefSlot).</summary>
     public static bool WritesThroughFirstRef(MethodDesc m) => Of(m).Writes == IntrinsicWrites.RefSlot;
+    /// <summary>The block moves and fills over bytes (SpanHelpers.Memmove, memmove, memset): they write the memory their first argument names.</summary>
+    public static bool IsRawBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t && t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset";
 
     public static IntrinsicSignature Of(MethodDesc m)
     {
