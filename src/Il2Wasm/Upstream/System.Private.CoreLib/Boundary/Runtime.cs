@@ -1691,7 +1691,14 @@ namespace Il2Wasm.Runtime
             if (mode == 0)
             {
                 string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
-                if (tn == name && s_msListN < 64) { Mem.StoreI32(s_msList + 4 * s_msListN, o); s_msListN++; }
+                if (tn == name && s_msListN < 64)
+                {
+                    Mem.StoreI32(s_msList + 4 * s_msListN, o); s_msListN++;
+                    int ar = w <= PrefixMark ? ArenaOf(o) : 0;
+                    MsText("memstats compiler @"); MsNum(o); MsText(" count "); MsNum(Mem.LoadI32(o)); MsText(" inside "); MsNum(w <= PrefixMark ? PL(o, 4) : -1);
+                    if (ar != 0) { MsText(" arena words"); for (int q = 0; q < 32; q += 4) { MsText(" "); MsNum(Mem.LoadI32(ar + q)); } }
+                    MsEnd();
+                }
                 return;
             }
             for (int off = 0; off + 4 <= size; off += 4)
@@ -1702,9 +1709,18 @@ namespace Il2Wasm.Runtime
                     if (v == Mem.LoadI32(s_msList + 4 * i))
                     {
                         MsText("memstats refs level " + level + ": object @" + o + " type "); MsText(TypeInfo.FullName(Mem.LoadI32(o + 4)) ?? "?");
-                        MsText(" word at +"); MsNum(b + off - o); MsText(" holds @"); MsNum(v); MsText(" count "); MsNum(w); MsEnd();
+                        MsText(" word at +"); MsNum(b + off - o); MsText(" holds @"); MsNum(v); MsText(" count "); MsNum(Mem.LoadI32(o)); MsEnd();
                     }
             }
+        }
+
+        /// <summary>IL2WASM_MEMSTATS=1: a drop check that walked 2000 members or more: the top's type, the members it owns, all walked,
+        /// whether it was dead, inside (no reference from outside), the members code holds and the references from outside.</summary>
+        static void MsDropNote(int x, int own, bool dead, bool inside, int held, int outside)
+        {
+            MsText("memstats drop top @"); MsNum(x); MsText(" "); MsText(TypeInfo.FullName(Mem.LoadI32(x + 4)) ?? "?");
+            MsText(" owned "); MsNum(own); MsText(" walked "); MsNum(s_trN); MsText(" dead "); MsNum(dead ? 1 : 0);
+            MsText(" inside "); MsNum(inside ? 1 : 0); MsText(" held "); MsNum(held); MsText(" outside "); MsNum(outside); MsEnd();
         }
 
         static void MsRefs(string name)
@@ -3823,6 +3839,7 @@ namespace Il2Wasm.Runtime
                 s_trExt = 0;
             }
             s_trExt = 0;
+            if (MemStatsOn() && s_trN >= 2000) MsDropNote(x, own, dead, inside, held, outside);
             if (DropStats())
             {
                 s_dsCalls++; s_dsWalked += s_trN; if (s_trN > s_dsMax) s_dsMax = s_trN;
