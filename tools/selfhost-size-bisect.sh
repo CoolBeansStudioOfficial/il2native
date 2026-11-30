@@ -7,6 +7,7 @@
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 REPO=/c/Users/Levi/Documents/GitHub/cs2wasm
 HELLO_DLL=$SRC/tests/out/validate/hello.dll
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 P() { echo "$1" | sed 's|^/c||; s|^[A-Za-z]:||'; }
 for sha in "$@"; do
   W=/c/Users/Levi/hl/sz_$sha
