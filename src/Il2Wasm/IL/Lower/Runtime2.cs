@@ -906,6 +906,8 @@ public sealed partial class IlCompiler
         f = Module.AddFunction("delegate thunk " + m, new FuncType(ps.ToArray(), inner.Results));
         _thunks[m] = f;
         var e = new Emitter(f);
+        // (the first call through the delegate runs the declaring type's static constructor, as the call of the method itself does)
+        CctorCheckForCall(e, m);
         for (int p = m.Signature.IsStatic ? 1 : 0; p < ps.Count; p++)
         {
             e.Get(p);
