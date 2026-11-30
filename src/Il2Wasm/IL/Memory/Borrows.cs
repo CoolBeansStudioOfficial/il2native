@@ -734,7 +734,7 @@ sealed class Analyzer
         if (Borrows.BreakSpec) return false;
         if (wild && (alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
         if (stored is not { } k) return false;
-        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value));
+        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value, members));
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         if (hit)
         {
@@ -751,20 +751,26 @@ sealed class Analyzer
         return false;
     }
 
-    /// <summary>A self-store puts back what its own slot holds (MEMORY-IR 4.6: the borrowed value stored into the slot it was
-    /// read from, same base): then nothing is displaced. A member value stored into a slot of the same key that it was not read
-    /// from (a list reversed in place, `n.Next = prev` with `prev` a phi of `n`) displaces the old value, which is released and
-    /// may be the very value the group borrows (`next = n.Next`): that is a write to the path, not a self-store.</summary>
-    static bool StoresOwnSlot(Node st, Node value)
+    /// <summary>A self-store stores the borrowed value itself (MEMORY-IR 4.6): a member that is a load, or a cast of one. Then no value of the
+    /// group is displaced that was not already put back: the store of a load of the slot's key into a slot of that key replaces an old value
+    /// with the one the borrow holds, whichever object's slot it is (the same slot: nothing changes; another: the borrowed value's own slot is
+    /// untouched and its count stays). That holds only when the load is the group's one reader of the key. Another member that reads it, or a
+    /// phi that may carry a read (`for (n = h; n != null;) { next = n.Next; n.Next = prev; ... }`: `prev` is a phi of `n`, the walk's
+    /// `next` and `n` are reads of Next), may be the very old value the store displaces and releases: its count was that slot's, so the
+    /// borrow is gone. Not a self-store, a write to the path.</summary>
+    static bool StoresOwnSlot(Node st, Node value, HashSet<Node> members)
     {
         while (IsCast(value) && value.A.Length > 0) value = value.A[0];
-        switch (st.Op)
+        if (value.Op is not (Opc.LdFld or Opc.LdSFld or Opc.LdElem)) return false;
+        if (st.Op is not (Opc.StFld or Opc.StSFld or Opc.StElem)) return false;
+        foreach (var x in members)
         {
-            case Opc.StFld: return value.Op == Opc.LdFld && value.X == st.X && value.A.Length > 0 && st.A.Length > 0 && value.A[0] == st.A[0];
-            case Opc.StSFld: return value.Op == Opc.LdSFld && value.X == st.X;
-            case Opc.StElem: return value.Op == Opc.LdElem && value.A.Length > 1 && st.A.Length > 1 && value.A[0] == st.A[0] && value.A[1] == st.A[1];
-            default: return false;
+            if (x == value) continue;
+            if (IsCast(x) && x.A.Length > 0 && x.A[0] == value) continue;
+            if (x.Op == Opc.Phi) return false;
+            if (x.Op == value.Op && (x.Op == Opc.LdElem || x.X == value.X)) return false;
         }
+        return true;
     }
 
     /// <summary>A call's effects on a group: the callees' whole Mods when the group is live into a handler the call's
