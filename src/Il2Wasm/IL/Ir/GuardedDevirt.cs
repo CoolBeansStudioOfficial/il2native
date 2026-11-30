@@ -29,7 +29,9 @@ static class GuardedDevirt
     public const int MaxTargets = 4;
     const int MaxSitesPerBody = 16;
 
-    public static int Sites;
+    /// <summary>IL2WASM_NO_ARM_MERGE=1: each call its own chain, as the first version did.</summary>
+    static readonly bool s_noMerge = Environment.GetEnvironmentVariable("IL2WASM_NO_ARM_MERGE") == "1";
+    public static int Sites, Merged;
     /// <summary>The classes tested before the call that is the last case (the node itself: a copy of it elsewhere has no entry, and is the stub's call).</summary>
     public static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, TypeDesc[]> Tested = new();
 
@@ -50,10 +52,12 @@ static class GuardedDevirt
                 if (!Eligible(n)) continue;
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
                 if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
-                var join = Rewrite(body, b, k, targets);
+                int kb = s_noMerge ? -1 : FindPartner(body, sol, b, k, n, targets);
+                var join = Rewrite(body, sol, b, k, kb, targets);
                 done++;
                 Sites++;
-                if (s_trace) Console.Error.WriteLine($"guarded devirt: {body.Method}: {n.X} over {string.Join(", ", targets.Select(t => t.Type))}");
+                if (kb >= 0) Merged++;
+                if (s_trace) Console.Error.WriteLine($"guarded devirt: {body.Method}: {n.X}{(kb >= 0 ? " and a second call on the same receiver" : "")} over {string.Join(", ", targets.Select(t => t.Type))}");
                 work.Enqueue(join);
                 break;
             }
@@ -88,15 +92,67 @@ static class GuardedDevirt
         return il.GetILBytes().Length <= 6 * limit;
     }
 
-    static Block Rewrite(Body body, Block b, int k, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
+    /// <summary>The arm merge: a second virtual call in the same block, on the same receiver (the same node, or the same element of
+    /// the same array that the first call cannot write), over only the first call's classes, with only plain value operations
+    /// between the two. Returns the index of the second call in `b`, or -1. The code from the first call to the second is then
+    /// copied into each arm of the one chain, both calls direct there, and kept as it was in the last case; a value of it that the
+    /// code after uses is a phi at the join (RyuJIT's guarded devirtualization chains the same way: the class is known after the
+    /// first test, so the second needs none). IL2WASM_NO_ARM_MERGE=1: none.</summary>
+    static int FindPartner(Body body, ProgramSolution sol, Block b, int k, Node a, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
+    {
+        var recv = a.A[0];
+        for (int j = k + 1; j < b.Code.Count && j - k <= MaxBetween; j++)
+        {
+            var x = b.Code[j];
+            if (x.Op == Opc.Call && x.A.Length > 0 && (CallKind)x.Sub != CallKind.Direct && x.A[0].Kind == VK.Ref && Eligible(x) && x.X is MethodDesc mb)
+            {
+                if (!SameReceiver(body, sol, a, recv, x.A[0])) return -1;
+                // (every class of the first call answers the second slot with a method the inliner will take)
+                foreach (var (t, _) in targets)
+                    if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) return -1;
+                return j;
+            }
+            // (between the two: operations that read and compute, nothing that writes, throws, or calls)
+            if (x.IsTerminator || x.Op is not (Opc.Const or Opc.Arg or Opc.Bin or Opc.Un or Opc.Cmp or Opc.Conv or Opc.Select or Opc.LdNull or Opc.LdLen or Opc.LdElem or Opc.LdFld) || x.Volatile || x.Ovf)
+                return -1;
+        }
+        return -1;
+    }
+    const int MaxBetween = 12;
+
+    static bool SameReceiver(Body body, ProgramSolution sol, Node call, Node r1, Node r2)
+    {
+        if (ReferenceEquals(r1, r2)) return true;
+        // (two loads of one element, the array and the index the same values, and nothing the first call runs writes elements of its type)
+        if (r1.Op != Opc.LdElem || r2.Op != Opc.LdElem || r1.A.Length != 2 || r2.A.Length != 2 || r1.Kind != VK.Ref || r2.Kind != VK.Ref) return false;
+        if (!ReferenceEquals(r1.A[0], r2.A[0]) || !SameIndex(r1.A[1], r2.A[1])) return false;
+        if (r1.A[0].Type is not ArrayType at) return false;
+        var pb = ProgramBorrows.Of(sol);
+        var eff = pb.CallEffects(call, true, body.Method);
+        return !pb.Aliases([MemKey.Elem(at.ElementType)]).Hits(eff);
+    }
+
+    static bool SameIndex(Node x, Node y) => ReferenceEquals(x, y) || x.Op == Opc.Const && y.Op == Opc.Const && x.I == y.I && x.Kind == y.Kind;
+
+    static Node Copy(Body body, Node x, Block into) => new Node
+    {
+        Op = x.Op, Kind = x.Kind, SType = x.SType, Type = x.Type, A = (Node[])x.A.Clone(), X = x.X, I = x.I, D = x.D, Sub = x.Sub, Ovf = x.Ovf, Unsigned = x.Unsigned,
+        Small = x.Small, Volatile = x.Volatile, NonNullThis = x.NonNullThis, Block = into, Id = body.NextId(), ILOffset = x.ILOffset, Inl = x.Inl,
+    };
+
+    /// <summary>b's code from k (the call) to kb (its partner, -1: none) goes into each arm with direct calls, and stays as it was as the last case.</summary>
+    static Block Rewrite(Body body, ProgramSolution sol, Block b, int k, int kb, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
     {
         var call = b.Code[k];
         var recv = call.A[0];
-        bool hasResult = call.Kind != VK.Void;
+        int last = kb >= 0 ? kb : k;
+        var second = kb >= 0 ? b.Code[kb] : null;
+        var recv2 = second?.A[0];
         int n = targets.Count;
-        // the tail: what follows the call, and b's terminator, moves to the join
+        // the segment: the calls and what lies between them; it stays, whole, in the last case; the tail moves to the join
         var join = NewBlock(body, b);
-        var tail = b.Code.GetRange(k + 1, b.Code.Count - k - 1);
+        var seg = b.Code.GetRange(k, last - k + 1);
+        var tail = b.Code.GetRange(last + 1, b.Code.Count - last - 1);
         b.Code.RemoveRange(k, b.Code.Count - k);
         foreach (var x in tail) { x.Block = join; join.Code.Add(x); }
         foreach (var s in b.Succs) { for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == b) s.Preds[i] = join; join.Succs.Add(s); }
@@ -111,7 +167,10 @@ static class GuardedDevirt
         var direct = new List<Block>();
         var fall = NewBlock(body, b);
         Link(b, tests[0]); Link(b, fall);
-        var phiIn = new List<Node>();
+        // (the value of each segment node that has one, per arm: its phi's inputs)
+        var armValues = new Dictionary<Node, List<Node>>();
+        foreach (var x in seg) if (x.HasValue) armValues[x] = new List<Node>();
+        var segSet = new HashSet<Node>(seg);
         for (int i = 0; i < n; i++)
         {
             var t = tests[i];
@@ -119,37 +178,53 @@ static class GuardedDevirt
             t.Code.Add(cond);
             var d = NewBlock(body, b);
             direct.Add(d);
-            var dc = new Node
+            // the arm: the segment copied, the receiver's class known: both calls direct
+            var map = new Dictionary<Node, Node>();
+            foreach (var x in seg)
             {
-                Op = Opc.Call, Kind = call.Kind, SType = call.SType, Type = call.Type, A = (Node[])call.A.Clone(), X = targets[i].Impl, Sub = (byte)CallKind.Direct,
-                NonNullThis = true, Block = d, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl,
-            };
-            d.Code.Add(dc);
-            if (hasResult) phiIn.Add(dc);
+                if (recv2 != null && ReferenceEquals(x, recv2) && !ReferenceEquals(recv2, recv)) { map[x] = recv; armValues[x].Add(recv); continue; }
+                var c = Copy(body, x, d);
+                for (int j = 0; j < c.A.Length; j++) if (map.TryGetValue(c.A[j], out var m)) c.A[j] = m;
+                if (ReferenceEquals(x, call)) { c.X = targets[i].Impl; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
+                else if (second != null && ReferenceEquals(x, second)) { c.X = sol.GuardImpl(targets[i].Type, (MethodDesc)second.X!)!; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
+                map[x] = c;
+                d.Code.Add(c);
+                if (x.HasValue) armValues[x].Add(c);
+            }
             d.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = d, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
             var next = i + 1 < n ? tests[i + 1] : fall;
             t.Code.Add(new Node { Op = Opc.BrIf, Kind = VK.Void, A = [cond], Block = t, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
             Link(t, d); Link(t, next);
             Link(d, join);
         }
-        // the call as it was: the last case
-        Tested.AddOrUpdate(call, targets.Select(t => t.Type).ToArray());
-        call.Block = fall;
-        fall.Code.Add(call);
-        if (hasResult) phiIn.Add(call);
+        // the segment as it was: the last case
+        var testedTypes = targets.Select(t => t.Type).ToArray();
+        Tested.AddOrUpdate(call, testedTypes);
+        if (second != null) Tested.AddOrUpdate(second, testedTypes);
+        foreach (var x in seg) { x.Block = fall; fall.Code.Add(x); }
         fall.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = fall, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
         Link(fall, join);
 
-        if (hasResult)
+        // a value of the segment that the code outside uses is a phi at the join: the arms' copies, then the original
+        // (the join's preds are the arms in order, then the fallback: Link added them so)
+        var phis = new Dictionary<Node, Node>();
+        foreach (var x in seg)
         {
-            // (the join's preds are the direct blocks in order, then the fallback: Link added them so)
-            var phi = new Node { Op = Opc.Phi, Kind = call.Kind, SType = call.SType, Type = call.Type, A = phiIn.ToArray(), Block = join, Id = body.NextId(), ILOffset = call.ILOffset };
+            if (!x.HasValue || !UsedOutside(body, x, segSet)) continue;
+            var ins = armValues[x].Append(x).ToArray();
+            var phi = new Node { Op = Opc.Phi, Kind = x.Kind, SType = x.SType, Type = x.Type, A = ins, Block = join, Id = body.NextId(), ILOffset = x.ILOffset };
             join.Phis.Add(phi);
-            // every use of the call's value is the phi's now (the call in the fallback keeps its own, as the phi's input)
+            phis[x] = phi;
+        }
+        if (phis.Count > 0)
+        {
+            var phiSet = new HashSet<Node>(phis.Values);
+            var armSet = new HashSet<Block>(direct) { fall };
             foreach (var blk in body.Blocks)
             {
-                foreach (var x in blk.Phis) Replace(x, call, phi, phiIn);
-                foreach (var x in blk.Code) Replace(x, call, phi, phiIn);
+                if (armSet.Contains(blk)) continue;
+                foreach (var x in blk.Phis) if (!phiSet.Contains(x)) Rewire(x, phis);
+                foreach (var x in blk.Code) Rewire(x, phis);
             }
         }
         // (the new blocks, in order after b: tests, directs, the fallback, the join)
@@ -158,10 +233,23 @@ static class GuardedDevirt
         return join;
     }
 
-    static void Replace(Node x, Node from, Node to, List<Node> keep)
+    /// <summary>A node of the segment is used by something that is not in the segment (the phis, the code after, other blocks).</summary>
+    static bool UsedOutside(Body body, Node v, HashSet<Node> seg)
     {
-        if (ReferenceEquals(x, to)) return;
-        for (int i = 0; i < x.A.Length; i++) if (x.A[i] == from) x.A[i] = to;
+        foreach (var blk in body.Blocks)
+        {
+            foreach (var x in blk.Phis) if (Array.IndexOf(x.A, v) >= 0) return true;
+            foreach (var x in blk.Code) if (!seg.Contains(x) && Array.IndexOf(x.A, v) >= 0 && !IsArmNode(x, v)) return true;
+        }
+        return false;
+    }
+
+    // (the arms' copies refer to copies, not to the original; the new test blocks to the receiver only)
+    static bool IsArmNode(Node x, Node v) => false;
+
+    static void Rewire(Node x, Dictionary<Node, Node> phis)
+    {
+        for (int i = 0; i < x.A.Length; i++) if (phis.TryGetValue(x.A[i], out var p) && !ReferenceEquals(x, p)) x.A[i] = p;
     }
 
     static Block NewBlock(Body body, Block like)

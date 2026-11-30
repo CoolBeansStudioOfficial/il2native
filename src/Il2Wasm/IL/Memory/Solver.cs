@@ -1020,6 +1020,9 @@ public sealed partial class ProgramSolution
         return r;
     }
 
+    /// <summary>The method a call of `slot` on an object of exactly type `t` runs (Ir/GuardedDevirt.cs's second call on the same receiver).</summary>
+    public MethodDesc? GuardImpl(TypeDesc t, MethodDesc slot) => _host.Resolve(t, slot);
+
     /// <summary>A virtual or interface call's receiver types (2.6): the one type of an object made right there, else
     /// the constructed types the receiver's static type admits, saturated to Cone(declared) past the cap.</summary>
     public TypeSet ReceiverTypes(Node call)
