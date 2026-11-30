@@ -522,6 +522,9 @@ sealed partial class FunctionLowering
             E.End();
             E.Set(exn); E.I32(-1); E.Set(lv);
             RestoreFrame();
+            // il-runtime: the first pass's decision for this exception, kept while the finally runs
+            int savedRecord = E.AddLocal(ValType.I32), savedClause = E.AddLocal(ValType.I32);
+            E.Call(C.EhSaveRecord); E.Set(savedRecord); E.Call(C.EhSaveClause); E.Set(savedClause);
             E.End();
             // the finally (a fault only when unwinding)
             if (fin.Kind == RegionKind.Fault) { E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); }
@@ -530,7 +533,7 @@ sealed partial class FunctionLowering
             EmitLevel(new Level(fin, fin.Entry), null);
             E.End();
             if (fin.Kind == RegionKind.Fault) E.End();
-            E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); E.Get(exn); E.Op(WOp.ThrowRef); E.End();
+            E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); E.Get(savedRecord); E.Get(savedClause); E.Call(C.EhRestore); E.Get(exn); E.Op(WOp.ThrowRef); E.End();
         }
         else
         {

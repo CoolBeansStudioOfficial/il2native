@@ -37,6 +37,9 @@ static class Program
         Try("copysign int neg", () => Vector128.CopySign(Vector128.Create(7), Vector128.Create(-5)).ToString());
         Try("copysign int same", () => Vector128.CopySign(Vector128.Create(-7), Vector128.Create(-5)).ToString());
         Try("copysign float", () => Vector128.CopySign(Vector128.Create(2f), Vector128.Create(-1f)).ToString());
+        // (a sum starts from its first element: negative zeros add to negative zero; the order is (a0+a1)+(a2+a3))
+        Try("sum negzero", () => float.IsNegative(Vector128.Sum(Vector128.Create(-0f))) + " " + double.IsNegative(Vector128.Sum(Vector128.Create(-0.0))));
+        Try("sum order", () => Vector128.Sum(Vector128.Create(1e8f, 1f, -1e8f, 1f)).ToString() + " " + Vector128.Sum(Vector128.Create(1e16, 1.0)));
         Try("abs vec64", () => Vector64.Abs(Vector64.Create(int.MinValue)).ToString());
         Try("abs vec256", () => Vector256.Abs(Vector256.Create(int.MinValue)).ToString());
     }

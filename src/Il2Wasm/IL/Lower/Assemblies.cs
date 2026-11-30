@@ -278,7 +278,8 @@ public sealed partial class IlCompiler
                 if (setter == null) { ok = false; break; }
                 e.Get(o);
                 ok = AttributeValue(e, setter.Signature[0], na.Value, na.Type);
-                if (ok) { e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
+                // (an exception out of the setter is wrapped by the query: Meta.Attributes)
+                if (ok) { e.I32Addr(StringLiteral(na.Name)); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Meta", "AttributeSetter"))); e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
             }
         }
         if (!ok)
@@ -292,7 +293,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A constructor argument or named value of the attribute blob, as the parameter takes it.</summary>
-    bool AttributeValue(Emitter e, TypeDesc pt, object? value, TypeDesc? valueType = null)
+    bool AttributeValue(Emitter e, TypeDesc pt, object? value, TypeDesc? valueType = null, bool intoArray = false)
     {
         // (an object parameter takes what the blob says: a value is boxed as the type the blob names (an enum's too), a string, a
         // Type or an array is made as for a parameter of that type)
@@ -316,10 +317,10 @@ public sealed partial class IlCompiler
                     default: e.Store(WOp.I32Store, IlContext.ObjectHeader); break;
                 }
                 e.Get(b);
-                _attributeTemps.Add(b);
+                if (!intoArray) _attributeTemps.Add(b); // (an array element adopts the box)
                 return true;
             }
-            return AttributeValue(e, valueType, value);
+            return AttributeValue(e, valueType, value, null, intoArray);
         }
         var t = pt.IsEnum ? pt.UnderlyingType : pt;
         switch (t.Category)
@@ -354,7 +355,7 @@ public sealed partial class IlCompiler
             for (int i = 0; i < items.Length; i++)
             {
                 e.Get(arr);
-                if (!AttributeValue(e, et, items[i].Value, items[i].Type)) return false;
+                if (!AttributeValue(e, et, items[i].Value, items[i].Type, intoArray: true)) return false;
                 int off = data + i * size;
                 switch (size, Kinds.Of(et))
                 {
@@ -367,7 +368,7 @@ public sealed partial class IlCompiler
                 }
             }
             e.Get(arr);
-            _attributeTemps.Add(arr);
+            if (!intoArray) _attributeTemps.Add(arr); // (an element of an outer array is adopted by it)
             return true;
         }
         if (value == null && !t.IsValueType) { e.I32(0); return true; }
