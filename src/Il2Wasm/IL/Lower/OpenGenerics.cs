@@ -16,7 +16,8 @@ namespace Il2Wasm.IL.Lower;
 /// </summary>
 public sealed partial class IlCompiler
 {
-    static readonly bool s_noOpenWide = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_WIDE") == "1";
+    /// <summary>IL2WASM_OPEN_WIDE=1: also every reference type of the program's assembly as an argument, for a program that looks types up by name (a size cost: instances times types; canonical code is the answer without it).</summary>
+    static readonly bool s_openWide = Environment.GetEnvironmentVariable("IL2WASM_OPEN_WIDE") == "1";
     static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -40,7 +41,7 @@ public sealed partial class IlCompiler
         // (a program that looks types up by name (Type.GetType(string), Assembly.GetType) can make a service type from a string: no instance of
         // the interface need be named anywhere, so every reference type of the program is a candidate argument too, with no naming rule)
         var wide = new List<TypeDesc>();
-        if (_typeNames != null && !s_noOpenWide)
+        if (_typeNames != null && s_openWide)
             foreach (var t in _types.Concat(Facts.TypeObjects).ToList())
                 if (t is MetadataType { IsGenericDefinition: false, HasInstantiation: false } pt && !pt.IsInterface && IsReferenceArgument(t) && AssemblyIndexOf(t) == 0 && !wide.Contains(t) && !seenArg.Contains(t)) wide.Add(t);
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
