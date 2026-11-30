@@ -641,7 +641,7 @@ sealed partial class FunctionLowering
             case Opc.NewArr: return n.X is TypeDesc t3 && Canon(t3) ? "newarr of a type that depends on a type argument" : null;
             case Opc.NewObj: return n.X is MethodDesc c && Canon(c.OwningType) ? "newobj of a type that depends on a type argument" : null;
             case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA: return n.X is FieldDesc f && Canon(f.OwningType) ? "a static field of a generic type" : null;
-            case Opc.LdFtn: case Opc.LdVirtFtn: return n.X is MethodDesc lm && lm.Signature.IsStatic && Canon(lm.OwningType) && !(n.Op == Opc.LdFtn && _delegateLdFtns.Contains(n) && RdTypeOf(n) != null) ? "a function pointer to a static method of a generic type" : null;
+            case Opc.LdFtn: case Opc.LdVirtFtn: return n.X is MethodDesc lm && lm.Signature.IsStatic && Canon(lm.OwningType) && !(n.Op == Opc.LdFtn && RdTypeOf(n) != null) ? "a function pointer to a static method of a generic type" : null;
             case Opc.Call:
                 if (n.X is MethodDesc m)
                 {
@@ -786,7 +786,19 @@ sealed partial class FunctionLowering
                 // (struct arguments: copies of their own, as a call's; the result's buffer; then the function)
                 PushCallArgs(n, n.A.Length - 1);
                 if (sret) Get(n);
-                Get(fp);
+                if (C.CanonActive)
+                {
+                    // (a fat function pointer, the high bit set: the address of {function, instance}: the context is set and the function called)
+                    int fv = E.AddLocal(ValType.I32), fr = E.AddLocal(ValType.I32);
+                    Get(fp); E.Set(fv);
+                    E.Get(fv); E.I32(0); E.Op(WOp.I32LtS); E.If();
+                    E.Get(fv); E.I32(0x7fffffff); E.Op(WOp.I32And); E.Set(fr);
+                    E.Get(fr); E.Load(WOp.I32Load, 4); E.GSet(C.CanonCtxGlobal());
+                    E.Get(fr); E.Load(WOp.I32Load); E.Set(fv);
+                    E.End();
+                    E.Get(fv);
+                }
+                else Get(fp);
                 E.Emit(WOp.CallIndirect, 0, 0, ft);
                 if (n.HasValue && n.Kind != VK.Struct) Set(n);
                 AfterCall(n);

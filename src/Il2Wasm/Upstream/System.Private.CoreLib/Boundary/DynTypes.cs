@@ -290,6 +290,34 @@ namespace Il2Wasm.Runtime
 
         static object?[]? s_contexts;
 
+        // ---- fat function pointers (NativeAOT's: a pointer to {function, context} with a tag the calli sites test): `&Next` of a made instance's static method
+
+        static int[]? s_fat;
+        static int s_fatCount;
+
+        /// <summary>The function pointer of a static method of a made instance: the address of a record {function, instance} with the high bit set (calli sites that see it set
+        /// the context and call the function). The same instance and function give the same pointer.</summary>
+        public static int FatPointer(int fn, int tid)
+        {
+            Lock();
+            try
+            {
+                for (int i = 0; i < s_fatCount; i++) if (s_fat![3 * i] == fn && s_fat[3 * i + 1] == tid) return s_fat[3 * i + 2] | int.MinValue;
+                if (s_fat == null || 3 * s_fatCount >= s_fat.Length)
+                {
+                    var bigger = new int[s_fat == null ? 24 : s_fat.Length * 2];
+                    if (s_fat != null) for (int k = 0; k < s_fat.Length; k++) bigger[k] = s_fat[k];
+                    s_fat = bigger;
+                }
+                int rec = Rt.Alloc(8);
+                Mem.StoreI32(rec, fn); Mem.StoreI32(rec + 4, tid);
+                s_fat[3 * s_fatCount] = fn; s_fat[3 * s_fatCount + 1] = tid; s_fat[3 * s_fatCount + 2] = rec;
+                s_fatCount++;
+                return rec | int.MinValue;
+            }
+            finally { Unlock(); }
+        }
+
         /// <summary>What the IR holds in place of the target of a delegate over a static method of shared code (lowering stores the instance's context): a value no analysis knows.</summary>
         public static object? TargetPlaceholder() => s_contexts == null ? null : s_contexts[0];
 

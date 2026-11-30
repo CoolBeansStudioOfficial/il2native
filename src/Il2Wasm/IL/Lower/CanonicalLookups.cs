@@ -100,12 +100,17 @@ sealed partial class FunctionLowering
     /// <summary>A node of shared code lowered through a lookup (typeof, a cast, a type test, an array); false: it is not one.</summary>
     bool TryRdOp(Node n)
     {
-        if (n.Op is not (Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr) || RdTypeOf(n) is not { } rdType) return false;
+        if (n.Op is not (Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr or Opc.LdFtn) || n.Op == Opc.LdFtn && _delegateLdFtns.Contains(n) || RdTypeOf(n) is not { } rdType) return false;
         int tid = RdTid(n, rdType);
         switch (n.Op)
         {
             case Opc.TypeOf:
                 E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("System", "Type", "FromId"))); Set(n);
+                return true;
+            case Opc.LdFtn:
+                // (a function pointer to a static method of a made instance: the fat pointer, which a calli tests: FunctionLowering's CallI)
+                E.I32Fn(C.Module, C.FunctionFor((MethodDesc)n.X!)); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "FatPointer")));
+                Set(n);
                 return true;
             case Opc.NewArr:
                 Get(n.A[0]); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "NewRefArray")));
