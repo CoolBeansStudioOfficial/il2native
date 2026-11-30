@@ -121,6 +121,8 @@ public sealed partial class IlCompiler : IReachHost
                 Canon.Run(ctx, plan, site);
                 if (Pipeline.Verify) Verify.Check(ctx, plan);
             }
+            // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
+            if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them)
             foreach (var c in Inline.InlinedInto(plan))
                 if (Solution.Summary(c) is { } s) { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); }
