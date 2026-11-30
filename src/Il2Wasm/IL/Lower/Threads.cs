@@ -40,10 +40,46 @@ public sealed partial class IlCompiler
 
     public byte[] Compile(MethodDesc entry)
     {
-        // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs)
-        Ir.Constants.Generations = AsksGeneration();
-        try { return CompileCore(entry); }
-        finally { Ir.Constants.Generations = false; }
+        // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs. A program assembly that
+        // refers to it starts the build with it on; any other way it comes to be reached (a library, a delegate, reflection) is seen by
+        // the solve and the program is compiled again with it on)
+        if (!_keepGenerations) Ir.Constants.Generations = AsksGeneration();
+        try
+        {
+            try { return CompileCore(entry); }
+            catch (GenerationsSeen) when (!_keepGenerations && !Ir.Constants.Generations)
+            {
+                if (s_traceThreads) Console.Error.WriteLine("generations: GC.GetGeneration reached, compiled again with the allocator recording births");
+                Ir.Constants.Generations = true;
+                var again = NewRestart(false);
+                var bytes = again.Compile(entry);
+                Warnings.AddRange(again.Warnings);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                return bytes;
+            }
+        }
+        finally { if (!_keepGenerations) Ir.Constants.Generations = false; }
+    }
+
+    /// <summary>Thrown out of a round's solve when GC.GetGeneration is reached and the build does not record births.</summary>
+    sealed class GenerationsSeen : Exception { }
+    bool _keepGenerations;
+
+    /// <summary>After a round's solve: a build that does not record the objects' births stops when GC.GetGeneration is reached.</summary>
+    void CheckGenerationsSeen()
+    {
+        if (Solution != null && !Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen();
+    }
+
+    /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
+    IlCompiler NewRestart(bool restarted)
+    {
+        var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
+        // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
+        again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
+        again.Plugins.AddRange(Plugins);
+        foreach (var p in _nativePaths) again.LoadNatives(p);
+        return again;
     }
 
     /// <summary>Whether a program assembly (not the core library) refers to System.GC.GetGeneration.</summary>
@@ -80,11 +116,7 @@ public sealed partial class IlCompiler
             Ir.Constants.Threads = true;
             try
             {
-                var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = true };
-                // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
-                again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
-                again.Plugins.AddRange(Plugins);
-                foreach (var p in _nativePaths) again.LoadNatives(p);
+                var again = NewRestart(true);
                 var bytes = again.Compile(entry);
                 Warnings.AddRange(again.Warnings);
                 FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
