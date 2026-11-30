@@ -411,7 +411,7 @@ public sealed partial class IlCompiler
     void ReachPhase(MethodDesc? entry)
     {
         _entryMethod = entry;
-        _solver = new Il2Wasm.IL.Memory.Solver(this);
+        _solver = new Il2Wasm.IL.Memory.Solver(this) { Entry = entry };
         if (entry != null) _solver.Root(entry);
         foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR

@@ -16,7 +16,7 @@ namespace Il2Wasm.IL.Memory;
 // A type is such a root when its instances are made at one site only: a constructor call in the entry method, in no loop, and in no other
 // method (the summaries' constructed types); it is a class with no finalizer (an observer sees no difference: .NET runs no
 // finalizers at exit, and an object that is never freed is a collection that is late, which .NET may always be) and it is not made by
-// reflection. Not in a program that starts threads.
+// reflection.
 public sealed partial class ProgramSolution
 {
     public static readonly bool ImmortalRootsOn = Environment.GetEnvironmentVariable("IL2WASM_IMMORTAL_ROOTS") != "0";
@@ -36,7 +36,7 @@ public sealed partial class ProgramSolution
             if (Entry is null) return r;
             _immortalTypes = r;
             if (Environment.GetEnvironmentVariable("IL2WASM_IMMORTAL_TRACE") == "1") Console.Error.WriteLine("immortals: entry " + Entry + " on " + ImmortalRootsOn + " threads " + Il2Wasm.IL.Lower.IlCompiler.ThreadBuild + " summary " + _summaries.ContainsKey(Entry));
-            if (!ImmortalRootsOn || Entry is not { } entry || Il2Wasm.IL.Lower.IlCompiler.ThreadBuild || !_summaries.TryGetValue(entry, out var esu) || esu == null) return r;
+            if (!ImmortalRootsOn || Entry is not { } entry || !_summaries.TryGetValue(entry, out var esu) || esu == null) return r;
             try
             {
                 if (entry.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod typical) return r;

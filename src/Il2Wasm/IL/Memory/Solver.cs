@@ -224,9 +224,11 @@ public sealed class Solver
     // ------------------------------------------------------------------ phase 2: solve
 
     /// <summary>The solution over what was reached (section 3). Called once the reach phase is done.</summary>
+    public MethodDesc? Entry { get; set; }
+
     public ProgramSolution Solve()
     {
-        var sol = new ProgramSolution(_host);
+        var sol = new ProgramSolution(_host) { Entry = Entry };
         // (row a: Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Wasm.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
