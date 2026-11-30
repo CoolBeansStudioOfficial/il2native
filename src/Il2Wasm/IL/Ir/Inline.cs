@@ -89,7 +89,6 @@ public static class Inline
     /// so a callee a trace could show (one that may throw) is not inlined. A callee that cannot throw by itself gets no frame either way.</summary>
     internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
     static readonly bool s_valRootTrace = Environment.GetEnvironmentVariable("IL2WASM_INLINE_VALROOT_TRACE") == "1";
-    static readonly bool s_inlineRecursive = Environment.GetEnvironmentVariable("IL2WASM_INLINE_RECURSIVE") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
     static readonly bool s_inCctor = Environment.GetEnvironmentVariable("IL2WASM_INLINE_CCTOR") == "1";
@@ -419,9 +418,6 @@ public static class Inline
         // taken values): a callee of those that may throw is not inlined, as before inline frames: Array.GetValue of a reflected
         // array, r52_reflected_arrays checked)
         if (p.MayThrow && m.OwningType is MetadataType rto && (rto.GetNamespace().StartsWith("Il2Wasm.Runtime") || rto.GetNamespace() == "System" && rto.GetName() == "Array")) return null;
-        // (a method that calls itself is not inlined into its callers: one level of a recursion moved into the caller grows the caller and
-        // gains nothing, and the bench's tree (Build, Walk) ran 30% slower with them inlined into Tree: 15.0 against 19.8 ms. IL2WASM_INLINE_RECURSIVE=1: as before)
-        if (!s_inlineRecursive && body.Blocks.Any(bb => bb.Code.Any(x => x.Op == Opc.Call && x.X is MethodDesc cm && cm == m))) return null;
         if (thisArg != null) p.FirstEffectDerefsThis = FirstEffectDerefsThis(body, thisArg, sol);
         s_kept++;
         return p;
