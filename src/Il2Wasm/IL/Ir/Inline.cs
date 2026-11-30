@@ -266,12 +266,14 @@ public static class Inline
             while (replaced.TryGetValue(n.A[k], out var r)) n.A[k] = r;
     }
 
-    /// <summary>Takes a plan out of a body: its Retain and Release nodes, and the Moves bits.</summary>
+    /// <summary>Takes a plan out of a body: its Retain and Release nodes, the keepers it inserted, and the Moves bits.</summary>
     internal static void Strip(Body body)
     {
         foreach (var blk in body.Blocks)
         {
-            blk.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release);
+            // (the keepers the plan inserted go too: its Takes after calls, its Hold or HoldFrom before a return. A callee's Hold copied into its caller
+            // was never taken: nothing there takes it, the holds went round the ring and pushed older ones out, whose arrays were freed early)
+            blk.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release || Il2Wasm.IL.Memory.Plan.IsInserted(n));
             foreach (var n in blk.Phis) n.Moves = 0;
             foreach (var n in blk.Code) n.Moves = 0;
         }
