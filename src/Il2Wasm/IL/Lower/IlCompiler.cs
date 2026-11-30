@@ -524,6 +524,9 @@ public sealed partial class IlCompiler
                     if (ins.Op is WOp.Block or WOp.Loop or WOp.If or WOp.TryTable or WOp.Else) depth++;
                 }
             }
+        // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
+        Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2WASM_IL_THREAD_PASSES") == "1";
+        Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2WASM_IL_WATCH") is not { Length: > 0 };
         WasmModule.Encoded enc;
         try { enc = Module.Encode(optimize: Environment.GetEnvironmentVariable("IL2WASM_IL_NO_OPT") != "1"); }
         catch when (Environment.GetEnvironmentVariable("IL2WASM_IL_BODY") is { Length: > 0 } wb2)
