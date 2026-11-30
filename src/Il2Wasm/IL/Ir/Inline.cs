@@ -88,6 +88,7 @@ public static class Inline
     /// <summary>IL2WASM_NO_INLINE_SCOPES=1: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
     /// so a callee a trace could show (one that may throw) is not inlined. A callee that cannot throw by itself gets no frame either way.</summary>
     internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
+    static readonly bool s_valRootTrace = Environment.GetEnvironmentVariable("IL2WASM_INLINE_VALROOT_TRACE") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
     static readonly bool s_inCctor = Environment.GetEnvironmentVariable("IL2WASM_INLINE_CCTOR") == "1";
@@ -601,7 +602,10 @@ public static class Inline
         foreach (var (src, copy) in map) copyOfId[src.Id] = copy;
         foreach (var (src, copy) in map)
             if (facts.TryGetValue(copy, out var sf0) && sf0.Own.Path is { Root: RootKind.Val } vp)
+            {
+                if (s_valRootTrace) Console.Error.WriteLine($"inline: val-rooted fact of {p.Body.Method} node {src.Op} (root id {vp.Index} -> {(copyOfId.TryGetValue(vp.Index, out var rr) ? rr.Id.ToString() : "none")}, frames {(NoScopes ? "off" : "on")}, may throw {p.MayThrow})");
                 facts[copy] = sf0 with { Own = copyOfId.TryGetValue(vp.Index, out var rc) ? new OwnFact(sf0.Own.Kind, new BorrowPath(RootKind.Val, rc.Id, vp.Steps)) : new OwnFact(OwnKind.Owned, null) };
+            }
         // the call's block branches into the callee's entry
         var entry = cb.Blocks[0];
         blk.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = blk, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
