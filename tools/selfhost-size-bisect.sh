@@ -18,10 +18,10 @@ for sha in "$@"; do
   env $SWITCHES bash "$SRC/tools/selfhost-size.sh" "$W" 2>&1 | grep -vE "^\s*$|warning" | cut -c1-200
   echo "total $(( $(date +%s) - s )) s"
   if [ "$HELLO" = 1 ] && [ -f "$W/tests/out/bis/size.wasm" ]; then
-    cd "$W"
+    cd "$W"; ls -la "$HELLO_DLL" 2>&1 | cut -c1-120
     s=$(date +%s)
     env $SWITCHES IL2WASM_FS_ROOT=C:/ IL2WASM_PROCESSORS=1 node "$SRC/tools/watch-run.mjs" --gb 8 --timeout 600 -- node --stack-size=4000 host/run.mjs tests/out/bis/size.wasm main -- \
-      $(P "$HELLO_DLL") -o $(P "$W/tests/out/bis/hello.out.wasm") --framework $(P "$W/artifacts/framework") 2>&1 | grep -E "watch|error" | cut -c1-200
+      $(P "$HELLO_DLL") -o $(P "$W/tests/out/bis/hello.out.wasm") --framework $(P "$W/artifacts/framework") 2>&1 | tail -4 | cut -c1-200
     echo "hello self-hosted: $(( $(date +%s) - s )) s, $(stat -c %s tests/out/bis/hello.out.wasm 2>/dev/null) bytes"
   fi
   cd "$SRC"
