@@ -76,6 +76,25 @@ public sealed partial class IlCompiler
         return made;
     }
 
+    /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
+    /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
+    List<MethodDesc> OpenGenericMethodInstances()
+    {
+        var made = new List<MethodDesc>();
+        if (!CanonActive || Facts.Flow.OpenMethodDefs.Count == 0) return made;
+        foreach (var def in Facts.Flow.OpenMethodDefs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
+        {
+            if (def.Instantiation.Length is < 1 or > 3 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            try
+            {
+                var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(Enumerable.Repeat<TypeDesc>(def.Context.CanonType, def.Instantiation.Length).ToArray()));
+                if (inst.IsCanonicalMethod(CanonicalFormKind.Any)) made.Add(inst);
+            }
+            catch (TypeSystemException) { }
+        }
+        return made;
+    }
+
     /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
     internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
 

@@ -204,8 +204,11 @@ namespace Il2Wasm.Runtime
         /// <summary>A member's type as a made instance has it: the generic parameter T of the member's declaring definition is the instance's argument.</summary>
         public static Type InContext(Type t, MemberInfo? member)
         {
-            if (!Rt.CanonOn() || t is not RuntimeType rt || member?.ReflectedType is not RuntimeType refl || !IsDynamic(refl.TypeId)) return t;
+            if (!Rt.CanonOn() || t is not RuntimeType rt) return t;
             int gp = TypeInfo.GenericParam(rt.TypeId);
+            // (a made generic method's own parameter: the argument it was made with)
+            if (gp >= 0 && TypeInfo.GenericParamMethod(rt.TypeId) != 0 && member is RuntimeMethodInfo { MadeArguments: { } made } && (gp & 0xFFFF) < made.Length) return TypeInfo.Type(made[gp & 0xFFFF]);
+            if (member?.ReflectedType is not RuntimeType refl || !IsDynamic(refl.TypeId)) return t;
             if (gp < 0 || TypeInfo.GenericParamMethod(rt.TypeId) != 0) return t;
             if (AsDeclaring(member.DeclaringType!, refl) is not RuntimeType d || !IsDynamic(d.TypeId)) return t;
             int args = TypeInfo.GenericArgs(d.TypeId), pos = gp & 0xFFFF;
@@ -456,6 +459,18 @@ namespace Il2Wasm.Runtime
             if (id < 0) throw new PlatformNotSupportedException("shared generic code: a type over a value-type argument is not supported");
             return id;
         }
+
+        /// <summary>Puts the context a made generic method's body reads in the global (a reflection call of it: the instantiation, and for a static method of a made
+        /// instance the instance).</summary>
+        public static void SetMethodContext(int owner, int[] args)
+            => SetCtx(MethodContext(owner, args.Length, args.Length > 0 ? args[0] : -1, args.Length > 1 ? args[1] : -1, args.Length > 2 ? args[2] : -1));
+
+        /// <summary>The id of the canonical-argument id (__Canon): what the compiler's generic instance entry of a method made for any reference arguments names.</summary>
+        public static int CanonTypeId => CanonId;
+
+        /// <summary>The instance a static generic method of a made type runs for (-1: no instance: an instance method takes it from its object, a method of a plain type has none).</summary>
+        public static int StaticOwnerId(Type declaring, Type? reflected, bool isStatic)
+            => isStatic && StaticTarget(declaring, reflected) is DynContext c ? c.Tid : -1;
 
         /// <summary>The cast that failed, as a cast throws it.</summary>
         public static void CastFailed(object o, int target)
