@@ -109,6 +109,7 @@ sealed partial class FunctionLowering
                 return true;
             case Opc.LdFtn:
                 // (a function pointer to a static method of a made instance: the fat pointer, which a calli tests: FunctionLowering's CallI)
+                IlCompiler.NoteFatSig(C.FunctionFor((MethodDesc)n.X!).Type);
                 E.I32Fn(C.Module, C.FunctionFor((MethodDesc)n.X!)); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "FatPointer")));
                 Set(n);
                 return true;

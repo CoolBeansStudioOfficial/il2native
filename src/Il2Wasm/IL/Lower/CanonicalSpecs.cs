@@ -51,6 +51,13 @@ public sealed partial class IlCompiler
         }
     }
 
+    /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
+    [System.ThreadStatic] static HashSet<string>? s_fatSigs;
+    internal static int FatSigCount => s_fatSigs?.Count ?? 0;
+    internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
+    internal static void NoteFatSig(FuncType t) => (s_fatSigs ??= []).Add(SigKey(t));
+    internal static bool FatSigPossible(FuncType t) => s_fatSigs != null && s_fatSigs.Contains(SigKey(t));
+
     /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (one compilation at a time per thread: Compile clears it).</summary>
     [System.ThreadStatic] static bool s_canonKnown;
 

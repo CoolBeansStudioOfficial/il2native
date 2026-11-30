@@ -786,7 +786,7 @@ sealed partial class FunctionLowering
                 // (struct arguments: copies of their own, as a call's; the result's buffer; then the function)
                 PushCallArgs(n, n.A.Length - 1);
                 if (sret) Get(n);
-                if (C.CanonActive)
+                if (IlCompiler.FatSigPossible(ft))
                 {
                     // (a fat function pointer, the high bit set: the address of {function, instance}: the context is set and the function called)
                     int fv = E.AddLocal(ValType.I32), fr = E.AddLocal(ValType.I32);

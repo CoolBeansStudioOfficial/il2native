@@ -44,7 +44,7 @@ public sealed partial class IlCompiler
         // refers to it starts the build with it on; any other way it comes to be reached (a library, a delegate, reflection) is seen by
         // the solve and the program is compiled again with it on)
         if (!_keepGenerations) Ir.Constants.Generations = AsksGeneration();
-        if (!_keepGenerations) s_canonKnown = false; // (a restart keeps what the compilation found)
+        if (!_keepGenerations) { s_canonKnown = false; s_fatSigs = null; } // (a restart keeps what the compilation found)
         try
         {
             try { return CompileCore(entry); }

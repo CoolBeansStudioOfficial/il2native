@@ -344,9 +344,10 @@ public sealed partial class IlCompiler
             round++;
             last = Fresh(round, true);
             bool canonBefore = s_canonKnown;
+            int fatBefore = FatSigCount;
             main = last.Reach(entry);
             // (shared canonical code found to be wanted while this round lowered: its early code was written without it, so the round is made again)
-            if (s_canonKnown && !canonBefore) { round++; last = Fresh(round, true); main = last.Reach(entry); }
+            if (s_canonKnown && !canonBefore || FatSigCount != fatBefore) { round++; last = Fresh(round, true); main = last.Reach(entry); }
             if (!hybrid || !fixedPoint || whole >= MaxWholeRounds) break;
             var wf = last.Facts.Close(last.SlotImplementations(), last._constructedOrder);
             bool settled = wf.SameAs(facts) && FieldsText(wf) == FieldsText(facts);
