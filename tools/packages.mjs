@@ -19,7 +19,7 @@ const libDir = join(root, 'tests', 'Packages', 'NativeLib');
 const emsdk = process.env.EMSDK ?? 'C:/tools/emsdk';
 const bin = join(emsdk, 'upstream', 'bin');
 const exe = (n) => join(bin, process.platform === 'win32' ? n + '.exe' : n);
-const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
+const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_ROLL_FORWARD: process.env.DOTNET_ROLL_FORWARD ?? 'Major', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', env, timeout: 900_000, ...opts });
