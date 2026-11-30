@@ -233,3 +233,7 @@ The same code on both sides (five classes of 24 to 136 bytes mixed), ns per oper
   scaffold and an exnref local; Walk's handler is empty. Without it (FunctionLowering.Run: `hasRefs` only where a value holds a count of its own) the tree scratch's build
   went 2.8 to 2.35 ms and its walk 1.50 to 1.66, because V8 then inlines the recursive Walk differently; the bench's tree did not move (11.6 against 11.9 ms). The
   change is small (a one-line condition) and was not kept; the empty try_table is a switch on what V8 inlines, in both directions.
+
+## Strict borrows through a struct `ref this` (dictionary enumeration)
+
+`Dictionary<K,V>.Enumerator.MoveNext` read `this._dictionary` (a reference field of a struct reached through a `ref` argument) five to seven times per call, each a retain/release pair: the borrow rules covered struct fields of frame variables only. A reference loaded out of a field of a struct that a ref argument names is now borrowed as a "strict" group: it holds only where nothing between the load and its last use can write at all (no call, store, release, block operation), because the slot may be written through aliases the keys do not see (the whole struct assigned). Not in threaded builds. `IL2WASM_NO_STRICT_BORROWS=1` turns it off. Dn.cs: enum_kv 0.62 to 0.48 ms, enum_values 0.60 to 0.48 (NativeAOT 0.46, 0.35); lookup unchanged.

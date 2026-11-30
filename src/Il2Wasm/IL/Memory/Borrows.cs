@@ -71,6 +71,8 @@ public static class Borrows
     internal static readonly bool NoSelfStores = Env("IL2WASM_NO_SELF_STORES");
     /// <summary>IL2WASM_NO_PROVENANCE=1: a store through a reinterpreted ref names only its own shape's key, as before.</summary>
     internal static readonly bool NoProvenance = Env("IL2WASM_NO_PROVENANCE");
+    /// <summary>IL2WASM_NO_STRICT_BORROWS=1: a reference read out of a field of a struct a ref argument names is counted, as before.</summary>
+    internal static readonly bool NoStrictBorrows = Env("IL2WASM_NO_STRICT_BORROWS");
     /// <summary>IL2WASM_NO_RAW_BLOCK_EFFECTS=1: a byte block move (SpanHelpers.Memmove, memset) is Wild again, whatever it writes over.</summary>
     internal static readonly bool NoRawBlock = Env("IL2WASM_NO_RAW_BLOCK_EFFECTS");
     internal static readonly bool NoReturnMods = Env("IL2WASM_NO_RETURN_MODS");
@@ -196,6 +198,11 @@ sealed class Group
     /// <summary>Val root: the node; Arg root: the Arg node.</summary>
     public Node? RootNode;
     public bool Loop;
+    /// <summary>A reference read out of a field of a struct that a ref argument names (`this` of an enumerator's MoveNext): the slot may be written through
+    /// aliases the keys do not see (the whole struct assigned, an array of them cleared), so the borrow holds only where nothing can write at all between its
+    /// definition and its last use: no call, no store, no release. Keys empty; StrictKey is its last step's. Not in a threaded build.</summary>
+    public bool Strict;
+    public MemKey? StrictKey;
     /// <summary>A field of a struct variable in the frame (the group's keys are the variable's): a call that is given the
     /// variable's address, or a store through it, breaks the group; nothing else can write the field.</summary>
     public int FieldVar = -1;
@@ -388,6 +395,15 @@ sealed class Analyzer
                 fg.FieldVar = slot;
                 return Member(fg);
             }
+            case Opc.LdFld when n.X is FieldDesc pf && !pf.IsStatic && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg, Kind: VK.Ptr, Type: ByRefType { ParameterType.IsValueType: true } } pa
+                && !Borrows.NoStrictBorrows && !Borrows.NoField && !_ctx.Threaded:
+            {
+                var pkey = MemKey.Field(pf);
+                var ppath = new BorrowPath(RootKind.Arg, (int)pa.I, [new PathStep(_pb.Id(pkey), false)]);
+                var sg = NewGroup(n, ppath, [], null);
+                sg.Strict = true; sg.StrictKey = pkey; sg.Origin = n;
+                return Member(sg);
+            }
             case Opc.LdFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref:
                 if (Borrows.NoField) return RootOf(n);
                 return Step(n, n.A[0], MemKey.Field(f), false);
@@ -446,6 +462,13 @@ sealed class Analyzer
                 var pg = b.G!.Find();
                 var p = pg.Path.Then(step);
                 if (p == null) return RootOf(n);
+                if (pg.Strict)
+                {
+                    // (read out of a value that is itself held only for a pure stretch: so is this one)
+                    var sg = NewGroup(n, p, [], pg);
+                    sg.Strict = true; sg.StrictKey = key; sg.Origin = n;
+                    return Member(sg);
+                }
                 var g = NewGroup(n, p, pg.Keys.Append(key), pg);
                 g.Origin = n;
                 if (pg.Path.Root == RootKind.Val) g.RootNode = pg.RootNode;
@@ -489,6 +512,7 @@ sealed class Analyzer
                 case PK.Member:
                 {
                     var g = x.G!.Find();
+                    if (g.Strict) { ok = false; break; }
                     if (ext == null) ext = g;
                     else if (ext != g)
                     {
@@ -582,7 +606,8 @@ sealed class Analyzer
             if (g.Rerootable && g.Parents.Count == 1 && g.Origin != null && g.Path.Steps.Length > 0)
             {
                 var last = g.Path.Steps[^1];
-                var key = g.Keys[^1];
+                var key = g.Strict ? g.StrictKey!.Value : g.Keys[^1];
+                g.Strict = false;
                 g.Path = new BorrowPath(RootKind.Val, g.Origin.A[0].Id, [last]);
                 g.Keys.Clear(); g.Keys.Add(key);
                 g.RootNode = g.Origin.A[0];
@@ -622,6 +647,22 @@ sealed class Analyzer
         {
             var fm = _pb.FilterMods();
             if (alias.Hits(fm)) { Fail(g, Borrows.Stat.FlipFilter, new BorrowEvidence(fm, false, false)); return; }
+        }
+        if (g.Strict)
+        {
+            // (nothing may run between the load and the last use: a call, a store, a release, a block operation breaks it)
+            foreach (var b in _body.Blocks)
+            {
+                if (!interval.TryGetValue(b, out var sr) || sr.To < sr.From) continue;
+                for (int i = Math.Max(sr.From, 0); i <= sr.To && i < b.Code.Count; i++)
+                {
+                    var sn = b.Code[i];
+                    if (sn.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.CpBlk or Opc.InitBlk or Opc.Intrinsic or Opc.VarSt or Opc.Release or Opc.Retain or Opc.Throw or Opc.Rethrow or Opc.LocAlloc or Opc.InitArray)
+                    { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(KeySet.All, false, false)); return; }
+                }
+            }
+            g.Holds = true; g.Evidence = BorrowEvidence.None;
+            return;
         }
         if (keys.Count == 0 && varSlot < 0) { g.Holds = true; return; }
         foreach (var b in _body.Blocks)
