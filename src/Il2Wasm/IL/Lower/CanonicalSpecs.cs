@@ -90,6 +90,11 @@ public sealed partial class IlCompiler
             FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupOn"));
             // (__Canon has an id: the arguments of a template name it)
             TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType);
+            // (the array of __Canon: the template of every array type made at run time)
+            _canonArrayType = _ctx.CanonType.MakeArrayType();
+            Constructed(_canonArrayType); Reflectable(_canonArrayType);
+            _arrayStore = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ArrayStore"));
+            FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "NewDynArray")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "CloneArray")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ArrayFor"));
             any = true;
         }
         // (the arrays of the reference types the program can name (typeof, Type.GetType): a made instance's `new T[n]` of such an argument finds the array type, as
@@ -342,9 +347,37 @@ public sealed partial class IlCompiler
             e.Get(0); e.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Op(WOp.Return);
             e.End();
         }
+        // (a made array: its exact id is the word after its elements)
+        if (_canonArrayType != null && _typeIds.ContainsKey(_canonArrayType))
+        {
+            e.Get(tid); e.I32(final(_canonArrayType)); e.Op(WOp.I32Eq); e.If();
+            e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
+            e.End();
+        }
         e.Get(tid);
     }
 
     /// <summary>Kinds of type tables a made instance answers itself (DynTypes.Entry's numbers); the others are its template's or definition's.</summary>
-    static int DynKind(string kind) => kind switch { "name" => 0, "base" => 1, "interfaces" => 2, "generic_args" => 3, "variance" => 4, "flags2" => 5, _ => -1 };
+    static int DynKind(string kind) => kind switch { "name" => 0, "base" => 1, "interfaces" => 2, "generic_args" => 3, "variance" => 4, "flags2" => 5, "short_name" => 6, "element" => 7, "namespace" => 8, "array_of" => 9, _ => -1 };
+
+    /// <summary>The program's array of __Canon: the template of the arrays of made instances and of reference types the program makes no arrays of.</summary>
+    TypeDesc? _canonArrayType;
+    WasmFunction? _arrayStore;
+
+    /// <summary>Wraps Rt.StoreCheck: a store into a made array is checked against its exact element type.</summary>
+    void EmitCanonStoreCheck(System.Func<TypeDesc, int> final)
+    {
+        if (_canonArrayType == null || !_typeIds.ContainsKey(_canonArrayType) || _arrayStore == null) return;
+        var m = CoreMethod("Il2Wasm.Runtime", "Rt", "StoreCheck");
+        if (!_functions.TryGetValue(m, out var f)) return;
+        var inner = Module.AddFunction("rt.store_check_canon", f.Type);
+        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        e.Get(1); e.If();
+        e.Get(0); e.Load(WOp.I32Load, 4); e.I32(final(_canonArrayType)); e.Op(WOp.I32Eq); e.If();
+        e.Get(0); e.Get(1); e.Call(_arrayStore); e.Op(WOp.Return);
+        e.End(); e.End();
+        e.Get(0); e.Get(1); e.Call(inner);
+    }
 }
