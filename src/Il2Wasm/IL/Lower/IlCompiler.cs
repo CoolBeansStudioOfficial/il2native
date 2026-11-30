@@ -1562,6 +1562,7 @@ public sealed partial class IlCompiler
             bool reachable = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Any(x => !tested.Contains(x) && Implementation(x, slot) != null);
             if (reachable) { for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
             else { e.Get(0); e.Call(Rt.NonNull); e.Op(WOp.Drop); e.Op(WOp.Unreachable); }
+            if (Environment.GetEnvironmentVariable("IL2WASM_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Type.Params)}] results [{string.Join(",", f.Type.Results)}] body {f.Body.Count} reachable {reachable}");
         }
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
         foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())
