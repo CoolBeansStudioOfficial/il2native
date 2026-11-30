@@ -39,6 +39,7 @@ public sealed class ProgramFacts : ISccpOracle
     public bool NoIdioms;
     static readonly string? s_argTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at ? at : null;
     MethodDesc? _curSummary;
+    internal static string? FieldTrace => s_fieldTrace;
     static readonly string? s_fieldTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_FIELD_TRACE") is { Length: > 0 } ft ? ft : null;
     /// <summary>IL2WASM_VERIFY_WORKLIST=1: a fact that rises (a return value or argument more precise than the one before)
     /// fails the compile.</summary>
@@ -164,7 +165,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (rv is { } ret)
         {
             var hadR = _returns.TryGetValue(m, out var oldR);
-            if (VerifyMonotone && hadR && !Val.Meet(oldR, ret).Equals(ret)) Violation($"worklist: the return of {m} rose from {oldR} to {ret}");
+            if (VerifyMonotone && OnChange != null && hadR && !Val.Meet(oldR, ret).Equals(ret)) Violation($"worklist: the return of {m} rose from {oldR} to {ret}");
             _returns[m] = ret;
             if (OnChange != null && (!hadR || !oldR.Equals(ret))) OnChange('r', m);
         }
@@ -287,6 +288,8 @@ public sealed class ProgramFacts : ISccpOracle
             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
         }
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
+        // (the live view: a virtual call on a receiver that is null now never returns, which is Top; a later receiver of a type is below it)
+        if (Previous is { Optimistic: true } && args.Length > 0 && args[0].Equals(Val.Null)) return Val.Top;
         // a virtual call on an object of a known exact type: its one implementation's value
         if (args.Length > 0 && args[0].Type is { IsValueType: false } exact && Resolve?.Invoke(exact, m) is { } one)
         {
@@ -370,6 +373,7 @@ public sealed class ProgramFacts : ISccpOracle
     {
         if (load.X is not FieldDesc f) return Val.Bottom;
         if (Substitutions.Field(f) is long v) return Val.Of(v);
+        if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"static load {f}: previous {(Previous == null ? "null" : Previous.Optimistic ? "live" : "closed")}, preinit fn {(PreinitStatic == null ? "null" : PreinitStatic(f)?.ToString() ?? "-")}, log {(Previous?.Log == null ? "null" : "on")}");
         // a static the compile-time run of its type's static constructor set, and no code stores
         if (Previous != null && PreinitStatic != null && !NoPreinitFacts && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
         {

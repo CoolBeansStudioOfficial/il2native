@@ -327,6 +327,7 @@ public sealed class RoundFacts
     public bool Written(FieldDesc f)
     {
         bool v = WrittenCore(f);
+        if (ProgramFacts.FieldTrace != null && Log != null && f.ToString()!.Contains(ProgramFacts.FieldTrace)) Console.Error.WriteLine($"written? {f} = {v}: {Environment.StackTrace}");
         if (Verify) CheckFlag('w', f, v);
         Log?.Add(('w', f, 0, v ? "1" : "0"));
         return v;
