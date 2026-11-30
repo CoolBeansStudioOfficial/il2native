@@ -106,15 +106,15 @@ static class GuardedDevirt
             var x = b.Code[j];
             if (x.Op == Opc.Call && x.A.Length > 0 && (CallKind)x.Sub != CallKind.Direct && x.A[0].Kind == VK.Ref && Eligible(x) && x.X is MethodDesc mb)
             {
-                if (!SameReceiver(body, sol, a, recv, x.A[0])) return -1;
+                if (!SameReceiver(body, sol, a, recv, x.A[0])) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
                 // (every class of the first call answers the second slot with a method the inliner will take)
                 foreach (var (t, _) in targets)
-                    if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) return -1;
+                    if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) { if (s_trace) Console.Error.WriteLine("  no partner: impl not usable"); return -1; }
                 return j;
             }
             // (between the two: operations that read and compute, nothing that writes, throws, or calls)
             if (x.IsTerminator || x.Op is not (Opc.Const or Opc.Arg or Opc.Bin or Opc.Un or Opc.Cmp or Opc.Conv or Opc.Select or Opc.LdNull or Opc.LdLen or Opc.LdElem or Opc.LdFld) || x.Volatile || x.Ovf)
-                return -1;
+                { if (s_trace) Console.Error.WriteLine("  no partner: between " + x.Op); return -1; }
         }
         return -1;
     }
