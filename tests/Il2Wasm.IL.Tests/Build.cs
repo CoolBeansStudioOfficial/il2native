@@ -25,13 +25,13 @@ static class Build
     }
 
     /// <summary>Compiles sources to Dir/name.dll (with its portable PDB) and returns the path.</summary>
-    public static string Compile(string name, string[] sources, string[] references, bool library = false)
+    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false)
     {
         Directory.CreateDirectory(Dir);
         var trees = sources.Select((s, i) => CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(s, System.Text.Encoding.UTF8), s_parse, path: $"{name}{i}.cs")).ToArray();
         var refs = references.Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
         var opts = new CSharpCompilationOptions(library ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication,
-            allowUnsafe: true, optimizationLevel: OptimizationLevel.Release, deterministic: true, nullableContextOptions: NullableContextOptions.Disable);
+            allowUnsafe: true, optimizationLevel: debug ? OptimizationLevel.Debug : OptimizationLevel.Release, deterministic: true, nullableContextOptions: NullableContextOptions.Disable);
         var c = CSharpCompilation.Create(name, trees, refs, opts);
         var dll = Path.Combine(Dir, name + ".dll");
         var pdb = Path.Combine(Dir, name + ".pdb");
