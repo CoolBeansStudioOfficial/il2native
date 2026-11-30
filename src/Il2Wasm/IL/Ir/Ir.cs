@@ -15,7 +15,7 @@ public enum StackType : byte { None, Int32, Int64, NativeInt, Float, ObjRef, ByR
 public enum Opc : byte
 {
     // values
-    Const, Arg, Phi, Bin, Un, Cmp, Conv, LdNull, LdStr, LdToken, Call, NewObj, NewArr, LdLen, LdElem, StElem, LdElemA,
+    Const, Arg, Phi, Select, Bin, Un, Cmp, Conv, LdNull, LdStr, LdToken, Call, NewObj, NewArr, LdLen, LdElem, StElem, LdElemA,
     LdFld, StFld, LdFldA, LdSFld, StSFld, LdSFldA, LdInd, StInd, CastClass, IsInst, Box, UnboxAny, VarLd, VarSt,
     CatchVal, Intrinsic, CheckFinite, Retain, Release, LocA, LdObj, InitObj, Unbox, SizeOf, LocAlloc, TypeOf, InitArray, CreateSpan, LdFtn, LdVirtFtn, CallI, InitBlk, CpBlk, MkRefAny, RefAnyVal, RefAnyType,
     // terminators

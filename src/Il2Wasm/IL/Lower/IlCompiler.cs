@@ -530,6 +530,9 @@ public sealed partial class IlCompiler
                     if (ins.Op is WOp.Block or WOp.Loop or WOp.If or WOp.TryTable or WOp.Else) depth++;
                 }
             }
+        // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
+        Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2WASM_IL_THREAD_PASSES") == "1";
+        Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2WASM_IL_WATCH") is not { Length: > 0 };
         WasmModule.Encoded enc;
         try { enc = Module.Encode(optimize: Environment.GetEnvironmentVariable("IL2WASM_IL_NO_OPT") != "1"); }
         catch when (Environment.GetEnvironmentVariable("IL2WASM_IL_BODY") is { Length: > 0 } wb2)
@@ -792,6 +795,7 @@ public sealed partial class IlCompiler
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
             var body = u.TakeBody()!;
+            Il2Wasm.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
             var plan = PlanMethod(m, body, variant);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
             new FunctionLowering(this, body, plan, f).Run();
