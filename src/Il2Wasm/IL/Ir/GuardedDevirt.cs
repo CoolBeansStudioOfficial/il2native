@@ -39,6 +39,8 @@ static class GuardedDevirt
     {
         if (s_off || sol == null || !sol.Covers(body.Method)) return;
         int done = 0;
+        // (the blocks in a loop of this body: a site there is guarded; elsewhere only where a second call merges in, unless IL2WASM_GUARDED_DEVIRT_ALL=1)
+        var inLoop = s_all ? null : LoopBlocks(body);
         // (the blocks as they were, and the tail of each block that was split: it may hold more sites)
         var work = new Queue<Block>(body.Blocks);
         while (work.Count > 0 && done < MaxSitesPerBody)
@@ -53,7 +55,9 @@ static class GuardedDevirt
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
                 if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
                 int kb = s_noMerge ? -1 : FindPartner(body, sol, b, k, n, targets);
+                if (inLoop != null && kb < 0 && !inLoop.Contains(b)) continue;
                 var join = Rewrite(body, sol, b, k, kb, targets);
+                if (inLoop != null && inLoop.Contains(b)) inLoop.Add(join);
                 done++;
                 Sites++;
                 if (kb >= 0) Merged++;
@@ -63,6 +67,48 @@ static class GuardedDevirt
             }
         }
         if (done > 0) Renumber(body);
+    }
+
+    /// <summary>IL2WASM_GUARDED_DEVIRT_ALL=1: every site, not only those in a loop (or merged).</summary>
+    static readonly bool s_all = Environment.GetEnvironmentVariable("IL2WASM_GUARDED_DEVIRT_ALL") == "1";
+
+    /// <summary>The blocks on a cycle (a loop's body): the strongly connected components of more than one block, or of one that jumps to itself (Tarjan, iterative).</summary>
+    static HashSet<Block> LoopBlocks(Body body)
+    {
+        var res = new HashSet<Block>();
+        var index = new Dictionary<Block, int>(); var low = new Dictionary<Block, int>();
+        var onStack = new HashSet<Block>(); var stack = new Stack<Block>();
+        int next = 0;
+        foreach (var root in body.Blocks)
+        {
+            if (index.ContainsKey(root)) continue;
+            var work = new Stack<(Block b, int i)>();
+            work.Push((root, 0));
+            index[root] = low[root] = next++; stack.Push(root); onStack.Add(root);
+            while (work.Count > 0)
+            {
+                var (b, i) = work.Pop();
+                if (i < b.Succs.Count)
+                {
+                    work.Push((b, i + 1));
+                    var w = b.Succs[i];
+                    if (!index.ContainsKey(w)) { index[w] = low[w] = next++; stack.Push(w); onStack.Add(w); work.Push((w, 0)); }
+                    else if (onStack.Contains(w)) low[b] = Math.Min(low[b], index[w]);
+                }
+                else
+                {
+                    if (low[b] == index[b])
+                    {
+                        var comp = new List<Block>();
+                        Block x;
+                        do { x = stack.Pop(); onStack.Remove(x); comp.Add(x); } while (!ReferenceEquals(x, b));
+                        if (comp.Count > 1 || b.Succs.Contains(b)) foreach (var c in comp) res.Add(c);
+                    }
+                    if (work.Count > 0) { var parent = work.Peek().b; low[parent] = Math.Min(low[parent], low[b]); }
+                }
+            }
+        }
+        return res;
     }
 
     static bool InFilter(Region? r)
