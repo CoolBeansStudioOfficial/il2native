@@ -312,7 +312,9 @@ ${todo.map((c) => `    <CaseProject Include="cases/${c.dir}/case.csproj" />`).jo
 
 // ---- oracle ----
 
-const observed = (r) => r.timedOut ? `${r.stdout}timeout\n` : `${r.stdout}exit ${r.code}\n`;
+// (line endings compare as LF on both sides, as the IL tests' harness does: the oracle's .NET runs on Windows, whose Environment.NewLine is CRLF, and the target, wasm, is LF)
+const lf = (t) => t.replaceAll('\r\n', '\n');
+const observed = (r) => lf(r.timedOut ? `${r.stdout}timeout\n` : `${r.stdout}exit ${r.code}\n`);
 
 async function oracle(cases) {
   const built = readJson(join(work, 'build.json'), {});
@@ -386,9 +388,10 @@ async function runIl2wasm(cases) {
     if (c.tags.includes('machine-state')) for (let k = 0; k < repeat; k++) rs.push(await runOnce());
     else rs = await Promise.all(Array.from({ length: repeat }, runOnce));
     const outs = rs.map(observed);
-    const bad = outs.findIndex((x) => x !== o.expected);
+    const expectedLf = lf(o.expected);
+    const bad = outs.findIndex((x) => x !== expectedLf);
     const status = bad < 0 ? 'pass' : rs[bad].timedOut ? 'timeout' : 'fail';
-    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(bad >= 0 ? { diff: diff(o.expected, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
+    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
   });
   writeJson(join(work, 'results.json'), results);
 }
