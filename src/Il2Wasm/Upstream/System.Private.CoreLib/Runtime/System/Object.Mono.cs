@@ -41,6 +41,9 @@ namespace System
             var r = Il2Wasm.Runtime.Rt.Take<object>(o);
             if ((Il2Wasm.Runtime.TypeInfo.Flags2(id) & 1) != 0) Il2Wasm.Runtime.Rt.RetainContents(r);
             Il2Wasm.Runtime.Rt.BulkExit();
+            // (the copied bytes hold references that RetainContents counts only now: this is used until here, or an owned entry would release it,
+            // and its contents with it, at its last use above)
+            GC.KeepAlive(this);
             return r;
         }
 
