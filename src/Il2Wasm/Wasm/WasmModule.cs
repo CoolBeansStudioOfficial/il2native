@@ -993,8 +993,8 @@ internal sealed class WasmModule
     static void BodyKey(WasmFunction f, KeyOut sb)
     {
         foreach (var p in f.Type.Params) sb.Append((char)p);
-        sb.Append('|'); foreach (var r in f.Type.Results) sb.Append((char)r);
-        sb.Append('|'); foreach (var l in f.Locals) sb.Append((char)l);
+        sb.Append('\u0001'); foreach (var r in f.Type.Results) sb.Append((char)r);
+        sb.Append('\u0002'); foreach (var l in f.Locals) sb.Append((char)l);
         foreach (var ins in f.Body)
         {
             // (a loop's Imm2 is the set of fields stored in it, a load's FieldTag the field it reads: FieldLoads.cs.
