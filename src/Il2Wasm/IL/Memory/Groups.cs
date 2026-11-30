@@ -442,9 +442,9 @@ public sealed partial class ProgramSolution
                         // is the hub of its owner's type alone, and the array type is no node of the graph through it (a multicast list
                         // is a plain counted array: a cycle through one is not collected on its own, as it was not when every type was
                         // one group)
-                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_DELEGATE_LIST") == "1")
+                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LIST") != "1" && ListArrayIndex(t) is int listIndex && listIndex >= 0)
                         {
-                            var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(i)));
+                            var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
                             lh.Field = f; lh.Type = f.FieldType;
                             Close(lh, "a delegate's list set by WithList");
                             Edge(i, lh.Node);
@@ -461,6 +461,15 @@ public sealed partial class ProgramSolution
                         Edge(i, h.Node);
                     }
             }
+        }
+
+        /// <summary>The index of the array type D[] of a delegate type (its invocation lists, Delegate.NewList), or -1.</summary>
+        int ListArrayIndex(TypeDesc d)
+        {
+            if (d is ArrayType) return -1;
+            var at = d.MakeArrayType();
+            for (int i = 0; i < N; i++) if (_all[i] == at) return i;
+            return -1;
         }
 
         static bool Counted(TypeDesc t) => !t.IsGenericParameter && !t.ContainsSignatureVariables(true) && Il2Wasm.IL.Ir.Kinds.Counted(t);
