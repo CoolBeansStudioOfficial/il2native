@@ -217,6 +217,7 @@ namespace System.Reflection
         {
             int thunk = Il2Wasm.Runtime.Meta.I(Entry, 3);
             if (thunk == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("reading " + Name + " (the compiler kept no access for it)");
+            if (obj == null && IsStatic) obj = Il2Wasm.Runtime.DynTypes.StaticTarget(DeclaringType, ReflectedType);
             return Il2Wasm.Runtime.TypeInfo.Invoke(thunk, obj, null);
         }
 
@@ -245,6 +246,7 @@ namespace System.Reflection
         {
             int thunk = Il2Wasm.Runtime.Meta.I(((RuntimeFieldInfo)fi).Entry, 3);
             if (thunk == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("writing " + fi.Name + " (the compiler kept no access for it)");
+            if (obj == null && fi.IsStatic) obj = Il2Wasm.Runtime.DynTypes.StaticTarget(fi.DeclaringType, fi.ReflectedType);
             Il2Wasm.Runtime.TypeInfo.Invoke(thunk, obj, new object?[] { value });
         }
 

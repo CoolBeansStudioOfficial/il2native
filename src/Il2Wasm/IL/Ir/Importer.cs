@@ -941,7 +941,23 @@ public sealed partial class Importer
                 case ILOpcode.endfilter: Terminate(Opc.EndFilter, Pop()); return false;
 
                 case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); if (km.Signature.IsStatic && op == ILOpcode.call) _rdPending = I.RdIndexOf(ktok); Call(km, op == ILOpcode.callvirt); return true; }
-                case ILOpcode.newobj: { int ntok = rd.ReadILToken(); _rdPending = I.RdIndexOf(ntok); NewObj((MethodDesc)I._il.GetObject(ntok)); return true; }
+                case ILOpcode.newobj:
+                {
+                    int ntok = rd.ReadILToken();
+                    var nctor = (MethodDesc)I._il.GetObject(ntok);
+                    // (a delegate over a static method of shared canonical code: its target is the instance's context, which lowering stores; the analyses must not take it for the
+                    // null the program wrote, so the null is replaced by a value they know nothing of)
+                    if (nctor.OwningType.IsDelegate && nctor.Signature.Length == 2 && S.Count >= 2 && S[^1].Op == Opc.LdFtn && S[^1].I != 0 && S[^2].Op == Opc.LdNull
+                        && Ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynTypes"u8, throwIfNotFound: false) is { } dyn)
+                    {
+                        var ftn = Pop(); Pop();
+                        Call(dyn.GetMethods().First(x => x.GetName() == "TargetPlaceholder"), false);
+                        Push(ftn);
+                    }
+                    _rdPending = I.RdIndexOf(ntok);
+                    NewObj(nctor);
+                    return true;
+                }
                 case ILOpcode.newarr:
                 {
                     int atok = rd.ReadILToken();

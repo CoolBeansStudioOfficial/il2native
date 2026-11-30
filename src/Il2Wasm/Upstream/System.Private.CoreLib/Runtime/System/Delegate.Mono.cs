@@ -28,7 +28,7 @@ namespace System
 
         protected Delegate([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.AllMethods)] Type target, string method) => throw TypeInfo.NotYet("delegates created from a method name");
 
-        public object? Target => GetTarget();
+        public object? Target => GetTarget() is Il2Wasm.Runtime.DynContext ? null : GetTarget();
 
         // il2wasm: a lambda that captures nothing is a method of its class's singleton (`<>c`) under .NET, one that
         // captures `this` alone a method of that object, a local function that captures nothing a static method:
@@ -96,7 +96,7 @@ namespace System
             return d;
         }
 
-        static bool Same(Delegate a, Delegate b) => ReferenceEquals(a._target, b._target) && a._fn == b._fn;
+        static bool Same(Delegate a, Delegate b) => Il2Wasm.Runtime.Rt.AddressOf(a._target) == Il2Wasm.Runtime.Rt.AddressOf(b._target) && a._fn == b._fn;
 
         int Count => _list == null ? 1 : _list.Length;
 

@@ -114,17 +114,30 @@ sealed class ReflectionThunk : ILStubMethod
     static void Field_(ILEmitter e, ILCodeStream c, FieldDesc f)
     {
         var ft = f.FieldType;
+        // (a static field of a template: the block of statics of the instance the target names, not the template's own)
+        bool shared = f.IsStatic && !f.IsThreadStatic && Il2Wasm.IL.Types.IlContext.IsCanonTemplate(f.OwningType) && f.OwningType.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynTypes"u8, throwIfNotFound: false) != null;
+        void StaticAddress()
+        {
+            var dyn = f.OwningType.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynTypes"u8);
+            c.EmitLdArg(0);
+            c.EmitLdc(f.Offset.AsInt);
+            c.EmitLdc(Il2Wasm.IL.Ir.Kinds.Of(ft) == Il2Wasm.IL.Ir.VK.Ref || Il2Wasm.IL.Ir.Kinds.Of(ft) == Il2Wasm.IL.Ir.VK.Struct && Il2Wasm.IL.Ir.Kinds.Counted(ft) ? 1 : 0);
+            c.Emit(ILOpcode.call, e.NewToken(dyn.GetMethods().First(x => x.GetName() == "StaticFieldAddress")));
+            c.Emit(ILOpcode.conv_u);
+        }
         var write = e.NewCodeLabel();
         c.EmitLdArg(1);
         c.Emit(ILOpcode.brtrue, write);
         // read
-        if (f.IsStatic) c.Emit(ILOpcode.ldsfld, e.NewToken(f));
+        if (shared) { StaticAddress(); c.Emit(ILOpcode.ldobj, e.NewToken(ft)); }
+        else if (f.IsStatic) c.Emit(ILOpcode.ldsfld, e.NewToken(f));
         else { Target(e, c, f.OwningType); c.Emit(ILOpcode.ldfld, e.NewToken(f)); }
         if (ft.IsValueType) c.Emit(ILOpcode.box, e.NewToken(ft));
         c.Emit(ILOpcode.ret);
         // write
         c.EmitLabel(write);
-        if (!f.IsStatic) Target(e, c, f.OwningType);
+        if (shared) StaticAddress();
+        else if (!f.IsStatic) Target(e, c, f.OwningType);
         if (ft.IsValueType)
         {
             // (null into a value-type field: the type's default, as .NET does)
@@ -139,7 +152,8 @@ sealed class ReflectionThunk : ILStubMethod
             c.EmitLabel(done);
         }
         else LoadArg(e, c, 0, ft);
-        c.Emit(f.IsStatic ? ILOpcode.stsfld : ILOpcode.stfld, e.NewToken(f));
+        if (shared) c.Emit(ILOpcode.stobj, e.NewToken(ft));
+        else c.Emit(f.IsStatic ? ILOpcode.stsfld : ILOpcode.stfld, e.NewToken(f));
         c.Emit(ILOpcode.ldnull);
         c.Emit(ILOpcode.ret);
     }

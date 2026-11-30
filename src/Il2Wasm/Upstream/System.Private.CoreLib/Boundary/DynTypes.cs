@@ -11,6 +11,13 @@ using System.Runtime.CompilerServices;
 
 namespace Il2Wasm.Runtime
 {
+    /// <summary>The target of a delegate over a static method of a made instance, and of the reflection call of one: the instance, as the stub that sets the context reads it.</summary>
+    public sealed class DynContext
+    {
+        internal readonly int Tid;
+        internal DynContext(int tid) { Tid = tid; }
+    }
+
     public static unsafe class DynTypes
     {
         /// <summary>The compiler's table: [static type count, __Canon's id, count, (definition id, template id, hidden word offset, plain statics size, reference statics size, has a static constructor)...], then the specs
@@ -249,11 +256,50 @@ namespace Il2Wasm.Runtime
         /// <summary>Sets the context global a static method of a template reads at entry (the compiler's).</summary>
         [Intrinsic] static extern void SetCtx(int tid);
 
-        /// <summary>The instance a Type names, as the context of the static method a reflection thunk calls.</summary>
-        public static void SetContext(object? type) { if (type is RuntimeType rt) SetCtx(rt.TypeId);  }
+        /// <summary>The instance a context object names, as the context of the static method a reflection thunk calls.</summary>
+        public static void SetContext(object? context) { if (context is DynContext c) SetCtx(c.Tid); }
 
-        /// <summary>The id a delegate's target (the Type of the instance it was made for) names.</summary>
-        public static int ContextOf(object? type) => type is RuntimeType rt ? rt.TypeId : -1;
+        /// <summary>The id a delegate's target (the context object of the instance it was made for) names.</summary>
+        public static int ContextOf(object? context) => context is DynContext c ? c.Tid : -1;
+
+        /// <summary>The one context object of a made instance (immortal, as a Type's object is): what the delegate of a static method of the instance holds as its target
+        /// (Delegate.Target hides it: the instantiating stub's own state), and what the thunk of a reflection call is given.</summary>
+        public static object ContextFor(int tid)
+        {
+            Lock();
+            try
+            {
+                int i = tid - Base;
+                if (s_contexts == null || i >= s_contexts.Length)
+                {
+                    var bigger = new object?[Math.Max(16, Math.Max(i + 1, s_contexts == null ? 0 : s_contexts.Length * 2))];
+                    if (s_contexts != null) for (int k = 0; k < s_contexts.Length; k++) bigger[k] = s_contexts[k];
+                    s_contexts = bigger;
+                }
+                var o = s_contexts[i];
+                if (o == null)
+                {
+                    var c = new DynContext(tid);
+                    Mem.StoreI32(Rt.AddressOf(c), -1);
+                    s_contexts[i] = o = c;
+                }
+                return o;
+            }
+            finally { Unlock(); }
+        }
+
+        static object?[]? s_contexts;
+
+        /// <summary>What the IR holds in place of the target of a delegate over a static method of shared code (lowering stores the instance's context): a value no analysis knows.</summary>
+        public static object? TargetPlaceholder() => s_contexts == null ? null : s_contexts[0];
+
+        /// <summary>The address of a static field of a made instance, for the reflection thunk of the field: in the instance's own block of statics (made, and its static
+        /// constructor run, as the first access of the field would).</summary>
+        public static int StaticFieldAddress(object? context, int offset, int kind)
+        {
+            if (context is not DynContext c) throw new PlatformNotSupportedException("shared generic code: a static field of a generic type read without the instance it belongs to");
+            return StaticBase(c.Tid, kind) + offset;
+        }
 
         /// <summary>Whether a member recorded as declared by `declaringId` is declared by the type reflected (a made instance declares what its template does).</summary>
         public static bool Declares(int declaringId, int reflectedId) => declaringId == reflectedId || Rt.CanonOn() && IsDynamic(reflectedId) && Forward(reflectedId) == declaringId;
@@ -263,7 +309,7 @@ namespace Il2Wasm.Runtime
         {
             if (!Rt.CanonOn() || reflected is not RuntimeType rr || declaring is not RuntimeType rd) return null;
             var d = AsDeclaring(rd, rr);
-            return d is RuntimeType dr && IsDynamic(dr.TypeId) ? d : null;
+            return d is RuntimeType dr && IsDynamic(dr.TypeId) ? ContextFor(dr.TypeId) : null;
         }
         [Intrinsic] static extern void InitFail(int flag);
 
