@@ -35,6 +35,7 @@ public static class Idioms
     /// <summary>Rewrites the body (at the end of the importer's run).</summary>
     public static void Apply(Body body)
     {
+        if (!s_noBulkIdiom) BulkCopies(body);
         if (s_off) return;
         List<(Block b, int at, Node fresh)>? sites = null;
         foreach (var b in body.Blocks)
@@ -73,6 +74,48 @@ public static class Idioms
                 b.Code.InsertRange(at, nodes);
         }
     }
+
+    // ------------------------------------------------------------------ bulk copies
+
+    /// <summary>IL2WASM_NO_BULK_IDIOM=1: the bulk-copy rule off.</summary>
+    static readonly bool s_noBulkIdiom = Environment.GetEnvironmentVariable("IL2WASM_NO_BULK_IDIOM") == "1";
+
+    /// <summary><b>Bulk copies.</b> The runtime copies an object whole between Rt.BulkEnter and Rt.BulkExit (MemberwiseClone: the
+    /// bytes through Rt.AddressOf(o), then Rt.RetainContents counting the references the copy now holds). Until the count
+    /// is taken the copy's references are the original's alone, so the original must live to BulkExit: its last use as an
+    /// object is the AddressOf, and an owned entry (the object handed over) would release it there, and its contents
+    /// with it, and RetainContents would count freed objects. The rule keeps each object whose address the region takes
+    /// alive to the region's end, with the call GC.KeepAlive makes.</summary>
+    static void BulkCopies(Body body)
+    {
+        // (one region to a body: its blocks are the enter's, then whatever the code between branches over, then the exit's)
+        Block? enterB = null, exitB = null;
+        int enterAt = -1, exitAt = -1, enters = 0, exits = 0;
+        foreach (var b in body.Blocks)
+            for (int i = 0; i < b.Code.Count; i++)
+            {
+                if (IsRt(b.Code[i], "BulkEnter")) { enters++; enterB = b; enterAt = i; }
+                else if (IsRt(b.Code[i], "BulkExit")) { exits++; exitB = b; exitAt = i; }
+            }
+        if (enters != 1 || exits != 1 || enterB == null || exitB == null) return;
+        var objs = new List<Node>();
+        for (int i = enterAt + 1; i < enterB.Code.Count; i++)
+            if (IsRt(enterB.Code[i], "AddressOf") && enterB.Code[i].A.Length == 1 && enterB.Code[i].A[0] is { Kind: VK.Ref } o
+                && (o.Op == Opc.Arg || o.Block == enterB) && !objs.Contains(o)) objs.Add(o);
+        if (objs.Count == 0) return;
+        var keepAlive = KeepAlive(body.Method.Context);
+        var calls = new List<Node>();
+        foreach (var o in objs)
+        {
+            var call = New(body, exitB, exitB.Code[exitAt], Opc.Call, VK.Void, StackType.None, null, o);
+            call.X = keepAlive; call.Sub = (byte)CallKind.Direct;
+            calls.Add(call);
+        }
+        exitB.Code.InsertRange(exitAt + 1, calls);
+    }
+
+    static bool IsRt(Node n, string name) => n.Op == Opc.Call && n.X is MethodDesc m && m.GetName() == name
+        && m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime";
 
     // ------------------------------------------------------------------ the shape
 
