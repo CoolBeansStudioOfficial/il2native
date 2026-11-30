@@ -178,7 +178,13 @@ public sealed partial class IlCompiler
                 if (stable)
                 {
                     // (stable before the cap with the gate on: one more round from the same facts, the encoded one)
-                    if (!h.C!.FinalRound) LastRound(h, entry, r + 1);
+                    if (!h.C!.FinalRound)
+                    {
+                        LastRound(h, entry, r + 1);
+                        // (the encoded round can lower what no round reached (a made type's constructor thunk), and import it late: the solve did not
+                        // cover it, so another encoded round is made from it, up to ExtraRounds, as for the cap's last round: Solver.NeedsAnotherRound)
+                        for (int extra = 2; h.C!._solver?.NeedsAnotherRound == true && extra <= ExtraRounds + 1; extra++) LastRound(h, entry, r + extra);
+                    }
                     break;
                 }
             }
