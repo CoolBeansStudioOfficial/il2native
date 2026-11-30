@@ -154,11 +154,20 @@ public sealed partial class IlCompiler
         bool anyTarget = NoFactsGathered() || Facts.AttributeQueryUnknownTarget;
         bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType;
         var targets = new HashSet<TypeDesc>();
-        foreach (var q in Facts.AttributeQueryTargets) for (var b = q; b != null; b = b.BaseType) targets.Add(b);
         bool any = false;
+        foreach (var q in Facts.AttributeQueryTargets) for (var b = q; b != null; b = b.BaseType) targets.Add(b);
+        // (the inherited attributes of a type are read from its bases: each base of a type that can be asked of gets an id here, to be seen
+        // by the loop below; the tables' own closure over bases (CloseTypeIds) comes after the rounds)
         foreach (var t in _types.ToList())
         {
-            if (!IsReflectable(t) || _typeAttributesDone.Contains(t) || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            if (!IsReflectable(t) || t is not MetadataType || (!anyTarget && !targets.Contains(t))) continue;
+            for (var b = t.BaseType; b != null && !b.IsObject; b = b.BaseType)
+                if (b is MetadataType && !b.IsGenericDefinition && !_typeIds.ContainsKey(b)) { Reflectable(b); any = true; }
+        }
+        foreach (var t in _types.ToList())
+        {
+            if (!IsReflectable(t) || _typeAttributesDone.Contains(t)
+                || (t.IsGenericDefinition ? attributeType == null || !IsSubclassOf(t, attributeType) : t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
             if (!anyTarget && !targets.Contains(t) && !KeptWhole(t)) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
@@ -171,7 +180,7 @@ public sealed partial class IlCompiler
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warnings.Add($"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
                 var at = ctor.OwningType;
                 bool wanted = anyType || KeptWhole(t);
-                for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.AttributeQueryTypes.Contains(b)) wanted = true;
+                wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
                 if (!wanted) continue;
                 var f = AttributeFactory(m, ca, ctor);
                 if (f == null) continue;
@@ -232,7 +241,7 @@ public sealed partial class IlCompiler
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { _attributesDone.Add((m, h)); continue; }
                 var at = ctor.OwningType;
                 bool wanted = all;
-                for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.TypeObjects.Contains(b) && b != attributeType) wanted = true;
+                wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
                 if (!wanted) continue;
                 _attributesDone.Add((m, h));
                 var f = AttributeFactory(m, ca, ctor);

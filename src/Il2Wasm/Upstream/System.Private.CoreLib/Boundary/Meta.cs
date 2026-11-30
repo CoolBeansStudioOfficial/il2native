@@ -264,7 +264,7 @@ namespace Il2Wasm.Runtime
                 for (int i = 0; i < count; i++)
                 {
                     var at = TypeInfo.Type(I(addr, 2 * i));
-                    if (filter != null && !filter.IsAssignableFrom(at)) continue;
+                    if (filter != null && !MatchesFilter(filter, at)) continue;
                     t_setter = null;
                     try { list.Add((Attribute)TypeInfo.Invoke(I(addr, 2 * i + 1), null, null)!); }
                     catch (Exception e) when (t_setter != null)
@@ -279,10 +279,20 @@ namespace Il2Wasm.Runtime
             return list.ToArray();
         }
 
+        // (an open generic filter, typeof(TagAttribute<>), matches an attribute of every instance of it, and what derives from one)
+        public static bool MatchesFilter(Type filter, Type at)
+        {
+            if (filter.IsAssignableFrom(at)) return true;
+            if (!filter.IsGenericTypeDefinition) return false;
+            for (Type? b = at; b != null; b = b.BaseType)
+                if (b.IsGenericType && b.GetGenericTypeDefinition() == filter) return true;
+            return false;
+        }
+
         public static bool AnyAttribute(int count, int addr, Type? filter)
         {
             for (int i = 0; i < count; i++)
-                if (filter == null || filter.IsAssignableFrom(TypeInfo.Type(I(addr, 2 * i)))) return true;
+                if (filter == null || MatchesFilter(filter, TypeInfo.Type(I(addr, 2 * i)))) return true;
             return false;
         }
     }

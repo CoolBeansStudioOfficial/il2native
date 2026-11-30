@@ -602,7 +602,7 @@ public sealed partial class IlCompiler
             if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
             var at = ctor.OwningType;
             bool wanted = anyType;
-            for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.AttributeQueryTypes.Contains(b)) wanted = true;
+            wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
             if (!wanted) continue;
             var f = AttributeFactory(m, ca, ctor);
             if (f == null) continue;
