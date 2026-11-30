@@ -1,0 +1,5 @@
+using System; using System.Collections.Generic;
+partial class P { static readonly Dictionary<string, int> Map = Build(); static int Build_count; static Dictionary<string, int> Build() { Build_count++; return new() { ["a"] = 1, ["b"] = 2 }; } public partial int Calc(int x); }
+partial class P { public partial int Calc(int x) => x * Map["b"] + Build_count; public class Inner { public static int K = new P().Calc(3); public enum E : byte { A = 1, B = 2, C = A | B } public const string Name = "in" + nameof(K); } }
+static class Cfg { public static readonly int A = B + 1; public static readonly int B = 5; static Cfg() { Console.WriteLine("cctor"); } }
+class S { static void Main() { Console.WriteLine(P.Inner.K + P.Inner.Name + (int)P.Inner.E.C + Cfg.A); int[] a = [1, 2, 3]; int[][] jag = { new[] { 1 }, new[] { 2, 3 } }; int[,] md = { { 1, 2 }, { 3, 4 } }; Console.WriteLine(a.Length + jag[1][1] + md[1, 0] + md.GetLength(1)); var t = (a: 1, b: "x"); var (aa, bb) = t; Console.WriteLine(aa + bb + t.a); } }
