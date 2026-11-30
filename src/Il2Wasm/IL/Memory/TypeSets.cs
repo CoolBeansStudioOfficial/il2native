@@ -175,6 +175,27 @@ public sealed partial class ProgramSolution
     State? _ts;
     HashSet<MethodDesc>? _externalParams;
 
+    // IL2WASM_TYPESETS_TOPROOTS=1 (a diagnosis): why each variable is unknown (Top). Each Top variable gets a cause: its own (an
+    // initialisation that says unknown: an external parameter, a delegate's field, a raw slot; or a value no rule gives a set to) or
+    // the causes of the Top values it was written from (a propagation). The roots are the causes with none behind them; the report
+    // ranks them by the variables they reach. Off: no cost beyond a flag test.
+    static readonly bool s_topRoots = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_TOPROOTS") == "1";
+    sealed class Cause { public string Kind = "", Desc = ""; public List<Cause>? From; public int Id; public int[]? Roots; }
+    readonly Dictionary<int, Cause> _varTop = new();
+    readonly Dictionary<(MethodDesc, int), Cause> _nodeTop = new();
+    readonly List<Cause> _readTops = new();
+    int _causeIds;
+    Cause NewCause(string kind, string desc, List<Cause>? from = null) => new() { Kind = kind, Desc = desc, From = from is { Count: > 0 } ? from : null, Id = _causeIds++ };
+    Cause VarCause(State st, int id) => _varTop.TryGetValue(id, out var c) ? c : _varTop[id] = NewCause("unknown", st.Vars[id].ToString());
+    List<Cause> OperandCauses(Node? n)
+    {
+        var l = new List<Cause>();
+        if (n == null) return l;
+        int from = n.Op is Opc.StFld or Opc.StElem or Opc.StInd && n.A.Length > 1 ? n.A.Length - 1 : 0;
+        for (int i = from; i < n.A.Length; i++) if (n.A[i].Kind == VK.Ref && _nodeTop.TryGetValue((_curMethod!, n.A[i].Id), out var c)) l.Add(c);
+        return l;
+    }
+
     // The delegates (MEMORY-IR 5.5, tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
     // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
     // creation the sites do not show (an ldvirtftn, a newobj of a pointer that is no ldftn), or any delegate made by reflection
@@ -351,6 +372,7 @@ public sealed partial class ProgramSolution
                     Console.Error.WriteLine("typesets: " + name + " = " + (st.Sets[i] is { } x ? "{" + string.Join(", ", x.Items.ToArray().Select(t => _all![t].ToString())) + "}" : "unknown") + (v.Kind == VarKind.Param && ext.Contains(v.Method!) ? " (external)" : ""));
                 }
         }
+        if (s_topRoots) TopRootsReport(st);
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: {bodies.Count} bodies, {evaluations} evaluations, {st.Vars.Count} variables ({TypeSetsTime.TopVars} unknown){(st.RawRefStore ? ", a reference stored through a raw pointer: every slot unknown" : "")}; {clock.ElapsedMilliseconds} ms, cpu {(ThreadCpuTicks() - cpu0) / 10000} ms");
     }
 
@@ -371,6 +393,7 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
         st.Sets.Add(init);
+        if (s_topRoots && init == null) _varTop[id] = NewCause("init", v.Kind + " " + (v.Method != null ? v.Method.ToString() : "") + (v.Kind == VarKind.Key ? v.Key.ToString() : "") + " " + (v.Kind == VarKind.Param ? (_externalParams!.Contains(v.Method!) ? "(external parameter)" : "") : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } dft && IsDelegateBase(dft) ? "(a delegate field)" : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot ? "(raw ref store)" : "(not covered)"));
         st.Readers.Add([]);
         if (v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Slot or KeyKind.Elem) st.SlotLike.Add(id);
         return id;
@@ -426,10 +449,62 @@ public sealed partial class ProgramSolution
         var nw = Join(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
         if (nw == null && s_whyTop != null && v.Key.ToString() is { } kn && kn.Contains(s_whyTop)) Console.Error.WriteLine($"typesets: {v.Kind} {kn} became unknown in {_curMethod} at {_curNode?.Op} {_curNode?.X} ({(add == null ? "the value is unknown" : add.Value.Count + " types joined to " + ((IdSet)old).Count)})");
+        if (s_topRoots && nw == null && !_varTop.ContainsKey(id))
+        {
+            var oc = OperandCauses(_curNode);
+            _varTop[id] = oc.Count > 0 ? NewCause("propagation", st.Vars[id].ToString() + " from " + _curMethod, oc) : NewCause("write", st.Vars[id].ToString() + " by " + _curNode?.Op + " " + _curNode?.X + " in " + _curMethod);
+        }
         st.Sets[id] = nw;
         Notify(st, id, enqueue);
         if (v.Kind == VarKind.Key && (v.Key.Kind is KeyKind.Slot or KeyKind.Elem || st.Escaped.Contains(id)))
             foreach (int rk in ReadersOfWrite(st, id)) Notify(st, rk, enqueue);
+    }
+
+    void TopRootsReport(State st)
+    {
+        var roots = new Dictionary<int, (Cause C, int Vars)>();
+        int[] RootsOf(Cause c)
+        {
+            if (c.Roots != null) return c.Roots;
+            if (c.From == null) return c.Roots = [c.Id];
+            c.Roots = [];   // (a cycle of causes: its roots come from the rest)
+            var set = new HashSet<int>();
+            foreach (var f in c.From) foreach (int r in RootsOf(f)) set.Add(r);
+            return c.Roots = [.. set];
+        }
+        var byId = new Dictionary<int, Cause>();
+        void Collect(Cause c) { if (c.From == null) byId[c.Id] = c; else foreach (var f in c.From) if (f.Roots == null || true) { if (byId.ContainsKey(f.Id + 1_000_000_000)) continue; byId[f.Id + 1_000_000_000] = f; Collect(f); } }
+        int topVars = 0, noRoot = 0;
+        foreach (var (id, c) in _varTop)
+        {
+            topVars++;
+            var rs = RootsOf(c);
+            if (rs.Length == 0) { noRoot++; continue; }
+            foreach (int r in rs) { Collect(c); roots[r] = roots.TryGetValue(r, out var e) ? (e.C, e.Vars + 1) : (byId.GetValueOrDefault(r) ?? null!, 1); }
+        }
+        // (the root causes themselves: found by walking each cause's From)
+        var rootCause = new Dictionary<int, Cause>();
+        var seen = new HashSet<Cause>();
+        void Walk(Cause c) { if (!seen.Add(c)) return; if (c.From == null) rootCause[c.Id] = c; else foreach (var f in c.From) Walk(f); }
+        foreach (var c in _varTop.Values) Walk(c);
+        var ranked = roots.OrderByDescending(kv => kv.Value.Vars).ToList();
+        int total = st.Vars.Count;
+        Console.Error.WriteLine($"toproots: {topVars} unknown variables of {total}; {rootCause.Count} roots ({rootCause.Values.GroupBy(c => c.Kind).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count()).Aggregate("", (a, b) => a + (a == "" ? "" : ", ") + b)}); {noRoot} in a cause cycle only");
+        long cum = 0;
+        int rank = 0;
+        foreach (var (rid, (_, vars)) in ranked.Take(60))
+        {
+            cum += vars; rank++;
+            var rc = rootCause.GetValueOrDefault(rid);
+            Console.Error.WriteLine($"toproots: #{rank} {vars} vars (cumulative covered by union not computed; sum {cum}) [{rc?.Kind}] {rc?.Desc}");
+        }
+        // (how many unknown variables the top n roots reach together)
+        foreach (int n in new[] { 1, 5, 10, 20, 50 })
+        {
+            var top = ranked.Take(n).Select(r => r.Key).ToHashSet();
+            int reached = _varTop.Values.Count(c => RootsOf(c).Any(top.Contains));
+            Console.Error.WriteLine($"toproots: the top {n} roots reach {reached} of {topVars} unknown variables");
+        }
     }
 
     static readonly string? s_whyTop = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_WHYTOP") is { Length: > 0 } w ? w : null;
@@ -491,6 +566,7 @@ public sealed partial class ProgramSolution
         int id = VarId(st, v);
         st.Readers[id].Add(ReaderState(reader));
         NoteRead(id);
+        if (s_topRoots && st.Sets[id] == null) _readTops.Add(VarCause(st, id));
         return st.Sets[id];
     }
 
@@ -596,10 +672,12 @@ public sealed partial class ProgramSolution
         NoteRead(id);
         if (st.ReadKeys.Add(id)) st.ReadKeyList.Add(id);
         IdSet? acc = st.Sets[id];
+        if (s_topRoots && acc == null) _readTops.Add(VarCause(st, id));
         foreach (int s in AliasesOf(st, id))
         {
             if (acc == null) break;
             acc = Join(acc, st.Sets[s]);
+            if (s_topRoots && acc == null) _readTops.Add(VarCause(st, s));
         }
         return Filter(acc, staticType);
     }
@@ -971,7 +1049,19 @@ public sealed partial class ProgramSolution
                 _curNode = n;
                 // (unknown: the static type's cone when it is small)
                 _nValue++;
-                var v = Value(m, body, n, st, of, ms, addrs) ?? ConeSet(n.Type);
+                if (s_topRoots) _readTops.Clear();
+                var v0 = Value(m, body, n, st, of, ms, addrs);
+                var v = v0 ?? ConeSet(n.Type);
+                if (s_topRoots)
+                {
+                    if (v == null)
+                    {
+                        var from = new List<Cause>(_readTops);
+                        foreach (var a in n.A) if (a.Kind == VK.Ref && _nodeTop.TryGetValue((m, a.Id), out var ac)) from.Add(ac);
+                        _nodeTop[(m, n.Id)] = NewCause(from.Count > 0 ? "node-propagation" : "node", m + ": " + n.Op + " " + n.X + (n.Type != null ? " : " + n.Type : ""), from);
+                    }
+                    else _nodeTop.Remove((m, n.Id));
+                }
                 int di = dn[n.Id] - 1;
                 if (!has[di] || !Same(local[di], v)) { local[di] = v; has[di] = true; changed = true; }
             }
