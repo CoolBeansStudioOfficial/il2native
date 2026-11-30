@@ -177,3 +177,23 @@ frames (median ratio, p99.9 and worst against NativeAOT's): churn 2.35x to 1.99x
 - No inlining into type initializers (IL2WASM_INLINE_CCTOR=1 restores): TimerQueue..cctor with CreateTimerQueues inlined left c127/t187's objects live; the group-runtime cause is open (cycle agent).
 - Gate on 09f39d4a (merged with main 4bef5239): IL default 291/0, naive 260/0, verify 291/0, checked 290/1 (f25, as on main), cycles 32/2 (c208 only), threads 20/0.
 - Open: tree frames 67 us median and 6 ms worst against NativeAOT's 29 us and 3.2 ms after the merge with main (44 us before); not caused by inline frames, root extend or ForeachList.
+
+## Codegen rule: no returning call in a hot loop body (2026-11-30, shapes, claude/guarded-devirt)
+
+In V8's optimizing tier a call that returns into a loop, anywhere in the loop body, even in a branch the loop never takes, makes the
+loop about three times slower: the loop's values (the f64 accumulator, the index) no longer stay in registers across it. A call that
+does not return (`call` then `unreachable`: a throw helper, a trap) costs nothing, as V8 treats it as a cold exit with nothing live.
+
+Measured on the bench's shapes loop (`area += shapes[i].Area()`, 4096 objects of three sealed classes, 300 rounds):
+- the dispatch stub as it is (a compare chain on the type id whose last case is `unreachable`): 0.90 ms, because V8 inlines the
+  stub into the loop from its call counts (`--no-wasm-inlining`: 7.5 ms);
+- the same chain written at the call site (guarded devirtualization, Ir/GuardedDevirt.cs) with the original dispatch as the last
+  case, a returning call: 3.1 ms. Even one class and one test cost 1.4 ms against 0.8;
+- the last case made the null check and a trap where every other constructed class is among the tested ones (known once the types are
+  final, IlCompiler.GuardFallback): 0.92 ms, the stubs' speed.
+
+The rule for the code the compiler writes: a path in a loop that must stay (the fallback for a type constructed late, a slow
+path) is a call that does not return, or the call is moved out of the loop's body; a fallback that returns is for code outside
+loops. The null test, the exact type test as a call and the inliner were not the cause (each was ruled out). It did not make the
+guarded form faster than the stubs for two calls on one receiver (1.33 against 1.05 ms; NativeAOT 0.86): its second chain tests
+the class again, where NativeAOT's loop has one chain for both calls. The pass is parked, not merged.
