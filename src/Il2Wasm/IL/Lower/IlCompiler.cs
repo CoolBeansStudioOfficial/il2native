@@ -200,6 +200,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
+        PhaseLog.NoteRound();
         var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
@@ -263,6 +264,7 @@ public sealed partial class IlCompiler
     byte[] EmitRound(RoundHolder h)
     {
         var c = h.C!;
+        c.WriteLinkSites();
         h.C = null; h.Facts = null;
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);

@@ -1545,6 +1545,7 @@ public sealed partial class ProgramSolution
         /// the dependent), else anything.</summary>
         void AddDependents()
         {
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_NO_DEPENDENT") == "1") return; // (measurement only: unsound)
             if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
             IdSet? values = IdSet.Empty;
             foreach (var m in S.Methods.Items)
@@ -2075,6 +2076,9 @@ public sealed partial class ProgramSolution
             var clock = System.Diagnostics.Stopwatch.StartNew();
             BuildGraph();
             AddDependents();
+            // (measurement only, unsound: IL2WASM_GROUPS_CUT="hubname;hubname": the edges out of the hubs whose names contain these are dropped)
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_CUT") is { Length: > 0 } cut)
+                foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
             long graphMs = clock.ElapsedMilliseconds;
             ScanBodies();
             CloseFromSites();
@@ -2156,9 +2160,42 @@ public sealed partial class ProgramSolution
             return false;
         }
 
+        /// <summary>IL2WASM_GROUPS_PATH="A>B;C>D": the shortest path in the type graph (types, hubs and the sets between) from a type whose
+        /// key contains A to one that contains B, for each pair: the edges that put them in one component.</summary>
+        string PathReport()
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_PATH") is not { Length: > 0 } spec) return "";
+            var sb = new StringBuilder();
+            string Label(int x) => x < N ? "type " + StableKey.Of(_all[x]) : _hubOfNode[x] is { } h ? "hub " + h.Name + (h.Closing ? " (closing: " + h.Why + ")" : "") : "set";
+            foreach (var pair in spec.Split(';'))
+            {
+                var p = pair.Split('>');
+                var src = Enumerable.Range(0, N).Where(i => StableKey.Of(_all[i]).Contains(p[0], StringComparison.Ordinal)).ToHashSet();
+                var dst = Enumerable.Range(0, N).Where(i => StableKey.Of(_all[i]).Contains(p[1], StringComparison.Ordinal)).ToHashSet();
+                var prev = new Dictionary<int, int>(); var q = new Queue<int>();
+                foreach (int s0 in src) { prev[s0] = -1; q.Enqueue(s0); }
+                int hit = -1;
+                while (q.Count > 0)
+                {
+                    int x = q.Dequeue();
+                    if (dst.Contains(x) && !src.Contains(x)) { hit = x; break; }
+                    foreach (int y in _adj[x]) if (prev.TryAdd(y, x)) q.Enqueue(y);
+                }
+                sb.Append($"path {p[0]} > {p[1]}: {src.Count} source types, {dst.Count} target types, ");
+                if (hit < 0) { sb.Append("no path\n"); continue; }
+                var path = new List<int>();
+                for (int x = hit; x >= 0; x = prev[x]) path.Add(x);
+                path.Reverse();
+                sb.Append($"{path.Count} nodes\n");
+                foreach (int x in path) if (x < N || _hubOfNode[x] != null) sb.Append("  " + Label(x) + "\n");
+            }
+            return sb.ToString();
+        }
+
         string Report(List<(int c, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
         {
             var sb = new StringBuilder();
+            sb.Append(PathReport());
             int closing = _hubs.Count(h => h.Closing);
             sb.Append($"groups: graph {N} types, {_hubs.Count} hubs ({closing} can close a cycle), {_adj.Count} nodes, {_edges} edges; {_bodies} bodies ({_skippedBodies} past the flow's budget); {graphMs} ms graph, {scanMs} ms proofs, {sccMs} ms components\n");
             var sizes = capable.Select(x => x.types.Count).OrderByDescending(x => x).ToList();

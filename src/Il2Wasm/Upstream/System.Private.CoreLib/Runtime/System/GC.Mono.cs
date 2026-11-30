@@ -194,6 +194,7 @@ namespace System
 
         public static void Collect()
         {
+            Il2Wasm.Runtime.Rt.NoteRound();
             // (IL2WASM_ARENA_REPORT=1: what arenas are left, a diagnosis)
             if (Il2Wasm.Runtime.Rt.ArenaReportOn()) Il2Wasm.Runtime.Rt.ArenaReportNow();
             InternalCollect(MaxGeneration);
