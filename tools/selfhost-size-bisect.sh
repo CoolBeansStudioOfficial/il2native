@@ -20,7 +20,7 @@ for sha in "$@"; do
   if [ "$HELLO" = 1 ] && [ -f "$W/tests/out/bis/size.wasm" ]; then
     cd "$W"; ls -la "$HELLO_DLL" 2>&1 | cut -c1-120
     s=$(date +%s)
-    env MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" $SWITCHES IL2WASM_FS_ROOT=C:/ IL2WASM_PROCESSORS=1 node "$SRC/tools/watch-run.mjs" --gb 8 --timeout 600 -- node --stack-size=4000 host/run.mjs tests/out/bis/size.wasm main -- \
+    env MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" $SWITCHES IL2WASM_FS_ROOT=C:/ IL2WASM_PROCESSORS=1 node "$(cygpath -m "$SRC")/tools/watch-run.mjs" --gb 8 --timeout 600 -- node --stack-size=4000 host/run.mjs tests/out/bis/size.wasm main -- \
       $(P "$HELLO_DLL") -o $(P "$W/tests/out/bis/hello.out.wasm") --framework $(P "$W/artifacts/framework") 2>&1 | tail -4 | cut -c1-200
     echo "hello self-hosted: $(( $(date +%s) - s )) s, $(stat -c %s tests/out/bis/hello.out.wasm 2>/dev/null) bytes"
   fi
