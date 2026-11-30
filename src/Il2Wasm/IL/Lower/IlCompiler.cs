@@ -934,6 +934,7 @@ public sealed partial class IlCompiler
         if (RequestGroupRuntime()) any = true;
         if (RequestActivation()) any = true;
         if (RequestDynamicCastables()) any = true;
+        if (s_rcDiagOn && _rcDiag == null && Rt.RetainContentsIfMade != null) { _rcDiag = FunctionFor(CoreMethod("Il2Wasm.Runtime", "RcDiag", "Report")); any = true; }
         return any || _queue.Count > 0;
     }
 
@@ -1639,7 +1640,21 @@ public sealed partial class IlCompiler
                 e.Get(tid); e.I32(Final(x)); e.Op(WOp.I32Eq); e.If();
                 foreach (var fd in refs)
                 {
-                    if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Retain); e.Op(WOp.Drop); }
+                    if (Kinds.Of(fd.FieldType) == VK.Ref)
+                    {
+                        // (IL2WASM_RC_DIAG=1: a reference that is not a pointer is reported before it is counted: Boundary/RcDiag.cs)
+                        if (_rcDiag != null)
+                        {
+                            int rv = e.AddLocal(ValType.I32);
+                            e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Set(rv);
+                            e.Get(rv); e.If();
+                            e.Get(rv); e.I32(3); e.Op(WOp.I32And); e.Get(rv); e.I32(0x20000000); e.Op(WOp.I32GeU); e.Op(WOp.I32Or);
+                            e.If(); e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Get(rv); e.Call(_rcDiag); e.End();
+                            e.End();
+                            e.Get(rv); e.Call(Rt.Retain); e.Op(WOp.Drop);
+                        }
+                        else { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Retain); e.Op(WOp.Drop); }
+                    }
                     else { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(fd.FieldType)); }
                 }
                 e.Op(WOp.Return); e.End();

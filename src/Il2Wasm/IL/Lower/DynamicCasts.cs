@@ -15,6 +15,8 @@ namespace Il2Wasm.IL.Lower;
 // casts are written as they always were for any other.
 public sealed partial class IlCompiler
 {
+    static readonly bool s_rcDiagOn = System.Environment.GetEnvironmentVariable("IL2WASM_RC_DIAG") == "1";
+    WasmFunction? _rcDiag;
     bool _dynamicCasts;
     int _dynamicScan;
     WasmFunction? _dynamicHelper, _dynamicThrow, _dynamicGet, _dynamicNotFound, _dynamicStoreFits;
