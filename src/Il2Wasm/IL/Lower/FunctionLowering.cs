@@ -1187,6 +1187,12 @@ sealed partial class FunctionLowering
     void StoreLinked(int addr, int offset, Node v, bool moved, Node site, StoreKind gk)
     {
         bool element = site.Op == Opc.StElem;
+        if (Il2Wasm.IL.Ir.Constants.MemStats)
+        {
+            // (the diagnosis of the arena merges: which store made each)
+            E.I32(C.LinkSite(_body.Method + " | " + site.Op + " " + (site.X is FieldDesc lf ? lf.OwningType + "::" + lf.GetName() : site.X?.ToString()) + " | container " + (site.A.Length > 0 ? site.A[0].Type : null) + " | value " + v.Type + " | " + gk));
+            E.Call(C.LinkSiteFn);
+        }
         int val = E.AddLocal(ValType.I32), old = E.AddLocal(ValType.I32);
         void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
         void Container() => Get(site.A[0]);
@@ -1580,6 +1586,8 @@ sealed partial class FunctionLowering
         // (2.3: an object that does not outlive the frame is made in it)
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }
+        // (IL2WASM_IMMORTAL_ROOTS: the entry method's one object of a type nothing else makes is never freed, Memory/Immortals.cs)
+        if (!_frameObj.ContainsKey(n) && C.Solution is { } immSol && immSol.IsImmortalType(t)) { E.Get(L(n)); E.I32(-1); E.Store(WOp.I32Store); }
         E.Get(L(n));
         PushCallArgs(n);
         E.Call(Direct(n, ctor));

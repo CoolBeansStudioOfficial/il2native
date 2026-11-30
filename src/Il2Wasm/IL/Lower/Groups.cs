@@ -52,6 +52,15 @@ public sealed partial class IlCompiler
 
     /// <summary>Rt.ArenaLink(value, container, slot) -> value and Rt.ArenaUnlink(old, container, slot).</summary>
     internal WasmFunction ArenaLinkFn => ArenaRt("ArenaLink");
+    /// <summary>IL2WASM_MEMSTATS=1: the sites of the links, numbered, for the report of the arena merges (Rt.LinkSite); the compiler
+    /// writes them to IL2WASM_LINKSITES (a text file: number, tab, method, the store).</summary>
+    readonly List<string> _linkSites = new();
+    internal int LinkSite(string description) { _linkSites.Add(description); return _linkSites.Count; }
+    internal WasmFunction LinkSiteFn => ArenaRt("LinkSite");
+    void WriteLinkSites()
+    {
+        if (Environment.GetEnvironmentVariable("IL2WASM_LINKSITES") is { Length: > 0 } p) System.IO.File.WriteAllLines(p, _linkSites.Select((d, i) => (i + 1) + "\t" + d));
+    }
     internal WasmFunction ArenaUnlinkFn => ArenaRt("ArenaUnlink");
     internal WasmFunction ArenaPinFn => ArenaRt("ArenaPin");
     /// <summary>A static readonly array of objects that can be on a cycle: its elements, as stored, are pinned too.</summary>

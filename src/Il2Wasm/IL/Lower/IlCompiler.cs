@@ -203,6 +203,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
+        PhaseLog.NoteRound();
         var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
@@ -266,6 +267,7 @@ public sealed partial class IlCompiler
     byte[] EmitRound(RoundHolder h)
     {
         var c = h.C!;
+        c.WriteLinkSites();
         h.C = null; h.Facts = null;
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
@@ -404,9 +406,12 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Phase 1: the program reached from its roots (the entry and the exports), each method imported.</summary>
+    MethodDesc? _entryMethod;
+
     void ReachPhase(MethodDesc? entry)
     {
-        _solver = new Il2Wasm.IL.Memory.Solver(this);
+        _entryMethod = entry;
+        _solver = new Il2Wasm.IL.Memory.Solver(this) { Entry = entry };
         if (entry != null) _solver.Root(entry);
         foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
@@ -438,6 +443,7 @@ public sealed partial class IlCompiler
     void SolvePhase()
     {
         Solution = _solver!.Solve();
+        Solution.Entry = _entryMethod;
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);

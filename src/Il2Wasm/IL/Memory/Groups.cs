@@ -284,6 +284,8 @@ public sealed partial class ProgramSolution
             /// <summary>The field (instantiated) of a field hub; the element type of an element hub; the struct of a box.</summary>
             public FieldDesc? Field;
             public TypeDesc? Type;
+            /// <summary>The delegate type of a per-delegate-type target or list hub.</summary>
+            public TypeDesc? DelegateType;
             /// <summary>Its slot type holds a struct (the struct's references are its targets).</summary>
             public bool Struct;
             /// <summary>Some store into it is not proven (or one the analysis cannot see): it can close a cycle.</summary>
@@ -399,12 +401,22 @@ public sealed partial class ProgramSolution
             for (int i = 0; i < N; i++)
             {
                 var t = _all[i];
+                // (an immortal root is never garbage: no cycle through it is one, Immortals.cs)
+                if (S.IsImmortalType(t)) continue;
                 if (t is ArrayType at)
                 {
                     var e = at.ElementType;
                     if (!Counted(e)) continue;
                     bool md = !at.IsSzArray;
                     int target = Il2Wasm.IL.Ir.Kinds.IsStruct(e) ? StructNode(e) : md ? ConeNode(e) : TargetsNode(MemKey.Elem(e), e);
+                    // (a delegate type's array: the invocation lists Delegate.NewList makes hold delegates of exactly that type, Combine and
+                    // Remove throw for any other; a variant delegate stored in such an array by other code is a store the analysis misses,
+                    // a cycle through it is not collected: IL2WASM_NO_EXACT_LISTS=1 keeps the type's whole cone)
+                    if (!md && e.IsDelegate && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_LISTS") != "1")
+                    {
+                        int ei = Array.IndexOf(_all, e);
+                        if (ei >= 0) target = SetNode(S.Pool.Of(ei));
+                    }
                     var h = NewHub(md ? HubKind.MdElem : HubKind.Elem, "elements of " + StableKey.Of(at), target);
                     h.Type = at; h.Struct = Il2Wasm.IL.Ir.Kinds.IsStruct(e);
                     // (a multi-dimensional array's elements are stored by its accessor calls, which lowering expands)
@@ -426,6 +438,35 @@ public sealed partial class ProgramSolution
                     foreach (var f in InstanceFields(b))
                     {
                         if (!Counted(f.FieldType)) continue;
+                        // (a delegate's target is its own type's hub: the targets its creation sites pass, not those of every delegate
+                        // type; IL2WASM_NO_DELEGATE_MODEL=1: one hub for all, as before)
+                        if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_TARGET") != "1" && S.DelegateTargetSet(t) is { } dts)
+                        {
+                            var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
+                            dh.Field = f; dh.Type = f.FieldType; dh.DelegateType = t;
+                            (_delegateFieldHubs.TryGetValue(f, out var dhl) ? dhl : _delegateFieldHubs[f] = []).Add(dh);
+                            // (WithList stores a copy of another delegate's target, a store no rule shows cannot close a cycle)
+                            // (the stores into a delegate's _target are the creation sites' and WithList's, all into a delegate just allocated, which
+                            // nothing yet reaches: no such store closes a cycle. The cycle a delegate makes is closed where it is stored into its target's
+                            // fields or an event field, hubs of their own. IL2WASM_CLOSE_DELEGATE_FIELDS=1: closing, as before)
+                            if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(dh, "a delegate's target copied by WithList");
+                            Edge(i, dh.Node);
+                            continue;
+                        }
+                        // (a delegate's invocation list holds delegates of its own type: Combine and Remove take equal types. The array that
+                        // holds them is a Delegate[] like any, whose elements the analysis cannot tell apart by the list's owner: so the list
+                        // is the hub of its owner's type alone, and the array type is no node of the graph through it (a multicast list
+                        // is a plain counted array: a cycle through one is not collected on its own, as it was not when every type was
+                        // one group)
+                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LIST") != "1" && ListArrayIndex(t) is int listIndex && listIndex >= 0)
+                        {
+                            var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
+                            lh.Field = f; lh.Type = f.FieldType; lh.DelegateType = t;
+                            (_delegateFieldHubs.TryGetValue(f, out var lhl) ? lhl : _delegateFieldHubs[f] = []).Add(lh);
+                            if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(lh, "a delegate's list set by WithList");
+                            Edge(i, lh.Node);
+                            continue;
+                        }
                         if (!_fieldHubs.TryGetValue(f, out var h))
                         {
                             bool st = Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType);
@@ -437,6 +478,15 @@ public sealed partial class ProgramSolution
                         Edge(i, h.Node);
                     }
             }
+        }
+
+        /// <summary>The index of the array type D[] of a delegate type (its invocation lists, Delegate.NewList), or -1.</summary>
+        int ListArrayIndex(TypeDesc d)
+        {
+            if (d is ArrayType) return -1;
+            var at = d.MakeArrayType();
+            for (int i = 0; i < N; i++) if (_all[i] == at) return i;
+            return -1;
         }
 
         static bool Counted(TypeDesc t) => !t.IsGenericParameter && !t.ContainsSignatureVariables(true) && Il2Wasm.IL.Ir.Kinds.Counted(t);
@@ -486,6 +536,16 @@ public sealed partial class ProgramSolution
 
         Hub? FieldHub(FieldDesc f) => _fieldHubs.GetValueOrDefault(f);
 
+        /// <summary>The per-delegate-type hubs of Delegate._target and _list: a store into the field is a store into the hub of each delegate
+        /// type the container can be (the whole list when its static type says none).</summary>
+        readonly Dictionary<FieldDesc, List<Hub>> _delegateFieldHubs = new();
+        Hub[] FieldHubs(FieldDesc f, TypeDesc? container)
+        {
+            if (FieldHub(f) is { } h) return [h];
+            if (!_delegateFieldHubs.TryGetValue(f, out var l)) return [];
+            return container is { IsDelegate: true } c && c is MetadataType { } cm && !(cm.GetNamespace() == "System" && cm.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
+        }
+
         /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a
         /// frame variable (no heap store), or nothing the analysis can place.</summary>
         readonly record struct Origin(int Kind, Hub[] Hubs, Node? Base)
@@ -501,7 +561,7 @@ public sealed partial class ProgramSolution
             {
                 case Opc.LocA: return new Origin(Origin.Frame, [], null);
                 case Opc.LdFldA when a.X is FieldDesc f && !f.IsStatic && a.A.Length > 0:
-                    if (a.A[0].Kind == VK.Ref) return FieldHub(f) is { } h ? new Origin(Origin.Heap, [h], a.A[0]) : new Origin(Origin.Heap, [], a.A[0]);
+                    if (a.A[0].Kind == VK.Ref) return new Origin(Origin.Heap, FieldHubs(f, a.A[0].Type), a.A[0]);
                     // (a field of a struct the address points at: the same slot as the struct's)
                     return OriginOf(a.A[0], depth + 1);
                 case Opc.LdSFldA: return new Origin(Origin.Frame, [], null); // (a static: a root, not an object's slot)
@@ -913,7 +973,7 @@ public sealed partial class ProgramSolution
                         switch (n.Op)
                         {
                             case Opc.StFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && Counted(f.FieldType):
-                                if (n.A[0].Kind == VK.Ref) Add(n, Shape.Direct, G.FieldHub(f) is { } h ? [h] : [], n.A[0], n.A[1], f.FieldType);
+                                if (n.A[0].Kind == VK.Ref) Add(n, Shape.Direct, G.FieldHubs(f, n.A[0].Type), n.A[0], n.A[1], f.FieldType);
                                 else Through(n, n.A[0], n.A[1], f.FieldType, f.OwningType);
                                 break;
                             case Opc.StElem when n.A.Length > 2 && n.X is TypeDesc et && Counted(et):
@@ -1559,8 +1619,15 @@ public sealed partial class ProgramSolution
         /// the dependent), else anything.</summary>
         void AddDependents()
         {
+            if (Groups.Trace != null && Environment.GetEnvironmentVariable("IL2WASM_GROUPS_KEYS") is { Length: > 0 } keyNames)
+                foreach (var kv in _all.Where(t => t.IsValueType && t is MetadataType).SelectMany(t => ((MetadataType)t).GetFields().Where(f => !f.IsStatic && Counted(f.FieldType)).Select(f => new KeyValuePair<FieldDesc, int>(f, 0))).Where(h => keyNames.Split(';').Any(k => StableKey.Of(h.Key).Contains(k, StringComparison.Ordinal))))
+                    Console.Error.WriteLine($"groups: key {StableKey.Of(kv.Key)}: " + (S.HoldsIds(FKey(kv.Key)) is { } ks ? ks.Items.Length + " types: " + string.Join(", ", ks.Items.ToArray().Take(8).Select(i => StableKey.Of(_all[i]))) : "Top"));
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_NO_DEPENDENT") == "1") return; // (measurement only: unsound)
             if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
             IdSet? values = IdSet.Empty;
+            // (the targets: the types DependentHandle's constructor is given as the target, Rt.LinkDependent's second argument there; the
+            // setter reads the target back from the slot the constructor filled. Null when a constructor's target is unknown: every type)
+            IdSet? targets = IdSet.Empty;
             foreach (var m in S.Methods.Items)
             {
                 if (S.HeldBody(m) is not { } body) continue;
@@ -1569,13 +1636,26 @@ public sealed partial class ProgramSolution
                     {
                         // (WeakSlots.ExchangeDependent's second argument, Rt.LinkDependent's first: DependentHandle's
                         // constructor and setter)
-                        if (n.Op != Opc.Call || n.X is not MethodDesc cm) continue;
+                        if (n.Op is not (Opc.Call or Opc.NewObj) || n.X is not MethodDesc cm) continue;
+                        if (Groups.Trace != null && n.Op is Opc.Call or Opc.NewObj && cm.OwningType is MetadataType dht && dht.GetName() == "DependentHandle" && dht.GetNamespace() == "System.Runtime" && cm.GetName() is ".ctor" or "UnsafeSetDependent" or "set_Dependent" or "SetDependent")
+                            Console.Error.WriteLine($"groups: dependent caller {m} -> {cm}: args {string.Join(" | ", n.A.Select(a => a.Op + " " + a.Type + " " + (S.ExactTypes(m, a) is { } e ? e.Count().ToString() + " types" : "Top")))}");
+                        if (Groups.Trace != null && n.Op is Opc.Call or Opc.NewObj && cm.OwningType is MetadataType cwt && cwt.GetName() == "ConditionalWeakTable`2" && cwt.Instantiation.Length == 2 && cwt.Instantiation[0].IsObject && cwt.Instantiation[1].IsObject && m.OwningType != cwt && !(m.OwningType is MetadataType mo && mo.ContainingType == cwt))
+                            Console.Error.WriteLine($"groups: CWT<object,object> caller {m} -> {cm.GetName()}: args {string.Join(" | ", n.A.Select(a => a.Op + " " + a.Type + " " + (S.ExactTypes(m, a) is { } e ? e.Count().ToString() + " types" : "Top")))}");
                         int arg = cm.GetName() == "ExchangeDependent" && ProgramState.IsDependentSetter(cm) ? 1
                             : cm.GetName() == "LinkDependent" && cm.OwningType is MetadataType rt && rt.GetName() == "Rt" && rt.GetNamespace() == "Il2Wasm.Runtime" ? 0 : -1;
                         if (arg < 0) continue;
+                        if (arg == 0 && m.IsConstructor && m.OwningType is MetadataType { } dhc && dhc.GetName() == "DependentHandle")
+                        {
+                            IdSet? tv = null;
+                            if (n.A.Length > 1 && AddressOfArg(n.A[1]) is { } tobj && S.ExactTypes(m, tobj) is { } tex)
+                                tv = S.Pool.Of(tex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
+                            targets = targets is { } ta && tv is { } tc ? S.Pool.Join(ta, tc) : null;
+                            if (tv == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent target unknown at {m}");
+                        }
                         IdSet? v = null;
                         if (n.A.Length > arg && AddressOfArg(n.A[arg]) is { } obj && S.ExactTypes(m, obj) is { } ex)
                             v = S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
+                        if (v == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent value unknown at {m}: {n.Op} {cm} arg {(n.A.Length > arg ? n.A[arg].Op + " " + n.A[arg].Type : "-")}");
                         values = values is { } a && v is { } c ? S.Pool.Join(a, c) : null;
                     }
             }
@@ -1584,13 +1664,16 @@ public sealed partial class ProgramSolution
             Close(h, "a dependent handle's value (held for its target)");
             // (each object can be a target: an edge from each type to the hub. An edge from the cone node, which points
             // to the types and from which no type points, left the hub unreached: a value that held its key, c200)
-            foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
+            if (targets is { } tgs && Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_TARGETS") != "1") foreach (int x in tgs.Items) Edge(x, h.Node);
+            else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
         }
 
         /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
         static Node? AddressOfArg(Node a)
         {
             if (a.Op == Opc.Call && a.X is MethodDesc am && am.GetName() == "AddressOf" && a.A.Length == 1) return a.A[0];
+            // (Rt.LinkDependent returns its first argument: the address it was given)
+            if (a.Op == Opc.Call && a.X is MethodDesc lm && lm.GetName() == "LinkDependent" && lm.OwningType is MetadataType lt && lt.GetName() == "Rt" && a.A.Length > 0) return AddressOfArg(a.A[0]);
             if (a.Op == Opc.Phi)
             {
                 Node? r = null;
@@ -2089,6 +2172,9 @@ public sealed partial class ProgramSolution
             var clock = System.Diagnostics.Stopwatch.StartNew();
             BuildGraph();
             AddDependents();
+            // (measurement only, unsound: IL2WASM_GROUPS_CUT="hubname;hubname": the edges out of the hubs whose names contain these are dropped)
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_CUT") is { Length: > 0 } cut)
+                foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
             long graphMs = clock.ElapsedMilliseconds;
             ScanBodies();
             CloseFromSites();
@@ -2170,9 +2256,120 @@ public sealed partial class ProgramSolution
             return false;
         }
 
+        /// <summary>IL2WASM_GROUPS_PATH="A>B;C>D": the shortest path in the type graph (types, hubs and the sets between) from a type whose
+        /// key contains A to one that contains B, for each pair: the edges that put them in one component.</summary>
+        string PathReport()
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_PATH") is not { Length: > 0 } spec) return "";
+            var sb = new StringBuilder();
+            string Label(int x) => x < N ? "type " + StableKey.Of(_all[x]) : _hubOfNode[x] is { } h ? "hub " + h.Name + (h.Closing ? " (closing: " + h.Why + ")" : "") : "set";
+            foreach (var pair in spec.Split(';'))
+            {
+                var p = pair.Split('>');
+                var src = Enumerable.Range(0, N).Where(i => StableKey.Of(_all[i]).Contains(p[0], StringComparison.Ordinal)).ToHashSet();
+                var dst = Enumerable.Range(0, N).Where(i => StableKey.Of(_all[i]).Contains(p[1], StringComparison.Ordinal)).ToHashSet();
+                var prev = new Dictionary<int, int>(); var q = new Queue<int>();
+                foreach (int s0 in src) { prev[s0] = -1; q.Enqueue(s0); }
+                int hit = -1;
+                while (q.Count > 0)
+                {
+                    int x = q.Dequeue();
+                    if (dst.Contains(x) && !src.Contains(x)) { hit = x; break; }
+                    foreach (int y in _adj[x]) if (prev.TryAdd(y, x)) q.Enqueue(y);
+                }
+                sb.Append($"path {p[0]} > {p[1]}: {src.Count} source types, {dst.Count} target types, ");
+                if (hit < 0) { sb.Append("no path\n"); continue; }
+                var path = new List<int>();
+                for (int x = hit; x >= 0; x = prev[x]) path.Add(x);
+                path.Reverse();
+                sb.Append($"{path.Count} nodes\n");
+                foreach (int x in path) if (x < N || _hubOfNode[x] != null) sb.Append("  " + Label(x) + "\n");
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>IL2WASM_GROUPS_MINCUT=1 (a diagnosis): the fewest edges of the type graph whose removal leaves no path from one side to
+        /// the other (max flow, one unit per edge), both directions, between the type-system types (IL2WASM_GROUPS_MINCUT_SIDES, default
+        /// "]Internal.TypeSystem.Ecma.EcmaType,]Internal.TypeSystem.Ecma.EcmaMethod,]Internal.TypeSystem.Ecma.EcmaModule,]Internal.TypeSystem.FieldDesc,]Internal.TypeSystem.Ecma.EcmaField;]Il2Wasm.IL.Lower.IlCompiler,]Il2Wasm.IL.Ir.Body,]Il2Wasm.IL.Memory.Analyzer,]Il2Wasm.IL.Memory.ProgramSolution": names a type's key contains)
+        /// and the round's. A cycle through both sides needs a path each way, so the smaller cut is what splits them. Prints the size
+        /// first, then each cut edge with the hub at its end, and why that hub can close a cycle.</summary>
+        string MinCutReport()
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT") != "1") return "";
+            string spec = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT_SIDES") is { Length: > 0 } e ? e : "]Internal.TypeSystem.Ecma.EcmaType,]Internal.TypeSystem.Ecma.EcmaMethod,]Internal.TypeSystem.Ecma.EcmaModule,]Internal.TypeSystem.FieldDesc,]Internal.TypeSystem.Ecma.EcmaField;]Il2Wasm.IL.Lower.IlCompiler,]Il2Wasm.IL.Ir.Body,]Il2Wasm.IL.Memory.Analyzer,]Il2Wasm.IL.Memory.ProgramSolution";
+            var parts = spec.Split(';');
+            HashSet<int> Side(string names) { var ns = names.Split(','); return Enumerable.Range(0, N).Where(i => { var k = StableKey.Of(_all[i]); return ns.Any(x => k.Contains(x, StringComparison.Ordinal)); }).ToHashSet(); }
+            var a = Side(parts[0]); var b = Side(parts[1]);
+            var both = a.Intersect(b).ToList();
+            foreach (int x in both) { a.Remove(x); b.Remove(x); }
+            var preds = Enumerable.Range(0, _adj.Count).Select(_ => new List<int>()).ToArray();
+            for (int u0 = 0; u0 < _adj.Count; u0++) foreach (int v0 in _adj[u0]) preds[v0].Add(u0);
+            string Lbl(int x) => x < N ? "type " + StableKey.Of(_all[x]) : _hubOfNode[x] is { } h ? "hub " + h.Name + (h.Closing ? " [closing: " + h.Why + "; " + h.Proven + "/" + h.Stores + " stores proven]" : " [not closing]") : "set#" + x + " (from " + string.Join(" | ", preds[x].Take(3).Select(p => p < N ? "type " + StableKey.Of(_all[p]) : _hubOfNode[p] is { } ph ? "hub " + ph.Name : "set#" + p)) + (preds[x].Count > 3 ? " +" + (preds[x].Count - 3) : "") + "; to " + string.Join(", ", _adj[x].Take(4).Select(y => y < N ? StableKey.Of(_all[y]) : "node" + y)) + (_adj[x].Count > 4 ? ", +" + (_adj[x].Count - 4) : "") + ")";
+            var sb = new StringBuilder();
+            int total = _adj.Count;
+            var best = (flow: int.MaxValue, dir: "", cut: new List<(int u, int v)>());
+            foreach (var (from, to, name) in new[] { (a, b, "type-system to round"), (b, a, "round to type-system") })
+            {
+                int sN = total, tN = total + 1, n = total + 2;
+                var head = new int[n]; Array.Fill(head, -1);
+                var nxt = new List<int>(); var dst = new List<int>(); var cap = new List<int>();
+                void Add(int u, int v, int c) { dst.Add(v); cap.Add(c); nxt.Add(head[u]); head[u] = dst.Count - 1; dst.Add(u); cap.Add(0); nxt.Add(head[v]); head[v] = dst.Count - 1; }
+                const int Inf = 1 << 28;
+                for (int u = 0; u < total; u++) foreach (int v in _adj[u].Distinct()) if (u != v) Add(u, v, 1);
+                foreach (int x in from) Add(sN, x, Inf);
+                foreach (int x in to) Add(x, tN, Inf);
+                var level = new int[n]; var it = new int[n];
+                bool Bfs()
+                {
+                    Array.Fill(level, -1); level[sN] = 0; var q = new Queue<int>(); q.Enqueue(sN);
+                    while (q.Count > 0) { int u = q.Dequeue(); for (int ed = head[u]; ed != -1; ed = nxt[ed]) if (cap[ed] > 0 && level[dst[ed]] < 0) { level[dst[ed]] = level[u] + 1; q.Enqueue(dst[ed]); } }
+                    return level[tN] >= 0;
+                }
+                int Augment()
+                {
+                    var path = new List<int>(); int u = sN;
+                    while (true)
+                    {
+                        if (u == tN) { foreach (int ed in path) { cap[ed]--; cap[ed ^ 1]++; } return 1; }
+                        bool adv = false;
+                        for (; it[u] != -1; it[u] = nxt[it[u]]) { int ed = it[u]; if (cap[ed] > 0 && level[dst[ed]] == level[u] + 1) { path.Add(ed); u = dst[ed]; adv = true; break; } }
+                        if (!adv)
+                        {
+                            if (u == sN) return 0;
+                            level[u] = -1;
+                            int ed = path[^1]; path.RemoveAt(path.Count - 1); u = dst[ed ^ 1]; it[u] = nxt[it[u]];
+                        }
+                    }
+                }
+                int flow = 0;
+                while (Bfs()) { Array.Copy(head, it, n); int g; while ((g = Augment()) > 0) flow += g; }
+                // (the cut: edges from what the source still reaches to what it does not)
+                var seen = new bool[n]; var st = new Stack<int>(); st.Push(sN); seen[sN] = true;
+                while (st.Count > 0) { int u = st.Pop(); for (int ed = head[u]; ed != -1; ed = nxt[ed]) if (cap[ed] > 0 && !seen[dst[ed]]) { seen[dst[ed]] = true; st.Push(dst[ed]); } }
+                var cut = new List<(int, int)>();
+                for (int u = 0; u < total; u++) if (seen[u]) for (int ed = head[u]; ed != -1; ed = nxt[ed]) if ((ed & 1) == 0 && dst[ed] < total && !seen[dst[ed]] && cap[ed] == 0) cut.Add((u, dst[ed]));
+                sb.Append($"mincut: {name}: {flow} edges ({from.Count} source types, {to.Count} sink types{(both.Count > 0 ? ", " + both.Count + " in both sides left out" : "")})\n");
+                if (flow < best.flow) best = (flow, name, cut);
+            }
+            sb.Append($"mincut: the smaller cut is {best.flow} edges ({best.dir})\n");
+            foreach (var (u, v) in best.cut.Take(120)) sb.Append("  cut " + Lbl(u) + "  ->  " + Lbl(v) + "\n");
+            var byHub = best.cut.GroupBy(c => _hubOfNode[c.u] is { } hu ? hu : _hubOfNode[c.v]).OrderByDescending(g => g.Count()).Select(g => (g.Key == null ? "(type to type or set)" : g.Key.Name + (g.Key.Closing ? " closing: " + g.Key.Why : " not closing")) + " x" + g.Count());
+            // (each closing hub of the cut: its stores no proof covers, where they are and what they store)
+            foreach (var ch in best.cut.Select(c => _hubOfNode[c.u] ?? _hubOfNode[c.v]).Where(h => h is { Closing: true }).Distinct())
+            {
+                var bad = _sites.Where(x => x.Reason == StoreReason.Fallback && x.Hubs.Contains(ch!)).ToList();
+                sb.Append($"mincut: unproven stores of {ch!.Name}: {bad.Count}\n");
+                foreach (var x in bad.Take(8)) sb.Append($"    in {StableKey.Of(x.M)}: {x.N.Op} {x.N.X} of {(x.Value != null ? x.Value.Op + " " + x.Value.X + " : " + x.Value.Type : "?")}{(x.BaseFresh ? " [container fresh]" : "")}{(x.ValueFresh ? " [value fresh]" : "")}\n");
+            }
+            sb.Append("mincut: by hub: " + string.Join("; ", byHub.Take(60)) + "\n");
+            return sb.ToString();
+        }
+
         string Report(List<(int c, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
         {
             var sb = new StringBuilder();
+            sb.Append(PathReport());
+            sb.Append(MinCutReport());
             int closing = _hubs.Count(h => h.Closing);
             sb.Append($"groups: graph {N} types, {_hubs.Count} hubs ({closing} can close a cycle), {_adj.Count} nodes, {_edges} edges; {_bodies} bodies ({_skippedBodies} past the flow's budget); {graphMs} ms graph, {scanMs} ms proofs, {sccMs} ms components\n");
             var sizes = capable.Select(x => x.types.Count).OrderByDescending(x => x).ToList();

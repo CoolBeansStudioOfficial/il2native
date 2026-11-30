@@ -93,6 +93,17 @@ public sealed partial class IlCompiler
         bool anyAttribute = NoFactsGathered() || Facts.AttributeQueryUnknownType;
         IEnumerable<TypeDesc> attributeArrays = Facts.AttributeQueryTypes.Where(x => attributeType != null && IsSubclassOf(x, attributeType));
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
+        // (each delegate type's invocation lists are arrays of the type itself, Delegate.NewList: the type sets then see that a delegate's
+        // list holds delegates of its own type and no other)
+        if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is not null)
+            foreach (var dt in _constructedOrder.ToList())
+            {
+                if (dt is ArrayType || !dt.IsDelegate || dt.IsGenericDefinition || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+                var da = dt.MakeArrayType();
+                if (_constructed.Contains(da)) continue;
+                Constructed(da);
+                any = true;
+            }
         foreach (var t in Facts.ArrayElementTypes.Concat(attributeArrays).ToList())
         {
             if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
@@ -106,6 +117,7 @@ public sealed partial class IlCompiler
         return any;
     }
 
+    static readonly bool s_noDelegateLists = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
     static readonly bool s_noReflectedArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECTED_ARRAYS") == "1";
 
     static bool IsSubclassOf(TypeDesc t, TypeDesc baseType)
