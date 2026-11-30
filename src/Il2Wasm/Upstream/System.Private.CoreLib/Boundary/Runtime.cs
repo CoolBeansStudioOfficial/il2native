@@ -1842,6 +1842,7 @@ namespace Il2Wasm.Runtime
         [DeclaredEffects]
         public static void FreeObject(int addr, int size)
         {
+            if (GenTrack()) GenForget(addr);
             // The usual case in one small piece (an engine puts a small function into its callers, a large one it
             // calls): the block is kept aside for the next allocation of its size; the one that was there goes on.
             if (SingleThreaded() && !ShareCheck() && !Checked())
@@ -2062,6 +2063,8 @@ namespace Il2Wasm.Runtime
         [DeclaredEffects]
         public static int AllocObject(int size, int typeId)
         {
+            // (a program that asks GC.GetGeneration: the object's birth is recorded, GenTable.cs; folded away for any other)
+            if (GenTrack() && GenState.Busy == 0) { GenState.Busy = 1; int g = AllocObject(size, typeId); GenState.Busy = 0; GenStamp(g, GenCollections()); return g; }
             s_allocated += size;
             if (GcStress()) CountAllocation();
             // The usual case in one small piece, without a call (an engine puts a small function into its callers, a
@@ -2554,6 +2557,7 @@ namespace Il2Wasm.Runtime
         /// sends AllocObject here for such a type).</summary>
         public static int AllocObjectArena(int size, int typeId)
         {
+            if (GenTrack() && GenState.Busy == 0) { GenState.Busy = 1; int g = AllocObjectArena(size, typeId); GenState.Busy = 0; GenStamp(g, GenCollections()); return g; }
             s_allocated += size;
             if (GcStress()) CountAllocation();
             // (the usual case in one piece, as AllocObject: a freed block of the size, cleared, its header set)
@@ -2628,6 +2632,7 @@ namespace Il2Wasm.Runtime
         /// <summary>Frees such an object (the destroy functions of cycle-capable types).</summary>
         public static void FreeObjectArena(int addr, int size)
         {
+            if (GenTrack()) GenForget(addr);
             // (its count word reads as dead from here on, wherever the block goes)
             Mem.StoreI32(addr, 0);
             // (its words need no clearing, a block is cleared when it is allocated; its side words go)
