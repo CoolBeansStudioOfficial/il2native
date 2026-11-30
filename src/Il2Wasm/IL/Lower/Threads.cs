@@ -40,6 +40,35 @@ public sealed partial class IlCompiler
 
     public byte[] Compile(MethodDesc entry)
     {
+        // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs)
+        Ir.Constants.Generations = AsksGeneration();
+        try { return CompileCore(entry); }
+        finally { Ir.Constants.Generations = false; }
+    }
+
+    /// <summary>Whether a program assembly (not the core library) refers to System.GC.GetGeneration.</summary>
+    bool AsksGeneration()
+    {
+        foreach (var m in _ctx.Modules)
+        {
+            if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
+            var md = em.MetadataReader;
+            foreach (var h in md.MemberReferences)
+            {
+                var mr = md.GetMemberReference(h);
+                if (!md.StringComparer.Equals(mr.Name, "GetGeneration")) continue;
+                if (mr.Parent.Kind == System.Reflection.Metadata.HandleKind.TypeReference)
+                {
+                    var tr = md.GetTypeReference((System.Reflection.Metadata.TypeReferenceHandle)mr.Parent);
+                    if (md.StringComparer.Equals(tr.Name, "GC") && md.StringComparer.Equals(tr.Namespace, "System")) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    byte[] CompileCore(MethodDesc entry)
+    {
         // (a measurement: the threaded build's code and runtime for a program that starts no thread, which then shares nothing)
         if (Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_FORCE_THREAD_BUILD") == "1" && !_restarted) { Ir.Constants.Threads = true; try { return CompileOnce(entry); } finally { Ir.Constants.Threads = false; } }
         if (_round != 0 || _restarted) return CompileOnce(entry);
