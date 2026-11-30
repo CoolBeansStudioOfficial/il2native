@@ -109,6 +109,7 @@ try
     if (entry == null && !c.HasExports(null))
     {
         Console.Error.WriteLine($"il2wasm-il: error: {assembly} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
+        GC.KeepAlive(ctx);
         return 1;
     }
     var bytes = c.Compile(entry);
@@ -116,6 +117,8 @@ try
     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
     File.WriteAllBytes(output, bytes);
     c.CopyNativeLibraries(Path.GetDirectoryName(Path.GetFullPath(output))!);
+    // (the context holds every type the compilation made: it is held to the end, an immortal root, Memory/Immortals.cs)
+    GC.KeepAlive(ctx);
     return 0;
 }
 catch (Exception e)

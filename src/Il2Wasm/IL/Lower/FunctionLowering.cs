@@ -1583,7 +1583,7 @@ sealed partial class FunctionLowering
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }
         // (IL2WASM_IMMORTAL_ROOTS: the entry method's one object of a type nothing else makes is never freed, Memory/Immortals.cs)
-        if (!_frameObj.ContainsKey(n) && C.Solution is { } immSol && immSol.IsImmortalType(t) && _body.Method == immSol.Entry) { E.Get(L(n)); E.I32(-1); E.Store(WOp.I32Store); }
+        if (!_frameObj.ContainsKey(n) && C.Solution is { } immSol && immSol.IsImmortalType(t)) { E.Get(L(n)); E.I32(-1); E.Store(WOp.I32Store); }
         E.Get(L(n));
         PushCallArgs(n);
         E.Call(Direct(n, ctor));
