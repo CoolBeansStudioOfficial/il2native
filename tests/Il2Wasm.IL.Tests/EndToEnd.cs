@@ -120,8 +120,13 @@ static class EndToEnd
         var oldStress = Environment.GetEnvironmentVariable("IL2WASM_GC_STRESS");
         if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1");
         byte[] bytes;
+        // ("// no-threads": the build has one thread, as IL2WASM_NO_THREADS=1: timers and the pool's work run when it waits)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal);
+        bool oldNoThreads = IlCompiler.NoThreads;
+        if (noThreads) IlCompiler.NoThreads = true;
         try { bytes = Dump("fw." + name, comp.Compile(entry)); }
-        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); }
+        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; }
+        if (Environment.GetEnvironmentVariable("IL2WASM_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
@@ -150,7 +155,7 @@ static class EndToEnd
     /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md S3), run like FrameworkPrograms, by
     /// the filter "threads" (all) or a program's name.</summary>
     public static void RunThreads(Checks c, string only) =>
-        RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only);
+        RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only, programTypes: true);
 
     static void RunPrograms(Checks c, string dirName, string section, bool all, string only = "", bool programTypes = false)
     {

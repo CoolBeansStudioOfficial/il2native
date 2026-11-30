@@ -663,9 +663,14 @@ Lobster's `FlipSpeculative`. SPEC 4.1 "Retroactive owners": behaviour never chan
 **Proof 1: no write to the path during the interval.** For each key k of the path, and for the root:
 
 - no `StFld`/`StElem`/`StSFld`/`VarSt`/`StInd` with key k in the interval, on a base that may alias. Aliasing is
-  type-based by key, as Gel and `FieldBorrows` do. A store whose base is provably the borrow's own base value (the
-  same SSA value, or `Below` it) and stores the borrowed value itself is a **self-store** and does not break the
-  borrow (`FieldBorrows.SelfStoreMark`, `FieldBorrows.cs:241`);
+  type-based by key, as Gel and `FieldBorrows` do. A store of the borrowed value itself (the group's one load of the key,
+  or a cast of it) is a **self-store** and does not break the borrow, on any base (`Borrows.StoresOwnSlot`). The store
+  retains the new value before it releases the old one, so the uncounted load stays safe: if the base is the borrow's
+  own, the slot gets back what it held; if not, the borrowed value's own slot is untouched and keeps its count, whatever
+  the displaced old value is. This holds only while the load is the group's only reader of the key and the group has no
+  phi: another read, or a phi that may carry one (`for (n = h; n != null;) { next = n.Next; n.Next = prev; prev = n; n = next; }`:
+  `prev` is a phi of `n`), may be the very value the store displaces and releases, whose count was that slot's. That is
+  a write to the path, and the borrow flips (c217);
 - no call in the interval whose `Mods ∪ ReleaseEffects` contains k or is `Wild`;
 - no release in the interval whose `DestroyEffects` contains k (3.6);
 - no throw point in the interval whose handler path can run a filter that writes k (7.2);
@@ -1404,6 +1409,31 @@ suites green and a merge to main. The bars apply to each slice in addition to th
   constructors: `Exception..ctor(string)` has one `this` and one `message` parameter for every caller, and writes every message into the
   `_message` slot of every exception token (the shared `OutOfMemoryException` of `ReserveOutOfMemory` then holds all 639 string tokens). It needs
   object sensitivity (a constructor analyzed once for each receiver token), which this solve has no cost model for. Threaded strings stay atomic.
+- **Late imports in a threaded build (2026-11-29, `claude/late-shared`)**: a function lowering imports itself (Solver.Late: the runtime's helpers
+  generated code calls, a generic instantiation only the last round names: `ArrayPool<int>`'s `Rent`/`Return`, `Array.Empty<int>`,
+  `Interlocked.CompareExchange<EqualityComparer<ushort>>`, the long and char formatters) is outside the escape analysis' call graph, so the statics
+  it touches looked the main thread's alone. Interim, sound for the late function's own code: in a threaded build a function the solution does
+  not cover is shared in everything it does (`FunctionLowering.LateMethod`: static accesses and loads, Interlocked targets and addresses, counts;
+  `IL2WASM_NO_LATE_SHARED=1` restores the old way); the runtime's own statics are always shared (ca98d356); t290 guards it. **Open, the proper fix
+  closes both holes**: (1) a static a late function touches that a covered function also touches stays plain on the covered side (the covered code
+  was lowered by the analysis' answer: main thread only); (2) a struct counted through `rt.retain_struct` and `rt.release_struct` is decided by
+  type, which a late function can reach. The fix is to hand late requests to the analysis (the compile-speed agent's `NeedLog.LateMethods()`): the
+  late methods join the round's method set, so the worker statics, the escape closure and every lowering decision see them, or an extra round
+  whenever a late function touches a static.
+
+- **Threaded against unthreaded frames, by elimination (2026-11-29; the same Frames program built three ways: unthreaded, threaded, threaded with
+  `IL2WASM_EXPERIMENT_NOTHING_SHARED=1`, an unsound upper bound; medians, a noisy machine)**: *tree* is at parity (0.96 to 1.02x) once the part dispatch
+  is outlined and the planner's counts inside the part protocol are plain; what was left of it was the atomic counts of `Entity.Name`, a string.
+  *churn* 1.19x (was 1.33x): not the proof (nothing shared 0.131 against 0.132 ms), not strings (a Particle without its string: same 1.3x), not
+  the allocator (a batch allocate-and-free micro with nothing shared is 11-13 ns an object against 10-15 unthreaded, and the threaded allocator is
+  already page-local with the owner thread in the page header); it was the part-or-member dispatch inlined into `rt.retain_plain` and
+  `rt.release_plain` (88/98 bytes against 67/86), which a program with a part pair anywhere paid in every count; it is a small function of its own now
+  (`PartDispatch`). 0.015 ms remains with nothing shared (unexplained; one suspect is the order the allocator places blocks against the list order
+  a loop of 20,000 live particles walks). *collections* 1.4x: 0.25x of it is strings and references (`Queue<string>`, the proof), 1.15x is plain
+  `List<int>` and `Dictionary<int,int>` code whose function bodies are the same instruction sequences in both builds (149, 302 and 154 instructions
+  for FindValue, TryInsert and Resize; only the count callees' names and constants differ), and `EqualityComparer<int>.get_Default` reads its static
+  with an atomic load behind the memory-size guard of `MemSync` (removing the guard, `IL2WASM_NO_MEM_SYNC=1`, changes nothing measurable). Shared
+  memory as such is not it: the unthreaded modules import a shared memory too. *strings* 2.0x: the string token conflation above. Accepted as is.
 
 ### S4. Parallel work
 

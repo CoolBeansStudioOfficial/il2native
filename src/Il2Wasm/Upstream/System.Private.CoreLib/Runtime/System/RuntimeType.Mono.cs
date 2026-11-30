@@ -2557,7 +2557,7 @@ namespace System
 
         public override bool IsFunctionPointer => RuntimeTypeHandle.IsFunctionPointer(this);
 
-                internal static bool IsUnmanagedFunctionPointerInternal(QCallTypeHandle type) => false;
+                internal static bool IsUnmanagedFunctionPointerInternal(QCallTypeHandle type) => (Il2Wasm.Runtime.TypeInfo.Flags2(Il2Wasm.Runtime.TypeInfo.Id(type)) & 256) != 0;
         internal static bool IsUnmanagedFunctionPointerInternal(RuntimeType type)
         {
             return IsUnmanagedFunctionPointerInternal(new QCallTypeHandle(ref type));

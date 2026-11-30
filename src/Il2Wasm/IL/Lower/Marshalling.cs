@@ -24,12 +24,12 @@ namespace Il2Wasm.IL.Lower;
 /// A class's base is an entry of kind base (its type id): laid out as a structure of its own, first (an explicit
 /// layout lists the base's fields instead). Kinds: 1 bool, 2 char, 3 scalar, 4 structure, 5 string, 6 fixed array
 /// (ByValArray: a reference to an array), 7 not marshalable, 8 fixed buffer (inline elements), 9 base, 10 delegate (a
-/// function pointer). A field's type id is its own (a structure's, or an array's, which the runtime allocates).</para>
+/// function pointer), 11 a formatted class (a reference: laid out inline as a structure of its own, zero when null). A field's type id is its own (a structure's, or an array's, which the runtime allocates).</para>
 /// </summary>
 public sealed partial class IlCompiler
 {
     const int KindBool = 1, KindChar = 2, KindScalar = 3, KindStruct = 4, KindString = 5, KindFixedArray = 6, KindNone = 7,
-        KindInline = 8, KindBase = 9, KindDelegate = 10;
+        KindInline = 8, KindBase = 9, KindDelegate = 10, KindClass = 11, KindSafeHandle = 12, KindCriticalHandle = 13;
     const int NativeFixedArray = 0x1E, NativeFixedSysString = 0x17, NativeU1 = 0x04, NativeI2 = 0x05;
 
     readonly HashSet<TypeDesc> _marshalWanted = [];
@@ -75,7 +75,21 @@ public sealed partial class IlCompiler
     void WantMarshalMember(TypeDesc ft)
     {
         if (ft is DefType { IsValueType: true } && !ft.IsPrimitive && !ft.IsEnum && !ft.IsString) WantMarshal(ft);
+        else if (IsFormattedClass(ft)) { Constructed(ft); WantMarshal(ft); }
     }
+
+    static bool DerivesFrom(TypeDesc t, string name)
+    {
+        for (var b = t.BaseType; b != null; b = b.BaseType)
+            if (b is MetadataType mt && mt.GetName() == name && mt.GetNamespace() == "System.Runtime.InteropServices") return true;
+        return false;
+    }
+
+    /// <summary>A class with a sequential or explicit layout: marshalled inline where a structure or a class holds it (a class of
+    /// the automatic layout, a delegate, an array and the rest are not marshalable members).</summary>
+    static bool IsFormattedClass(TypeDesc ft) =>
+        ft is DefType { IsValueType: false, IsInterface: false } && !ft.IsString && !ft.IsDelegate && !ft.IsArray && !ft.IsObject && !ft.HasInstantiation
+        && ft.GetTypeDefinition() is EcmaType et && ((int)et.Attributes & 0x18) is 0x8 or 0x10;
 
     /// <summary>A class's base type when its layout has one of its own (not System.Object); null otherwise.</summary>
     static DefType? BaseOf(TypeDesc t) => !t.IsValueType && t.BaseType is DefType b && !b.IsObject ? b : null;
@@ -125,6 +139,10 @@ public sealed partial class IlCompiler
             case TF.Int64: case TF.UInt64: case TF.Double: return (KindScalar, 8, -1);
         }
         if (ft is DefType { IsValueType: true } vt) return (KindStruct, vt.InstanceFieldSize.AsInt, TypeId(vt));
+        // (a SafeHandle or a CriticalHandle is a pointer-sized member that only a CriticalHandle can be written from)
+        if (DerivesFrom(ft, "SafeHandle")) return (KindSafeHandle, 4, -1);
+        if (DerivesFrom(ft, "CriticalHandle")) return (KindCriticalHandle, 4, -1);
+        if (IsFormattedClass(ft)) return (KindClass, 0, TypeId(ft));
         return (KindNone, 0, -1);
     }
 
@@ -151,6 +169,11 @@ public sealed partial class IlCompiler
             pack = cl.PackingSize;
             sizeAttr = cl.Size;
         }
+        // (a class of the automatic layout is not marshalable: no record, so SizeOf and the rest say so (ArgumentException))
+        if (!d.IsValueType && layout == 0) return null;
+        // (a class of a sequential or explicit layout on a base of the automatic one cannot be laid out: TypeLoadException)
+        int present = 1;
+        if (!d.IsValueType && layout != 0 && BaseOf(t) is { } autoBase && autoBase.GetTypeDefinition() is EcmaType bet && ((int)bet.Attributes & 0x18) == 0) present = 2;
         // (an explicit layout lists its base's fields flat, at their explicit offsets; any other lays the base out first,
         // as a structure of its own)
         var items = new List<FieldDesc?>();
@@ -208,7 +231,7 @@ public sealed partial class IlCompiler
             {
                 var mk = MarshalMemberKind(ft);
                 kind = mk.Kind; size = mk.Size;
-                if (kind == KindStruct) tid = final(ft);
+                if (kind is KindStruct or KindClass) tid = final(ft);
             }
             // (a private field: a base class's is found by no lookup by name through a derived type, as the desktop's
             // reflection does not find it)
@@ -218,7 +241,7 @@ public sealed partial class IlCompiler
                 fieldBytes.AddRange(BitConverter.GetBytes(w));
         }
         var header = new List<byte>();
-        foreach (var w in new[] { 1, layout, pack, sizeAttr, charset, d.IsValueType ? 0 : IlContext.ObjectHeader, items.Count, 0 })
+        foreach (var w in new[] { present, layout, pack, sizeAttr, charset, d.IsValueType ? 0 : IlContext.ObjectHeader, items.Count, 0 })
             header.AddRange(BitConverter.GetBytes(w));
         var fieldArr = DataBlob(fieldBytes.ToArray(), 4, fieldRelocs);
         return DataBlob(header.ToArray(), 4, [(7 * 4, fieldArr)]);

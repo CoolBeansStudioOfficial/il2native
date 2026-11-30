@@ -379,3 +379,11 @@ namespace Il2Wasm.Runtime
         public static int LiveBlocks => s_live;
     }
 }
+
+namespace System.Runtime.CompilerServices
+{
+    public static class Unsafe
+    {
+        public static ref TTo As<TFrom, TTo>(ref TFrom source) => throw new System.InvalidOperationException();
+    }
+}

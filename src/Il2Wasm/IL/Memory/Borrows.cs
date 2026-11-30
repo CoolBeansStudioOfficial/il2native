@@ -69,6 +69,8 @@ public static class Borrows
     internal static readonly bool NoInitOnly = Env("IL2WASM_NO_INIT_ONLY");
     internal static readonly bool NoCctorStatics = Env("IL2WASM_NO_CCTOR_STATICS");
     internal static readonly bool NoSelfStores = Env("IL2WASM_NO_SELF_STORES");
+    /// <summary>IL2WASM_NO_PROVENANCE=1: a store through a reinterpreted ref names only its own shape's key, as before.</summary>
+    internal static readonly bool NoProvenance = Env("IL2WASM_NO_PROVENANCE");
     internal static readonly bool NoReturnMods = Env("IL2WASM_NO_RETURN_MODS");
     internal static readonly bool BreakSpec = Env("IL2WASM_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2WASM_INIT_ONLY_BREAK");
@@ -561,6 +563,11 @@ sealed class Analyzer
         _cause = null;
     }
 
+    /// <summary>The group reads a list out of a field (a list slot, init-only by the rule above): its root is not kept alive past its own
+    /// last use for the sake of the borrow, as other roots are (root extend): the list, held by a local after its owner is let go, is a
+    /// counted reference, as it was, and the owner goes when .NET's goes (a weak reference to it, or a finalizer, would tell).</summary>
+    bool ListSlotPath(Group g) => g.Keys.Any(k => k.Kind == KeyKind.Field && k.Target is FieldDesc kf && ProgramBorrows.IsListField(kf));
+
     void Decide(Group g)
     {
         g.Decided = true;
@@ -602,7 +609,7 @@ sealed class Analyzer
         if (g.Path.Root == RootKind.Val)
         {
             var rootNode = g.RootNode;
-            if (rootNode == null || (Borrows.NoRootExtend || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode == null || (Borrows.NoRootExtend || ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
@@ -673,7 +680,7 @@ sealed class Analyzer
     /// <summary>The node's own effect on the group's keys; true when it breaks the group (and the group failed).</summary>
     bool Effect(Group g, Node n, HashSet<Node> members, AliasSet alias, int varSlot)
     {
-        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null;
+        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null;
         if (g.FieldVar >= 0 && (n.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld) && n.A.Any(a => a.Op == Opc.LocA && (int)a.I == g.FieldVar))
         {
             Fail(g, Borrows.Stat.FlipVarWrite, new BorrowEvidence(KeySet.Empty, false, false));
@@ -681,7 +688,10 @@ sealed class Analyzer
         }
         switch (n.Op)
         {
-            case Opc.StFld when n.X is FieldDesc f: stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType; break;
+            case Opc.StFld when n.X is FieldDesc f:
+                stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType;
+                if (n.A.Length > 0 && n.A[0].Kind != VK.Ref) extra = MethodSummary.Provenance(n.A[0]).ToList();
+                break;
             case Opc.StSFld when n.X is FieldDesc sf: stored = MemKey.Static(sf); value = n.A.ElementAtOrDefault(0); oldType = sf.FieldType; break;
             case Opc.StElem:
                 stored = n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? _body.Method.Context.GetWellKnownType(WellKnownType.Object));
@@ -691,6 +701,7 @@ sealed class Analyzer
             {
                 var addr = n.A[0];
                 var t = n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type;
+                extra = MethodSummary.Provenance(addr).ToList();
                 value = n.Op == Opc.StInd ? n.A.ElementAtOrDefault(1) : null; oldType = t;
                 switch (addr.Op)
                 {
@@ -728,8 +739,12 @@ sealed class Analyzer
         if (!cc.IsEmpty && alias.Hits(cc)) { Fail(g, Borrows.Stat.FlipCctor, new BorrowEvidence(cc, false, false)); return true; }
         if (Borrows.BreakSpec) return false;
         if (wild && (alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
+        // (a store through a ref a reinterpreting call made writes the location of the original ref too: Summary.Provenance)
+        if (extra != null && !Borrows.NoProvenance)
+            foreach (var ek in extra)
+                if (ek.Kind != KeyKind.Var && alias.Hits(ek)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ek)), false), false, false)); return true; }
         if (stored is not { } k) return false;
-        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value));
+        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value, members));
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         if (hit)
         {
@@ -744,6 +759,28 @@ sealed class Analyzer
         // the old value's release (a counted slot)
         if (oldType != null && Kinds.Counted(oldType) && Release(g, alias, oldType)) return true;
         return false;
+    }
+
+    /// <summary>A self-store stores the borrowed value itself (MEMORY-IR 4.6): a member that is a load, or a cast of one. Then no value of the
+    /// group is displaced that was not already put back: the store of a load of the slot's key into a slot of that key replaces an old value
+    /// with the one the borrow holds, whichever object's slot it is (the same slot: nothing changes; another: the borrowed value's own slot is
+    /// untouched and its count stays). That holds only when the load is the group's one reader of the key. Another member that reads it, or a
+    /// phi that may carry a read (`for (n = h; n != null;) { next = n.Next; n.Next = prev; ... }`: `prev` is a phi of `n`, the walk's
+    /// `next` and `n` are reads of Next), may be the very old value the store displaces and releases: its count was that slot's, so the
+    /// borrow is gone. Not a self-store, a write to the path.</summary>
+    static bool StoresOwnSlot(Node st, Node value, HashSet<Node> members)
+    {
+        while (IsCast(value) && value.A.Length > 0) value = value.A[0];
+        if (value.Op is not (Opc.LdFld or Opc.LdSFld or Opc.LdElem)) return false;
+        if (st.Op is not (Opc.StFld or Opc.StSFld or Opc.StElem)) return false;
+        foreach (var x in members)
+        {
+            if (x == value) continue;
+            if (IsCast(x) && x.A.Length > 0 && x.A[0] == value) continue;
+            if (x.Op == Opc.Phi) return false;
+            if (x.Op == value.Op && (x.Op == Opc.LdElem || x.X == value.X)) return false;
+        }
+        return true;
     }
 
     /// <summary>A call's effects on a group: the callees' whole Mods when the group is live into a handler the call's
@@ -934,7 +971,10 @@ sealed class ProgramBorrows
     /// no loop, in a constructor that does not chain to another of its type that stores it too.</summary>
     bool ComputeInitOnly(FieldDesc f)
     {
-        if (!f.IsInitOnly || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
+        // (a field of a list, `Children = new()`: not declared initonly, but stored by nothing except the constructors of its own
+        // type, once each on `this` (the checks below), it never changes once the object is made, as an initonly field never does: a
+        // part list's slot is such a field. IL2WASM_NO_INIT_ONLY_LISTS=1: initonly fields only, as before)
+        if (!(f.IsInitOnly || IsListField(f)) || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
         _initOnlyOff ??= Reach.ProgramFacts.Off || _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
         if (_initOnlyOff == true) return false;
         var own = f.OwningType.GetTypeDefinition();
@@ -952,6 +992,10 @@ sealed class ProgramBorrows
         foreach (var w in writers) if (!OnceOnThis(w, key, writers)) return false;
         return true;
     }
+
+
+    static readonly bool s_noInitOnlyLists = Environment.GetEnvironmentVariable("IL2WASM_NO_INIT_ONLY_LISTS") == "1";
+    internal static bool IsListField(FieldDesc f) => !s_noInitOnlyLists && f.FieldType is MetadataType { IsInterface: false } lt && lt.GetName() == "List`1" && lt.GetNamespace() == "System.Collections.Generic";
 
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
     {

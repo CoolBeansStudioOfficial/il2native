@@ -945,6 +945,9 @@ public sealed partial class ProgramSolution
     public bool Threaded => _threaded ??= !Il2Wasm.IL.Lower.IlCompiler.NoThreads
         && _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Threads" && t.GetNamespace() == "Il2Wasm.Runtime");
     bool? _threaded;
+    /// <summary>GC.GetGeneration is reached (from any assembly: a call, a delegate, a reflection record): the build records the births
+    /// (Boundary/GenTable.cs).</summary>
+    public bool AsksGeneration => _arrival.Any(m => m.GetName() == "GetGeneration" && m.OwningType is MetadataType t && t.GetName() == "GC" && t.GetNamespace() == "System");
 
     /// <summary>The method's facts come from the solve (it was reached by the reach phase).</summary>
     public bool Covers(MethodDesc m) => _summaries.ContainsKey(m);

@@ -253,7 +253,9 @@ namespace Internal.IL
         private static bool DoesMethodMatchUnsafeAccessorDeclaration(ref GenerationContext context, MethodDesc method, bool ignoreCustomModifiers)
         {
             MethodSignature declSig = context.DeclarationSignature;
-            MethodSignature maybeSig = method.Signature;
+            // (il2wasm: the runtime compares a member of a closed generic type as it is declared, with the type's own parameters,
+            // not as instantiated: a method taking or returning T does not match a declaration that says string)
+            MethodSignature maybeSig = ClosedGeneric(method.OwningType) ? method.GetTypicalMethodDefinition().Signature : method.Signature;
 
             // Check if we need to also validate custom modifiers.
             // If we are, do it first.
@@ -498,6 +500,14 @@ namespace Internal.IL
             return context.TargetMethod != null ? SetTargetResult.Success : SetTargetResult.Missing;
         }
 
+        // (a type instantiated over concrete types only)
+        private static bool ClosedGeneric(TypeDesc t)
+        {
+            if (!t.HasInstantiation || t.IsGenericDefinition) return false;
+            foreach (TypeDesc a in t.Instantiation) if (a.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
+            return true;
+        }
+
         private static SetTargetResult TrySetTargetField(ref GenerationContext context, string name, TypeDesc fieldType)
         {
             TypeDesc targetType = context.TargetType;
@@ -511,7 +521,7 @@ namespace Internal.IL
 
                 // Validate the name and target type match.
                 if (fd.GetName().Equals(name)
-                    && fieldType == fd.FieldType)
+                    && fieldType == (ClosedGeneric(fd.OwningType) ? fd.GetTypicalFieldDefinition().FieldType : fd.FieldType))
                 {
                     context.TargetField = fd;
                     return SetTargetResult.Success;

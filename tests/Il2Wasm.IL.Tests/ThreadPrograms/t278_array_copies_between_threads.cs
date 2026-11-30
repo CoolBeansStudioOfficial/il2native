@@ -1,3 +1,4 @@
+// live: 0
 // Ported from tests/Conformance/278_array_copies_between_threads.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
 // Threads (section 4.5): Array.Copy across element types and Array.SetValue store through the runtime's array code,
 // which is given any array: what such a store can leave in an array is what the arrays of the program hold and what

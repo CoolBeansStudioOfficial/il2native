@@ -32,7 +32,15 @@ sealed partial class FunctionLowering
     internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
         && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
 
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
+    bool Shares(Node v) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || sol.ThreadEscape.MayShareNode(_body.Method, v));
+
+    /// <summary>This function was imported after the thread escape analysis (a late import: a runtime function generated code calls, a
+    /// generic instantiation only a later round names): it is outside the analysis' call graph, so the statics it touches look the
+    /// main thread's alone, and nothing it loads or counts can be taken for local. In a threaded build everything it does is shared: its
+    /// static accesses, its Interlocked operations and addresses, its counts. (The proper fix is to hand late requests to the analysis,
+    /// NeedLog.LateMethods(); until then this is sound and slow only for these functions. IL2WASM_NO_LATE_SHARED=1: as before.)</summary>
+    bool LateMethod => IlCompiler.ThreadBuild && !s_noLateShared && C.Solution is { } lsol && !lsol.Covers(_body.Method);
+    static readonly bool s_noLateShared = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LATE_SHARED") == "1";
 
     /// <summary>rt.retain for a value another thread may reach, rt.retain_plain for one no other thread can (the
     /// threaded build; rt.retain, which is plain, without threads).</summary>
@@ -46,14 +54,15 @@ sealed partial class FunctionLowering
     {
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
-        if (!Shares(v)) return retain ? C.RetainPlain : C.ReleasePlain;
+        // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
+        if (InPartProtocol || !Shares(v)) return retain ? C.RetainPlain : C.ReleasePlain;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
-    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && !C.SharesType(_body.Vars[i].Type) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? C.ReleasePlain : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
-    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && !C.SharesSlot(site, t) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? C.ReleasePlain : C.Rt.Release;
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
     /// object's field or element another thread may reach, a static a worker touches, or a place known only by its
@@ -61,10 +70,11 @@ sealed partial class FunctionLowering
     bool SlotShared(Node site)
     {
         if (!IlCompiler.ThreadBuild) return false;
+        if (LateMethod) return true;
         switch (site.Op)
         {
             case Opc.LdFld: case Opc.StFld: case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
-            case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
+            case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LdInd: case Opc.StInd: case Opc.LdObj: return AddressShared(site.A[0]);
             default: return true;
         }
@@ -75,6 +85,11 @@ sealed partial class FunctionLowering
     /// IL2WASM_NO_PLAIN_ATOMICS=1: always the atomic instruction.</summary>
     internal bool UnsharedLocation(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
 
+    /// <summary>A static of the runtime's own classes (Il2Wasm.Runtime): the runtime functions generated code calls (the part
+    /// protocol's slow paths, a table's lock) are imported after the thread escape analysis ran, so the statics they touch are not
+    /// among the ones "a worker touches" and would pass for the main thread's alone, their Interlocked operations plain. Always shared.</summary>
+    static bool RuntimeStatic(FieldDesc f) => f.OwningType is MetadataType { } t && t.GetNamespace() == "Il2Wasm.Runtime";
+
     // (a raw pointer made from an integer is no address the analysis knows; only addresses of fields, elements and frame variables count)
     bool LocationIsKnown(Node a) => a.Op is Opc.LdFldA or Opc.LdElemA or Opc.LdSFldA or Opc.LocA or Opc.Arg;
     static readonly bool s_noPlainAtomics = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_ATOMICS") == "1";
@@ -84,11 +99,12 @@ sealed partial class FunctionLowering
 
     bool AddressShared(Node a)
     {
+        if (LateMethod) return true;
         switch (a.Op)
         {
             case Opc.LdFldA: return a.A.Length == 0 || Place(a.A[0]);
             case Opc.LdElemA: return Shares(a.A[0]);
-            case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && C.Solution?.ThreadEscape.WorkerStatic(f) != false;
+            case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LocA: return false;
             case Opc.Unbox: return Shares(a.A[0]);
             // (a byref a direct call returns: the keys its result may name; a phi of addresses: any of them)

@@ -54,6 +54,22 @@ public sealed partial class IlCompiler
         return any;
     }
 
+    FieldDesc? _marksCount;
+    /// <summary>ObjectMarks.OnDestroy(local 0), its result dropped, called only when some object has a mark (its own first test, ObjectMarks.s_count == 0,
+    /// returns at once: a call for every object that dies, in a program that never marks one). IL2WASM_NO_INLINE_MARKS_CHECK=1: the call always.</summary>
+    void EmitOnDestroy(Emitter e)
+    {
+        if (!s_noInlineMarksCheck)
+        {
+            var t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes("Il2Wasm.Runtime"), System.Text.Encoding.UTF8.GetBytes("ObjectMarks"), throwIfNotFound: true);
+            _marksCount ??= t.GetFields().FirstOrDefault(f => f.IsStatic && f.GetName() == "s_count");
+        }
+        if (_marksCount != null && !s_noInlineMarksCheck) { EmitStaticAddr(e, _marksCount); e.Load(WOp.I32Load); e.If(); }
+        e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop);
+        if (_marksCount != null && !s_noInlineMarksCheck) e.End();
+    }
+    static readonly bool s_noInlineMarksCheck = System.Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_MARKS_CHECK") == "1";
+
     /// <summary>In a destroy function (the object in local 0): the finalizer and the weak handles, before the object's
     /// references are released. Leaves the destruction (EmitDestroyLeave) when the finalizer brought the object back.</summary>
     void EmitFinalizeStep(Emitter e, TypeDesc x)
@@ -61,7 +77,7 @@ public sealed partial class IlCompiler
         var fin = FinalizerOf(x);
         if (fin == null)
         {
-            if (_marks) { e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop); }
+            if (_marks) EmitOnDestroy(e);
             return;
         }
         const int finalizedBit = 0x20000000;
@@ -82,6 +98,6 @@ public sealed partial class IlCompiler
         if (!ThreadBuild) { e.Get(0); e.I32(0); e.Store(WOp.I32Store); }
         e.End();
         e.End();
-        if (_marks) { e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop); }
+        if (_marks) EmitOnDestroy(e);
     }
 }

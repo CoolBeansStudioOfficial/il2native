@@ -32,8 +32,12 @@ static class PluginChecks
         var dir = RuntimePrograms.Dir();
         if (dir == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
         var sample = Path.Combine(EndToEnd.RepoRoot, "samples", "invisible-api");
-        var failure = Invisible(dir, sample);
+        var failure = Invisible(dir, sample, false);
         c.True("invisible-api slice: plays as .NET does; gate, marks and solved timer agree" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+        // (the same game built in Debug: its IL materializes conditions as 0/1 in locals, keeps the source's variables and adds nops; plugins
+        // see the same program, so the same classification but for the variables' names: expected-writes.debug.txt)
+        failure = Invisible(dir, sample, true);
+        c.True("invisible-api slice built in Debug: the same classification (variables as the source names them), the same play" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         failure = State(dir, sample);
         c.True("snapshot, restore and partial runs (SPEC 11.2): the Arena game with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         if (Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_STATE") != "1")
@@ -73,22 +77,24 @@ static class PluginChecks
         return p.ExitCode == 0 ? null : text + er.Result;
     }
 
-    static string? Invisible(string fw, string sample)
+    static string? Invisible(string fw, string sample, bool debug)
     {
         var game = File.ReadAllText(Path.Combine(sample, "Game", "Arena.cs"));
         var refs = Directory.GetFiles(fw, "*.dll");
-        var dll = Build.Compile("arena", [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        string asm = debug ? "arenadbg" : "arena";
+        var dll = Build.Compile(asm, [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray(), debug: debug);
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
-        var entry = ctx.Load("arena").EntryPoint!;
+        var entry = ctx.Load(asm).EntryPoint!;
         var plugin = new InvisiblePlugin();
         var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
         comp.Plugins.Add(plugin);
         if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
         byte[] wasm;
         try { wasm = comp.Compile(entry); }
-        catch (Exception e) { return "il2wasm failed: " + e + (plugin.Problem != null ? "\nplugin: " + plugin.Problem : ""); }
+        catch (Exception e) { if (plugin.Generated != null) File.WriteAllText(Path.Combine(EndToEnd.RepoRoot, "tests", "out", debug ? "invisible-generated.debug.cs" : "invisible-generated.cs"), plugin.Generated); return "il2wasm failed: " + e + (plugin.Problem != null ? "\nplugin: " + plugin.Problem : ""); }
+        if (plugin.Problem != null && plugin.Generated != null) File.WriteAllText(Path.Combine(EndToEnd.RepoRoot, "tests", "out", debug ? "invisible-generated.debug.cs" : "invisible-generated.cs"), plugin.Generated);
         if (plugin.Problem != null) return "plugin: " + plugin.Problem;
         if (plugin.Runs != 1) return $"the plugin ran {plugin.Runs} times";
         EndToEnd.Dump("plugin.invisible", wasm);
@@ -100,18 +106,18 @@ static class PluginChecks
         report.Append("gate: ").Append(plugin.Gate).Append('\n');
         report.Append("input reads: ").Append(string.Join(", ", plugin.InputReads)).Append('\n');
         report.Append("timer: ").Append(plugin.Timer!.Pieces.Count).Append(" pieces, exact ").Append(plugin.Timer.Exact).Append('\n');
-        var expectedFile = Path.Combine(sample, "expected-writes.txt");
+        var expectedFile = Path.Combine(sample, debug ? "expected-writes.debug.txt" : "expected-writes.txt");
         var expected = File.Exists(expectedFile) ? File.ReadAllText(expectedFile).Replace("\r\n", "\n") : "";
         if (report.ToString() != expected)
         {
-            File.WriteAllText(Path.Combine(Build.Dir, "invisible-writes.txt"), report.ToString());
+            File.WriteAllText(Path.Combine(Build.Dir, debug ? "invisible-writes.debug.txt" : "invisible-writes.txt"), report.ToString());
             if (Environment.GetEnvironmentVariable("IL2WASM_PLUGIN_ACCEPT") == "1") File.WriteAllText(expectedFile, report.ToString());
-            else return "the classification differs from expected-writes.txt (written to " + Path.Combine(Build.Dir, "invisible-writes.txt") + "):\n" + Diff(expected, report.ToString());
+            else return "the classification differs from " + Path.GetFileName(expectedFile) + " (written to " + Path.Combine(Build.Dir, debug ? "invisible-writes.debug.txt" : "invisible-writes.txt") + "):\n" + Diff(expected, report.ToString());
         }
 
         // the play
         Directory.CreateDirectory(Build.Dir);
-        var file = Path.Combine(Build.Dir, "invisible_arena.wasm");
+        var file = Path.Combine(Build.Dir, debug ? "invisible_arena_debug.wasm" : "invisible_arena.wasm");
         File.WriteAllBytes(file, wasm);
         var script = Path.Combine(sample, "script.txt");
         var psi = new ProcessStartInfo("node", [Path.Combine(sample, "driver.mjs"), file, script]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };

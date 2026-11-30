@@ -159,6 +159,7 @@ public sealed partial class IlCompiler
             var pt = sig[i];
             e.Get(arr);
             if (Kinds.Of(pt) == VK.Ref) { e.Get(i + 1); e.Call(Rt.Retain); }
+            else if (pt.IsNullable) { int pi = i + 1; NullableToBox(e, pt, () => e.Get(pi)); }
             else
             {
                 // (a value is boxed: its box is the array's)
@@ -183,6 +184,12 @@ public sealed partial class IlCompiler
         var rt = sig.ReturnType;
         if (rt.IsVoid) { e.Get(result); e.Call(Rt.Release); }
         else if (Kinds.Of(rt) == VK.Ref) e.Get(result);
+        else if (rt.IsNullable)
+        {
+            // (a Nullable<T> comes back as null or a T's box: the value is copied to the caller's buffer, with counts of its own)
+            BoxToNullable(e, rt, result, () => e.Get(n + 1));
+            e.Get(result); e.Call(Rt.Release);
+        }
         else if (Kinds.Of(rt) == VK.Struct)
         {
             // (the box's copy, with counts of its own; the box goes)
@@ -232,6 +239,17 @@ public sealed partial class IlCompiler
                 e.End();
                 e.Get(o); e.Call(Rt.Retain);
             }
+            else if (pt.IsNullable)
+            {
+                // (a Nullable<T> argument: null, or a T's box (the widened primitive), owned)
+                var vt = pt.Instantiation[0];
+                Boxed(vt);
+                int c = e.AddLocal(ValType.I32);
+                e.Get(o); e.If();
+                e.Get(o); e.Tid(TypeId(vt)); e.I32(TypeCodeOf(vt)); e.I32Addr(StringLiteral(TypeName(vt))); e.Call(valueArg); e.Set(c);
+                e.End();
+                e.Get(c);
+            }
             else
             {
                 // (the value or the widened primitive, owned; a null argument: a new box of the default value)
@@ -268,6 +286,18 @@ public sealed partial class IlCompiler
             var pt = sig[i];
             e.Get(1); e.Load(WOp.I32Load, ElemDataOffset + 4 * i);
             if (Kinds.Of(pt) == VK.Ref) continue;
+            if (pt.IsNullable)
+            {
+                // (a Nullable<T> argument: from null or a T's box, into a buffer of its own)
+                Constructed(pt);
+                int ob = e.AddLocal(ValType.I32), nb = e.AddLocal(ValType.I32);
+                e.Set(ob);
+                e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(pt))); e.Tid(TypeId(pt)); e.Call(Rt.AllocObject); e.Set(nb);
+                BoxToNullable(e, pt, ob, () => { e.Get(nb); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); });
+                copies.Add(nb);
+                e.Get(nb); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add);
+                continue;
+            }
             e.Call(UnboxFn(pt));
             e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add);
             if (Kinds.Of(pt) != VK.Struct) { LoadTyped(e, pt, 0); continue; }
@@ -292,7 +322,14 @@ public sealed partial class IlCompiler
         // (a struct result is written to the buffer, a void one is nothing: nothing is on the stack after the call then)
         e.Call(invoke);
         int res = -1;
-        if (rt.IsVoid || resBox >= 0) { }
+        if (rt.IsNullable && !rt.IsVoid)
+        {
+            // (a Nullable<T> result is null or a T's box)
+            res = NullableToBox(e, rt, () => { e.Get(resBox); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); });
+            e.Set(res);
+            e.Get(resBox); e.Call(Rt.Release);
+        }
+        else if (rt.IsVoid || resBox >= 0) { }
         else if (Kinds.Of(rt) == VK.Ref) { res = e.AddLocal(ValType.I32); e.Set(res); }
         else
         {
@@ -305,10 +342,48 @@ public sealed partial class IlCompiler
         }
         foreach (int c in copies) { e.Get(c); e.Call(Rt.Release); }
         if (rt.IsVoid) e.I32(0);
-        else if (resBox >= 0) e.Get(resBox);
+        else if (resBox >= 0 && !rt.IsNullable) e.Get(resBox);
         else e.Get(res);
         e.Op(WOp.Return);
         return f;
+    }
+
+    /// <summary>A Nullable&lt;T&gt; at an address (pushAddr pushes it) as .NET boxes it: a T's box (a copy of the value with counts of
+    /// its own) when it has one, null when not. The box is left on the stack (owned) and its local is returned.</summary>
+    int NullableToBox(Emitter e, TypeDesc t, Action pushAddr)
+    {
+        var vt = t.Instantiation[0];
+        Boxed(vt);
+        var (hv, vf) = FunctionLowering.NullableFields(t);
+        int es = SizeOfAny(vt);
+        int box = e.AddLocal(ValType.I32);
+        pushAddr(); e.Load(WOp.I32Load8U, hv);
+        e.If();
+        e.I32(IlContext.ObjectHeader + Math.Max(4, es)); e.Tid(TypeId(vt)); e.Call(Rt.AllocObject); e.Set(box);
+        e.Get(box); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); pushAddr(); if (vf != 0) { e.I32(vf); e.Op(WOp.I32Add); } e.I32(es); e.Emit(WOp.MemoryCopy);
+        if (Kinds.Counted(vt)) { e.Get(box); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(vt)); }
+        e.Else();
+        e.I32(0); e.Set(box);
+        e.End();
+        e.Get(box);
+        return box;
+    }
+
+    /// <summary>The object in a local (null, or a T's box) as a Nullable&lt;T&gt; written to an address (pushAddr pushes it): none from
+    /// null, else the box's value with counts of its own (InvalidCastException for any other object).</summary>
+    void BoxToNullable(Emitter e, TypeDesc t, int obj, Action pushAddr)
+    {
+        var vt = t.Instantiation[0];
+        var (hv, vf) = FunctionLowering.NullableFields(t);
+        int es = SizeOfAny(vt);
+        pushAddr(); e.I32(0); e.I32(SizeOfStructOf(t)); e.Emit(WOp.MemoryFill);
+        e.Get(obj);
+        e.If();
+        e.Get(obj); e.Call(UnboxFn(vt, exact: true)); e.Op(WOp.Drop);
+        pushAddr(); if (vf != 0) { e.I32(vf); e.Op(WOp.I32Add); } e.Get(obj); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.I32(es); e.Emit(WOp.MemoryCopy);
+        pushAddr(); e.I32(1); e.Store(WOp.I32Store8, hv);
+        if (Kinds.Counted(vt)) { pushAddr(); if (vf != 0) { e.I32(vf); e.Op(WOp.I32Add); } e.Call(Rt.RetainStruct(vt)); }
+        e.End();
     }
 
     /// <summary>System.TypeCode of a primitive type (the widening's target), 0 for the others.</summary>
