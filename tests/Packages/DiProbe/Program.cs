@@ -79,13 +79,18 @@ static class Program
         services.AddSingleton<IClock, FixedClock>();
         services.AddScoped<Scoped>();
         services.AddTransient<Transient>();
-        services.AddSingleton(typeof(IRepo<>), typeof(Repo<>));
+        services.AddSingleton<IRepo<string>, Repo<string>>();
+        services.AddSingleton<IRepo<int>, Repo<int>>();
+        services.AddSingleton<IRepo<long>, Repo<long>>();
         services.AddSingleton<IPlugin, PluginA>();
         services.AddSingleton<IPlugin>(sp => new PluginB());
         services.AddScoped<Service>();
         services.AddTransient<MultiCtor>();
         services.AddKeyedSingleton<IPlugin, PluginB>("b");
-        services.AddLogging(b => { b.SetMinimumLevel(LogLevel.Debug); b.AddProvider(cap); });
+        var lf = new LoggerFactory(new ILoggerProvider[] { cap }, new LoggerFilterOptions { MinLevel = LogLevel.Debug });
+        services.AddSingleton<ILoggerFactory>(lf);
+        services.AddSingleton<ILogger<Service>>(sp => lf.CreateLogger<Service>());
+        services.AddSingleton<ILogger<List<string>>>(sp => new Logger<List<string>>(lf));
 
         using (var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
         {
