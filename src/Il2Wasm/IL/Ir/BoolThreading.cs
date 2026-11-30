@@ -67,6 +67,7 @@ static class BoolThreading
             int im = t.Preds.IndexOf(m);
             if (im < 0 || t.Phis.Any(ph => ph.A.Length != t.Preds.Count)) continue;
             if (t.Phis.Any(ph => pure.Contains(ph.A[im]))) continue;
+            m.NoBranchFact = true;
             int qi = q.Succs.IndexOf(m);
             q.Succs[qi] = t;
             t.Preds.Add(q);
