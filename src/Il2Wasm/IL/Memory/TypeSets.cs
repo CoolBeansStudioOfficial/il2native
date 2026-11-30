@@ -174,6 +174,56 @@ public sealed partial class ProgramSolution
 
     State? _ts;
     HashSet<MethodDesc>? _externalParams;
+
+    // The delegates (MEMORY-IR 5.5, tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
+    // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
+    // creation the sites do not show (an ldvirtftn, a newobj of a pointer that is no ldftn), or any delegate made by reflection
+    // (CreateDelegate, a function pointer's delegate, the object-array thunks), is unknown: its Invoke's result is Top, as before.
+    // IL2WASM_NO_DELEGATE_MODEL=1: no model.
+    static readonly bool s_noDelegateModel = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_MODEL") == "1";
+    readonly Dictionary<TypeDesc, List<MethodDesc>> _dlgMethods = new();
+    readonly HashSet<TypeDesc> _dlgUnknown = new();
+    bool _dlgDynamic;
+
+    /// <summary>The types a delegate of this exact type can hold as its target (the groups' per-type hub): what its creation
+    /// sites pass (their exact types, from the solved sets), or null when unknown: a type made some other way, a delegate
+    /// made by reflection, an unsolved round, a site whose target's set is Top. (WithList, MemberwiseClone: the same
+    /// type's targets.)</summary>
+    /// <summary>The delegate model is on for the groups (the sets solved, no delegate made by reflection or the object-array thunks).</summary>
+    internal bool DelegateModelOn => !s_noDelegateModel && TypeSetsSolved && !_dlgDynamic;
+
+    internal IdSet? DelegateTargetSet(TypeDesc d)
+    {
+        if (s_noDelegateModel || !TypeSetsSolved || _dlgDynamic || _dlgUnknown.Contains(d) || !_dlgMethods.ContainsKey(d)) return null;
+        if (_dlgTargets.TryGetValue(d, out var known)) return known;
+        if (_dlgSites == null)
+        {
+            _dlgSites = new();
+            foreach (var m in Methods.Items)
+                if (Summary(m) is { } su)
+                    foreach (var dl in su.Delegates)
+                    {
+                        if (!_dlgSites.TryGetValue(dl.Delegate, out var l)) _dlgSites[dl.Delegate] = l = [];
+                        l.Add((m, dl.TargetNode, dl.TargetType));
+                    }
+            EnsureIndex();
+            _allIndex ??= _all!.Select((t, i) => (t, i)).ToDictionary(x => x.t, x => x.i);
+        }
+        var ids = new List<int>();
+        IdSet? r = null;
+        bool ok = _dlgSites.TryGetValue(d, out var sites);
+        if (ok)
+            foreach (var (caller, node, ttype) in sites!)
+            {
+                if (ttype == null) continue;
+                if (ExactTypesById(caller, node) is not { } ex) { ok = false; break; }
+                foreach (var t in ex) if (_allIndex!.TryGetValue(t, out int i)) ids.Add(i);
+            }
+        if (ok) r = Pool.Of(ids);
+        return _dlgTargets[d] = r;
+    }
+    Dictionary<TypeDesc, List<(MethodDesc Caller, int TargetNode, TypeDesc? TargetType)>>? _dlgSites;
+    readonly Dictionary<TypeDesc, IdSet?> _dlgTargets = new();
     /// <summary>Every root of the reach phase (the entry, the exports, what generated code calls), whether or not the IR
     /// calls it too: Groups.cs counts only the IR's calls as a method's callers when it is none.</summary>
     internal HashSet<MethodDesc>? ExternalRoots;
@@ -243,14 +293,27 @@ public sealed partial class ProgramSolution
         foreach (var m in Methods.Items)
             if (m.OwningType is MetadataType ot && (ot.GetNamespace() == "Il2Wasm.Runtime" || m.IsConstructor && DerivesFrom(ot, "System", "Attribute"))) ext.Add(m);
         foreach (var x in _all!) if (FinalizerOf(x) is { } fin) ext.Add(fin);
+        _dlgMethods.Clear(); _dlgUnknown.Clear();
+        _dlgDynamic = s_noDelegateModel || Methods.Items.Any(dm0 => dm0.OwningType is MetadataType dt0 && (dm0.GetName() is "CreateDelegate" or "CreateDelegateInternal" or "GetDelegateForFunctionPointer" or "CreateObjectArrayDelegate" or "ObjectArrayDelegate" && dt0.GetNamespace() is "System" or "System.Reflection" or "System.Runtime.InteropServices" or "Internal.Runtime.Augments" or "Il2Wasm.Runtime"));
         foreach (var b in bodies.Values)
             foreach (var bl in b.Blocks)
                 foreach (var n in bl.Code)
                 {
+                    if (n.Op == Opc.NewObj && n.X is MethodDesc dctor && dctor.OwningType.IsDelegate)
+                    {
+                        var dtype = dctor.OwningType;
+                        if (dctor.Signature.Length == 2 && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.A[1].X is MethodDesc dmeth)
+                        {
+                            if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
+                            if (!dl.Contains(dmeth)) dl.Add(dmeth);
+                        }
+                        else _dlgUnknown.Add(dtype);
+                    }
                     if (n.Op == Opc.LdFtn && n.X is MethodDesc fm) { ext.Add(fm); if (s_typeSetsTrace && Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_SHOW") is { } sh && fm.ToString()!.Contains(sh)) Console.Error.WriteLine("typesets: ldftn " + fm + " in " + b.Method); }
                     else if (n.Op == Opc.LdVirtFtn && n.X is MethodDesc vm) { ext.Add(vm); foreach (var t in Targets(vm)) ext.Add(t); }
                     else if (n.Op == Opc.StInd && n.A.Length > 1 && n.A[1].Kind == VK.Ref && AddressKeyOf(n.A[0]) == null && n.A[0].Type is not ByRefType) st.RawRefStore = true;
                 }
+        if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: delegates: {_dlgMethods.Count} types with creation sites ({_dlgMethods.Values.Sum(x => x.Count)} methods), {_dlgUnknown.Count} unknown types, dynamic {_dlgDynamic}" + (_dlgDynamic ? ": " + string.Join(", ", Methods.Items.Where(x => x.GetName() is "CreateDelegate" or "CreateDelegateInternal" or "GetDelegateForFunctionPointer" or "CreateObjectArrayDelegate" or "ObjectArrayDelegate").Take(6)) : ""));
         var work = new Queue<MethodDesc>();
         var queued = new HashSet<MethodDesc>();
         void Enqueue(MethodDesc m) { if (bodies.ContainsKey(m) && queued.Add(m)) work.Enqueue(m); }
@@ -1109,6 +1172,19 @@ public sealed partial class ProgramSolution
                     // (Interlocked.Exchange / CompareExchange of a reference: the slot's old value)
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 0) return ReadThrough(m, n.A[0], n.Type, st, addrs);
                     return null;
+                }
+                // (a delegate's Invoke: what the methods its exact types were made over return; Top for a type made in a way the creation sites do not show)
+                if (!_dlgDynamic && cm.OwningType.IsDelegate && Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(cm) && n.A.Length > 0 && n.A[0].Kind == VK.Ref && of(n.A[0]) is { } drs)
+                {
+                    IdSet? dacc = IdSet.Empty;
+                    foreach (int di in drs.Items)
+                    {
+                        var dtyp = TypeOfId(di);
+                        if (_dlgUnknown.Contains(dtyp) || !_dlgMethods.TryGetValue(dtyp, out var dms)) { dacc = null; break; }
+                        foreach (var dmm in dms) { dacc = Join(dacc, ReadVar(st, new Var(VarKind.Ret, dmm, 0, default), m)); if (dacc == null) break; }
+                        if (dacc == null) break;
+                    }
+                    if (dacc != null) return Filter(dacc, n.Type);
                 }
                 if ((CallKind)n.Sub == CallKind.Direct) return s_noParamFilter ? CallResult(st, m, cm, n, of) : Filter(CallResult(st, m, cm, n, of), n.Type);
                 // (a virtual call: the results of the targets over the receiver's types)

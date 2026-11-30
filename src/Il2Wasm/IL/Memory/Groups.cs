@@ -426,6 +426,30 @@ public sealed partial class ProgramSolution
                     foreach (var f in InstanceFields(b))
                     {
                         if (!Counted(f.FieldType)) continue;
+                        // (a delegate's target is its own type's hub: the targets its creation sites pass, not those of every delegate
+                        // type; IL2WASM_NO_DELEGATE_MODEL=1: one hub for all, as before)
+                        if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_TARGET") != "1" && S.DelegateTargetSet(t) is { } dts)
+                        {
+                            var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
+                            dh.Field = f; dh.Type = f.FieldType;
+                            // (WithList stores a copy of another delegate's target, a store no rule shows cannot close a cycle)
+                            Close(dh, "a delegate's target copied by WithList");
+                            Edge(i, dh.Node);
+                            continue;
+                        }
+                        // (a delegate's invocation list holds delegates of its own type: Combine and Remove take equal types. The array that
+                        // holds them is a Delegate[] like any, whose elements the analysis cannot tell apart by the list's owner: so the list
+                        // is the hub of its owner's type alone, and the array type is no node of the graph through it (a multicast list
+                        // is a plain counted array: a cycle through one is not collected on its own, as it was not when every type was
+                        // one group)
+                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_DELEGATE_LIST") == "1")
+                        {
+                            var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(i)));
+                            lh.Field = f; lh.Type = f.FieldType;
+                            Close(lh, "a delegate's list set by WithList");
+                            Edge(i, lh.Node);
+                            continue;
+                        }
                         if (!_fieldHubs.TryGetValue(f, out var h))
                         {
                             bool st = Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType);
