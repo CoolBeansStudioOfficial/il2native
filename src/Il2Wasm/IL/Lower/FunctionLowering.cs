@@ -240,6 +240,7 @@ sealed partial class FunctionLowering
         else if (_spEntry >= 0) { E.GGet(C.StackPointer); E.Set(_spEntry); }
         // (pre-create the locals of the reference values: the cleanup below names them all)
         foreach (var v in _own.CountedValues) if (v.Op != Opc.Const && v.Kind != VK.Struct) L(v);
+        PrepareRdLookups();
         // (the shape the back end's passes know: block $ok, block $c (exnref), try_table, the body, br $ok)
         Label? cleanup = null, ok = null;
         int exn = -1;
@@ -626,8 +627,42 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ operations
 
+    /// <summary>The operation of shared canonical code (a template's method) whose answer depends on the exact type arguments, which code compiled over
+    /// __Canon cannot give until it has the runtime-determined lookups (Lower/CanonicalSpecs.cs): its name, else null. A reflection thunk is the runtime's own
+    /// (it casts to the template and passes arguments unchecked).</summary>
+    string? CanonDependent(Node n)
+    {
+        if (!IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
+        static bool Canon(TypeDesc? t) => t != null && t.IsCanonicalSubtype(CanonicalFormKind.Any);
+        switch (n.Op)
+        {
+            case Opc.CastClass: case Opc.IsInst: case Opc.UnboxAny: return n.X is TypeDesc t1 && Canon(t1) ? "a cast to a type that depends on a type argument" : null;
+            case Opc.TypeOf: return n.X is TypeDesc t2 && Canon(t2) ? "typeof of a type argument" : null;
+            case Opc.NewArr: return n.X is TypeDesc t3 && Canon(t3) ? "newarr of a type that depends on a type argument" : null;
+            case Opc.NewObj: return n.X is MethodDesc c && Canon(c.OwningType) ? "newobj of a type that depends on a type argument" : null;
+            case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA: return n.X is FieldDesc f && Canon(f.OwningType) ? "a static field of a generic type" : null;
+            case Opc.LdFtn: case Opc.LdVirtFtn: return n.X is MethodDesc lm && lm.Signature.IsStatic && Canon(lm.OwningType) && !(n.Op == Opc.LdFtn && RdTypeOf(n) != null) ? "a function pointer to a static method of a generic type" : null;
+            case Opc.Call:
+                if (n.X is MethodDesc m)
+                {
+                    if (m.Signature.IsStatic && Canon(m.OwningType)) return "a static method of a generic type";
+                    if (m.HasInstantiation && Enumerable.Range(0, m.Instantiation.Length).Any(i => Canon(m.Instantiation[i])) && !(n.I != 0 && RdTypeOf(n) != null)) return "a generic method over a type argument";
+                }
+                return null;
+        }
+        return null;
+    }
+
     void EmitOp(Node n)
     {
+        if (n.I != 0 && TryRdOp(n)) return;
+        if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null && !(n.X is FieldDesc { IsThreadStatic: true })))
+        {
+            E.I32Addr(C.StringLiteral(unsupported));
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            E.Op(WOp.Unreachable);
+            return;
+        }
         switch (n.Op)
         {
             case Opc.Arg: case Opc.Phi: return;
@@ -751,7 +786,19 @@ sealed partial class FunctionLowering
                 // (struct arguments: copies of their own, as a call's; the result's buffer; then the function)
                 PushCallArgs(n, n.A.Length - 1);
                 if (sret) Get(n);
-                Get(fp);
+                if (IlCompiler.FatSigPossible(ft))
+                {
+                    // (a fat function pointer, the high bit set: the address of {function, instance}: the context is set and the function called)
+                    int fv = E.AddLocal(ValType.I32), fr = E.AddLocal(ValType.I32);
+                    Get(fp); E.Set(fv);
+                    E.Get(fv); E.I32(0); E.Op(WOp.I32LtS); E.If();
+                    E.Get(fv); E.I32(0x7fffffff); E.Op(WOp.I32And); E.Set(fr);
+                    E.Get(fr); E.Load(WOp.I32Load, 4); E.GSet(C.CanonCtxGlobal());
+                    E.Get(fr); E.Load(WOp.I32Load); E.Set(fv);
+                    E.End();
+                    E.Get(fv);
+                }
+                else Get(fp);
                 E.Emit(WOp.CallIndirect, 0, 0, ft);
                 if (n.HasValue && n.Kind != VK.Struct) Set(n);
                 AfterCall(n);
@@ -910,10 +957,9 @@ sealed partial class FunctionLowering
             case Opc.LdSFld:
             {
                 var f = (FieldDesc)n.X!;
-                C.CctorCheck(E, f.OwningType);
-                C.EmitStaticAddr(E, f);
+                if (!TryRdStaticAddr(n, f)) { C.CctorCheck(E, f.OwningType); C.EmitStaticAddr(E, f); }
                 if (n.Kind == VK.Struct) { LoadStruct(n); return; }
-                if (n.Kind == VK.Ref && !IlCompiler.ThreadBuild) C.NoteStableStatic(_fn, _body.Method, f, C.StaticAddress(f));
+                if (n.Kind == VK.Ref && !IlCompiler.ThreadBuild && n.I == 0) C.NoteStableStatic(_fn, _body.Method, f, C.StaticAddress(f));
                 LoadCounted(f.FieldType, 0, n, threadLocal: f.IsThreadStatic);
                 Set(n);
                 return;
@@ -921,11 +967,12 @@ sealed partial class FunctionLowering
             case Opc.StSFld:
             {
                 var f = (FieldDesc)n.X!;
-                C.CctorCheck(E, f.OwningType);
+                bool rdStatic = n.I != 0 && RdTypeOf(n) != null && !f.IsThreadStatic && !f.IsLiteral && !f.HasRva;
+                if (!rdStatic) C.CctorCheck(E, f.OwningType);
                 int addr = Temp(ValType.I32);
                 // (a static readonly field's object stays out of groups: it lasts as long as the program, and what
                 // many structures share from such fields does not make one group of them all, Rt.ArenaPin)
-                if (C.PinsStatic(f) || C.PinsStaticElements(f))
+                if (!rdStatic && (C.PinsStatic(f) || C.PinsStaticElements(f)))
                 {
                     Get(n.A[0]); if (C.PinsStatic(f)) E.Call(C.ArenaPinFn);
                     if (C.PinsStaticElements(f)) { E.I32(IlCompiler.ArrayDataOffset((ArrayType)f.FieldType)); E.Call(C.ArenaPinElementsFn); }
@@ -933,7 +980,8 @@ sealed partial class FunctionLowering
                 }
                 // (the threaded build's one empty array of a static: immortal, so no thread's counts on it write, Memory/Threads.cs)
                 if (IlCompiler.ThreadBuild && C.Solution is { } immortalSol && immortalSol.ThreadEscape.ImmortalEmptyStatic(f)) { Get(n.A[0]); E.I32(-1); E.Store(WOp.I32Store); }
-                C.EmitStaticAddr(E, f); E.Set(addr);
+                if (!TryRdStaticAddr(n, f)) C.EmitStaticAddr(E, f);
+                E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);
                 return;
@@ -941,8 +989,7 @@ sealed partial class FunctionLowering
             case Opc.LdSFldA:
             {
                 var f = (FieldDesc)n.X!;
-                C.CctorCheck(E, f.OwningType);
-                C.EmitStaticAddr(E, f);
+                if (!TryRdStaticAddr(n, f)) { C.CctorCheck(E, f.OwningType); C.EmitStaticAddr(E, f); }
                 Set(n);
                 return;
             }
@@ -987,9 +1034,10 @@ sealed partial class FunctionLowering
             }
             // (a cast to Nullable<T> is one to T: a Nullable's box is its value's)
             case Opc.CastClass:
-                Get(n.A[0]); E.Call(C.CastFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); } Set(n); return;
+                // (a cast to __Canon, a type argument of shared code: any reference, as NativeAOT's casting helper has it)
+                Get(n.A[0]); if (NonNullable((TypeDesc)n.X!) is not CanonBaseType) E.Call(C.CastFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); } Set(n); return;
             case Opc.IsInst:
-                Get(n.A[0]); E.Call(C.IsInstFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); } Set(n); return;
+                Get(n.A[0]); if (NonNullable((TypeDesc)n.X!) is not CanonBaseType) E.Call(C.IsInstFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); } Set(n); return;
             case Opc.Box when ((TypeDesc)n.X!).IsNullable:
             {
                 // a Nullable<T> boxes as its value (a T's box), or as null when it has none (ECMA-335 III.4.1)
@@ -1416,12 +1464,14 @@ sealed partial class FunctionLowering
             return;
         }
         if (kind == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Op(WOp.Drop); }
-        if (kind == CallKind.Direct) C.CctorCheckForCall(E, m);
+        bool rdCall = kind == CallKind.Direct && n.I != 0 && RdTypeOf(n) != null;
+        if (kind == CallKind.Direct && !rdCall) C.CctorCheckForCall(E, m);
         if (kind != CallKind.Direct) EntryOnly(n);
         // (a call that adds an element to a part list or removes one: Lower/Parts.cs)
         Action? afterWrapped = C.Parts && C.Groups.IsPartListMethod(m) && _body.Method.OwningType != m.OwningType ? PartListWrap(n, m) : null;
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
+        if (rdCall) RdStaticCallContext(n);
         E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
@@ -1560,6 +1610,12 @@ sealed partial class FunctionLowering
             // a delegate: its target and the function it calls with it (an instance method's target must not be
             // null: ArgumentException, as the CLR's delegate constructor throws; ldvirtftn already threw for it)
             var fm0 = (MethodDesc)n.A[1].X!;
+            // (a delegate to a static method of a template would run it for whatever instance the context global last named)
+            if (IlContext.CanonEnabled && fm0.Signature.IsStatic && fm0.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && _body.Method is not Internal.IL.Stubs.ILStubMethod && !(n.A[1].Op == Opc.LdFtn && RdTypeOf(n.A[1]) != null))
+            {
+                E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.Op(WOp.Unreachable);
+                return;
+            }
             if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn)
             {
                 Get(n.A[0]); E.Op(WOp.I32Eqz); E.If(); E.Call(C.DelegateNullThis()); E.End();
@@ -1572,7 +1628,21 @@ sealed partial class FunctionLowering
             EntryOnly(n);
             // (the target is stored: its count moves in at its last use, else it is counted again)
             bool tMoves = target.Kind == VK.Ref && ArgMoves(n, 0);
-            E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(StoreRetainFn(target)); } E.Store(WOp.I32Store, tOff);
+            if (n.A[1].Op == Opc.LdFtn && !fm0.Signature.IsStatic && fm0.HasInstantiation && RdTypeOf(n.A[1]) != null)
+            {
+                // (an instance generic method of shared code: the delegate's target is a closure of the real target and the instantiation's record; its thunk unpacks it)
+                E.Get(L(n)); Get(target); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "MakeClosure"))); E.Store(WOp.I32Store, tOff);
+                if (tMoves) { Get(target); E.Call(C.Rt.Release); }
+            }
+            else if (n.A[1].Op == Opc.LdFtn && fm0.Signature.IsStatic && RdTypeOf(n.A[1]) is { } rdOwner)
+            {
+                // (a delegate to a static method of a template: its target is the Type of the instance it runs for, which the delegate's thunk puts in the context global: NativeAOT's instantiating stub)
+                E.Get(L(n)); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", RdRegistry.Get(n.A[1].I) is MethodDesc { HasInstantiation: true } ? "ContextObject" : "ContextFor"))); E.Store(WOp.I32Store, tOff);
+            }
+            else
+            {
+                E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(StoreRetainFn(target)); } E.Store(WOp.I32Store, tOff);
+            }
             if (tMoves) Clear(target);
             var fm = (MethodDesc)n.A[1].X!;
             E.Get(L(n)); E.I32Fn(C.Module, C.DelegateTargetFn(fm, n.A[1].Op == Opc.LdVirtFtn, t)); E.Store(WOp.I32Store, fOff);
@@ -1605,9 +1675,10 @@ sealed partial class FunctionLowering
             return;
         }
         C.Constructed(t);
-        C.CctorCheckForCall(E, ctor);
+        if (RdTypeOf(n) == null) C.CctorCheckForCall(E, ctor);
         // (2.3: an object that does not outlive the frame is made in it)
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
+        else if (RdTypeOf(n) is { } rdNew) { int rtid = RdTid(n, rdNew); E.Get(rtid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate"))); Set(n); }
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }
         // (IL2WASM_IMMORTAL_ROOTS: the entry method's one object of a type nothing else makes is never freed, Memory/Immortals.cs)
         if (!_frameObj.ContainsKey(n) && C.Solution is { } immSol && immSol.IsImmortalType(t)) { E.Get(L(n)); E.I32(-1); E.Store(WOp.I32Store); }

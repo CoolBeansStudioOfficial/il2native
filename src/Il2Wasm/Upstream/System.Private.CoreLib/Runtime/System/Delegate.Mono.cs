@@ -28,7 +28,7 @@ namespace System
 
         protected Delegate([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.AllMethods)] Type target, string method) => throw TypeInfo.NotYet("delegates created from a method name");
 
-        public object? Target => GetTarget();
+        public object? Target => Il2Wasm.Runtime.DynTypes.VisibleTarget(GetTarget());
 
         // il2wasm: a lambda that captures nothing is a method of its class's singleton (`<>c`) under .NET, one that
         // captures `this` alone a method of that object, a local function that captures nothing a static method:
@@ -96,7 +96,7 @@ namespace System
             return d;
         }
 
-        static bool Same(Delegate a, Delegate b) => ReferenceEquals(a._target, b._target) && a._fn == b._fn;
+        static bool Same(Delegate a, Delegate b) => Il2Wasm.Runtime.DynTypes.SameTarget(a._target, b._target) && a._fn == b._fn;
 
         int Count => _list == null ? 1 : _list.Length;
 
@@ -309,7 +309,7 @@ namespace System
             return true;
         }
 
-        public override int GetHashCode() => _fn ^ (_target == null ? 0 : RuntimeHelpers.GetHashCode(_target));
+        public override int GetHashCode() => _fn ^ Il2Wasm.Runtime.DynTypes.TargetHash(_target);
 
         // il2wasm: the method's reflection record entry, found from the delegate's function (the compiler keeps the
         // methods of the program's method-group delegates when the program asks for Delegate.Method)

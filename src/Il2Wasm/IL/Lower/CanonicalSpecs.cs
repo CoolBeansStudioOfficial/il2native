@@ -1,0 +1,350 @@
+#nullable enable
+using System.Collections.Generic;
+using System.Linq;
+using Il2Wasm.IL.Types;
+using Il2Wasm.Wasm;
+using Internal.TypeSystem;
+using WOp = Il2Wasm.Wasm.Op;
+
+namespace Il2Wasm.IL.Lower;
+
+// Shared canonical code for the generic instances made at run time over reference types the compiler cannot name (docs/SPEC.md 6.6), after
+// NativeAOT (MIT, dotnet/runtime): the canonical form of a generic class, Repo<__Canon>, is compiled once (the template; ILCompiler.Compiler's
+// CanonicalFormKind.Specific, its code is every reference instance's), and each instance made at run time is a type id above the program's
+// own, recorded by Boundary/DynTypes.cs (System.Private.TypeLoader's TypeBuilder, EETypeCreator). Where NativeAOT's type loader reads the
+// supertypes of an instance from its metadata, the compiler writes here, for each generic definition a template or an interface instance can
+// come from, the definition's base and interfaces as expressions over its parameters (DynTypes.cs's spec blob).
+//
+// The objects of a template have a hidden word after their fields (IlContext.IsCanonTemplate) with the id of the exact type; the header's id is
+// the template's, so dispatch, destroy, retain and the casts to the template need no table of the instances. What is exact (GetType, a test
+// against a type that depends on the instance's arguments) asks rt.exact_tid.
+public sealed partial class IlCompiler
+{
+    WasmFunction? _exactTid;
+    Blob? _canonInfo;
+    readonly List<TypeDesc> _specDefs = [];
+    readonly HashSet<TypeDesc> _specDefSet = [];
+    readonly Dictionary<TypeDesc, List<int>> _specExprs = new();
+    /// <summary>The generated function rt.exact_tid(object) -> the id of the object's exact type.</summary>
+    WasmFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new FuncType([ValType.I32], [ValType.I32]));
+    internal Blob CanonInfoTable => _canonInfo ??= DataBlob(new byte[12], 4);
+
+    readonly List<TypeDesc> _canonTemplateList = [];
+    int _canonScan;
+    WasmFunction? _dynIsInst, _dynEntry, _dynForward, _runCctor, _programStatics;
+    internal readonly WasmGlobal CanonCtx = new("__canon_ctx", ValType.I32, true, 0);
+    bool _canonCtxAdded;
+    /// <summary>The global the instance a static method of a template runs for is passed in (read at entry: DynTypes.RunCctor and the calls of shared code set it).</summary>
+    internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
+    WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
+    WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+    readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
+
+    /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2WASM_CANONICAL=1).</summary>
+    internal bool CanonActive
+    {
+        get
+        {
+            if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
+            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0)) s_canonKnown = true;
+            return s_canonKnown;
+        }
+    }
+
+    /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
+    [System.ThreadStatic] static HashSet<string>? s_fatSigs;
+    internal static int FatSigCount => s_fatSigs?.Count ?? 0;
+    internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
+    internal static void NoteFatSig(FuncType t) => (s_fatSigs ??= []).Add(SigKey(t));
+    internal static bool FatSigPossible(FuncType t) => s_fatSigs != null && s_fatSigs.Contains(SigKey(t));
+
+    /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (one compilation at a time per thread: Compile clears it).</summary>
+    [System.ThreadStatic] static bool s_canonKnown;
+
+    /// <summary>The templates the program constructs (Repo&lt;__Canon&gt;).</summary>
+    IReadOnlyList<TypeDesc> CanonTemplates => _canonTemplateList;
+
+    /// <summary>With a template constructed: the C# half (Boundary/DynTypes.cs) compiled, the definitions' supertype expressions made, and every
+    /// type they name given an id (the ids are final after the rounds). A round step: ResolveDispatch's fixed point.</summary>
+    bool RequestDynTypes()
+    {
+        if (!CanonActive) return false;
+        bool any = false;
+        for (; _canonScan < _constructedOrder.Count; _canonScan++)
+        {
+            var t = _constructedOrder[_canonScan];
+            if (!IlContext.IsCanonTemplate(t)) continue;
+            _canonTemplateList.Add(t);
+            any = true;
+        }
+        // (a generic method made over __Canon: the argument ids of its entry name __Canon)
+        if (Facts.Flow.OpenMethodDefs.Count > 0 && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
+        if (_canonTemplateList.Count == 0) return any;
+        if (_dynEntry == null)
+        {
+            _dynEntry = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Entry"));
+            _dynForward = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Forward"));
+            _dynIsInst = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "IsInstance"));
+            _ = ExactTidFn; _ = CanonInfoTable;
+            _ = RunCctorFn; _ = ProgramStaticsFn;
+            FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupOn"));
+            // (__Canon has an id: the arguments of a template name it)
+            TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType);
+            any = true;
+        }
+        // (the arrays of the reference types the program can name (typeof, Type.GetType): a made instance's `new T[n]` of such an argument finds the array type, as
+        // NativeAOT's type loader would make it; an argument the program never names has none, a clear PlatformNotSupportedException)
+        foreach (var t in _typeOfOrder.Concat(Facts.TypeObjects).ToList())
+            if (t is MetadataType { IsValueType: false, IsInterface: false, IsGenericDefinition: false } && IsReferenceArgument(t) && !t.IsString && !t.IsObject)
+            {
+                var at = t.MakeArrayType();
+                if (!_constructed.Contains(at)) { Constructed(at); Reflectable(at); any = true; }
+            }
+        // (the static constructors the generated parts call: a template's, and those of the instances of its definition the program makes)
+        foreach (var t in _canonTemplateList)
+            if (t.GetStaticConstructor() is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
+        {
+            var defs = _canonTemplateList.Select(c => c.GetTypeDefinition()).ToHashSet();
+            foreach (var t in _constructedOrder.ToList())
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition())
+                    && t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
+        }
+        // (the instances the program makes of a definition with a template are types a made instance can be asked to be: they have names and arguments)
+        foreach (var t in _types.ToList())
+            if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } mi && !mi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
+                && _canonTemplateList.Any(c => c.GetTypeDefinition() == mi.GetTypeDefinition()) && !_reflectable.Contains(t)) { Reflectable(t); any = true; }
+        // (the definitions: each template's, and the generic types its supertypes name)
+        for (int i = 0; i < _canonTemplateList.Count || _specQueue.Count > 0;)
+        {
+            if (_specQueue.Count == 0) { SpecOf(_canonTemplateList[i].GetTypeDefinition()); i++; continue; }
+            var d = _specQueue.Dequeue();
+            SpecOf(d);
+            any = true;
+        }
+        return any;
+    }
+
+    readonly Queue<TypeDesc> _specQueue = new();
+
+    /// <summary>The expression of a type over a definition's parameters: 0 parameter [index], 1 constant [id], 2 instance [definition id, count,
+    /// expressions...], 3 array [expression]. A definition it names has a spec too.</summary>
+    void Expr(TypeDesc t, List<int> o, Dictionary<int, TypeDesc> consts)
+    {
+        if (t is GenericParameterDesc { Kind: GenericParameterKind.Type } gp) { o.Add(0); o.Add(gp.Index); return; }
+        if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+        {
+            if (t is ArrayType { IsSzArray: true } at) { o.Add(3); Expr(at.ElementType, o, consts); return; }
+            if (t is MetadataType { HasInstantiation: true } mt)
+            {
+                var def = mt.GetTypeDefinition();
+                NoteSpecDef(def);
+                o.Add(2); o.Add(-1 - consts.Count); consts[-1 - consts.Count] = def; // (the definition's id, final later)
+                o.Add(mt.Instantiation.Length);
+                for (int i = 0; i < mt.Instantiation.Length; i++) Expr(mt.Instantiation[i], o, consts);
+                return;
+            }
+        }
+        TypeId(t); Reflectable(t);
+        o.Add(1); o.Add(-1 - consts.Count); consts[-1 - consts.Count] = t;
+    }
+
+    void NoteSpecDef(TypeDesc def)
+    {
+        TypeId(def); Reflectable(def);
+        if (!_specDefSet.Contains(def) && !_specQueue.Contains(def)) _specQueue.Enqueue(def);
+    }
+
+    // (the spec of a definition: its base, then its interfaces, as expressions; ids are placeholders -1-k for consts[k], filled when the ids are final)
+    readonly Dictionary<TypeDesc, (List<int> Words, Dictionary<int, TypeDesc> Consts)> _specs = new();
+
+    void SpecOf(TypeDesc def)
+    {
+        if (!_specDefSet.Add(def)) return;
+        _specDefs.Add(def);
+        TypeId(def); Reflectable(def);
+        var consts = new Dictionary<int, TypeDesc>();
+        var w = new List<int>();
+        // (the id, the parameter count, the variance blob are written when the ids are final)
+        var bt = def.BaseType;
+        if (bt == null || bt.IsObject) w.Add(4); else Expr(bt, w, consts);
+        var ifs = def.RuntimeInterfaces.ToList();
+        w.Add(ifs.Count);
+        foreach (var it in ifs) Expr(it, w, consts);
+        _specs[def] = (w, consts);
+    }
+
+    readonly Dictionary<TypeDesc, Blob?> _rdBlobs = new();
+    readonly List<(Blob Blob, List<int> Words, Dictionary<int, TypeDesc> Consts)> _rdPendingBlobs = [];
+
+    /// <summary>The type expression of a runtime-determined type, as a blob the lookup evaluates over the arguments of the instance it is asked of (null: it
+    /// depends on a generic method's parameter, not lowered yet).</summary>
+    internal Blob? RdExpression(TypeDesc t)
+    {
+        if (_rdBlobs.TryGetValue(t, out var b)) return b;
+        var w = new List<int>();
+        var consts = new Dictionary<int, TypeDesc>();
+        Blob? result = null;
+        if (RdExpr(t, w, consts)) { result = DataBlob(new byte[4 * w.Count], 4); _rdPendingBlobs.Add((result, w, consts)); }
+        return _rdBlobs[t] = result;
+    }
+
+    bool RdExpr(TypeDesc t, List<int> o, Dictionary<int, TypeDesc> consts)
+    {
+        if (t is RuntimeDeterminedType r)
+        {
+            var d = r.RuntimeDeterminedDetailsType;
+            o.Add(d.Kind == GenericParameterKind.Type ? 0 : 5); o.Add(d.Index);
+            return true;
+        }
+        if (t.IsRuntimeDeterminedSubtype)
+        {
+            if (t is ArrayType { IsSzArray: true } at) { o.Add(3); return RdExpr(at.ElementType, o, consts); }
+            if (t is not MetadataType { HasInstantiation: true } mt) return false;
+            var def = mt.GetTypeDefinition();
+            NoteSpecDef(def);
+            int k = -1 - consts.Count;
+            consts[k] = def;
+            o.Add(2); o.Add(k); o.Add(mt.Instantiation.Length);
+            for (int i = 0; i < mt.Instantiation.Length; i++) if (!RdExpr(mt.Instantiation[i], o, consts)) return false;
+            return true;
+        }
+        TypeId(t); Reflectable(t);
+        int c = -1 - consts.Count;
+        consts[c] = t;
+        o.Add(1); o.Add(c);
+        return true;
+    }
+
+    /// <summary>The canonical blob and the spec blob, when the ids are final (EmitTypeTables).</summary>
+    void FillCanonInfo(System.Func<TypeDesc, int> final, int count)
+    {
+        foreach (var (blob, words, consts) in _rdPendingBlobs) blob.Bytes = [.. words.SelectMany(x => System.BitConverter.GetBytes(x < 0 && consts.TryGetValue(x, out var ct) ? final(ct) : x))];
+        if (_canonInfo == null) return;
+        var b = new List<byte>();
+        void W(int v) => b.AddRange(System.BitConverter.GetBytes(v));
+        W(count);
+        W(_typeIds.ContainsKey(_ctx.CanonType) ? final(_ctx.CanonType) : -1);
+        var templates = CanonTemplates.Where(t => _typeIds.ContainsKey(t) && _typeIds.ContainsKey(t.GetTypeDefinition())).ToList();
+        W(templates.Count);
+        foreach (var t in templates)
+        {
+            var dt = (DefType)t;
+            W(final(t.GetTypeDefinition())); W(final(t)); W(IlContext.HiddenIdOffset(dt));
+            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0);
+        }
+        W(_specDefs.Count);
+        foreach (var def in _specDefs)
+        {
+            var (words, consts) = _specs[def];
+            W(final(def)); W(def.Instantiation.Length);
+            // (the variance blob's address is written as a relocation below)
+            b.AddRange(new byte[4]);
+            foreach (var x in words) W(x < 0 && consts.TryGetValue(x, out var ct) ? final(ct) : x);
+        }
+        var relocs = new List<(int, IAddress)>();
+        // (a spec's variance word: found by walking the written blob once more)
+        int p = 12 + 24 * templates.Count + 4;
+        foreach (var def in _specDefs)
+        {
+            if (VarianceBlobOfDefinition(def) is { } vb) relocs.Add((p + 8, vb));
+            p += 12;
+            p = SkipExprBytes(b, p);
+            int ni = System.BitConverter.ToInt32(b.ToArray(), p); p += 4;
+            for (int i = 0; i < ni; i++) p = SkipExprBytes(b, p);
+        }
+        _canonInfo.Bytes = [.. b];
+        _canonInfo.Relocs = relocs;
+    }
+
+    static int SkipExprBytes(List<byte> b, int p)
+    {
+        int tag = System.BitConverter.ToInt32(b.ToArray(), p); p += 4;
+        switch (tag)
+        {
+            case 0: case 1: return p + 4;
+            case 2: { p += 4; int n = System.BitConverter.ToInt32(b.ToArray(), p); p += 4; for (int i = 0; i < n; i++) p = SkipExprBytes(b, p); return p; }
+            case 3: return SkipExprBytes(b, p);
+            default: return p;
+        }
+    }
+
+    /// <summary>The variance blob an instance of the definition has (what VarianceBlob makes of an instance), made from the definition.</summary>
+    Blob? VarianceBlobOfDefinition(TypeDesc def)
+    {
+        if (_defVariance.TryGetValue(def, out var cached)) return cached;
+        return _defVariance[def] = MakeVarianceBlobOfDefinition(def);
+    }
+
+    Blob? MakeVarianceBlobOfDefinition(TypeDesc def)
+    {
+        if (!def.HasInstantiation) return null;
+        var vs = new int[def.Instantiation.Length];
+        bool any = false;
+        for (int i = 0; i < vs.Length; i++)
+        {
+            var v = ((GenericParameterDesc)def.Instantiation[i]).Variance;
+            vs[i] = (v & GenericVariance.Covariant) != 0 ? 1 : (v & GenericVariance.Contravariant) != 0 ? 2 : 0;
+            any |= vs[i] != 0;
+        }
+        if (!any) return null;
+        if (!_varianceKeys.TryGetValue(def, out var key)) _varianceKeys[def] = key = _varianceKeys.Count + 1;
+        return DataBlob([.. System.BitConverter.GetBytes(key), .. System.BitConverter.GetBytes(vs.Length), .. vs.SelectMany(System.BitConverter.GetBytes)], 4);
+    }
+
+    /// <summary>rt.run_cctor(template, instance): the template's static constructor, its lookups answering for the instance; rt.program_statics(type, kind):
+    /// the statics block of an instance of a template's definition the program makes (its initializer run).</summary>
+    void EmitStaticsSupport(System.Func<TypeDesc, int> final)
+    {
+        if (_runCctor != null)
+        {
+            var e = new Emitter(_runCctor);
+            foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x) && x.GetStaticConstructor() != null))
+            {
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                e.Get(1); e.GSet(CanonCtxGlobal()); e.Call(FunctionFor(t.GetStaticConstructor()!)); e.Op(WOp.Return);
+                e.End();
+            }
+            e.Op(WOp.Unreachable);
+        }
+        if (_programStatics != null)
+        {
+            var e = new Emitter(_programStatics);
+            var defs = CanonTemplates.Select(t => t.GetTypeDefinition()).ToHashSet();
+            foreach (var t in _constructedOrder.ToList())
+            {
+                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || IlContext.IsCanonTemplate(t) || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !defs.Contains(t.GetTypeDefinition())) continue;
+                var dt = (DefType)t;
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                CctorCheck(e, t);
+                for (int kind = 0; kind < 2; kind++)
+                {
+                    int size = kind == 0 ? dt.NonGCStaticFieldSize.AsInt : dt.GCStaticFieldSize.AsInt;
+                    if (size <= 0) continue;
+                    e.Get(1); e.I32(kind); e.Op(WOp.I32Eq); e.If(); e.I32Addr(StaticBlock(t, kind)); e.Op(WOp.Return); e.End();
+                }
+                e.I32(0); e.Op(WOp.Return);
+                e.End();
+            }
+            e.I32(0);
+        }
+    }
+
+    /// <summary>rt.exact_tid(object): the header's id, or a template's hidden word.</summary>
+    void EmitExactTid(System.Func<TypeDesc, int> final)
+    {
+        if (_exactTid == null) return;
+        var e = new Emitter(_exactTid);
+        int tid = e.AddLocal(ValType.I32);
+        e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
+        foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x)))
+        {
+            e.Get(tid); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+            e.Get(0); e.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Op(WOp.Return);
+            e.End();
+        }
+        e.Get(tid);
+    }
+
+    /// <summary>Kinds of type tables a made instance answers itself (DynTypes.Entry's numbers); the others are its template's or definition's.</summary>
+    static int DynKind(string kind) => kind switch { "name" => 0, "base" => 1, "interfaces" => 2, "generic_args" => 3, "variance" => 4, "flags2" => 5, _ => -1 };
+}

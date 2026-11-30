@@ -177,7 +177,7 @@ public sealed class MethodSummary
         // core library's own constant queries would make arrays of attribute types every program then carries, about
         // 8 KB on hello world. A core-library query the program reaches with a constant type is therefore not covered.)
         if (caller.OwningType is MetadataType cm && cm.Module == cm.Context.SystemModule) return;
-        if (n.A.Length == 0 || n.A[0].Op != Opc.TypeOf || n.A[0].X is not TypeDesc target) AttributeQueryUnknownTarget = true;
+        if (n.A.Length == 0 || n.A[0].Op != Opc.TypeOf || n.A[0].I != 0 || n.A[0].X is not TypeDesc target) AttributeQueryUnknownTarget = true;
         else AttributeQueryTargets.Add(target);
         TypeDesc? asked = null;
         if (qm.HasInstantiation) asked = qm.Instantiation.Length > 0 ? qm.Instantiation[0] : null;
@@ -185,7 +185,7 @@ public sealed class MethodSummary
         {
             int offset = qm.Signature.IsStatic ? 0 : 1;
             for (int j = 0; j < qm.Signature.Length && asked == null; j++)
-                if (qm.Signature[j] is MetadataType pt && pt.GetName() is "Type" && pt.GetNamespace() == "System") asked = n.A.Length > j + offset && n.A[j + offset].Op == Opc.TypeOf && n.A[j + offset].X is TypeDesc tt ? tt : null;
+                if (qm.Signature[j] is MetadataType pt && pt.GetName() is "Type" && pt.GetNamespace() == "System") asked = n.A.Length > j + offset && n.A[j + offset].Op == Opc.TypeOf && n.A[j + offset].I == 0 && n.A[j + offset].X is TypeDesc tt ? tt : null;
         }
         if (asked == null || asked.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || asked is MetadataType ab && ab.GetName() is "Attribute" && ab.GetNamespace() == "System")
             AttributeQueryUnknownType = true;

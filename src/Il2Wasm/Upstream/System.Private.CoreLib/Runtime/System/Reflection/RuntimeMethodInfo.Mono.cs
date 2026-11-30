@@ -153,7 +153,7 @@ namespace System.Reflection
             {
                 int w = Il2Wasm.Runtime.Meta.I(types, i);
                 int attrs = ((w & Il2Wasm.Runtime.Meta.ParamOut) != 0 ? (int)ParameterAttributes.Out : 0) | ((w & Il2Wasm.Runtime.Meta.ParamIn) != 0 ? (int)ParameterAttributes.In : 0);
-                var pt = Il2Wasm.Runtime.Meta.TypeAt(w & ~(Il2Wasm.Runtime.Meta.ParamOut | Il2Wasm.Runtime.Meta.ParamIn));
+                var pt = Il2Wasm.Runtime.DynTypes.InContext(Il2Wasm.Runtime.Meta.TypeAt(w & ~(Il2Wasm.Runtime.Meta.ParamOut | Il2Wasm.Runtime.Meta.ParamIn)), member);
                 // a default value: [opt] with a constant (HasDefault), as C# emits an optional parameter
                 var dv = Il2Wasm.Runtime.Meta.DefaultValue(Il2Wasm.Runtime.Meta.I(e, (h & 1) != 0 ? 8 : 11), i, pt);
                 if (dv != DBNull.Value) attrs |= (int)(ParameterAttributes.Optional | ParameterAttributes.HasDefault);
@@ -326,8 +326,15 @@ namespace System.Reflection
 
         // il2wasm: member objects are made per lookup (CoreCLR caches one per member and reflected type), so two of
         // the same entry and reflected type are equal
-        public override bool Equals(object? obj) => ReferenceEquals(this, obj) || obj is RuntimeMethodInfo m && m.mhandle == mhandle && ReferenceEquals(m.reftype, reftype);
-        public override int GetHashCode() => (int)mhandle;
+        public override bool Equals(object? obj) => ReferenceEquals(this, obj) || obj is RuntimeMethodInfo m && m.mhandle == mhandle && ReferenceEquals(m.reftype, reftype) && SameMade(m.MadeArguments);
+        bool SameMade(int[]? other)
+        {
+            if (MadeArguments == null || other == null) return MadeArguments == other;
+            if (MadeArguments.Length != other.Length) return false;
+            for (int i = 0; i < other.Length; i++) if (MadeArguments[i] != other[i]) return false;
+            return true;
+        }
+        public override int GetHashCode() => (int)mhandle ^ (MadeArguments is { Length: > 0 } ma ? ma[0] * 31 : 0);
 
                 internal static string get_name(MethodBase method) => method is RuntimeConstructorInfo c ? ((Il2Wasm.Runtime.Meta.I((int)c.mhandle - 1, 0) & Il2Wasm.Runtime.Meta.FStatic) != 0 ? ".cctor" : ".ctor") : Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I((int)((RuntimeMethodInfo)method).mhandle, 0));
 
@@ -359,7 +366,7 @@ namespace System.Reflection
         {
             get
             {
-                return MonoMethodInfo.GetReturnType(mhandle);
+                return Il2Wasm.Runtime.DynTypes.InContext(MonoMethodInfo.GetReturnType(mhandle), this);
             }
         }
         public override ICustomAttributeProvider ReturnTypeCustomAttributes
@@ -438,6 +445,10 @@ namespace System.Reflection
             int thunk = Il2Wasm.Runtime.Meta.I((int)mhandle, 3);
             if (thunk == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("invoking " + Name + " (the compiler kept no call for it)");
             var a = Il2Wasm.Runtime.Meta.ArgsFrom(args, ArgumentTypes);
+            // (a generic method made at run time: its body reads its instantiation in the context global)
+            if (MadeArguments is { } madeArgs) Il2Wasm.Runtime.DynTypes.SetMethodContext(Il2Wasm.Runtime.DynTypes.StaticOwnerId(DeclaringType, reftype, (Il2Wasm.Runtime.Meta.I((int)mhandle, 2) & Il2Wasm.Runtime.Meta.FStatic) != 0), madeArgs);
+            // (a static method of a made instance: its thunk is told the instance, as a delegate's is)
+            if (obj == null && (Il2Wasm.Runtime.Meta.I((int)mhandle, 2) & Il2Wasm.Runtime.Meta.FStatic) != 0) obj = Il2Wasm.Runtime.DynTypes.StaticTarget(DeclaringType, reftype);
             var r = Il2Wasm.Runtime.TypeInfo.Invoke(thunk, obj, a);
             Il2Wasm.Runtime.Meta.CopyBack(args, ArgumentTypes, a);
             return r;
@@ -478,7 +489,7 @@ namespace System.Reflection
         {
             get
             {
-                return MonoMethodInfo.GetDeclaringType(mhandle);
+                return Il2Wasm.Runtime.DynTypes.AsDeclaring(MonoMethodInfo.GetDeclaringType(mhandle), reftype);
             }
         }
         public override string Name
@@ -713,6 +724,9 @@ namespace System.Reflection
         // count, instance entries...], or an instance [2, n, arguments..., definition entry]
         int GenericBlob => Il2Wasm.Runtime.Meta.I((int)mhandle, 10);
 
+        /// <summary>The type arguments of a generic method made at run time from the shared canonical instance (null: one the compiler has the code of).</summary>
+        internal int[]? MadeArguments;
+
         private MethodInfo MakeGenericMethod_impl(Type[] types)
         {
             int g = GenericBlob, n = Il2Wasm.Runtime.Meta.I(g, 1), count = Il2Wasm.Runtime.Meta.I(g, 2 + n);
@@ -723,6 +737,28 @@ namespace System.Reflection
                 for (int a = 0; a < types.Length && same; a++) same = types[a] is RuntimeType rt && Il2Wasm.Runtime.Meta.I(gi, 2 + a) == rt.TypeId;
                 if (same) return new RuntimeMethodInfo(e, name!, reftype!);
             }
+            // (shared canonical code: the instance the compiler made over __Canon serves every reference-type instantiation, each told its arguments when called)
+            if (Il2Wasm.Runtime.Rt.CanonOn())
+            {
+                int canon = Il2Wasm.Runtime.DynTypes.CanonTypeId;
+                for (int k = 0; k < count; k++)
+                {
+                    int e = Il2Wasm.Runtime.Meta.I(g, 3 + n + k), gi = Il2Wasm.Runtime.Meta.I(e, 10);
+                    bool shared = Il2Wasm.Runtime.Meta.I(gi, 1) == types.Length;
+                    for (int a = 0; a < types.Length && shared; a++) shared = Il2Wasm.Runtime.Meta.I(gi, 2 + a) == canon;
+                    if (!shared) continue;
+                    var ids = new int[types.Length];
+                    for (int a = 0; a < types.Length; a++)
+                    {
+                        if (types[a] is not RuntimeType rt) throw new PlatformNotSupportedException("il2wasm: a generic method over a type that is not a runtime type");
+                        if ((Il2Wasm.Runtime.TypeInfo.Flags(rt.TypeId) & 1) != 0) throw new PlatformNotSupportedException("il2wasm: " + this + " over the value type " + rt + " is not a method the program makes (no code exists for it)");
+                        ids[a] = rt.TypeId;
+                    }
+                    var made = new RuntimeMethodInfo(e, name!, reftype!);
+                    made.MadeArguments = ids;
+                    return made;
+                }
+            }
             throw new PlatformNotSupportedException("il2wasm: " + this + " with these type arguments is not a method the program makes (no code exists for it)");
         }
 
@@ -730,6 +766,12 @@ namespace System.Reflection
         {
             int g = GenericBlob;
             if (g == 0) return Type.EmptyTypes;
+            if (MadeArguments is { } madeIds)
+            {
+                var mr = new Type[madeIds.Length];
+                for (int i = 0; i < mr.Length; i++) mr[i] = RuntimeType.FromId(madeIds[i]);
+                return mr;
+            }
             int n = Il2Wasm.Runtime.Meta.I(g, 1);
             var r = new Type[n];
             for (int i = 0; i < n; i++) r[i] = RuntimeType.FromId(Il2Wasm.Runtime.Meta.I(g, 2 + i));
@@ -959,7 +1001,7 @@ namespace System.Reflection
         {
             get
             {
-                return MonoMethodInfo.GetDeclaringType(mhandle);
+                return Il2Wasm.Runtime.DynTypes.AsDeclaring(MonoMethodInfo.GetDeclaringType(mhandle), reftype);
             }
         }
         public override string Name

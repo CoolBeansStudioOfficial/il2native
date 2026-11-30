@@ -188,7 +188,7 @@ public sealed partial class IlCompiler
         foreach (var gt in Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList())
             if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
         _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList();
-        _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Distinct().ToList();
+        _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Concat(OpenGenericMethodInstances()).Distinct().ToList();
         if (!hasMeta) return made;
         foreach (var mm in _madeMethods)
         {
@@ -233,7 +233,7 @@ public sealed partial class IlCompiler
         any = made;
         foreach (var t in candidates)
         {
-            if (t is not MetadataType mt || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any)
+            if (t is not MetadataType mt || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(t)
                 || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
@@ -445,7 +445,7 @@ public sealed partial class IlCompiler
     /// <summary>A method a record can list: its types have ids (no pointers: a by-ref parameter has its element's id with a bit).</summary>
     static bool Listable(MethodDesc m)
     {
-        if (m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        if (!NotCanon(m.OwningType)) return false;
         // (a generic method definition names its own generic parameters: they are types with ids, as those of a generic type definition are)
         bool def = m.IsGenericMethodDefinition && !m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true);
         bool Ok(TypeDesc p)
@@ -462,7 +462,7 @@ public sealed partial class IlCompiler
 
     FieldRecord MakeField(FieldDesc f, EcmaField ef)
     {
-        Reflectable(f.FieldType); Reflectable(f.OwningType);
+        Reflectable(RecordedFieldType(f)); Reflectable(f.OwningType);
         if (!_fieldThunks.TryGetValue(f, out var thunk))
         {
             thunk = null;
@@ -493,7 +493,7 @@ public sealed partial class IlCompiler
     MethodRecord MakeMethod(MethodDesc m, EcmaMethod em)
     {
         Reflectable(m.OwningType);
-        var ret = OpenOf(m, m.Signature.ReturnType);
+        var ret = OpenOf(m, RecordedSignature(m).ReturnType);
         Reflectable(ret.IsVoid ? m.OwningType : ret.IsByRef ? ((ByRefType)ret).ParameterType : ret);
         var pi = ParamInfoOf(m);
         foreach (var p in pi.Types) Reflectable(p);
@@ -513,7 +513,7 @@ public sealed partial class IlCompiler
         var pi = ParamInfoOf(c);
         foreach (var p in pi.Types) Reflectable(p);
         WasmFunction? thunk = null;
-        if (!c.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+        if (NotCanon(c.OwningType) && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
         {
             if (!_ctorThunks.TryGetValue(c, out thunk))
@@ -526,10 +526,19 @@ public sealed partial class IlCompiler
         return new CtorRecord(c, pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
+    /// <summary>The signature a record lists for a method: for a method of a canonical template, the definition's own (its types name the generic parameters T,
+    /// not __Canon, so that a made instance's reflection can say which argument a parameter is: DynTypes.InContext).</summary>
+    static MethodSignature RecordedSignature(MethodDesc m) => (IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && !m.IsGenericMethodDefinition ? m.GetTypicalMethodDefinition().Signature : m.Signature;
+
+    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsCanonTemplate(f.OwningType) ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
+
     /// <summary>A type of a generic method definition signature with its own generic parameters (a signature variable names the
     /// parameter by index: the Instantiation of the definition holds the parameters themselves); other methods types as they are.</summary>
     static TypeDesc OpenOf(MethodDesc m, TypeDesc t)
-        => m.IsGenericMethodDefinition && t.ContainsSignatureVariables() ? t.InstantiateSignature(m.OwningType.Instantiation, m.Instantiation) : t;
+        => (m.IsGenericMethodDefinition || IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
+
+    /// <summary>A generic method instance over __Canon (shared code made for any reference arguments): its record lists the definition's own signature, so a made instance can say which argument each parameter is.</summary>
+    static bool IsCanonGenericInstance(MethodDesc m) => IlContext.CanonEnabled && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);
 
     /// <summary>The parameters of a method from its metadata: names, types (with the by-ref bits) and default values.</summary>
     static ParamInfo ParamInfoOf(MethodDesc m)
@@ -542,7 +551,7 @@ public sealed partial class IlCompiler
         Array.Fill(names, "");
         for (int i = 0; i < n; i++)
         {
-            var p = OpenOf(m, m.Signature[i]);
+            var p = OpenOf(m, RecordedSignature(m)[i]);
             if (p.IsByRef) { bits[i] |= MetaByRef; p = ((ByRefType)p).ParameterType; }
             types[i] = p;
         }
@@ -615,7 +624,7 @@ public sealed partial class IlCompiler
     /// signature variables (the same as a delegate's Invoke: DelegateThunks.cs).</summary>
     static bool RecordableSignature(MethodDesc m)
     {
-        if (m.IsGenericMethodDefinition || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) || m.Signature.ReturnType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
+        if (m.IsGenericMethodDefinition || !NotCanon(m.OwningType) || m.Signature.ReturnType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         if (m.OwningType is DefType { IsByRefLike: true } && !m.Signature.IsStatic) return false;
         foreach (var p in m.Signature) if (!Plain(p is ByRefType br ? br.ParameterType : p) || p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         return Plain(m.Signature.ReturnType) || m.Signature.ReturnType.IsVoid;
@@ -736,7 +745,7 @@ public sealed partial class IlCompiler
             {
                 int at = bytes.Count;
                 var w = new int[FieldEntryWords];
-                w[1] = final(fr.Field.FieldType); w[2] = fr.Flags; w[3] = fr.Thunk != null ? Module.TableSlot(fr.Thunk) + 1 : 0;
+                w[1] = final(RecordedFieldType(fr.Field)); w[2] = fr.Flags; w[3] = fr.Thunk != null ? Module.TableSlot(fr.Thunk) + 1 : 0;
                 w[4] = final(fr.Field.OwningType); w[5] = fr.Attrs.Count;
                 w[7] = fr.Field.GetTypicalFieldDefinition() is EcmaField ef ? MetadataTokens.GetToken(ef.Handle) : 0;
                 rl.Add((at, StringLiteral(fr.Field.GetName())));

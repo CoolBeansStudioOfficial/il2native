@@ -167,7 +167,7 @@ sealed class FlowBuilder
         if (v.Obj is TypeDesc known && v.State == Val.S.NonNull) return Named(known);
         switch (n.Op)
         {
-            case Opc.TypeOf: return n.X is TypeDesc t ? Named(t) : FlowExpr.UnknownExpr;
+            case Opc.TypeOf: return n.X is TypeDesc t && n.I == 0 ? Named(t) : FlowExpr.UnknownExpr;
             case Opc.LdNull: return new FlowExpr();
             case Opc.Const: return new FlowExpr();
             // (an element of Type.GetInterfaces(): one of the interfaces of the types the receiver can be)
@@ -568,6 +568,8 @@ public sealed class FlowSolver
     public readonly HashSet<TypeDesc> OpenDefs = [];
     /// <summary>A MakeGenericType call whose definition cannot be followed either (a Type read from a collection): any generic definition the code names with typeof.</summary>
     public bool OpenUnknownDef;
+    /// <summary>The generic method definitions a MakeGenericMethod call may be made on whose type arguments cannot be followed: shared canonical code makes them for any reference arguments.</summary>
+    public readonly HashSet<MethodDesc> OpenMethodDefs = [];
     /// <summary>The type system's: a generic definition over arguments (null when it is not valid); the generic method definitions a
     /// type has (by name and scope); a generic method definition over arguments.</summary>
     public Func<TypeDesc, TypeDesc[], TypeDesc?> MakeType = (_, _) => null;
@@ -760,7 +762,7 @@ public sealed class FlowSolver
 
     void ResolveMakes(Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived, Action<string> warn)
     {
-        MadeTypes.Clear(); MadeMethods.Clear(); OpenDefs.Clear(); OpenUnknownDef = false;
+        MadeTypes.Clear(); MadeMethods.Clear(); OpenDefs.Clear(); OpenMethodDefs.Clear(); OpenUnknownDef = false;
         var seenT = new HashSet<TypeDesc>(); var seenM = new HashSet<MethodDesc>();
         foreach (var mk in _makes)
         {
@@ -783,7 +785,8 @@ public sealed class FlowSolver
             }
             var args = ArgValues(mk.Args, of, derived);
             bool unknown = mk.Method.Unknown || args == null;
-            if (args != null)
+            // (the definitions are found even when the arguments cannot be followed: shared canonical code serves them)
+            if (true)
                 foreach (var (receiver, name, scope) in mk.Method.Sources)
                 {
                     var rv = new Value();
@@ -792,7 +795,8 @@ public sealed class FlowSolver
                     foreach (var t in rv.Types)
                         foreach (var def in GenericMethods(t, name, scope))
                         {
-                            if (def.Instantiation.Length != args.Count) continue;
+                            if ((unknown || args == null) && def.Instantiation.Length == (mk.Args?.Length ?? def.Instantiation.Length)) OpenMethodDefs.Add(def);
+                            if (args == null || def.Instantiation.Length != args.Count) continue;
                             foreach (var combo in Combos(args))
                                 if (MakeMethod(def, combo) is { } made && seenM.Add(made)) MadeMethods.Add(made);
                         }

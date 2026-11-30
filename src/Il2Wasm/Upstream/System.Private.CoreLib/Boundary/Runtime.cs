@@ -1404,6 +1404,8 @@ namespace Il2Wasm.Runtime
         //   totals (MsTot): below; types: an open table of (type id + 1, bytes, blocks).
         // ------------------------------------------------------------------
         [Intrinsic] static extern bool MemStatsOn();
+        /// <summary>IL2WASM_CANONICAL=1: shared canonical code for the generic instances made at run time (DynTypes.cs).</summary>
+        [Intrinsic] public static extern bool CanonOn();
         /// <summary>IL2WASM_MEMSTATS=1: a call of MsGrow; else nothing (not even the call's code: a branch on a
         /// constant still made the module bigger).</summary>
         static void MemStatsGrow() { if (MemStatsOn()) MsGrow(); }

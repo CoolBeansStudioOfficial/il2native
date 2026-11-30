@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Il2Wasm.IL.Types;
 using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Lower;
@@ -16,6 +17,10 @@ namespace Il2Wasm.IL.Lower;
 /// </summary>
 public sealed partial class IlCompiler
 {
+    /// <summary>IL2WASM_OPEN_WIDE=1: also every reference type of the program's assembly as an argument, for a program that looks types up by name (a size cost: instances times types; canonical code is the answer without it).</summary>
+    static readonly bool s_openWide = Environment.GetEnvironmentVariable("IL2WASM_OPEN_WIDE") == "1";
+    static readonly bool s_canonical = IlContext.CanonEnabled;
+    static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1";
     static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -34,24 +39,67 @@ public sealed partial class IlCompiler
                 || g.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
             named.Add(g);
             foreach (var a in g.Instantiation)
-                if (IsReferenceArgument(a) && seenArg.Add(a)) args.Add(a);
+                if (IsReferenceArgument(a) && !(a is MetadataType { HasInstantiation: true } ai && defs.Contains(ai.GetTypeDefinition())) && seenArg.Add(a)) args.Add(a);
         }
+        // (a program that looks types up by name (Type.GetType(string), Assembly.GetType) can make a service type from a string: no instance of
+        // the interface need be named anywhere, so every reference type of the program is a candidate argument too, with no naming rule)
+        var wide = new List<TypeDesc>();
+        if (_typeNames != null && s_openWide)
+            foreach (var t in _types.Concat(Facts.TypeObjects).ToList())
+                if (t is MetadataType { IsGenericDefinition: false, HasInstantiation: false } pt && !pt.IsInterface && IsReferenceArgument(t) && AssemblyIndexOf(t) == 0 && !wide.Contains(t) && !seenArg.Contains(t)) wide.Add(t);
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
             if (def is not MetadataType md || !md.IsGenericDefinition || md.Instantiation.Length is < 1 or > 2 || md.IsValueType) continue;
+            if (CanonActive)
+            {
+                try
+                {
+                    var canon = md.Context.GetInstantiatedType(md, new Instantiation(Enumerable.Repeat<TypeDesc>(md.Context.CanonType, md.Instantiation.Length).ToArray()));
+                    if (canon.IsCanonicalSubtype(CanonicalFormKind.Any)) made.Add(canon);
+                }
+                catch (TypeSystemException) { }
+            }
             var combos = md.Instantiation.Length == 1 ? args.Select(a => new[] { a }) : args.SelectMany(a => args.Select(b => new[] { a, b }));
+            if (md.Instantiation.Length == 1) combos = combos.Concat(wide.Select(a => new[] { a }));
             foreach (var combo in combos)
             {
                 TypeDesc? inst;
                 try { inst = md.Context.GetInstantiatedType(md, new Instantiation(combo)); if (!inst.CheckConstraints()) continue; }
                 catch (TypeSystemException) { continue; }
-                bool wanted = inst.BaseType is { } bt && bt.HasInstantiation && named.Contains(bt);
+                bool wanted = combo.Length == 1 && wide.Contains(combo[0]);
+                if (!wanted) wanted = inst.BaseType is { } bt && bt.HasInstantiation && named.Contains(bt);
                 if (!wanted) foreach (var it in inst.RuntimeInterfaces) if (it.HasInstantiation && named.Contains(it)) { wanted = true; break; }
                 if (wanted) made.Add(inst);
             }
         }
+        if (s_traceCanon) foreach (var m in made) Console.Error.WriteLine("open instance: " + m);
         return made;
     }
+
+    /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
+    /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
+    List<MethodDesc> OpenGenericMethodInstances()
+    {
+        var made = new List<MethodDesc>();
+        if (!CanonActive || Facts.Flow.OpenMethodDefs.Count == 0) return made;
+        foreach (var def in Facts.Flow.OpenMethodDefs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
+        {
+            if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            try
+            {
+                var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(Enumerable.Repeat<TypeDesc>(def.Context.CanonType, def.Instantiation.Length).ToArray()));
+                if (inst.IsCanonicalMethod(CanonicalFormKind.Any)) made.Add(inst);
+            }
+            catch (TypeSystemException) { }
+        }
+        return made;
+    }
+
+    /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
+    internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
+
+    /// <summary>Not a canonical subtype, or the template itself (the compiler's code for the shared instances).</summary>
+    internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t);
 
     static bool IsReferenceArgument(TypeDesc a) =>
         !a.IsValueType && !a.IsPointer && !a.IsByRef && !a.IsFunctionPointer && !a.IsVoid && !a.IsGenericParameter && !a.IsCanonicalSubtype(CanonicalFormKind.Any)

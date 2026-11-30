@@ -167,11 +167,11 @@ namespace System.Reflection
             }
         }
 
-                private Type ResolveType() => Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 1));
+                private Type ResolveType() => Il2Wasm.Runtime.DynTypes.InContext(Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 1)), this);
 
         public override Type FieldType => type ??= ResolveType();
 
-                private Type GetParentType(bool declaring) => declaring || reftype == null ? Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 4)) : reftype;
+                private Type GetParentType(bool declaring) => declaring || reftype == null ? Il2Wasm.Runtime.DynTypes.AsDeclaring(Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 4)), reftype) : reftype;
 
         public override Type ReflectedType
         {
@@ -217,6 +217,7 @@ namespace System.Reflection
         {
             int thunk = Il2Wasm.Runtime.Meta.I(Entry, 3);
             if (thunk == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("reading " + Name + " (the compiler kept no access for it)");
+            if (obj == null && IsStatic) obj = Il2Wasm.Runtime.DynTypes.StaticTarget(DeclaringType, ReflectedType);
             return Il2Wasm.Runtime.TypeInfo.Invoke(thunk, obj, null);
         }
 
@@ -245,6 +246,7 @@ namespace System.Reflection
         {
             int thunk = Il2Wasm.Runtime.Meta.I(((RuntimeFieldInfo)fi).Entry, 3);
             if (thunk == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("writing " + fi.Name + " (the compiler kept no access for it)");
+            if (obj == null && fi.IsStatic) obj = Il2Wasm.Runtime.DynTypes.StaticTarget(fi.DeclaringType, fi.ReflectedType);
             Il2Wasm.Runtime.TypeInfo.Invoke(thunk, obj, new object?[] { value });
         }
 

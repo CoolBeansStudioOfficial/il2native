@@ -184,6 +184,8 @@ public static class Inline
         // (a type initializer runs once: nothing to gain, and TimerQueue..cctor with CreateTimerQueues inlined leaves the timer
         // queues' objects live at the end of c127_everything_is_freed (a group-runtime path the call does not take): IL2WASM_INLINE_CCTOR=1 inlines in them)
         if (!s_inCctor && ctx.Method.Name.ToString() == ".cctor") return null;
+        // (shared canonical code: a body whose lookups name `this` and the instance it runs for is not spliced into another; nor is another into it, where the lookups would read the wrong context)
+        if (Il2Wasm.IL.Types.IlContext.CanonEnabled && (ctx.Method.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method is Il2Wasm.IL.Lower.ReflectionThunk { Ctor: { } rtm } && rtm.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any))) return null;
         var body = ctx.Body;
         var st = s_state.GetValue(plan, _ => new State());
         if (st.Done) return null;

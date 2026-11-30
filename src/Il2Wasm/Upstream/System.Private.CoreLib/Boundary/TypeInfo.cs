@@ -99,6 +99,14 @@ namespace Il2Wasm.Runtime
                 }
                 p += 12 + 4 * c;
             }
+            if (Rt.CanonOn())
+            {
+                // (reference-type arguments the program never names: the shared canonical code, DynTypes.cs)
+                var ids = new int[types.Length];
+                bool known = true;
+                for (int k = 0; k < ids.Length; k++) { if (types[k] is RuntimeType rk) ids[k] = rk.TypeId; else known = false; }
+                if (known && DynTypes.MakeGeneric(defId, ids) is int made && made >= 0) { Set(res, Type(made)); return; }
+            }
             throw new PlatformNotSupportedException("il2wasm: " + gt + " with these type arguments is not a type the program makes (no code exists for it)");
         }
 
@@ -113,6 +121,7 @@ namespace Il2Wasm.Runtime
                 if (Mem.LoadI32(p + 4) == id) { Set(res, Type(Mem.LoadI32(p))); return; }
                 p += 12 + 4 * c;
             }
+            if (Rt.CanonOn() && DynTypes.DefinitionOf(id) is int dd && dd >= 0) { Set(res, Type(dd)); return; }
             throw new InvalidOperationException(SR.InvalidOperation_NotGenericType);
         }
 

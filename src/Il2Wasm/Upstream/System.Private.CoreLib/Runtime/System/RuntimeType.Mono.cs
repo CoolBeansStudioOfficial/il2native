@@ -2192,7 +2192,7 @@ namespace System
                 // (a generic method's instances are reached through MakeGenericMethod, not listed)
                 if (Il2Wasm.Runtime.Meta.I(e, 10) is int gb && gb != 0 && Il2Wasm.Runtime.Meta.I(gb, 0) == 2) continue;
                 string mn = Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(e, 0));
-                if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, Il2Wasm.Runtime.Meta.I(e, 2), Il2Wasm.Runtime.Meta.I(e, 9) != id) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, mn)) continue;
+                if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, Il2Wasm.Runtime.Meta.I(e, 2), !Il2Wasm.Runtime.DynTypes.Declares(Il2Wasm.Runtime.Meta.I(e, 9), id)) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, mn)) continue;
                 list.Add(new RuntimeMethodInfo(e, mn, reflectedType));
             }
             return list.ToArray();
@@ -2229,7 +2229,7 @@ namespace System
                 // a property is public when an accessor is
                 int pf = Il2Wasm.Runtime.Meta.I(e, 2);
                 int flags = (pf & Il2Wasm.Runtime.Meta.FStatic) | ((pf & (256 | 512)) != 0 ? Il2Wasm.Runtime.Meta.FPublic : (pf & ~(Il2Wasm.Runtime.Meta.FPublic | 256 | 512)));
-                if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, flags, Il2Wasm.Runtime.Meta.I(e, 5) != id) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, pn)) continue;
+                if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, flags, !Il2Wasm.Runtime.DynTypes.Declares(Il2Wasm.Runtime.Meta.I(e, 5), id)) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, pn)) continue;
                 list.Add(new RuntimePropertyInfo(e, reflectedType));
             }
             return list.ToArray();
@@ -2412,7 +2412,7 @@ namespace System
             for (int i = 0; i < n; i++)
             {
                 int e = a + 4 * Il2Wasm.Runtime.Meta.FieldSize * i;
-                if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, Il2Wasm.Runtime.Meta.I(e, 2), Il2Wasm.Runtime.Meta.I(e, 4) != id) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(e, 0)))) continue;
+                if (!Il2Wasm.Runtime.Meta.Binds(bindingAttr, Il2Wasm.Runtime.Meta.I(e, 2), !Il2Wasm.Runtime.DynTypes.Declares(Il2Wasm.Runtime.Meta.I(e, 4), id)) || !Il2Wasm.Runtime.Meta.NameMatches(name, listType, Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(e, 0)))) continue;
                 list.Add(new RuntimeFieldInfo(e, reflectedType));
             }
             return list.ToArray();

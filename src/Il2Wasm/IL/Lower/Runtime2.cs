@@ -288,7 +288,7 @@ public sealed partial class IlCompiler
             }
             case "System.Object.GetType":
                 fl.PushArgs(n);
-                e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
+                e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
                 break;
             case "System.Double.ConvertToIntegerNative": case "System.Single.ConvertToIntegerNative":
             {
@@ -722,6 +722,16 @@ public sealed partial class IlCompiler
                 default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
             }
             e.End();
+            // (an id above the program's: a made instance, DynTypes.cs; it answers some kinds itself, the others as its template or definition does)
+            if (CanonTemplates.Count > 0)
+            {
+                e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If();
+                int dk = DynKind(kind);
+                if (kind == "array_of") { e.I32(-1); e.Op(WOp.Return); }
+                else if (dk >= 0) { e.I32(dk); e.Get(id); e.Call(_dynEntry!); e.Op(WOp.Return); }
+                else { e.Get(id); e.Call(_dynForward!); e.Set(id); }
+                e.End();
+            }
             e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If(); e.I32(0); e.Set(id); e.End();
             e.Get(id); e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(table); e.Op(WOp.I32Add); e.Load(WOp.I32Load);
         }
@@ -956,6 +966,20 @@ public sealed partial class IlCompiler
 
     WasmFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
     {
+        // (an instance generic method over type arguments, shared code: a thunk unpacks the closure that is the delegate's target (DynTypes.DynClosure))
+        if (!m.Signature.IsStatic && !m.OwningType.IsValueType && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any) && !virtualCall)
+        {
+            if (_thunks.TryGetValue(m, out var gf)) return gf;
+            var gin = Sig(m);
+            gf = Module.AddFunction("delegate thunk " + m, new FuncType(gin.Params, gin.Results));
+            _thunks[m] = gf;
+            var ge = new Emitter(gf);
+            ge.Get(0); ge.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ClosureContext"))); ge.GSet(CanonCtxGlobal());
+            ge.Get(0); ge.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ClosureTarget")));
+            for (int p = 1; p < gin.Params.Length; p++) ge.Get(p);
+            ge.Call(FunctionFor(m));
+            return gf;
+        }
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType) { if (virtualCall && m.IsVirtual && !m.IsFinal) { var ds = DispatchFor(m); _delegateVirtual.Add(ds); return ds; } return FunctionFor(m); }
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
@@ -976,6 +1000,8 @@ public sealed partial class IlCompiler
             e.Get(p);
             if (p == 0 && !m.Signature.IsStatic) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); }
         }
+        // (a static method of a template: the delegate's target is the Type of the instance it was made for)
+        if (m.Signature.IsStatic && (IlContext.IsCanonTemplate(m.OwningType) || m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any))) { e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ContextOf"))); e.GSet(CanonCtxGlobal()); }
         e.Call(FunctionFor(m));
         return f;
     }
