@@ -29,6 +29,8 @@ namespace Il2Wasm.IL.Memory;
 public sealed partial class ProgramSolution
 {
     public const int Cap = TypeSet.Cap;
+    // IL2WASM_TYPESETS_CAP=n (a diagnosis, not sound for the later passes that assume the cap): the type sets' cap.
+    static readonly int s_cap = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_CAP"), out int capEnv) ? capEnv : Cap;
     static readonly bool s_noTypeSets = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPESETS") == "1";
     static readonly bool s_typeSetsTrace = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_TRACE") == "1";
 
@@ -439,7 +441,7 @@ public sealed partial class ProgramSolution
     {
         if (a is not { } x || b is not { } y) return null;
         var u = Pool.Join(x, y);
-        if (u.Count > (_tokMode ? s_tokCap : Cap)) { _capped = true; return null; }
+        if (u.Count > (_tokMode ? s_tokCap : s_cap)) { _capped = true; return null; }
         return u;
     }
     bool _capped;
@@ -716,7 +718,7 @@ public sealed partial class ProgramSolution
         if (t.IsValueType) t = t.IsNullable ? t.Instantiation[0] : t;
         if (_coneSets.TryGetValue(t, out var r)) return r;
         var cone = t.IsValueType ? (Exact(t) is { } e ? e.Items.ToArray() : []) : ConeIds(t);
-        r = cone.Length > (_tokMode ? s_tokCap : Cap) ? null : Pool.Of(cone);
+        r = cone.Length > (_tokMode ? s_tokCap : s_cap) ? null : Pool.Of(cone);
         _coneSets[t] = r;
         return r;
     }
@@ -773,7 +775,7 @@ public sealed partial class ProgramSolution
     bool OnlyElements(IdSet s)
     {
         if (s.IsEmpty) return false;
-        foreach (int k in s.Items) if (k == LocalKey || Keys[k].Kind != KeyKind.Elem) return false;
+        foreach (int k in s.Items) if (k == LocalKey || Keys[k].Kind != KeyKind.Elem && !(!s_noLocalKeys && IsLocalVarKey(Keys[k]))) return false;
         return true;
     }
 
@@ -781,6 +783,57 @@ public sealed partial class ProgramSolution
     static TypeDesc? IsArrayDataReference(MethodDesc cm) =>
         cm.HasInstantiation && cm.Instantiation.Length == 1 && cm.GetName() == "GetArrayDataReference" && cm.Signature.Length == 1 && cm.Signature[0] is ArrayType
         && cm.OwningType is MetadataType { } t && t.GetName() == "MemoryMarshal" && t.GetNamespace() == "System.Runtime.InteropServices" ? cm.Instantiation[0] : null;
+
+    // IL2WASM_LOCAL_KEYS=1 (off by default: it did not split the component, and is not gated): a frame variable whose address is taken is unknown (one key for every frame, reads of it Top), as before.
+    static readonly bool s_noLocalKeys = Environment.GetEnvironmentVariable("IL2WASM_LOCAL_KEYS") != "1";
+    readonly Dictionary<int, TypeDesc?> _localTypes = new();
+
+    /// <summary>The key of a frame variable whose address is taken (Var, the method, the slot): what is stored through its address
+    /// goes there, and a load of the variable, or a read through its address, reads it with the fields of its type and the slots of the
+    /// type read (a store through an address the solve could not place goes to the slots).</summary>
+    int LocalVarKey(MethodDesc m, int slot, TypeDesc? type)
+    {
+        int id = Keys.Intern(new MemKey(KeyKind.Var, m, slot));
+        if (!_localTypes.ContainsKey(id)) _localTypes[id] = type;
+        return id;
+    }
+
+    static bool IsLocalVarKey(MemKey k) => k.Kind == KeyKind.Var && k.Target != null;
+
+    readonly Dictionary<TypeDesc, FieldDesc[]> _refFieldsOf = new();
+    FieldDesc[] RefFieldsOf(TypeDesc t)
+    {
+        if (_refFieldsOf.TryGetValue(t, out var r)) return r;
+        var l = new List<FieldDesc>();
+        var seen = new HashSet<TypeDesc>();
+        void Walk(TypeDesc x)
+        {
+            if (!x.IsValueType || x is not MetadataType mt || !seen.Add(x)) return;
+            foreach (var fd in mt.GetFields())
+            {
+                if (fd.IsStatic) continue;
+                if (fd.FieldType.IsValueType) Walk(fd.FieldType);
+                else if (Il2Wasm.IL.Ir.Kinds.Counted(fd.FieldType)) l.Add(fd);
+            }
+        }
+        Walk(t);
+        return _refFieldsOf[t] = [.. l];
+    }
+
+    /// <summary>A read of a frame variable's key: the key, the reference fields of the variable's type (a field's address names the
+    /// field's own key, not the variable's), and the slots of the type read.</summary>
+    IdSet? ReadLocal(State st, int keyId, TypeDesc? readType, TypeDesc? staticType, MethodDesc reader)
+    {
+        IdSet? acc = ReadKey(st, Keys[keyId], staticType, reader);
+        if (acc != null && _localTypes.TryGetValue(keyId, out var lt) && lt != null)
+            foreach (var fd in RefFieldsOf(lt)) { acc = Join(acc, ReadKey(st, FKey(fd), staticType, reader)); if (acc == null) break; }
+        if (acc != null)
+        {
+            if (readType == null) return null;
+            acc = Join(acc, ReadKey(st, MemKey.Slot(readType), staticType, reader));
+        }
+        return acc;
+    }
 
     int _localKey = -1;
     /// <summary>The key id that stands for the method's own frame variables (a LocA): writes through it are the
@@ -806,7 +859,7 @@ public sealed partial class ProgramSolution
         switch (a.Op)
         {
             case Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA when AddressKeyOf(a) is { } k: r = Pool.Of(Keys.Intern(k)); break;
-            case Opc.LocA: r = Pool.Of(LocalKey); break;
+            case Opc.LocA: r = s_noLocalKeys ? Pool.Of(LocalKey) : Pool.Of(LocalVarKey(m, (int)a.I, (a.Type as ByRefType)?.ParameterType)); break;
             // (a ref field's value: the addresses stored into that field, whichever span or struct holds it)
             case Opc.LdFld when !s_noRefFields && IsRef(a) && a.X is FieldDesc rf && rf.FieldType is ByRefType: r = ReadVar(st, new Var(VarKind.Key, null, 0, FKey(rf)), m); break;
             case Opc.Arg when IsRef(a): r = ReadVar(st, new Var(VarKind.AddrParam, m, (int)a.I, default), m); break;
@@ -869,7 +922,7 @@ public sealed partial class ProgramSolution
         if (AddrOf(m, addr, st, addrs) is { } keys)
         {
             IdSet? acc = IdSet.Empty;
-            foreach (int k in keys.Items) { if (k == LocalKey) return null; acc = Join(acc, ReadKey(st, Keys[k], staticType, m)); if (acc == null) break; }
+            foreach (int k in keys.Items) { if (k == LocalKey) return null; acc = Join(acc, !s_noLocalKeys && IsLocalVarKey(Keys[k]) ? ReadLocal(st, k, (addr.Type as ByRefType)?.ParameterType, staticType, m) : ReadKey(st, Keys[k], staticType, m)); if (acc == null) break; }
             return acc;
         }
         return addr.Type is ByRefType br ? ReadKey(st, MemKey.Slot(br.ParameterType), staticType, m) : null;
@@ -1249,9 +1302,11 @@ public sealed partial class ProgramSolution
             {
                 int slot = (int)n.I;
                 // (a variable whose address is taken, or a parameter's own storage: unknown)
-                if (ms.Taken.Contains(slot) || body.Vars[slot].ArgIndex >= 0) return null;
+                bool taken = ms.Taken.Contains(slot);
+                if (taken && s_noLocalKeys || body.Vars[slot].ArgIndex >= 0) return null;
                 IdSet? acc = IdSet.Empty;
                 if (ms.SlotStores.TryGetValue(slot, out var stores)) foreach (var x in stores) { acc = Join(acc, of(x)); if (acc == null) break; }
+                if (taken && acc != null) { var vt = body.Vars[slot].Type; acc = Join(acc, ReadLocal(st, LocalVarKey(m, slot, vt), vt, n.Type, m)); }
                 return acc;
             }
             case Opc.CastClass or Opc.IsInst when n.X is TypeDesc ct: return Filter(of(n.A[0]), ct);
