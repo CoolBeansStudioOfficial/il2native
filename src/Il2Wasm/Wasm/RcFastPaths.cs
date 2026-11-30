@@ -13,6 +13,8 @@ namespace Il2Wasm.Wasm;
 /// </summary>
 static class RcFastPaths
 {
+    /// <summary>A release of a count of -1 (immortal) is no call (IL2WASM_NO_RC_IMMORTAL=1: the call).</summary>
+    static readonly bool s_immortal = Environment.GetEnvironmentVariable("IL2WASM_NO_RC_IMMORTAL") != "1";
     static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2WASM_RC_FAST_DEBUG") == "1";
     static readonly bool s_destroys = Environment.GetEnvironmentVariable("IL2WASM_RC_FAST_DESTROY") == "1";
     // (default "loops": the counts inside loops, of every function, with a release of the last reference written out as
@@ -88,9 +90,13 @@ static class RcFastPaths
                     A(Op.LocalGet, p); A(Op.I32Const, 0); A(Op.I32Store, 0, 2);
                     A(Op.LocalGet, p); o.Add(new Instr { Op = Op.Call, Ref = destroy, Pos = ins.Pos, Inl = ins.Inl });
                     A(Op.Else);
+                    // (an immortal object, count -1, a string literal or a static's: nothing to do, as rt.release does)
+                    if (s_immortal) { A(Op.LocalGet, c); A(Op.I32Const, -1); A(Op.I32Ne); A(Op.If); }
                     A(Op.LocalGet, p); o.Add(ins);
+                    if (s_immortal) A(Op.End);
                     A(Op.End);
                 }
+                else if (isRelease && s_immortal) { A(Op.LocalGet, c); A(Op.I32Const, -1); A(Op.I32Ne); A(Op.If); A(Op.LocalGet, p); o.Add(ins); A(Op.End); }
                 else { A(Op.LocalGet, p); o.Add(ins); if (isRetain) A(Op.Drop); }
                 A(Op.End);
                 A(Op.End);
