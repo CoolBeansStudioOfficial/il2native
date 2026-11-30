@@ -165,7 +165,15 @@ public sealed class ProgramFacts : ISccpOracle
         if (rv is { } ret)
         {
             var hadR = _returns.TryGetValue(m, out var oldR);
-            if (VerifyMonotone && OnChange != null && hadR && !Val.Meet(oldR, ret).Equals(ret)) Violation($"worklist: the return of {m} rose from {oldR} to {ret}");
+            // (the worklist: a return is the meet of what it was and what the import gives now, never the new value alone: an import under
+            // more facts can give a value that is not below the one before (Typed X, then NonNull: two values neither of which is below
+            // the other), and the fact then goes to the point below both, so it only descends)
+            if (OnChange != null && hadR)
+            {
+                var met = Val.Meet(oldR, ret);
+                if (VerifyLog && !met.Equals(ret)) Console.Error.WriteLine($"join: the return of {m} met {oldR} and {ret} to {met}");
+                ret = met;
+            }
             _returns[m] = ret;
             if (OnChange != null && (!hadR || !oldR.Equals(ret))) OnChange('r', m);
         }
