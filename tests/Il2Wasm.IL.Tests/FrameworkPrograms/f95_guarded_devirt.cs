@@ -56,7 +56,7 @@ static class Program
         Console.WriteLine(counts[0] + " " + counts[1] + " " + counts[2] + " " + counts[3] + " " + sides);
 
         // a class constructed late: reflection, so the solve does not see it
-        var lateType = typeof(Program).Assembly.GetType("Late")!;
+        var lateType = typeof(Late);
         var late = (Shape)Activator.CreateInstance(lateType)!;
         var mixed = new Shape[] { shapes[0], late, shapes[1], late, shapes[2] };
         double la = 0; long ls = 0;
