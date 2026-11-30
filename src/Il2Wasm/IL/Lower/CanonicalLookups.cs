@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Memory;
 using Il2Wasm.IL.Types;
@@ -23,12 +24,14 @@ sealed partial class FunctionLowering
     {
         if (n.I == 0 || !IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
         var m = _body.Method;
-        if (m.Signature.IsStatic || !IlContext.IsCanonTemplate(m.OwningType) || m.IsGenericMethodDefinition) return null;
+        if (!IlContext.IsCanonTemplate(m.OwningType) || m.IsGenericMethodDefinition) return null;
         var rd = RdRegistry.Get(n.I);
         TypeDesc? t = n.Op switch
         {
             Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr => rd as TypeDesc,
             Opc.NewObj => (rd as MethodDesc)?.OwningType,
+            Opc.LdSFld or Opc.StSFld or Opc.LdSFldA => (rd as FieldDesc)?.OwningType,
+            Opc.Call => rd is MethodDesc { Signature.IsStatic: true } sm ? sm.OwningType : null,
             _ => null,
         };
         return t != null && C.RdExpression(t) != null ? t : null;
@@ -37,9 +40,17 @@ sealed partial class FunctionLowering
     readonly System.Collections.Generic.Dictionary<TypeDesc, int> _rdTids = new();
 
     /// <summary>The lookups of the method's nodes, made once on entry: the plan lets go of `this` after its last use in the IR, which these are not.</summary>
+    int _rdCtx = -1;
+
     void PrepareRdLookups()
     {
         if (!IlContext.CanonEnabled) return;
+        if (_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
+        {
+            // (a static method of a template: the instance it runs for is in the context global the caller set)
+            _rdCtx = E.AddLocal(ValType.I32);
+            E.GGet(C.CanonCtxGlobal()); E.Set(_rdCtx);
+        }
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
                 if (n.I != 0 && RdTypeOf(n) is { } t && !_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
@@ -54,10 +65,30 @@ sealed partial class FunctionLowering
         var def = m.OwningType.GetTypeDefinition();
         C.Reflectable(def);
         int tid = E.AddLocal(ValType.I32);
-        E.Get(0); E.Tid(C.TypeId(def)); E.I32Addr(C.RdExpression(rdType)!);
-        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Lookup")));
+        E.Get(_rdCtx >= 0 ? _rdCtx : 0); E.Tid(C.TypeId(def)); E.I32Addr(C.RdExpression(rdType)!);
+        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", _rdCtx >= 0 ? "LookupOn" : "Lookup")));
         E.Set(tid);
         return tid;
+    }
+
+    /// <summary>The address of a static field of an instance a node names: its block of statics for the exact instance, plus the field's offset.</summary>
+    bool TryRdStaticAddr(Node n, FieldDesc f)
+    {
+        if (n.I == 0 || RdTypeOf(n) is not { } owner || f.IsThreadStatic || f.IsLiteral || f.HasRva) return false;
+        int tid = RdTid(n, owner);
+        E.Get(tid); E.I32(Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType) ? 1 : 0);
+        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")));
+        E.I32(f.Offset.AsInt); E.Op(WOp.I32Add);
+        return true;
+    }
+
+    /// <summary>A call of a static method of an instance: the instance it runs for is put in the context global before the call, and its statics made.</summary>
+    void RdStaticCallContext(Node n)
+    {
+        if (n.I == 0 || RdTypeOf(n) is not { } owner) return;
+        int tid = RdTid(n, owner);
+        E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")));
+        E.Get(tid); E.GSet(C.CanonCtxGlobal());
     }
 
     /// <summary>A node of shared code lowered through a lookup (typeof, a cast, a type test, an array); false: it is not one.</summary>

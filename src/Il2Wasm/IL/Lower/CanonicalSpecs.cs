@@ -31,7 +31,13 @@ public sealed partial class IlCompiler
 
     readonly List<TypeDesc> _canonTemplateList = [];
     int _canonScan;
-    WasmFunction? _dynIsInst, _dynEntry, _dynForward;
+    WasmFunction? _dynIsInst, _dynEntry, _dynForward, _runCctor, _programStatics;
+    internal readonly WasmGlobal CanonCtx = new("__canon_ctx", ValType.I32, true, 0);
+    bool _canonCtxAdded;
+    /// <summary>The global the instance a static method of a template runs for is passed in (read at entry: DynTypes.RunCctor and the calls of shared code set it).</summary>
+    internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
+    WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
+    WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
 
     /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2WASM_CANONICAL=1).</summary>
@@ -71,9 +77,20 @@ public sealed partial class IlCompiler
             _dynForward = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Forward"));
             _dynIsInst = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "IsInstance"));
             _ = ExactTidFn; _ = CanonInfoTable;
+            _ = RunCctorFn; _ = ProgramStaticsFn;
+            FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupOn"));
             // (__Canon has an id: the arguments of a template name it)
             TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType);
             any = true;
+        }
+        // (the static constructors the generated parts call: a template's, and those of the instances of its definition the program makes)
+        foreach (var t in _canonTemplateList)
+            if (t.GetStaticConstructor() is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
+        {
+            var defs = _canonTemplateList.Select(c => c.GetTypeDefinition()).ToHashSet();
+            foreach (var t in _constructedOrder.ToList())
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition())
+                    && t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
         }
         // (the instances the program makes of a definition with a template are types a made instance can be asked to be: they have names and arguments)
         foreach (var t in _types.ToList())
@@ -193,7 +210,12 @@ public sealed partial class IlCompiler
         W(_typeIds.ContainsKey(_ctx.CanonType) ? final(_ctx.CanonType) : -1);
         var templates = CanonTemplates.Where(t => _typeIds.ContainsKey(t) && _typeIds.ContainsKey(t.GetTypeDefinition())).ToList();
         W(templates.Count);
-        foreach (var t in templates) { W(final(t.GetTypeDefinition())); W(final(t)); W(IlContext.HiddenIdOffset((DefType)t)); }
+        foreach (var t in templates)
+        {
+            var dt = (DefType)t;
+            W(final(t.GetTypeDefinition())); W(final(t)); W(IlContext.HiddenIdOffset(dt));
+            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0);
+        }
         W(_specDefs.Count);
         foreach (var def in _specDefs)
         {
@@ -205,7 +227,7 @@ public sealed partial class IlCompiler
         }
         var relocs = new List<(int, IAddress)>();
         // (a spec's variance word: found by walking the written blob once more)
-        int p = 12 + 12 * templates.Count + 4;
+        int p = 12 + 24 * templates.Count + 4;
         foreach (var def in _specDefs)
         {
             if (VarianceBlobOfDefinition(def) is { } vb) relocs.Add((p + 8, vb));
@@ -251,6 +273,44 @@ public sealed partial class IlCompiler
         if (!any) return null;
         if (!_varianceKeys.TryGetValue(def, out var key)) _varianceKeys[def] = key = _varianceKeys.Count + 1;
         return DataBlob([.. System.BitConverter.GetBytes(key), .. System.BitConverter.GetBytes(vs.Length), .. vs.SelectMany(System.BitConverter.GetBytes)], 4);
+    }
+
+    /// <summary>rt.run_cctor(template, instance): the template's static constructor, its lookups answering for the instance; rt.program_statics(type, kind):
+    /// the statics block of an instance of a template's definition the program makes (its initializer run).</summary>
+    void EmitStaticsSupport(System.Func<TypeDesc, int> final)
+    {
+        if (_runCctor != null)
+        {
+            var e = new Emitter(_runCctor);
+            foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x) && x.GetStaticConstructor() != null))
+            {
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                e.Get(1); e.GSet(CanonCtxGlobal()); e.Call(FunctionFor(t.GetStaticConstructor()!)); e.Op(WOp.Return);
+                e.End();
+            }
+            e.Op(WOp.Unreachable);
+        }
+        if (_programStatics != null)
+        {
+            var e = new Emitter(_programStatics);
+            var defs = CanonTemplates.Select(t => t.GetTypeDefinition()).ToHashSet();
+            foreach (var t in _constructedOrder.ToList())
+            {
+                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || IlContext.IsCanonTemplate(t) || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !defs.Contains(t.GetTypeDefinition())) continue;
+                var dt = (DefType)t;
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                CctorCheck(e, t);
+                for (int kind = 0; kind < 2; kind++)
+                {
+                    int size = kind == 0 ? dt.NonGCStaticFieldSize.AsInt : dt.GCStaticFieldSize.AsInt;
+                    if (size <= 0) continue;
+                    e.Get(1); e.I32(kind); e.Op(WOp.I32Eq); e.If(); e.I32Addr(StaticBlock(t, kind)); e.Op(WOp.Return); e.End();
+                }
+                e.I32(0); e.Op(WOp.Return);
+                e.End();
+            }
+            e.I32(0);
+        }
     }
 
     /// <summary>rt.exact_tid(object): the header's id, or a template's hidden word.</summary>

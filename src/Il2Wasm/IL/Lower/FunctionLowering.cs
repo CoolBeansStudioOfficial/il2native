@@ -655,7 +655,7 @@ sealed partial class FunctionLowering
     void EmitOp(Node n)
     {
         if (n.I != 0 && TryRdOp(n)) return;
-        if (CanonDependent(n) is { } unsupported && !(n.Op == Opc.NewObj && RdTypeOf(n) != null))
+        if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null && !(n.X is FieldDesc { IsThreadStatic: true })))
         {
             E.I32Addr(C.StringLiteral(unsupported));
             E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
@@ -928,10 +928,9 @@ sealed partial class FunctionLowering
             case Opc.LdSFld:
             {
                 var f = (FieldDesc)n.X!;
-                C.CctorCheck(E, f.OwningType);
-                C.EmitStaticAddr(E, f);
+                if (!TryRdStaticAddr(n, f)) { C.CctorCheck(E, f.OwningType); C.EmitStaticAddr(E, f); }
                 if (n.Kind == VK.Struct) { LoadStruct(n); return; }
-                if (n.Kind == VK.Ref && !IlCompiler.ThreadBuild) C.NoteStableStatic(_fn, _body.Method, f, C.StaticAddress(f));
+                if (n.Kind == VK.Ref && !IlCompiler.ThreadBuild && n.I == 0) C.NoteStableStatic(_fn, _body.Method, f, C.StaticAddress(f));
                 LoadCounted(f.FieldType, 0, n, threadLocal: f.IsThreadStatic);
                 Set(n);
                 return;
@@ -939,11 +938,12 @@ sealed partial class FunctionLowering
             case Opc.StSFld:
             {
                 var f = (FieldDesc)n.X!;
-                C.CctorCheck(E, f.OwningType);
+                bool rdStatic = n.I != 0 && RdTypeOf(n) != null && !f.IsThreadStatic && !f.IsLiteral && !f.HasRva;
+                if (!rdStatic) C.CctorCheck(E, f.OwningType);
                 int addr = Temp(ValType.I32);
                 // (a static readonly field's object stays out of groups: it lasts as long as the program, and what
                 // many structures share from such fields does not make one group of them all, Rt.ArenaPin)
-                if (C.PinsStatic(f) || C.PinsStaticElements(f))
+                if (!rdStatic && (C.PinsStatic(f) || C.PinsStaticElements(f)))
                 {
                     Get(n.A[0]); if (C.PinsStatic(f)) E.Call(C.ArenaPinFn);
                     if (C.PinsStaticElements(f)) { E.I32(IlCompiler.ArrayDataOffset((ArrayType)f.FieldType)); E.Call(C.ArenaPinElementsFn); }
@@ -951,7 +951,8 @@ sealed partial class FunctionLowering
                 }
                 // (the threaded build's one empty array of a static: immortal, so no thread's counts on it write, Memory/Threads.cs)
                 if (IlCompiler.ThreadBuild && C.Solution is { } immortalSol && immortalSol.ThreadEscape.ImmortalEmptyStatic(f)) { Get(n.A[0]); E.I32(-1); E.Store(WOp.I32Store); }
-                C.EmitStaticAddr(E, f); E.Set(addr);
+                if (!TryRdStaticAddr(n, f)) C.EmitStaticAddr(E, f);
+                E.Set(addr);
                 StoreAt(addr, 0, n.A[0], f.FieldType, (n.Moves & 1) != 0, n);
                 MovedOut(n);
                 return;
@@ -959,8 +960,7 @@ sealed partial class FunctionLowering
             case Opc.LdSFldA:
             {
                 var f = (FieldDesc)n.X!;
-                C.CctorCheck(E, f.OwningType);
-                C.EmitStaticAddr(E, f);
+                if (!TryRdStaticAddr(n, f)) { C.CctorCheck(E, f.OwningType); C.EmitStaticAddr(E, f); }
                 Set(n);
                 return;
             }
@@ -1428,12 +1428,14 @@ sealed partial class FunctionLowering
             return;
         }
         if (kind == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Op(WOp.Drop); }
-        if (kind == CallKind.Direct) C.CctorCheckForCall(E, m);
+        bool rdCall = kind == CallKind.Direct && n.I != 0 && RdTypeOf(n) != null;
+        if (kind == CallKind.Direct && !rdCall) C.CctorCheckForCall(E, m);
         if (kind != CallKind.Direct) EntryOnly(n);
         // (a call that adds an element to a part list or removes one: Lower/Parts.cs)
         Action? afterWrapped = C.Parts && C.Groups.IsPartListMethod(m) && _body.Method.OwningType != m.OwningType ? PartListWrap(n, m) : null;
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
+        if (rdCall) RdStaticCallContext(n);
         E.Call(kind == CallKind.Direct ? Direct(n, m) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
@@ -1617,7 +1619,7 @@ sealed partial class FunctionLowering
             return;
         }
         C.Constructed(t);
-        C.CctorCheckForCall(E, ctor);
+        if (RdTypeOf(n) == null) C.CctorCheckForCall(E, ctor);
         // (2.3: an object that does not outlive the frame is made in it)
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
         else if (RdTypeOf(n) is { } rdNew) { int rtid = RdTid(n, rdNew); E.Get(rtid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate"))); Set(n); }

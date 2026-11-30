@@ -1342,6 +1342,8 @@ public sealed partial class IlCompiler
             case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
+            case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
+            case "DynTypes.ProgramStatics": e.Call(ProgramStaticsFn); break;
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
@@ -1697,6 +1699,7 @@ public sealed partial class IlCompiler
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
         FillCanonInfo(Final, _types.Count + 2);
         EmitExactTid(Final);
+        EmitStaticsSupport(Final);
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
         EmitArrayFns(Final);

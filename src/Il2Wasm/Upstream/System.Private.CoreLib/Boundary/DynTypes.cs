@@ -13,7 +13,7 @@ namespace Il2Wasm.Runtime
 {
     public static unsafe class DynTypes
     {
-        /// <summary>The compiler's table: [static type count, __Canon's id, count, (definition id, template id, hidden word offset)...], then the specs
+        /// <summary>The compiler's table: [static type count, __Canon's id, count, (definition id, template id, hidden word offset, plain statics size, reference statics size, has a static constructor)...], then the specs
         /// (count, then per definition: id, parameter count, variance blob, base expression, interface count, interface expressions).</summary>
         [Intrinsic] public static extern int Info();
         /// <summary>The id of the object's exact type: its header's, or a canonical template's hidden word.</summary>
@@ -28,7 +28,7 @@ namespace Il2Wasm.Runtime
         // The records: s_table is raw memory of record addresses; a record is [definition, template (-1: none), argument count, name (0: not made),
         // interfaces blob (0), base id (-2: not made), variance blob (0: not looked for), arguments...].
         static int s_table, s_capacity, s_count, s_lock;
-        const int RDef = 0, RTemplate = 4, RCount = 8, RName = 12, RIfaces = 16, RBase = 20, RFixed = 24;
+        const int RDef = 0, RTemplate = 4, RCount = 8, RName = 12, RIfaces = 16, RBase = 20, RStatic0 = 24, RStatic1 = 28, RInit = 32, RFixed = 36;
 
         public static bool IsDynamic(int id) => id >= Base && (id & 0x40000000) == 0 && id - Base < s_count;
 
@@ -41,7 +41,7 @@ namespace Il2Wasm.Runtime
         public static int TemplateOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 12 * i) == def) return Mem.LoadI32(info + 16 + 12 * i);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 24 * i) == def) return Mem.LoadI32(info + 16 + 24 * i);
             return -1;
         }
 
@@ -49,14 +49,14 @@ namespace Il2Wasm.Runtime
         public static int HiddenOffset(int template)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 12 * i) == template) return Mem.LoadI32(info + 20 + 12 * i);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 24 * i) == template) return Mem.LoadI32(info + 20 + 24 * i);
             return -1;
         }
 
         static int SpecOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            int p = info + 12 + 12 * n;
+            int p = info + 12 + 24 * n;
             int count = Mem.LoadI32(p);
             p += 4;
             for (int i = 0; i < count; i++)
@@ -153,6 +153,7 @@ namespace Il2Wasm.Runtime
                 int rec = Rt.Alloc(RFixed + 4 * args.Length);
                 Mem.StoreI32(rec + RDef, def); Mem.StoreI32(rec + RTemplate, template); Mem.StoreI32(rec + RCount, args.Length);
                 Mem.StoreI32(rec + RName, 0); Mem.StoreI32(rec + RIfaces, 0); Mem.StoreI32(rec + RBase, -2);
+                Mem.StoreI32(rec + RStatic0, 0); Mem.StoreI32(rec + RStatic1, 0); Mem.StoreI32(rec + RInit, 0);
                 for (int k = 0; k < args.Length; k++) Mem.StoreI32(rec + RFixed + 4 * k, args[k]);
                 if (s_count == s_capacity)
                 {
@@ -235,6 +236,59 @@ namespace Il2Wasm.Runtime
             throw new PlatformNotSupportedException("shared generic code: the type arguments of " + TypeInfo.FullName(ExactTypeId(o)) + " are not known");
         }
 
+        // ---- statics: a made instance has statics of its own (NativeAOT's per-instantiation static bases), made when first needed
+
+        /// <summary>Runs the static constructor of a template for an instance (the compiler's: sets the instance as the context the constructor's lookups read).</summary>
+        [Intrinsic] static extern void RunCctor(int template, int tid);
+        /// <summary>The statics block of an instance the program makes itself (the compiler's: its static initializer has run).</summary>
+        [Intrinsic] static extern int ProgramStatics(int tid, int kind);
+
+        static int TemplateRow(int template)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 8);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 24 * i) == template) return info + 12 + 24 * i;
+            return 0;
+        }
+
+        /// <summary>The statics of a made instance exist and its static constructor has run (a static access, a static call and a new object of it ask).</summary>
+        public static void EnsureStatics(int tid)
+        {
+            if (!IsDynamic(tid)) return;
+            int r = Rec(tid);
+            if (Mem.LoadI32(r + RInit) != 0) return;
+            Mem.StoreI32(r + RInit, 1);
+            int template = Mem.LoadI32(r + RTemplate), row = TemplateRow(template);
+            if (row == 0) return;
+            int plain = Mem.LoadI32(row + 12), refs = Mem.LoadI32(row + 16);
+            if (plain > 0) { int b = Rt.Alloc(plain); Mem.Fill(b, 0, plain); Mem.StoreI32(r + RStatic0, b); }
+            if (refs > 0) { int b = Rt.Alloc(refs); Mem.Fill(b, 0, refs); Mem.StoreI32(r + RStatic1, b); }
+            if (Mem.LoadI32(row + 20) != 0) RunCctor(template, tid);
+        }
+
+        /// <summary>The block of statics (0 plain, 1 references) of an instance: a made one's own, or the program's for an instance it makes.</summary>
+        public static int StaticBase(int tid, int kind)
+        {
+            if (!IsDynamic(tid)) return ProgramStatics(tid, kind);
+            EnsureStatics(tid);
+            return Mem.LoadI32(Rec(tid) + (kind == 0 ? RStatic0 : RStatic1));
+        }
+
+        /// <summary>Lookup for a static method of a template: the context is an instance id, not an object.</summary>
+        public static int LookupOn(int exact, int ownerDef, int expr)
+        {
+            for (int x = exact; x >= 0; x = TypeInfo.BaseId(x))
+            {
+                if (DefOf(x) != ownerDef) continue;
+                int ga = TypeInfo.GenericArgs(x), n = Mem.LoadI32(ga);
+                var args = new int[n];
+                for (int i = 0; i < n; i++) args[i] = Mem.LoadI32(ga + 4 + 4 * i);
+                int p = expr, id = Eval(ref p, args);
+                if (id < 0) throw new PlatformNotSupportedException("shared generic code: a type over a value-type argument is not supported");
+                return id;
+            }
+            throw new PlatformNotSupportedException("shared generic code: the type arguments of " + TypeInfo.FullName(exact) + " are not known");
+        }
+
         /// <summary>The cast that failed, as a cast throws it.</summary>
         public static void CastFailed(object o, int target)
             => throw new System.InvalidCastException("Unable to cast object of type '" + TypeInfo.FullName(ExactTypeId(o)) + "' to type '" + TypeInfo.FullName(target) + "'.");
@@ -243,6 +297,7 @@ namespace Il2Wasm.Runtime
         public static int Allocate(int tid)
         {
             int header = IsDynamic(tid) ? Forward(tid) : tid;
+            EnsureStatics(tid);
             int o = Rt.AllocObject(TypeInfo.Size(tid), header);
             if (header != tid) Mem.StoreI32(o + HiddenOffset(header), tid);
             return o;
