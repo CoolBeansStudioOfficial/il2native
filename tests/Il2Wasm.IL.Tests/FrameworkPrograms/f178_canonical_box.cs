@@ -26,6 +26,11 @@ static class Program
             object fruit = Activator.CreateInstance(Type.GetType(name)!)!;
             closed.GetMethod("Set")!.Invoke(box, new[] { fruit });
             Console.WriteLine(box + " " + closed.GetMethod("Get")!.Invoke(box, null) + " " + closed.GetField("Sets")!.GetValue(box));
+            // an argument of the wrong type for this instance: Invoke checks it against the exact type argument
+            object wrong = Activator.CreateInstance(Type.GetType(name == "Apple" ? "Pear" : "Apple")!)!;
+            try { closed.GetMethod("Set")!.Invoke(box, new[] { wrong }); Console.WriteLine("accepted"); }
+            catch (ArgumentException e) { Console.WriteLine(e.GetType().Name + ": " + e.Message); }
+            Console.WriteLine(box);
         }
     }
 }
