@@ -663,9 +663,14 @@ Lobster's `FlipSpeculative`. SPEC 4.1 "Retroactive owners": behaviour never chan
 **Proof 1: no write to the path during the interval.** For each key k of the path, and for the root:
 
 - no `StFld`/`StElem`/`StSFld`/`VarSt`/`StInd` with key k in the interval, on a base that may alias. Aliasing is
-  type-based by key, as Gel and `FieldBorrows` do. A store whose base is provably the borrow's own base value (the
-  same SSA value, or `Below` it) and stores the borrowed value itself is a **self-store** and does not break the
-  borrow (`FieldBorrows.SelfStoreMark`, `FieldBorrows.cs:241`);
+  type-based by key, as Gel and `FieldBorrows` do. A store of the borrowed value itself (the group's one load of the key,
+  or a cast of it) is a **self-store** and does not break the borrow, on any base (`Borrows.StoresOwnSlot`). The store
+  retains the new value before it releases the old one, so the uncounted load stays safe: if the base is the borrow's
+  own, the slot gets back what it held; if not, the borrowed value's own slot is untouched and keeps its count, whatever
+  the displaced old value is. This holds only while the load is the group's only reader of the key and the group has no
+  phi: another read, or a phi that may carry one (`for (n = h; n != null;) { next = n.Next; n.Next = prev; prev = n; n = next; }`:
+  `prev` is a phi of `n`), may be the very value the store displaces and releases, whose count was that slot's. That is
+  a write to the path, and the borrow flips (c217);
 - no call in the interval whose `Mods ∪ ReleaseEffects` contains k or is `Wild`;
 - no release in the interval whose `DestroyEffects` contains k (3.6);
 - no throw point in the interval whose handler path can run a filter that writes k (7.2);
