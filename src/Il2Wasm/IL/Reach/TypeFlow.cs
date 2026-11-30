@@ -795,7 +795,7 @@ public sealed class FlowSolver
                     foreach (var t in rv.Types)
                         foreach (var def in GenericMethods(t, name, scope))
                         {
-                            if ((unknown || args == null) && def.Instantiation.Length == (mk.Args?.Length ?? def.Instantiation.Length)) OpenMethodDefs.Add(def);
+                            if ((unknown || args == null) && name != null && def.Instantiation.Length == (mk.Args?.Length ?? def.Instantiation.Length)) OpenMethodDefs.Add(def); // (a method named by a string: its definition is what the call may be made on)
                             if (args == null || def.Instantiation.Length != args.Count) continue;
                             foreach (var combo in Combos(args))
                                 if (MakeMethod(def, combo) is { } made && seenM.Add(made)) MadeMethods.Add(made);
