@@ -29,6 +29,8 @@ public static class RedundantLoads
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_REDUNDANT_LOADS") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_REDUNDANT_LOADS_TRACE") == "1";
+    /// <summary>IL2WASM_REDUNDANT_LOADS_ADDRESSED=1 (a diagnostic): no load of a field whose address the body takes is merged.</summary>
+    static readonly bool s_skipAddressed = Environment.GetEnvironmentVariable("IL2WASM_REDUNDANT_LOADS_ADDRESSED") == "1";
     public static int Total; static int s_taken;
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_REDUNDANT_LOADS_LIMIT"), out var lim) ? lim : -1;
 
@@ -88,7 +90,7 @@ public static class RedundantLoads
                     KillSet(pb.CctorEffects(ctx.Method, n));
                 switch (n.Op)
                 {
-                    case Opc.LdFld or Opc.LdSFld when n.X is FieldDesc f && n.Kind != VK.Struct && !n.Volatile && !addressed.Contains(f) && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral
+                    case Opc.LdFld or Opc.LdSFld when n.X is FieldDesc f && n.Kind != VK.Struct && !n.Volatile && !(s_skipAddressed && addressed.Contains(f)) && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral
                         && (n.Op == Opc.LdSFld ? f.IsStatic : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
                     {
                         var key = new LKey(n.Op, f, n.Op == Opc.LdFld ? n.A[0] : null);

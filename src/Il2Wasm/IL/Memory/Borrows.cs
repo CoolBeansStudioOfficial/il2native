@@ -69,6 +69,8 @@ public static class Borrows
     internal static readonly bool NoInitOnly = Env("IL2WASM_NO_INIT_ONLY");
     internal static readonly bool NoCctorStatics = Env("IL2WASM_NO_CCTOR_STATICS");
     internal static readonly bool NoSelfStores = Env("IL2WASM_NO_SELF_STORES");
+    /// <summary>IL2WASM_NO_PROVENANCE=1: a store through a reinterpreted ref names only its own shape's key, as before.</summary>
+    internal static readonly bool NoProvenance = Env("IL2WASM_NO_PROVENANCE");
     internal static readonly bool NoReturnMods = Env("IL2WASM_NO_RETURN_MODS");
     internal static readonly bool BreakSpec = Env("IL2WASM_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2WASM_INIT_ONLY_BREAK");
@@ -678,7 +680,7 @@ sealed class Analyzer
     /// <summary>The node's own effect on the group's keys; true when it breaks the group (and the group failed).</summary>
     bool Effect(Group g, Node n, HashSet<Node> members, AliasSet alias, int varSlot)
     {
-        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null;
+        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null;
         if (g.FieldVar >= 0 && (n.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld) && n.A.Any(a => a.Op == Opc.LocA && (int)a.I == g.FieldVar))
         {
             Fail(g, Borrows.Stat.FlipVarWrite, new BorrowEvidence(KeySet.Empty, false, false));
@@ -686,7 +688,10 @@ sealed class Analyzer
         }
         switch (n.Op)
         {
-            case Opc.StFld when n.X is FieldDesc f: stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType; break;
+            case Opc.StFld when n.X is FieldDesc f:
+                stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType;
+                if (n.A.Length > 0 && n.A[0].Kind != VK.Ref) extra = MethodSummary.Provenance(n.A[0]).ToList();
+                break;
             case Opc.StSFld when n.X is FieldDesc sf: stored = MemKey.Static(sf); value = n.A.ElementAtOrDefault(0); oldType = sf.FieldType; break;
             case Opc.StElem:
                 stored = n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? _body.Method.Context.GetWellKnownType(WellKnownType.Object));
@@ -696,6 +701,7 @@ sealed class Analyzer
             {
                 var addr = n.A[0];
                 var t = n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type;
+                extra = MethodSummary.Provenance(addr).ToList();
                 value = n.Op == Opc.StInd ? n.A.ElementAtOrDefault(1) : null; oldType = t;
                 switch (addr.Op)
                 {
@@ -733,6 +739,10 @@ sealed class Analyzer
         if (!cc.IsEmpty && alias.Hits(cc)) { Fail(g, Borrows.Stat.FlipCctor, new BorrowEvidence(cc, false, false)); return true; }
         if (Borrows.BreakSpec) return false;
         if (wild && (alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
+        // (a store through a ref a reinterpreting call made writes the location of the original ref too: Summary.Provenance)
+        if (extra != null && !Borrows.NoProvenance)
+            foreach (var ek in extra)
+                if (ek.Kind != KeyKind.Var && alias.Hits(ek)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ek)), false), false, false)); return true; }
         if (stored is not { } k) return false;
         bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value, members));
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
