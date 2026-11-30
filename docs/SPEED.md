@@ -197,3 +197,21 @@ path) is a call that does not return, or the call is moved out of the loop's bod
 loops. The null test, the exact type test as a call and the inliner were not the cause (each was ruled out). It did not make the
 guarded form faster than the stubs for two calls on one receiver (1.33 against 1.05 ms; NativeAOT 0.86): its second chain tests
 the class again, where NativeAOT's loop has one chain for both calls. The pass is parked, not merged.
+
+## Allocation in a fragmented heap (2026-11-30, claude/linkedlist-speed; scratch tests/out/ll/Fr.cs, Fr2.cs, Fr3.cs)
+
+The same code on both sides (five classes of 24 to 136 bytes mixed), ns per operation, node/V8, il2wasm against NativeAOT-LLVM's wasm.
+- Churn of a live array (replace a random slot: one allocation and the free of the old object), 60k live objects: il2wasm 16.5 to 18.7 on a fresh heap and
+  18.5 to 20.7 after a fragmenting phase (400k mixed objects, 70 percent freed at random), +10 percent; NativeAOT 74 to 81 and 81 to 96 (its collections included).
+  An allocation dropped at once (a temporary): il2wasm 15.8 to 19.5 and 14.6 to 15.3, no difference; NativeAOT 21.6 to 22.4 and 26 to 27.
+- Steady state over 60 rounds (300k live objects, each round replaces 70 percent of them at random and makes 100k temporaries): il2wasm 47 (round 1,
+  fresh), then 75, 78, 85, 85, 87, 86 (rounds 5, 10, 20, 40, 60): settled by round 10, no drift. NativeAOT 86 to 90 in the rounds without a collection and
+  260 to 395 in those with one. With 20k live objects (cache resident): il2wasm 37 from round 10 on, NativeAOT 21 to 22 without a collection and 100 to 107 with.
+- What the fresh-to-fragmented difference is: cache misses (the old object's count, its page header, the cold block allocated), not the allocator: the
+  alloc-and-drop case does not change, and the same code with 20k live objects is 37 ns where 300k is 85. Counting memory pays them where NativeAOT's bump allocation
+  pays a collection later.
+- The page choice (Runtime.cs PageAlloc): a current page per size class, its freed-block list then its bump pointer; an exhausted page leaves; a block freed into a
+  page that is not current links the page into the size's ring of pages with freed blocks on its first freed block, and the page is not current again at once: the next
+  page is picked from the ring's back (freed last, in cache), then up to 8 from the front for one nearly empty (1/8 used) or no longer being emptied (a quarter free
+  and no block lost over 4 takes), else an empty page unless memory would have to grow. The loop runs once a page (60 to 170 blocks), not once an object. No change made.
+- Not measured: the page-choice loop's share in a fragmented run, worst frames after hours (tools/frames.mjs), a mix of many more size classes.
