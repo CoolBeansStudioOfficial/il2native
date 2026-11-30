@@ -1,4 +1,5 @@
 // GC.GetGeneration reached only through reflection (no program assembly refers to it by name): the build still records the births.
+// Only relations that hold whenever an allocation-driven collection happens to fire are printed.
 using System;
 using System.Reflection;
 
@@ -11,11 +12,16 @@ static class Program
         var get = typeof(GC).GetMethod("GetGeneration", new[] { typeof(object) })!;
         GC.Collect();
         var n = new Node { Id = 1 };
-        Console.WriteLine("new " + get.Invoke(null, new object[] { n }));
+        int g0 = (int)get.Invoke(null, new object[] { n })!;
+        Console.WriteLine("new is young " + (g0 <= 1));
         GC.Collect(0);
-        Console.WriteLine("after collect(0) " + get.Invoke(null, new object[] { n }));
+        int g1 = (int)get.Invoke(null, new object[] { n })!;
+        Console.WriteLine("after collect(0) at least 1 " + (g1 >= 1 && g1 >= g0));
         GC.Collect(1);
-        Console.WriteLine("after collect(1) " + get.Invoke(null, new object[] { n }));
+        int g2 = (int)get.Invoke(null, new object[] { n })!;
+        Console.WriteLine("after collect(1) at least 1 " + (g2 >= g1));
+        GC.Collect();
+        Console.WriteLine("after full collect " + get.Invoke(null, new object[] { n }));
         GC.KeepAlive(n);
     }
 }
