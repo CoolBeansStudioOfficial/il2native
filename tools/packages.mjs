@@ -38,19 +38,21 @@ function framework() {
 }
 
 mkdirSync(join(out, 'native'), { recursive: true });
+// (the native library needs Emscripten's clang: only the native probe builds it, the managed probes run without it)
+const needNative = process.argv.slice(2).filter((x) => !x.startsWith('--')).length === 0 || process.argv.includes('native');
 // 1. the native library, both builds
 const src = join(libDir, 'nativelib.c');
-must(exe('clang'), ['--target=wasm32', '-O2', '-fPIC', '-nostdlib', '-matomics', '-mbulk-memory', '-fvisibility=hidden',
+if (needNative) must(exe('clang'), ['--target=wasm32', '-O2', '-fPIC', '-nostdlib', '-matomics', '-mbulk-memory', '-fvisibility=hidden',
   '-Wl,-shared', '-Wl,--shared-memory', '-Wl,--no-entry', '-Wl,--export-dynamic', '-o', join(out, 'native', 'nativelib.wasm'), src]);
-must(exe('clang'), ['--target=x86_64-pc-windows-msvc', '-O2', '-c', '-o', join(out, 'native', 'nativelib.obj'), src]);
-must(exe('lld'), ['-flavor', 'link', '-dll', '-noentry', '-nodefaultlib', '-out:' + join(out, 'native', 'nativelib.dll'), join(out, 'native', 'nativelib.obj')]);
+if (needNative) must(exe('clang'), ['--target=x86_64-pc-windows-msvc', '-O2', '-c', '-o', join(out, 'native', 'nativelib.obj'), src]);
+if (needNative) must(exe('lld'), ['-flavor', 'link', '-dll', '-noentry', '-nodefaultlib', '-out:' + join(out, 'native', 'nativelib.dll'), join(out, 'native', 'nativelib.obj')]);
 // 2. the package, at a version from what is in it
 const hash = createHash('sha256');
 for (const f of ['nativelib.c', 'NativeLib.cs', 'NativeLib.csproj']) hash.update(readFileSync(join(libDir, f)));
 const version = '1.0.0-h' + hash.digest('hex').slice(0, 10);
 const feed = join(out, 'feed');
 const props = [`-p:NativeLibVersion=${version}`, `-p:NativeLibFeed=${feed}`, `-p:NativeOut=${join(out, 'native')}`];
-if (!existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
+if (needNative && !existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
   must('dotnet', ['pack', join(libDir, 'NativeLib.csproj'), '-c', 'Release', '-o', feed, '-nologo', '-v', 'q', ...props]);
 // 3. the probes: the oracle under .NET, then il2wasm-il from the project file, checked and as shipped
 const lines = (t) => t.replaceAll('\r\n', '\n');
