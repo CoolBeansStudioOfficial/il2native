@@ -913,6 +913,7 @@ public sealed partial class IlCompiler
         if (RequestFinalizers()) any = true;
         if (RequestGroupRuntime()) any = true;
         if (RequestActivation()) any = true;
+        if (RequestDynamicCastables()) any = true;
         return any || _queue.Count > 0;
     }
 
@@ -1513,12 +1514,22 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
             e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
-            if (ids.Count == 0) { e.I32(0); continue; }
+            // (an interface, with objects that implement IDynamicInterfaceCastable about: DynamicCasts.cs)
+            bool dynamic = !unbox && _dynamicCasts && t.IsInterface;
+            if (ids.Count == 0 && !dynamic) { e.I32(0); continue; }
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
+            if (dynamic)
+            {
+                if (ids.Count > 0) { EmitIdTest(e, tid, ids); e.If(); e.Get(0); e.Op(WOp.Return); e.End(); }
+                EmitIdTest(e, tid, DynamicTypes().Select(Final));
+                e.If(ValType.I32); e.Get(0); e.I32(Final(t)); e.I32(0); e.Call(_dynamicHelper!); e.If(ValType.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Else(); e.I32(0); e.End();
+                continue;
+            }
             EmitIdTest(e, tid, ids);
             e.If(ValType.I32); e.Get(0); e.Else(); e.I32(0); e.End();
         }
+        EmitDynamicCasts(Final);
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
         // prologue and epilogue (DestroyDepth.cs)
         {
