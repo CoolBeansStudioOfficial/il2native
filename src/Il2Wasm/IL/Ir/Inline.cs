@@ -90,6 +90,8 @@ public static class Inline
     internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_SCOPES") == "1";
     static readonly bool s_valRootTrace = Environment.GetEnvironmentVariable("IL2WASM_INLINE_VALROOT_TRACE") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
+    /// <summary>IL2WASM_INLINE_SKIP=a;b: a call site whose "caller <- callee" text (as IL2WASM_INLINE_TRACE shows it) contains one of the parts is not inlined (a bisection aid).</summary>
+    static readonly string[]? s_skip = Environment.GetEnvironmentVariable("IL2WASM_INLINE_SKIP") is { Length: > 0 } sk ? sk.Split(';') : null;
     static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2WASM_INLINE_NULL_BREAK") == "1";
     static readonly bool s_inCctor = Environment.GetEnvironmentVariable("IL2WASM_INLINE_CCTOR") == "1";
     static readonly bool s_noStructs = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_STRUCTS") == "1";
@@ -196,6 +198,7 @@ public static class Inline
                 if (Candidate(ctx.Solution, own, ctx.Method, n, callee) is not { } c) continue;
                 if (growth + c.P.Size > cap) continue;
                 if (SitesInlined + sites.Count >= s_limit) continue;
+                if (s_skip != null && s_skip.Any(k => $"{ctx.Method} <- {c.Target}".Contains(k))) continue;
                 growth += c.P.Size;
                 sites.Add((n, c.Target, c.P));
             }
