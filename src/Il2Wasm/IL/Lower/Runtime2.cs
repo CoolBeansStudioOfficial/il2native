@@ -771,6 +771,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ arrays (Il2WasmArrays.*)
 
+    static readonly bool s_noSameArrayMove = Environment.GetEnvironmentVariable("IL2WASM_NO_SAME_ARRAY_MOVE") == "1";
     readonly Dictionary<string, WasmFunction> _arrayFns = new();
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear.</summary>
@@ -820,6 +821,44 @@ public sealed partial class IlCompiler
                     case "copy":
                         // (src, si, dst, di, length, size): the source's elements counted, the destination's old ones
                         // released, then the bytes moved (overlapping ranges are fine)
+                        if (Kinds.Counted(et) && !s_noSameArrayMove)
+                        {
+                            // (a move within one array, the ranges overlapping (List.RemoveAt, RemoveRange, Insert): each object that goes from a
+                            // slot of the source range to a slot of the destination range keeps its count (it gains the copy and loses the
+                            // overwritten slot's, the same object by position), so only the ends count: the slots the move overwrites
+                            // that nothing is moved from lose theirs, and the slots it vacates that something is moved to are still
+                            // there, one more. Retained before released, as for any copy, both before the bytes move)
+                            int ab = e.AddLocal(ValType.I32), ix = e.AddLocal(ValType.I32);
+                            e.Get(0); e.Get(2); e.Op(WOp.I32Eq); e.If();
+                            {
+                                // (onto itself: nothing changes)
+                                e.Get(1); e.Get(3); e.Op(WOp.I32Eq); e.If(); e.Op(WOp.Return); e.End();
+                                e.Get(1); e.Get(3); e.Op(WOp.I32Sub); e.Set(ab);
+                                e.Get(ab); e.I32(0); e.Op(WOp.I32LtS); e.If(); e.I32(0); e.Get(ab); e.Op(WOp.I32Sub); e.Set(ab); e.End();
+                                e.Get(ab); e.Get(4); e.Op(WOp.I32LtU); e.If();
+                                {
+                                    e.Get(3); e.Get(1); e.Op(WOp.I32LtS); e.If();
+                                    {
+                                        // (to the left: [d, d + k) overwritten, [d + n, s + n) vacated)
+                                        e.Get(3); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
+                                        Elem(e, 0, ix, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, true));
+                                        Elem(e, 2, 3, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, false));
+                                    }
+                                    e.Else();
+                                    {
+                                        // (to the right: [s, s + k) vacated, [s + n, d + n) overwritten)
+                                        e.Get(1); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
+                                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, true));
+                                        Elem(e, 2, ix, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, false));
+                                    }
+                                    e.End();
+                                    Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
+                                    e.Op(WOp.Return);
+                                }
+                                e.End();
+                            }
+                            e.End();
+                        }
                         if (Kinds.Counted(et))
                         {
                             Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.Call(Rt.Range(et, true));
