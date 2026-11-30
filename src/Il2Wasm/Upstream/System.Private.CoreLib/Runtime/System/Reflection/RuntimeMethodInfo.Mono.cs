@@ -153,7 +153,7 @@ namespace System.Reflection
             {
                 int w = Il2Wasm.Runtime.Meta.I(types, i);
                 int attrs = ((w & Il2Wasm.Runtime.Meta.ParamOut) != 0 ? (int)ParameterAttributes.Out : 0) | ((w & Il2Wasm.Runtime.Meta.ParamIn) != 0 ? (int)ParameterAttributes.In : 0);
-                var pt = Il2Wasm.Runtime.Meta.TypeAt(w & ~(Il2Wasm.Runtime.Meta.ParamOut | Il2Wasm.Runtime.Meta.ParamIn));
+                var pt = Il2Wasm.Runtime.DynTypes.InContext(Il2Wasm.Runtime.Meta.TypeAt(w & ~(Il2Wasm.Runtime.Meta.ParamOut | Il2Wasm.Runtime.Meta.ParamIn)), member);
                 // a default value: [opt] with a constant (HasDefault), as C# emits an optional parameter
                 var dv = Il2Wasm.Runtime.Meta.DefaultValue(Il2Wasm.Runtime.Meta.I(e, (h & 1) != 0 ? 8 : 11), i, pt);
                 if (dv != DBNull.Value) attrs |= (int)(ParameterAttributes.Optional | ParameterAttributes.HasDefault);
@@ -359,7 +359,7 @@ namespace System.Reflection
         {
             get
             {
-                return MonoMethodInfo.GetReturnType(mhandle);
+                return Il2Wasm.Runtime.DynTypes.InContext(MonoMethodInfo.GetReturnType(mhandle), this);
             }
         }
         public override ICustomAttributeProvider ReturnTypeCustomAttributes
@@ -478,7 +478,7 @@ namespace System.Reflection
         {
             get
             {
-                return MonoMethodInfo.GetDeclaringType(mhandle);
+                return Il2Wasm.Runtime.DynTypes.AsDeclaring(MonoMethodInfo.GetDeclaringType(mhandle), reftype);
             }
         }
         public override string Name
@@ -959,7 +959,7 @@ namespace System.Reflection
         {
             get
             {
-                return MonoMethodInfo.GetDeclaringType(mhandle);
+                return Il2Wasm.Runtime.DynTypes.AsDeclaring(MonoMethodInfo.GetDeclaringType(mhandle), reftype);
             }
         }
         public override string Name

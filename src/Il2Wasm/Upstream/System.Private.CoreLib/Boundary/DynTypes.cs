@@ -1,0 +1,299 @@
+// Generic instances made at run time over reference types the compiler could not name (MakeGenericType of Repo<> over a type found by name):
+// NativeAOT's shared canonical code, with the type loader's part (System.Private.TypeLoader TypeBuilder.cs, EETypeCreator.cs, MIT, dotnet/runtime)
+// reduced to what this runtime keeps in a type: an id. The compiler made Repo<__Canon> (the template) as an ordinary class whose objects have a
+// hidden word with the id of their exact type; here a new id above the program's own (DynTypes.Base) is made for each instance, interned so that
+// equal instances share one id, and it records the instance's definition, template and arguments. What a table says of a type (size, flags,
+// destroy, casts) is the template's; its name, arguments, base and interfaces come from the record and the definition's supertype expressions
+// (the compiler's spec blob: Lower/CanonicalSpecs.cs), evaluated over the arguments. docs/SPEC.md 6.6.
+using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace Il2Wasm.Runtime
+{
+    public static unsafe class DynTypes
+    {
+        /// <summary>The compiler's table: [static type count, __Canon's id, count, (definition id, template id, hidden word offset)...], then the specs
+        /// (count, then per definition: id, parameter count, variance blob, base expression, interface count, interface expressions).</summary>
+        [Intrinsic] public static extern int Info();
+        /// <summary>The id of the object's exact type: its header's, or a canonical template's hidden word.</summary>
+        [Intrinsic] public static extern int ExactTypeId(object o);
+
+        public static int Base => Mem.LoadI32(Info());
+        public static int CanonId => Mem.LoadI32(Info() + 4);
+
+        // The records: s_table is raw memory of record addresses; a record is [definition, template (-1: none), argument count, name (0: not made),
+        // interfaces blob (0), base id (-2: not made), variance blob (0: not looked for), arguments...].
+        static int s_table, s_capacity, s_count, s_lock;
+        const int RDef = 0, RTemplate = 4, RCount = 8, RName = 12, RIfaces = 16, RBase = 20, RFixed = 24;
+
+        public static bool IsDynamic(int id) => id >= Base && (id & 0x40000000) == 0 && id - Base < s_count;
+
+        static int Rec(int id) => Mem.LoadI32(s_table + 4 * (id - Base));
+
+        static void Lock() { while (Atomic.CompareExchange32(ref s_lock, 0, 1) != 0) { } }
+        static void Unlock() { Atomic.Store32(ref s_lock, 0); }
+
+        /// <summary>The template a canonical instance of the definition is made from (-1: the definition has none, as an interface).</summary>
+        public static int TemplateOf(int def)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 8);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 12 * i) == def) return Mem.LoadI32(info + 16 + 12 * i);
+            return -1;
+        }
+
+        /// <summary>The id of a template's hidden word's offset.</summary>
+        public static int HiddenOffset(int template)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 8);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 12 * i) == template) return Mem.LoadI32(info + 20 + 12 * i);
+            return -1;
+        }
+
+        static int SpecOf(int def)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 8);
+            int p = info + 12 + 12 * n;
+            int count = Mem.LoadI32(p);
+            p += 4;
+            for (int i = 0; i < count; i++)
+            {
+                if (Mem.LoadI32(p) == def) return p;
+                p = SkipSpec(p);
+            }
+            return 0;
+        }
+
+        static int SkipSpec(int p)
+        {
+            p += 12; // (id, parameter count, variance blob)
+            p = SkipExpr(p);
+            int ni = Mem.LoadI32(p);
+            p += 4;
+            for (int i = 0; i < ni; i++) p = SkipExpr(p);
+            return p;
+        }
+
+        // An expression: 0 parameter [index], 1 constant [id], 2 instance [definition id, count, expressions...], 3 array of [expression], 4 none.
+        static int SkipExpr(int p)
+        {
+            int tag = Mem.LoadI32(p);
+            p += 4;
+            switch (tag)
+            {
+                case 0: case 1: return p + 4;
+                case 2: { p += 4; int n = Mem.LoadI32(p); p += 4; for (int i = 0; i < n; i++) p = SkipExpr(p); return p; }
+                case 3: return SkipExpr(p);
+                default: return p;
+            }
+        }
+
+        /// <summary>The id an expression has over the arguments (-1: none, a type that cannot be made); p moves past it.</summary>
+        static int Eval(ref int p, int[] args)
+        {
+            int tag = Mem.LoadI32(p);
+            p += 4;
+            switch (tag)
+            {
+                case 0: { int i = Mem.LoadI32(p); p += 4; return args[i]; }
+                case 1: { int id = Mem.LoadI32(p); p += 4; return id; }
+                case 2:
+                {
+                    int def = Mem.LoadI32(p), n = Mem.LoadI32(p + 4);
+                    p += 8;
+                    var a = new int[n];
+                    for (int i = 0; i < n; i++) a[i] = Eval(ref p, args);
+                    for (int i = 0; i < n; i++) if (a[i] < 0) return -1;
+                    return Intern(def, a, true);
+                }
+                case 3:
+                {
+                    int e = Eval(ref p, args);
+                    return e < 0 ? -1 : TypeInfo.ArrayOf(e);
+                }
+                default: return -1;
+            }
+        }
+
+        /// <summary>The id of the instance of a definition over the arguments: the program's own type when it makes one, else a record made here
+        /// (once). With `create` false, -1 where no instance is there and none may be made.</summary>
+        public static int Intern(int def, int[] args, bool create)
+        {
+            // (an instance the program makes)
+            int t = TypeInfo.Instances(), n = Mem.LoadI32(t), p = t + 4;
+            for (int i = 0; i < n; i++)
+            {
+                int d = Mem.LoadI32(p), inst = Mem.LoadI32(p + 4), c = Mem.LoadI32(p + 8);
+                if (d == def && c == args.Length)
+                {
+                    bool same = true;
+                    for (int k = 0; k < c && same; k++) same = Mem.LoadI32(p + 12 + 4 * k) == args[k];
+                    if (same) return inst;
+                }
+                p += 12 + 4 * c;
+            }
+            Lock();
+            try
+            {
+                for (int i = 0; i < s_count; i++)
+                {
+                    int r = Mem.LoadI32(s_table + 4 * i);
+                    if (Mem.LoadI32(r + RDef) != def || Mem.LoadI32(r + RCount) != args.Length) continue;
+                    bool same = true;
+                    for (int k = 0; k < args.Length && same; k++) same = Mem.LoadI32(r + RFixed + 4 * k) == args[k];
+                    if (same) return Base + i;
+                }
+                int template = TemplateOf(def);
+                if (template < 0 && SpecOf(def) == 0) return -1;
+                if (template >= 0) for (int k = 0; k < args.Length; k++) if (args[k] < 0 || (TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0) return -1;
+                if (!create) return -1;
+                int rec = Rt.Alloc(RFixed + 4 * args.Length);
+                Mem.StoreI32(rec + RDef, def); Mem.StoreI32(rec + RTemplate, template); Mem.StoreI32(rec + RCount, args.Length);
+                Mem.StoreI32(rec + RName, 0); Mem.StoreI32(rec + RIfaces, 0); Mem.StoreI32(rec + RBase, -2);
+                for (int k = 0; k < args.Length; k++) Mem.StoreI32(rec + RFixed + 4 * k, args[k]);
+                if (s_count == s_capacity)
+                {
+                    int cap = s_capacity == 0 ? 16 : s_capacity * 2;
+                    int bigger = Rt.Alloc(4 * cap);
+                    for (int i = 0; i < s_count; i++) Mem.StoreI32(bigger + 4 * i, Mem.LoadI32(s_table + 4 * i));
+                    s_table = bigger; s_capacity = cap;
+                }
+                Mem.StoreI32(s_table + 4 * s_count, rec);
+                s_count++;
+                return Base + s_count - 1;
+            }
+            finally { Unlock(); }
+        }
+
+        /// <summary>MakeGenericType's answer for a definition and arguments the program has no instance of: a made instance, or null when the
+        /// definition has no shared code or an argument is a value type (NativeAOT's PlatformNotSupportedException for that).</summary>
+        public static int MakeGeneric(int def, int[] args)
+        {
+            if (TemplateOf(def) < 0) return -1;
+            for (int k = 0; k < args.Length; k++)
+                if ((TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0)
+                    throw new PlatformNotSupportedException("il2wasm: " + TypeInfo.FullName(def) + " over the value type " + TypeInfo.FullName(args[k]) + " is not a type the program makes (no code exists for it)");
+            return Intern(def, args, true);
+        }
+
+        /// <summary>Whether the object (of a canonical template) is an instance of the type: its exact type is assignable to it.</summary>
+        public static bool IsInstance(object o, int target) => TypeInfo.IsAssignable(target, ExactTypeId(o));
+
+        /// <summary>The type a member found on a made instance is declared by: the member's record names the template (or a template base), the made instance
+        /// (or its base) is the type it belongs to.</summary>
+        public static Type AsDeclaring(Type declaring, Type? reflected)
+        {
+            if (!Rt.CanonOn() || reflected is not RuntimeType rr || declaring is not RuntimeType rd || !IsDynamic(rr.TypeId)) return declaring;
+            for (int x = rr.TypeId; x >= 0; x = TypeInfo.BaseId(x))
+                if (x == rd.TypeId || IsDynamic(x) && Forward(x) == rd.TypeId) return TypeInfo.Type(x);
+            return declaring;
+        }
+
+        /// <summary>A member's type as a made instance has it: the generic parameter T of the member's declaring definition is the instance's argument.</summary>
+        public static Type InContext(Type t, MemberInfo? member)
+        {
+            if (!Rt.CanonOn() || t is not RuntimeType rt || member?.ReflectedType is not RuntimeType refl || !IsDynamic(refl.TypeId)) return t;
+            int gp = TypeInfo.GenericParam(rt.TypeId);
+            if (gp < 0 || TypeInfo.GenericParamMethod(rt.TypeId) != 0) return t;
+            if (AsDeclaring(member.DeclaringType!, refl) is not RuntimeType d || !IsDynamic(d.TypeId)) return t;
+            int args = TypeInfo.GenericArgs(d.TypeId), pos = gp & 0xFFFF;
+            return pos < Mem.LoadI32(args) ? TypeInfo.Type(Mem.LoadI32(args + 4 + 4 * pos)) : t;
+        }
+
+        /// <summary>The definition of a made instance (-1: not one).</summary>
+        public static int DefinitionOf(int id) => IsDynamic(id) ? Mem.LoadI32(Rec(id) + RDef) : -1;
+
+        // ---- what the tables answer for an id above the program's own (the compiler's table functions call these)
+
+        /// <summary>The program's id whose table entry is this instance's, for the kinds the template (or the definition) answers.</summary>
+        public static int Forward(int id)
+        {
+            if (!IsDynamic(id)) return 0;
+            int r = Rec(id), tm = Mem.LoadI32(r + RTemplate);
+            return tm >= 0 ? tm : Mem.LoadI32(r + RDef);
+        }
+
+        static int[] ArgsOf(int r)
+        {
+            int n = Mem.LoadI32(r + RCount);
+            var a = new int[n];
+            for (int i = 0; i < n; i++) a[i] = Mem.LoadI32(r + RFixed + 4 * i);
+            return a;
+        }
+
+        static int Blob(int[] ids)
+        {
+            int b = Rt.Alloc(4 + 4 * ids.Length);
+            Mem.StoreI32(b, ids.Length);
+            for (int i = 0; i < ids.Length; i++) Mem.StoreI32(b + 4 + 4 * i, ids[i]);
+            return b;
+        }
+
+        /// <summary>A kind's answer (the compiler's numbers: 0 name, 1 base, 2 interfaces, 3 generic arguments, 4 variance, 5 flags2).</summary>
+        public static int Entry(int kind, int id)
+        {
+            if (!IsDynamic(id)) return 0;
+            int r = Rec(id), def = Mem.LoadI32(r + RDef);
+            switch (kind)
+            {
+                case 0:
+                {
+                    int name = Mem.LoadI32(r + RName);
+                    if (name != 0) return name;
+                    string s = TypeInfo.FullName(def); if (s.IndexOf('[') >= 0) s = s.Substring(0, s.IndexOf('[')); s += "[";
+                    int n = Mem.LoadI32(r + RCount);
+                    for (int i = 0; i < n; i++) s += (i == 0 ? "" : ",") + TypeInfo.FullName(Mem.LoadI32(r + RFixed + 4 * i));
+                    s += "]";
+                    int addr = Rt.AddressOf(s);
+                    Mem.StoreI32(addr, -1); // (a name lives as long as the program, as a literal does)
+                    Mem.StoreI32(r + RName, addr);
+                    return addr;
+                }
+                case 1:
+                {
+                    int b = Mem.LoadI32(r + RBase);
+                    if (b != -2) return b;
+                    int spec = SpecOf(def);
+                    b = -1;
+                    if (spec != 0)
+                    {
+                        int p = spec + 12;
+                        b = Eval(ref p, ArgsOf(r));
+                    }
+                    Mem.StoreI32(r + RBase, b);
+                    return b;
+                }
+                case 2:
+                {
+                    int b = Mem.LoadI32(r + RIfaces);
+                    if (b != 0) return b;
+                    int spec = SpecOf(def);
+                    var ids = new int[0];
+                    if (spec != 0)
+                    {
+                        int p = SkipExpr(spec + 12);
+                        int ni = Mem.LoadI32(p);
+                        p += 4;
+                        var args = ArgsOf(r);
+                        var list = new int[ni];
+                        int k = 0;
+                        for (int i = 0; i < ni; i++) { int x = Eval(ref p, args); if (x >= 0) list[k++] = x; }
+                        ids = new int[k];
+                        for (int i = 0; i < k; i++) ids[i] = list[i];
+                    }
+                    b = Blob(ids);
+                    Mem.StoreI32(r + RIfaces, b);
+                    return b;
+                }
+                case 3: return Blob(ArgsOf(r));
+                case 4:
+                {
+                    int spec = SpecOf(def);
+                    return spec == 0 ? 0 : Mem.LoadI32(spec + 8);
+                }
+                default: // flags2: an instance (not the definition), whatever the definition says
+                    return (TypeInfo.Flags2(Forward(id)) & ~64) | 4;
+            }
+        }
+    }
+}

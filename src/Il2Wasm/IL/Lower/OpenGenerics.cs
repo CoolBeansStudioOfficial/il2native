@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Il2Wasm.IL.Types;
 using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Lower;
@@ -18,6 +19,8 @@ public sealed partial class IlCompiler
 {
     /// <summary>IL2WASM_OPEN_WIDE=1: also every reference type of the program's assembly as an argument, for a program that looks types up by name (a size cost: instances times types; canonical code is the answer without it).</summary>
     static readonly bool s_openWide = Environment.GetEnvironmentVariable("IL2WASM_OPEN_WIDE") == "1";
+    static readonly bool s_canonical = IlContext.CanonEnabled;
+    static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1";
     static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -47,6 +50,15 @@ public sealed partial class IlCompiler
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
             if (def is not MetadataType md || !md.IsGenericDefinition || md.Instantiation.Length is < 1 or > 2 || md.IsValueType) continue;
+            if (CanonActive)
+            {
+                try
+                {
+                    var canon = md.Context.GetInstantiatedType(md, new Instantiation(Enumerable.Repeat<TypeDesc>(md.Context.CanonType, md.Instantiation.Length).ToArray()));
+                    if (canon.IsCanonicalSubtype(CanonicalFormKind.Any)) made.Add(canon);
+                }
+                catch (TypeSystemException) { }
+            }
             var combos = md.Instantiation.Length == 1 ? args.Select(a => new[] { a }) : args.SelectMany(a => args.Select(b => new[] { a, b }));
             if (md.Instantiation.Length == 1) combos = combos.Concat(wide.Select(a => new[] { a }));
             foreach (var combo in combos)
@@ -60,8 +72,15 @@ public sealed partial class IlCompiler
                 if (wanted) made.Add(inst);
             }
         }
+        if (s_traceCanon) foreach (var m in made) Console.Error.WriteLine("open instance: " + m);
         return made;
     }
+
+    /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
+    internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
+
+    /// <summary>Not a canonical subtype, or the template itself (the compiler's code for the shared instances).</summary>
+    internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t);
 
     static bool IsReferenceArgument(TypeDesc a) =>
         !a.IsValueType && !a.IsPointer && !a.IsByRef && !a.IsFunctionPointer && !a.IsVoid && !a.IsGenericParameter && !a.IsCanonicalSubtype(CanonicalFormKind.Any)

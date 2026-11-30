@@ -42,6 +42,7 @@ public static class Constants
         {
             case "GenTrack": return Generations ? 1 : 0; // GC.GetGeneration is asked (Boundary/GenTable.cs)
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
+            case "CanonOn": return Il2Wasm.IL.Types.IlContext.CanonEnabled ? 1 : 0; // (shared canonical code: Boundary/DynTypes.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2WASM_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
             case "FirstChanceWanted": case "FramesWanted": case "DeadlockDump": case "ArrayMoveMode":

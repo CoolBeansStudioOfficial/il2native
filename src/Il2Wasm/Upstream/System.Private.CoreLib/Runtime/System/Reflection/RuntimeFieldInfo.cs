@@ -167,11 +167,11 @@ namespace System.Reflection
             }
         }
 
-                private Type ResolveType() => Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 1));
+                private Type ResolveType() => Il2Wasm.Runtime.DynTypes.InContext(Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 1)), this);
 
         public override Type FieldType => type ??= ResolveType();
 
-                private Type GetParentType(bool declaring) => declaring || reftype == null ? Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 4)) : reftype;
+                private Type GetParentType(bool declaring) => declaring || reftype == null ? Il2Wasm.Runtime.DynTypes.AsDeclaring(Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(Entry, 4)), reftype) : reftype;
 
         public override Type ReflectedType
         {

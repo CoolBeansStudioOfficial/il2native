@@ -93,6 +93,22 @@ public sealed class IlContext : MetadataTypeSystemContext
         return ft.IsValueType ? ((DefType)ft).ContainsGCPointers : ft.IsGCPointer;
     }
 
+    /// <summary>IL2WASM_NO_CANONICAL=1: none. Shared canonical code for the generic instances made at run time over reference types the compiler cannot name
+    /// (NativeAOT's __Canon sharing; docs/SPEC.md 6.6). A canonical template, Repo&lt;__Canon&gt;, has a hidden word after its fields: the type id of
+    /// the instance the object is (the header's id is the template's, so dispatch, destroy and the casts need no per-instance table).</summary>
+    public static readonly bool CanonEnabled = Environment.GetEnvironmentVariable("IL2WASM_NO_CANONICAL") != "1";
+
+    /// <summary>A generic class instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
+    public static bool IsCanonTemplate(TypeDesc t)
+    {
+        if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false, IsInterface: false } mt) return false;
+        foreach (var a in mt.Instantiation) if (a is not CanonBaseType) return false;
+        return true;
+    }
+
+    /// <summary>Where a canonical template's objects keep the id of their exact type.</summary>
+    public static int HiddenIdOffset(DefType t) => t.InstanceByteCountUnaligned.AsInt - 4;
+
     public override bool SupportsCanon => true;
     public override bool SupportsUniversalCanon => false;
 
@@ -134,7 +150,7 @@ sealed class Il2WasmFieldLayout : MetadataFieldLayoutAlgorithm
         // (a class with layout over a base without it: auto, as CoreCLR lays it out)
         if (!type.IsValueType && type.BaseType is MetadataType { IsObject: false, IsAutoLayout: true })
             return ComputeAutoFieldLayout(type, numInstanceFields, lm);
-        return lm.Kind switch
+        var layout = lm.Kind switch
         {
             MetadataLayoutKind.Explicit => ComputeExplicitFieldLayout(type, numInstanceFields, lm),
             MetadataLayoutKind.Sequential => ComputeSequentialFieldLayout(type, numInstanceFields, lm),
@@ -143,5 +159,12 @@ sealed class Il2WasmFieldLayout : MetadataFieldLayoutAlgorithm
             _ when type.IsEnum => ComputeSequentialFieldLayout(type, numInstanceFields, lm),
             _ => ComputeAutoFieldLayout(type, numInstanceFields, lm),
         };
+        // (a canonical template: the word after its fields that holds its objects' exact type id)
+        if (IlContext.IsCanonTemplate(type))
+        {
+            layout.ByteCountUnaligned = LayoutInt.AlignUp(layout.ByteCountUnaligned, new LayoutInt(4), type.Context.Target) + new LayoutInt(4);
+            layout.FieldSize = layout.ByteCountUnaligned;
+        }
+        return layout;
     }
 }

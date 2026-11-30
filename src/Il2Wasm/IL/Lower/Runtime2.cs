@@ -288,7 +288,7 @@ public sealed partial class IlCompiler
             }
             case "System.Object.GetType":
                 fl.PushArgs(n);
-                e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
+                e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
                 break;
             case "System.Double.ConvertToIntegerNative": case "System.Single.ConvertToIntegerNative":
             {
@@ -722,6 +722,16 @@ public sealed partial class IlCompiler
                 default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
             }
             e.End();
+            // (an id above the program's: a made instance, DynTypes.cs; it answers some kinds itself, the others as its template or definition does)
+            if (CanonTemplates.Count > 0)
+            {
+                e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If();
+                int dk = DynKind(kind);
+                if (kind == "array_of") { e.I32(-1); e.Op(WOp.Return); }
+                else if (dk >= 0) { e.I32(dk); e.Get(id); e.Call(_dynEntry!); e.Op(WOp.Return); }
+                else { e.Get(id); e.Call(_dynForward!); e.Set(id); }
+                e.End();
+            }
             e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If(); e.I32(0); e.Set(id); e.End();
             e.Get(id); e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(table); e.Op(WOp.I32Add); e.Load(WOp.I32Load);
         }

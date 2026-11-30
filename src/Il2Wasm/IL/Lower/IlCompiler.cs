@@ -343,7 +343,10 @@ public sealed partial class IlCompiler
             if (!fixedPoint) Warnings.Add($"rounds: the solve-only rounds stopped at their bound of {bound} before the facts' fixed point");
             round++;
             last = Fresh(round, true);
+            bool canonBefore = s_canonKnown;
             main = last.Reach(entry);
+            // (shared canonical code found to be wanted while this round lowered: its early code was written without it, so the round is made again)
+            if (s_canonKnown && !canonBefore) { round++; last = Fresh(round, true); main = last.Reach(entry); }
             if (!hybrid || !fixedPoint || whole >= MaxWholeRounds) break;
             var wf = last.Facts.Close(last.SlotImplementations(), last._constructedOrder);
             bool settled = wf.SameAs(facts) && FieldsText(wf) == FieldsText(facts);
@@ -939,6 +942,7 @@ public sealed partial class IlCompiler
         if (RequestFinalizers()) any = true;
         if (RequestGroupRuntime()) any = true;
         if (RequestActivation()) any = true;
+        if (RequestDynTypes()) any = true;
         if (RequestDynamicCastables()) any = true;
         if (s_rcDiagOn && _rcDiag == null && Rt.RetainContentsIfMade != null) { _rcDiag = FunctionFor(CoreMethod("Il2Wasm.Runtime", "RcDiag", "Report")); any = true; }
         return any || _queue.Count > 0;
@@ -951,6 +955,9 @@ public sealed partial class IlCompiler
         if (_isinst.TryGetValue(t, out var f)) return f;
         f = Module.AddFunction("rt.isinst " + t, new FuncType([ValType.I32], [ValType.I32]));
         _isinst[t] = f;
+        // (a type test against an instance a made instance may be: the instance is a type with an id, a name and arguments, so that the made instance's interfaces find it: DynTypes.Intern)
+        if (CanonActive && t is MetadataType { HasInstantiation: true } && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)) Reflectable(t);
+        else if (CanonActive) TypeId(t);
         return f;
     }
 
@@ -1333,7 +1340,9 @@ public sealed partial class IlCompiler
             case "Rt.AddressOf": break;
             case "Rt.Take": if (m.Instantiation[0] is { IsValueType: false, IsInterface: false, IsObject: false } tk && tk is not MetadataType { IsAbstract: true }) Constructed(tk); break;
             case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
-            case "Rt.TypeId": e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); break;
+            case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
+            case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
+            case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
             case "Rt.Unreachable": e.Op(WOp.Unreachable); break;
@@ -1349,6 +1358,7 @@ public sealed partial class IlCompiler
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
             case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
+            case "Rt.CanonOn": e.I32(IlContext.CanonEnabled ? 1 : 0); break;
             case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": case "Rt.StateWanted": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
@@ -1552,6 +1562,20 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
             e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
+            // (the objects of a canonical template are the instance they hold the id of: the test is DynTypes.IsInstance's, the template's own test aside)
+            if (!unbox && CanonTemplates.Count > 0)
+            {
+                var tmplIds = CanonTemplates.Where(x => _typeIds.ContainsKey(x)).Select(Final).ToList();
+                int th = e.AddLocal(ValType.I32);
+                e.Get(0); e.Load(WOp.I32Load, 4); e.Set(th);
+                if (!IlContext.IsCanonTemplate(t))
+                {
+                    ids = ids.Where(x => !tmplIds.Contains(x)).ToList();
+                    EmitIdTest(e, th, tmplIds); e.If();
+                    e.Get(0); e.I32(Final(t)); e.Call(_dynIsInst!); e.If(ValType.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Op(WOp.Return);
+                    e.End();
+                }
+            }
             // (an interface, with objects that implement IDynamicInterfaceCastable about: DynamicCasts.cs)
             bool dynamic = !unbox && _dynamicCasts && t.IsInterface;
             if (ids.Count == 0 && !dynamic) { e.I32(0); continue; }
@@ -1671,6 +1695,8 @@ public sealed partial class IlCompiler
         // the type name table, in final id order
         _typeNamesByFinal = new string[_types.Count + 2];
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
+        FillCanonInfo(Final, _types.Count + 2);
+        EmitExactTid(Final);
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
         EmitArrayFns(Final);
