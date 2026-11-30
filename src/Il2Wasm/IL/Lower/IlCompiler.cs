@@ -1342,6 +1342,7 @@ public sealed partial class IlCompiler
             // switches at their defaults)
             case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
             case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": case "Rt.StateWanted": e.I32(0); break;
+            case "Rt.RunSplit": e.I32(Environment.GetEnvironmentVariable("IL2WASM_NO_RUN_SPLIT") == "1" ? 0 : 1); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
             case "Rt.ThreadId": e.I32(1); break;

@@ -91,7 +91,7 @@ public static class IntrinsicSignatures
             + "Rt.ArenaFinType Rt.ArenaSlots Rt.ArrayRankAt Rt.ArrayElementSizeAt Rt.TlsBase Rt.TlsSize Rt.ThreadId Rt.DelegateArity "
             + "Rt.DelegateMethodEntry Rt.FrameMethods Rt.ThrowSites Rt.WeakAny"),
         // compile-time switches and whole-program flags (constants, or generated functions returning one)
-        (Pure, "Rt.ArrayMoveMode Rt.WideSizes Rt.RipePages Rt.HoldPages Rt.ShareCheck Rt.Checked Rt.NoThreads Rt.NoDropCheck Rt.NoTakeIn "
+        (Pure, "Rt.ArrayMoveMode Rt.WideSizes Rt.RunSplit Rt.RipePages Rt.HoldPages Rt.ShareCheck Rt.Checked Rt.NoThreads Rt.NoDropCheck Rt.NoTakeIn "
             + "Rt.NoFreshJoin Rt.NoArrayReplace Rt.NoPinnedSkip Rt.NoStoreWaits Rt.NoEarlyGiveBack Rt.NoSlotWalk Rt.SlotWalkBreak "
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
             + "Rt.DeadlockDump Rt.GcStress Rt.MemStatsOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "

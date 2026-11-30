@@ -192,6 +192,8 @@ namespace Il2Wasm.Runtime
         /// true for a program that makes objects of many types (RuntimeGen.Finish). A small one has few sizes, and its
         /// steps of 4 bytes are two instructions where they are used.</summary>
         [Intrinsic] static extern bool WideSizes();
+        /// <summary>The next block of a size's run is taken in AllocObjectSlow (IL2WASM_NO_RUN_SPLIT=1: in AllocObject, as before).</summary>
+        [Intrinsic] static extern bool RunSplit();
         static int FreeLink => SingleThreaded() ? 4 : 8;
         static int MinBlock => SingleThreaded() ? 8 : 16;
         static int s_top, s_end, s_table, s_hash;
@@ -2086,14 +2088,17 @@ namespace Il2Wasm.Runtime
                         Mem.StoreI32(head + 4, typeId);
                         return head;
                     }
-                    // (else the next block of the size's run: memory never used, clear already)
-                    int run = Mem.LoadI32(hotSlot + Classes * 4);
-                    if (run != Mem.LoadI32(hotSlot + 2 * Classes * 4))
+                    // (else the next block of the size's run: memory never used, clear already; IL2WASM_NO_RUN_SPLIT=1: here)
+                    if (!RunSplit())
                     {
-                        Mem.StoreI32(hotSlot + Classes * 4, run + s);
-                        Mem.StoreI32(run, 1);
-                        Mem.StoreI32(run + 4, typeId);
-                        return run;
+                        int run = Mem.LoadI32(hotSlot + Classes * 4);
+                        if (run != Mem.LoadI32(hotSlot + 2 * Classes * 4))
+                        {
+                            Mem.StoreI32(hotSlot + Classes * 4, run + s);
+                            Mem.StoreI32(run, 1);
+                            Mem.StoreI32(run + 4, typeId);
+                            return run;
+                        }
                     }
                 }
             }
@@ -2138,6 +2143,19 @@ namespace Il2Wasm.Runtime
             if (SingleThreaded())
             {
                 int s = RoundSmall(size);
+                if (s <= MaxSmall && s_hot != 0 && RunSplit())
+                {
+                    // (the next block of the size's run: memory never used, clear already; AllocObject found no freed block)
+                    int hotSlot = s_hot + (s >> 2) * 4;
+                    int run = Mem.LoadI32(hotSlot + Classes * 4);
+                    if (run != Mem.LoadI32(hotSlot + 2 * Classes * 4))
+                    {
+                        Mem.StoreI32(hotSlot + Classes * 4, run + s);
+                        Mem.StoreI32(run, 1);
+                        Mem.StoreI32(run + 4, typeId);
+                        return run;
+                    }
+                }
                 if (s <= MaxSmall && s_table != 0)
                 {
                     // (AllocObject, its caller, looked in the size's hot slot and run)
