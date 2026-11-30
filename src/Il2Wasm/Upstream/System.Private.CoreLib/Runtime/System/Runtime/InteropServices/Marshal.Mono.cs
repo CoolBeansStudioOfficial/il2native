@@ -542,7 +542,7 @@ namespace System.Runtime.InteropServices
                             string? s = StringAt(ms);
                             for (int k = 0; k < count; k++)
                             {
-                                int c = s != null && k < s.Length ? s[k] : 0;
+                                int c = s != null && k < s.Length && k < count - 1 ? s[k] : 0; // (at most count - 1 characters: the last is the terminator)
                                 Put(nd + k * cs, cs, c);
                             }
                         }
