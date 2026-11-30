@@ -17,7 +17,15 @@ public sealed partial class IlCompiler
 {
     bool _dynamicCasts;
     int _dynamicScan;
-    WasmFunction? _dynamicHelper, _dynamicThrow;
+    WasmFunction? _dynamicHelper, _dynamicThrow, _dynamicGet, _dynamicNotFound;
+    // (per interface method called: the implementation interfaces the object may answer with, and their default methods for it)
+    readonly Dictionary<MethodDesc, List<(TypeDesc Impl, MethodDesc Method)>> _dynamicImpls = new();
+    readonly HashSet<(MethodDesc, TypeDesc)> _dynamicPairs = [];
+    readonly HashSet<MethodDesc> _dynamicSlots = [];
+
+    /// <summary>An interface marked [DynamicInterfaceCastableImplementation]: what an object's GetInterfaceImplementation may answer.</summary>
+    static bool IsDynamicImplementation(TypeDesc t) =>
+        t.IsInterface && !t.IsGenericDefinition && t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && et.HasCustomAttribute("System.Runtime.InteropServices", "DynamicInterfaceCastableImplementationAttribute");
     readonly HashSet<TypeDesc> _dynamicTargets = [];
 
     /// <summary>Once a constructed type implements IDynamicInterfaceCastable: each interface a test or a cast names has its id and
@@ -32,11 +40,60 @@ public sealed partial class IlCompiler
         {
             _dynamicHelper = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "IsImplemented"));
             _dynamicThrow = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "ThrowInvalidCast"));
+            _dynamicGet = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "GetImplementation"));
+            _dynamicNotFound = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynamicCastable", "ThrowEntryPointNotFound"));
             any = true;
+        }
+        // the calls through interfaces: each slot's implementation interfaces and their methods (stage 2: no generic methods yet)
+        var annotated = _types.Where(IsDynamicImplementation).ToList();
+        foreach (var slot in _stubs.Keys.ToList())
+        {
+            if (!slot.OwningType.IsInterface || slot.HasInstantiation) continue;
+            if (_dynamicSlots.Add(slot)) { TypeId(slot.OwningType); Reflectable(slot.OwningType); any = true; }
+            foreach (var impl in annotated)
+            {
+                if (!impl.CanCastTo(slot.OwningType) || !_dynamicPairs.Add((slot, impl))) continue;
+                any = true;
+                if (_ctx.GetVirtualMethodAlgorithmForType(impl).ResolveInterfaceMethodToDefaultImplementationOnType(slot, impl, out var dim) != DefaultInterfaceMethodResolution.DefaultImplementation || dim.IsAbstract) continue;
+                FunctionFor(dim);
+                if (!_dynamicImpls.TryGetValue(slot, out var list)) _dynamicImpls[slot] = list = [];
+                list.Add((impl, dim));
+            }
         }
         foreach (var t in _isinst.Keys.Concat(_cast.Keys).Where(x => x.IsInterface).ToList())
             if (_dynamicTargets.Add(t)) { TypeId(t); Reflectable(t); any = true; }
         return any;
+    }
+
+    /// <summary>The ids of the interfaces marked [DynamicInterfaceCastableImplementation] (the answers GetInterfaceImplementation may give).</summary>
+    Blob DynamicImplementationIds(System.Func<TypeDesc, int> final)
+    {
+        var ids = _types.Where(IsDynamicImplementation).Select(final).Distinct().OrderBy(x => x).ToList();
+        return DataBlob([.. System.BitConverter.GetBytes(ids.Count), .. ids.SelectMany(System.BitConverter.GetBytes)], 4);
+    }
+
+    /// <summary>A dispatch stub's last resort for a receiver whose type implements IDynamicInterfaceCastable: the object names the
+    /// interface that implements the slot's (GetImplementation checks it), and the default method of that interface is called with
+    /// the receiver; none is EntryPointNotFoundException (NativeAOT: IDynamicInterfaceCastable.GetDynamicInterfaceImplementation).</summary>
+    void EmitDynamicDispatch(Emitter e, WasmFunction f, MethodDesc slot, int tid, List<int> dynIds, System.Func<TypeDesc, int> final)
+    {
+        if (!_dynamicCasts || !slot.OwningType.IsInterface || slot.HasInstantiation || dynIds.Count == 0) return;
+        int impl = e.AddLocal(ValType.I32);
+        EmitIdTest(e, tid, dynIds);
+        e.If();
+        e.Get(0); e.I32(final(slot.OwningType)); e.I32Addr(DynamicImplementationIds(final)); e.Call(_dynamicGet!); e.Set(impl);
+        if (_dynamicImpls.TryGetValue(slot, out var list))
+            foreach (var (i, method) in list)
+            {
+                e.Get(impl); e.I32(final(i)); e.Op(WOp.I32Eq); e.If();
+                for (int p = 0; p < f.Type.Params.Length; p++) e.Get(p);
+                e.Call(FunctionFor(method));
+                e.Op(WOp.Return);
+                e.End();
+            }
+        e.Call(_dynamicNotFound!);
+        e.Op(WOp.Unreachable);
+        e.End();
     }
 
     /// <summary>The constructed types that implement IDynamicInterfaceCastable.</summary>

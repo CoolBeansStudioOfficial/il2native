@@ -1504,6 +1504,8 @@ public sealed partial class IlCompiler
                 e.Op(WOp.Return);
                 e.End();
             }
+            // (a receiver that implements IDynamicInterfaceCastable and no more of the interface: DynamicCasts.cs)
+            if (_dynamicCasts) EmitDynamicDispatch(e, f, slot, tid, DynamicTypes().Select(Final).ToList(), Final);
             // (IL2WASM_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(WOp.I32Load); e.Get(0); e.Call(TraceImport); }
             e.Op(WOp.Unreachable);
