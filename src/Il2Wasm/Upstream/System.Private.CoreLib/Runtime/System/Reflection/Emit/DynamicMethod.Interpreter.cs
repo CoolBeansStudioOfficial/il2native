@@ -810,7 +810,8 @@ namespace System.Reflection.Emit
 
         static object? Box(object? s, Type t)
         {
-            if (Nullable.GetUnderlyingType(t) is { } u) return s == null ? null : FromStack(s, u);
+            // (a nullable's value is on the stack as a box of its underlying type, or already in the stack form of it)
+            if (Nullable.GetUnderlyingType(t) is { } u) return s == null ? null : s.GetType() == u ? s : FromStack(s, u);
             return FromStack(s, t);
         }
 
