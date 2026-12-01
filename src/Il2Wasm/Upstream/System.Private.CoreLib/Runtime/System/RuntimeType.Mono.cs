@@ -2056,6 +2056,8 @@ namespace System
         {
             int id = Il2Wasm.Runtime.TypeInfo.Id(type);
             int a = rank == 0 ? Il2Wasm.Runtime.DynTypes.ArrayFor(id) : -1;
+            // (an array type the program names but makes no arrays of: the type is the one it names, one type one id)
+            if (a < 0 && rank == 0 && !Il2Wasm.Runtime.DynTypes.IsDynamic(id)) a = Il2Wasm.Runtime.TypeInfo.ArrayDeclared(id);
             if (a < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + (rank == 0 ? "[]" : "[" + new string(',', rank - 1) + "]") + " is not an array type the program makes (no code exists for it)");
             Il2Wasm.Runtime.TypeInfo.Set(res, FromId(a));
         }

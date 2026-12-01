@@ -1625,6 +1625,12 @@ public sealed partial class IlCompiler
             if (_dynamicCasts) EmitDynamicDispatch(e, f, slot, tid, DynamicTypes().Select(Final).ToList(), Final);
             // (IL2WASM_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(WOp.I32Load); e.Get(0); e.Call(TraceImport); }
+            // (with shared canonical code about, a receiver no case has is a type of a call shared code makes that the program has no dispatch for: a clear exception, not a trap)
+            if (CanonActive && _canonTemplateList.Count > 0)
+            {
+                e.I32Addr(StringLiteral("shared generic code: a call of " + slot + " on an object whose type has no implementation of it in the program (a generic virtual method on an exact type, or a type the program does not make)"));
+                e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            }
             e.Op(WOp.Unreachable);
         }
         // the guarded devirtualizations' last cases (GuardFallback)

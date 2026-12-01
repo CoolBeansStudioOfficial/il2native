@@ -110,6 +110,10 @@ public sealed partial class IlCompiler
         // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
         if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays)
             elements = elements.Concat(_types.Concat(_stubs.Keys.Select(m => m.OwningType)).ToList().OfType<MetadataType>().Where(IsCollectionInterfaceInstance).Select(x => x.Instantiation[0]));
+        // (and the array types the program names (typeof(Place[])): a Type the program gets from elsewhere can be their element, and an array of it is made by reflection like .NET's; those of
+        // reference types, which need no code of their own beyond the array type's: a value-type element keeps the clear exception)
+        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays && !s_noDeclaredArrays)
+            elements = elements.Concat(_types.ToList().OfType<ArrayType>().Where(a => a.IsSzArray && !a.ElementType.IsValueType && !a.ElementType.IsPointer).Select(a => a.ElementType));
         foreach (var t in elements.ToList())
         {
             if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
@@ -123,7 +127,9 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    static readonly bool s_noDelegateLists = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
+    /// <summary>IL2WASM_NO_DECLARED_ARRAYS=1: the array types a program only names are not made constructed for a Type flow the analysis cannot name.</summary>
+    static readonly bool s_noDeclaredArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_DECLARED_ARRAYS") == "1";
+    static readonly bool s_noDelegateLists =Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
     static bool IsCollectionInterfaceInstance(MetadataType t) => t is { IsInterface: true, HasInstantiation: true, IsGenericDefinition: false } && t.Instantiation.Length == 1
         && t.GetTypeDefinition() is MetadataType d && d.GetNamespace() == "System.Collections.Generic"
         && d.GetName() is "IEnumerable`1" or "ICollection`1" or "IList`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1";
