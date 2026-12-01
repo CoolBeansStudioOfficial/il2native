@@ -52,8 +52,8 @@ namespace Il2Wasm.Runtime
             int info = Info(), n = Mem.LoadI32(info + 8), canon = CanonId;
             for (int i = 0; i < n; i++)
             {
-                if (Mem.LoadI32(info + 12 + 24 * i) != def) continue;
-                int t = Mem.LoadI32(info + 16 + 24 * i), ga = TypeInfo.GenericArgs(t);
+                if (Mem.LoadI32(info + 12 + 32 * i) != def) continue;
+                int t = Mem.LoadI32(info + 16 + 32 * i), ga = TypeInfo.GenericArgs(t);
                 if (Mem.LoadI32(ga) != args.Length) continue;
                 bool fits = true;
                 for (int k = 0; k < args.Length && fits; k++)
@@ -70,7 +70,7 @@ namespace Il2Wasm.Runtime
         public static int TemplateOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 24 * i) == def) return Mem.LoadI32(info + 16 + 24 * i);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 32 * i) == def) return Mem.LoadI32(info + 16 + 32 * i);
             return -1;
         }
 
@@ -78,14 +78,14 @@ namespace Il2Wasm.Runtime
         public static int HiddenOffset(int template)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 24 * i) == template) return Mem.LoadI32(info + 20 + 24 * i);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 32 * i) == template) return Mem.LoadI32(info + 20 + 32 * i);
             return -1;
         }
 
         static int SpecOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            int p = info + 12 + 24 * n;
+            int p = info + 12 + 32 * n;
             int count = Mem.LoadI32(p);
             p += 4;
             for (int i = 0; i < count; i++)
@@ -400,7 +400,7 @@ namespace Il2Wasm.Runtime
         static int TemplateRow(int template)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 24 * i) == template) return info + 12 + 24 * i;
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 32 * i) == template) return info + 12 + 32 * i;
             return 0;
         }
 
@@ -431,12 +431,34 @@ namespace Il2Wasm.Runtime
         /// <summary>The block of statics (0 plain, 1 references) of an instance: a made one's own, or the program's for an instance it makes.</summary>
         public static int StaticBase(int tid, int kind)
         {
+            if (kind >= 2) return ThreadStaticBase(tid, kind);
             if (!IsDynamic(tid)) return ProgramStatics(tid, kind);
             EnsureStatics(tid);
             int b = Mem.LoadI32(Rec(tid) + (kind == 0 ? RStatic0 : RStatic1));
             if (b == 0) throw new PlatformNotSupportedException("shared generic code: the statics of " + TypeInfo.FullName(tid) + " have no shared code");
             return b;
         }
+
+        /// <summary>The calling thread own block of thread statics (kind 2 plain, 3 references) of a made instance: made on the thread first use, zeroed (the
+        /// static constructor ran once, for the first thread, as .NET). The references in it are not released when the thread ends.</summary>
+        public static int ThreadStaticBase(int tid, int kind)
+        {
+            if (!IsDynamic(tid)) throw new PlatformNotSupportedException("shared generic code: thread statics of " + TypeInfo.FullName(tid) + " have no shared code");
+            EnsureStatics(tid);
+            int key = tid * 2 + (kind - 2);
+            for (int p = s_threadBlocks; p != 0; p = Mem.LoadI32(p)) if (Mem.LoadI32(p + 4) == key) return Mem.LoadI32(p + 8);
+            int row = TemplateRow(Mem.LoadI32(Rec(tid) + RTemplate));
+            int size = row == 0 ? 0 : Mem.LoadI32(row + (kind == 2 ? 24 : 28));
+            if (size <= 0) throw new PlatformNotSupportedException("shared generic code: the thread statics of " + TypeInfo.FullName(tid) + " have no shared code (row " + row + " kind " + kind + " size " + size + ")");
+            int b = Rt.Alloc(size);
+            Mem.Fill(b, 0, size);
+            int node = Rt.Alloc(12);
+            Mem.StoreI32(node, s_threadBlocks); Mem.StoreI32(node + 4, key); Mem.StoreI32(node + 8, b);
+            s_threadBlocks = node;
+            return b;
+        }
+        [ThreadStatic] static int s_threadBlocks;
+
 
         /// <summary>Lookup for a static method of a template: the context is an instance id, not an object.</summary>
         public static int LookupOn(int exact, int ownerDef, int expr)

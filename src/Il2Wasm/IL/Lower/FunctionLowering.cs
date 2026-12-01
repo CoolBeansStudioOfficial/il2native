@@ -656,7 +656,7 @@ sealed partial class FunctionLowering
     void EmitOp(Node n)
     {
         if (n.I != 0 && TryRdOp(n)) return;
-        if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null && !(n.X is FieldDesc { IsThreadStatic: true })))
+        if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null))
         {
             E.I32Addr(C.StringLiteral(unsupported));
             E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
@@ -951,7 +951,7 @@ sealed partial class FunctionLowering
             case Opc.StSFld:
             {
                 var f = (FieldDesc)n.X!;
-                bool rdStatic = n.I != 0 && RdTypeOf(n) != null && !f.IsThreadStatic && !f.IsLiteral && !f.HasRva;
+                bool rdStatic = n.I != 0 && RdTypeOf(n) != null && !f.IsLiteral && !f.HasRva;
                 if (!rdStatic) C.CctorCheck(E, f.OwningType);
                 int addr = Temp(ValType.I32);
                 // (a static readonly field's object stays out of groups: it lasts as long as the program, and what

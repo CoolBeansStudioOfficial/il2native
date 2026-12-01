@@ -231,7 +231,7 @@ public sealed partial class IlCompiler
         {
             var dt = (DefType)t;
             W(final(t.GetTypeDefinition())); W(final(t)); W(t.IsValueType ? 0 : IlContext.HiddenIdOffset(dt));
-            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0);
+            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0); W(dt.ThreadNonGcStaticFieldSize.AsInt); W(dt.ThreadGcStaticFieldSize.AsInt);
         }
         W(_specDefs.Count);
         foreach (var def in _specDefs)
@@ -244,7 +244,7 @@ public sealed partial class IlCompiler
         }
         var relocs = new List<(int, IAddress)>();
         // (a spec's variance word: found by walking the written blob once more)
-        int p = 12 + 24 * templates.Count + 4;
+        int p = 12 + 32 * templates.Count + 4;
         foreach (var def in _specDefs)
         {
             if (VarianceBlobOfDefinition(def) is { } vb) relocs.Add((p + 8, vb));

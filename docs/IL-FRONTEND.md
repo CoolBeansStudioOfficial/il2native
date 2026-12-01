@@ -412,11 +412,11 @@ c200, t200, t201.
 
 **Not supported (a clear `PlatformNotSupportedException`, never a wrong result):** value-type arguments not known at compile
 time (as in NativeAOT); arrays of value-type elements of non-canonical structs and arrays above rank one; raw function
-pointers to instance generic methods; thread-static fields of made instances; other type-dependent operations in shared
+pointers to instance generic methods (thread-static fields of made instances are supported, one block per thread and instance, not released at thread end); thread-static fields of an instance the program makes itself, used from shared code; other type-dependent operations in shared
 code that have no lookup yet ("shared generic code: ... not supported yet").
 
-**Size (diopen, 3.53 MB, switch off versus on).** +5.0% at 6bdd7d48; +2.6% after the eager array types were removed
-(5a08f74b: code +74 KB of which the DynTypes runtime about 7 KB, `rt.program_statics` 7.3 KB, ConcurrentDictionary over
+**Size (switch off versus on, at 5a08f74b).** di 3,166,387 to 3,177,762 bytes (+0.36%); diopen 3,531,508 to 3,623,115 (+2.59%, from +5.0% at 6bdd7d48 before the eager array types were removed);
+the named code growth is +74 KB of which the DynTypes runtime about 7 KB, `rt.program_statics` 7.3 KB, ConcurrentDictionary over
 `__Canon` about 8 KB, the Options templates and their reflection thunks). The rest is the sound cost of shared code for a
 program that uses open generics whose arguments cannot be followed. `rt.program_statics` is an if-chain with an inlined
 static-constructor check per exact instance of a templated definition; a data table would save about 4 to 6 KB
