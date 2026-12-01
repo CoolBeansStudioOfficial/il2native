@@ -544,7 +544,8 @@ public sealed partial class IlCompiler
         if (t is GenericParameterDesc gp) return gp.Kind == GenericParameterKind.Type ? 0x13 : 0x1E;
         if (t.IsString) return 0x0E;
         if (t.IsObject) return 0x1C;
-        if (t.HasInstantiation) return 0x15;
+        // (an instance of a generic type is GENERICINST; its definition, typeof(List<>), is a class or a value type, as in the runtime: IsTypeDefinition reads this)
+        if (t.HasInstantiation && !t.IsGenericDefinition) return 0x15;
         return t.IsValueType ? 0x11 : 0x12;
     }
 
@@ -697,7 +698,7 @@ public sealed partial class IlCompiler
             };
             var vals = new (IAddress? a, int v)[count];
             // (an open generic type, typeof(List<>), has no layout)
-            for (int i = 0; i < count; i++) vals[i] = byFinal[i] is { IsGenericDefinition: true } && kind is "size" or "flags2" or "box_offset" ? (null, kind == "flags2" ? 64 | 4 : 0)
+            for (int i = 0; i < count; i++) vals[i] = byFinal[i] is { IsGenericDefinition: true } && kind is "size" or "flags2" or "box_offset" ? (null, kind == "flags2" ? 64 | 4 | (byFinal[i] is MetadataType { IsByRefLike: true } ? 2 : 0) : 0)
                 : byFinal[i] is { } t && (IsReflectable(t) || kind is not ("name" or "short_name" or "namespace")) ? entry(t) : (kind is "name" or "short_name" or "namespace" ? (StringLiteral(""), 0) : kind is "interfaces" or "generic_args" or "nested" ? (Ids([]), 0) : (null, kind is "base" or "element" or "declaring" or "array_of" or "delegate_arity" ? -1 : 0));
             var blob = new byte[count * 4];
             var relocs = new List<(int, IAddress)>();

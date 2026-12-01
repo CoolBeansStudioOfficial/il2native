@@ -5,6 +5,7 @@
 // PAL error codes (Interop.Error).
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as os from 'node:os';
 
 const E = { EACCES: 0x10002, EBADF: 0x10008, EBUSY: 0x1000A, EEXIST: 0x10014, EINVAL: 0x1001C, EIO: 0x1001D, EISDIR: 0x1001F,
   ELOOP: 0x10020, EMFILE: 0x10021, ENAMETOOLONG: 0x10025, ENFILE: 0x10029, ENOENT: 0x1002D, ENOSPC: 0x10034, ENOSYS: 0x10037,
@@ -29,11 +30,19 @@ export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? proce
   // (an address above 2 GB arrives negative: `>>> 0` where one is used)
   const str = (p, len) => { p >>>= 0; let s = ''; const m = dv(); for (let i = 0; i < len; i++) s += String.fromCharCode(m.getUint16(p + 2 * i, true)); return s; };
   // a module path ("/a/b", or relative to its working directory) as a path of this machine, inside the root
+  // ("/tmp" is the module's temporary directory (the TMPDIR the environment gives it, host/engine.mjs): this machine's own, unless the root has
+  // a tmp directory of its own)
+  const tmpReal = process.env.IL2WASM_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'tmp')) ? null : os.tmpdir();
   const real = (p, len) => {
     const v = path.posix.resolve(getCwd(), str(p, len));
-    return path.join(root, ...v.split('/').filter(Boolean));
+    const parts = v.split('/').filter(Boolean);
+    if (tmpReal && parts[0] === 'tmp') return path.join(tmpReal, ...parts.slice(1));
+    return path.join(root, ...parts);
   };
-  const virt = (r) => '/' + path.relative(root, r).split(path.sep).filter(Boolean).join('/');
+  const virt = (r) => {
+    if (tmpReal) { const t = path.relative(tmpReal, r); if (t === '' || (!t.startsWith('..') && !path.isAbsolute(t))) return '/' + ['tmp', ...t.split(path.sep).filter(Boolean)].join('/'); }
+    return '/' + path.relative(root, r).split(path.sep).filter(Boolean).join('/');
+  };
   // reads and writes through a copy (the module's memory may be shared, which the file system does not take)
   // (one buffer kept for the reads, grown to the largest: a new zeroed one for each of a compiler's thousands of
   // files was a tenth of its file reading)

@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { writeSync } from 'node:fs';
 import { fsImports, fsShared } from './fs.mjs';
 import { httpImports, ioShared } from './http.mjs';
@@ -256,7 +256,10 @@ export function il2wasmImports(module, getMemory, out) {
     // the environment (name=value, each ended by a zero byte, UTF-8) and the command line (a string block), the
     // process's: shared with the workers through globalThis.__il2wasmArgs
     env_block: (buf, size) => {
-      const bytes = new TextEncoder().encode(Object.entries(process.env).map(([k, v]) => `${k}=${v}\0`).join(''));
+      // (TMPDIR as a path of this machine, "C:\Users\..\Temp" from a Windows shell that exports one, means nothing to a module that sees a
+      // directory as "/": the module's temporary directory is "/tmp", which the file layer maps to this machine's own, host/fs.mjs)
+      const hostPath = (v) => typeof v === 'string' && (/^[A-Za-z]:[\\/]/.test(v) || v.replace(/[\\/]+$/, '') === tmpdir().replace(/[\\/]+$/, ''));
+      const bytes = new TextEncoder().encode(Object.entries(process.env).map(([k, v]) => `${k}=${k === 'TMPDIR' && hostPath(v) ? '/tmp' : v}\0`).join(''));
       if (buf && size >= bytes.length) new Uint8Array(getMemory().buffer).set(bytes, buf >>> 0);
       return bytes.length;
     },

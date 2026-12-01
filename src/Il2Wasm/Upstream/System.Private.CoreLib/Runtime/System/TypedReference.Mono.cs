@@ -29,6 +29,8 @@ namespace System
         // il2wasm: the referenced value as an object, as an array element is (Il2WasmArrays.BoxAt); _type is the type's id
         public static unsafe object? ToObject(TypedReference value)
         {
+            // (the default TypedReference refers to nothing: ArgumentNullException, as on desktop .NET)
+            if (Unsafe.IsNullRef(ref value._value)) throw new ArgumentNullException(nameof(value));
             int e = (int)value._type;
             int addr = (int)Unsafe.AsPointer(ref value._value);
             return Il2Wasm.Runtime.Il2WasmArrays.BoxAt(e, addr, Il2Wasm.Runtime.TypeInfo.Size(e), "TypedReference of a struct with references");
