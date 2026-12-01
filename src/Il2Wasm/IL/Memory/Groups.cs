@@ -471,6 +471,9 @@ public sealed partial class ProgramSolution
                         {
                             bool st = Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType);
                             int target = st ? StructNode(f.FieldType) : TargetsNode(FKey(f), f.FieldType);
+                            // (an init-only delegate field set by constructor calls whose delegates are made in place: what it holds is the
+                            // targets of those delegates, not those of every delegate of its type; DelegateFieldTargets)
+                            if (!st && f.FieldType.IsDelegate && f.IsInitOnly && !f.IsStatic && DelegateFieldTargets(f) is { } dft) target = SetNode(dft);
                             h = NewHub(HubKind.Field, StableKey.Of(f), target);
                             h.Field = f; h.Type = f.FieldType; h.Struct = st;
                             _fieldHubs[f] = h;
@@ -1609,6 +1612,92 @@ public sealed partial class ProgramSolution
         }
 
         static bool IsRef(Node n) => n.Kind == VK.Ptr && n.Type is ByRefType;
+
+        // ---- init-only delegate fields (IL2WASM_NO_DELEGATE_FIELD_TARGETS=1: the targets of every delegate of the field's type)
+        Dictionary<FieldDesc, List<(MethodDesc M, Node V)>>? _delegateFieldStores;
+        Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>>? _delegateCallers;
+        Dictionary<TypeDesc, int>? _allIds;
+
+        void EnsureDelegateFieldIndex()
+        {
+            if (_delegateFieldStores != null) return;
+            _delegateFieldStores = new();
+            _delegateCallers = new();
+            _allIds = new();
+            for (int i = 0; i < _all.Length; i++) _allIds.TryAdd(_all[i], i);
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (n.Op == Opc.StFld && n.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly && fd.FieldType.IsDelegate && n.A.Length > 1)
+                            (_delegateFieldStores.TryGetValue(fd, out var l) ? l : _delegateFieldStores[fd] = []).Add((m, n.A[1]));
+                        else if (n.Op is Opc.Call or Opc.NewObj && n.X is MethodDesc cm && !cm.IsVirtual && cm.Signature.Length > 0 && Enumerable.Range(0, cm.Signature.Length).Any(i => cm.Signature[i].IsDelegate))
+                            (_delegateCallers.TryGetValue(cm, out var cl) ? cl : _delegateCallers[cm] = []).Add((m, n));
+                    }
+            }
+        }
+
+        /// <summary>The target types of the delegates an init-only delegate field can hold, when every store into it takes a delegate made in place
+        /// (new D(target, ldftn): the delegate has no list, a delegate is immutable) directly or through the parameters of a non-virtual method or
+        /// constructor and the calls that pass it (up to three hops); null when any store or call is not of that shape, the field's address is
+        /// taken or reflection sets fields.</summary>
+        IdSet? DelegateFieldTargets(FieldDesc f)
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_FIELD_TARGETS") == "1") return null;
+            EnsureDelegateFieldIndex();
+            if (!_delegateFieldStores!.TryGetValue(f, out var stores) || stores.Count == 0) return null;
+            if (S.KeyWrittenThrough(FKey(f)) || _reflectionSets) return null;
+            IdSet acc = IdSet.Empty;
+            foreach (var (m, v) in stores)
+            {
+                var r = ResolveDelegateTargets(m, v, 0);
+                if (r == null) return null;
+                acc = S.Pool.Join(acc, r.Value);
+            }
+            return acc;
+        }
+
+        IdSet? ResolveDelegateTargets(MethodDesc m, Node v, int hops)
+        {
+            switch (v.Op)
+            {
+                case Opc.NewObj when v.X is MethodDesc c && c.OwningType.IsDelegate && v.A.Length == 2 && v.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn:
+                    if (v.A[0].Op == Opc.LdNull) return IdSet.Empty;
+                    if (S.ExactTypes(m, v.A[0]) is not { } ex) return null;
+                    return S.Pool.Of(ex.Select(t => _allIds!.TryGetValue(t, out int i) ? i : -1).Where(i => i >= 0));
+                case Opc.Phi:
+                {
+                    IdSet acc = IdSet.Empty;
+                    foreach (var x in v.A)
+                    {
+                        if (x.Op == Opc.LdNull) continue;
+                        var r = ResolveDelegateTargets(m, x, hops);
+                        if (r == null) return null;
+                        acc = S.Pool.Join(acc, r.Value);
+                    }
+                    return acc;
+                }
+                case Opc.CastClass when v.A.Length > 0:
+                    return ResolveDelegateTargets(m, v.A[0], hops);
+                case Opc.Arg when hops < 3 && !m.IsVirtual && _delegateCallers!.TryGetValue(m, out var callers) && callers.Count > 0:
+                {
+                    IdSet acc = IdSet.Empty;
+                    int k = (int)v.I;
+                    foreach (var (cm, call) in callers)
+                    {
+                        int idx = call.Op == Opc.NewObj ? k - 1 : k;
+                        if (idx < 0 || idx >= call.A.Length) return null;
+                        var r = ResolveDelegateTargets(cm, call.A[idx], hops + 1);
+                        if (r == null) return null;
+                        acc = S.Pool.Join(acc, r.Value);
+                    }
+                    return acc;
+                }
+                default: return null;
+            }
+        }
 
         static TypeDesc? IsArrayDataReference(MethodDesc cm) =>
             cm.HasInstantiation && cm.Instantiation.Length == 1 && cm.GetName() == "GetArrayDataReference" && cm.Signature.Length == 1 && cm.Signature[0] is ArrayType
