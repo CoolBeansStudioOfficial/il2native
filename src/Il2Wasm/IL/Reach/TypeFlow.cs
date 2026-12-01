@@ -601,7 +601,11 @@ public sealed class FlowSolver
 
     public void Add(FlowFacts f) { _edges.AddRange(f.Edges); _sinks.AddRange(f.Sinks); _makes.AddRange(f.Makes); }
 
-    sealed class Value { public readonly HashSet<TypeDesc> Types = []; public readonly HashSet<TypeDesc> Instances = []; public readonly HashSet<TypeDesc> Expanded = []; public bool Unknown; }
+    sealed class Value { public readonly HashSet<TypeDesc> Types = []; public readonly HashSet<TypeDesc> Instances = []; public readonly HashSet<TypeDesc> Expanded = []; public readonly HashSet<TypeDesc> Fallback = []; public bool Unknown; }
+
+    /// <summary>The queries of the last Resolve that come only from an object argument whose types the type sets could not give (the cone of its static type): a later round
+    /// with the sets does not carry them.</summary>
+    public readonly HashSet<MemberQuery> FallbackQueries = [];
 
     /// <summary>The queries the flows resolve to. <paramref name="indirect"/>: whether a method is reached other than by
     /// calls the analysis saw (its parameters are then unknown unless annotated). <paramref name="annotated"/>: the
@@ -648,12 +652,15 @@ public sealed class FlowSolver
         ResolveMakes(Of, derived, warn);
         var result = new List<MemberQuery>();
         var seen = new HashSet<MemberQuery>();
-        void Emit(MemberQuery q) { if (seen.Add(q)) result.Add(q); }
+        FallbackQueries.Clear();
+        void Emit(MemberQuery q) { FallbackQueries.Remove(q); if (seen.Add(q)) result.Add(q); }
+        void EmitFallback(MemberQuery q) { if (seen.Add(q)) { result.Add(q); FallbackQueries.Add(q); } }
         foreach (var sk in _sinks)
         {
             var tmp = new Value();
             Merge(tmp, sk.Receiver, Of, derived);
             foreach (var t in tmp.Types) Emit(new MemberQuery(t, sk.Kind, sk.Name, sk.Scope, sk.Arity));
+            foreach (var t in tmp.Fallback) EmitFallback(new MemberQuery(t, sk.Kind, sk.Name, sk.Scope, sk.Arity));
             if (tmp.Unknown && !sk.Lib)
             {
                 warn(sk.Site + ": the Type it asks of cannot be followed; the members of the types the program constructs are kept");
@@ -692,7 +699,7 @@ public sealed class FlowSolver
         foreach (var (caller, node) in src.ObjectRefs)
         {
             if (ExactTypes(caller, node) is { } exact) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: {string.Join(',', exact.Take(12))}"); foreach (var t in exact) ch |= d.Types.Add(t); }
-            else if (node.Type is { } st) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: static {st}"); ch |= d.Instances.Add(st); }
+            else if (node.Type is { } st) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: static {st}"); foreach (var t in derived(st)) ch |= d.Fallback.Add(t); }
             else if (!d.Unknown) { d.Unknown = true; ch = true; }
         }
         if (src.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }

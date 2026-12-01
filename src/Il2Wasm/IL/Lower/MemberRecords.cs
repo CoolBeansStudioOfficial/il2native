@@ -59,7 +59,7 @@ public sealed partial class IlCompiler
     /// <summary>The next round's start: this round's queries and named types (SeedNext).</summary>
     void CarryQueries(IlCompiler next)
     {
-        next._carriedQueries = _memberQueries;
+        next._carriedQueries = _memberQueries?.Where(q => !Facts.Flow.FallbackQueries.Contains(q)).ToList();
         next._carriedNamed = [.. Facts.NamedTypes, .. _carriedNamed ?? []];
         next._carriedMadeTypes = _madeTypes;
         next._carriedMadeMethods = _madeMethods;

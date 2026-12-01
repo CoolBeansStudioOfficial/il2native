@@ -585,6 +585,21 @@ over 16 bytes goes to `memory.copy`/`memory.fill`.
 - The Marvin seed from an engine import.
 - `Exception.ToString` is already cheap (333).
 
+## Known limits the NetWasm suite shows (no action: the same as NativeAOT)
+
+- **`XmlSerializer` runs in reflection-only mode.** The case compiles the shared framework's `System.Private.Xml`
+  unchanged. With `RuntimeFeature.IsDynamicCodeSupported` false the serializer takes its reflection path, as it does
+  under NativeAOT. Two NetWasm tests then differ from .NET:
+  `XmlSerializerSubclassDispatchesThroughItsReaderAndWriter` (a type-less `XmlSerializer` subclass that overrides
+  `CreateWriter`/`CreateReader` reaches `SerializeUsingReflection` -> `GetMapping` -> `ImportTypeMapping(null)` and
+  throws `ArgumentNullException 'type'`; .NET's code-generating path calls the overrides) and
+  `PrimitiveXmlSerializerHonorsRootNameAndNamespace` (the reflection reader does not check the root element's name, so
+  `<int>5</int>` is not rejected against a root named `count`). Fixing either means changing library code (an IL
+  pattern rule), which we do not do for this.
+- **`TypeDescriptor.GetProperties/GetEvents/GetDefaultProperty/GetDefaultEvent` keep reflection records** for the types
+  the component argument has at the call (its type set, else the cone of its static type), or a Type argument's flow
+  (`IL2WASM_NO_TYPEDESCRIPTOR_PROPERTIES=1` turns it off). `GetConverter` and `GetAttributes` are not covered.
+
 ## Suggested implementation order
 
 1. **Unwritten-field folding, known-null callees, and type patterns on a known null** (items 2 and 4, and the basis of
