@@ -21,6 +21,27 @@ static class ExtraLibs
         foreach (var lib in Libraries) Build1(outDir, lib);
     }
 
+    /// <summary>The library's upstream files, read in one pass after they are fetched into the cache. The cache is shared with other builds, which change its sparse
+    /// list (a library's directory can vanish between the fetch and a read), so a read that finds a file missing fetches again and reads again.</summary>
+    static Dictionary<string, string> ReadSources(string root, List<string> files)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            Sources.Ensure(root, files);
+            try
+            {
+                var all = new Dictionary<string, string>(files.Count);
+                foreach (var f in files) all[f] = File.ReadAllText(Path.Combine(root, f));
+                return all;
+            }
+            catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException && attempt < 20)
+            {
+                Console.Error.WriteLine($"corelib: a source file went missing from the shared cache ({e.Message}); fetching again");
+                Thread.Sleep(2000);
+            }
+        }
+    }
+
     static void Build1(string outDir, string lib)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -32,12 +53,12 @@ static class ExtraLibs
         var edits = lines.Where(l => l.StartsWith("edit\t")).Select(l => l.Split('\t')).Where(p => p.Length >= 4)
             .GroupBy(p => p[1]).ToDictionary(g => g.Key, g => g.Select(p => (From: p[2], To: p[3])).ToList());
         var root = Build.SourcesRoot;
-        Sources.Ensure(root, files);
+        var sources = ReadSources(root, files);
 
         var po = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, preprocessorSymbols: defines);
         var trees = files.AsParallel().AsOrdered().Select(f =>
         {
-            var text = File.ReadAllText(Path.Combine(root, f));
+            var text = sources[f];
             if (edits.TryGetValue(f, out var es))
                 foreach (var (from, to) in es)
                 {
