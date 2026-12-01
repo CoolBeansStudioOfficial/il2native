@@ -762,21 +762,8 @@ namespace System.Reflection
             object[] attribs = GetCustomAttributes(attributeType, typeof(AttributeUsageAttribute), false);
             if (attribs.Length == 0)
             {
-                // if no AttributeUsage was defined on the attribute level, then
-                // try to retrieve if from its base type
-                if (attributeType.BaseType != null)
-                {
-                    usageAttribute = RetrieveAttributeUsage(attributeType.BaseType);
-
-                }
-                if (usageAttribute != null)
-                {
-                    // return AttributeUsage of base class
-                    return usageAttribute;
-
-                }
-                // return default AttributeUsageAttribute if no AttributeUsage
-                // was defined on attribute, or its base class
+                // il2wasm: CoreCLR reads an attribute class's own [AttributeUsage] only (CustomAttribute.GetAttributeUsage looks at the class itself): a class
+                // that has none is the default usage (all targets, inherited, one per target), not its base's. Mono's fallback to the base differs.
                 return DefaultAttributeUsage;
             }
             // check if more than one AttributeUsageAttribute has been specified
