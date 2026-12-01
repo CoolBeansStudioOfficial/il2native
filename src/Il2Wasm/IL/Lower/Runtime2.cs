@@ -412,6 +412,7 @@ public sealed partial class IlCompiler
     /// reflectable types of the program's assembly, in metadata order.</summary>
     internal Blob ProgramTypesBlob => _programTypes ??= DataBlob(new byte[4], 4);
 
+    static readonly bool s_noOpenInstanceEntries = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_INSTANCE_ENTRIES") == "1";
     Blob? _instances;
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
     /// [count] then per instance of a type the program names [definition id, instance id, argument count, argument ids...].
@@ -662,7 +663,8 @@ public sealed partial class IlCompiler
             int made = 0;
             foreach (var t in _types)
             {
-                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } it || it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !IsReflectable(t)) continue;
+                // (an instance over a generic method's own parameters, IEnumerable<!!0> as a made method's parameter type, has its definition too: GetGenericTypeDefinition)
+                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } it || (s_noOpenInstanceEntries && it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !IsReflectable(t)) continue;
                 var def = it.GetTypeDefinition();
                 if (!_typeIds.ContainsKey(def) || Enumerable.Range(0, it.Instantiation.Length).Any(i => !_typeIds.ContainsKey(it.Instantiation[i]))) continue;
                 ib.AddRange(BitConverter.GetBytes(final(def))); ib.AddRange(BitConverter.GetBytes(final(t))); ib.AddRange(BitConverter.GetBytes(it.Instantiation.Length));

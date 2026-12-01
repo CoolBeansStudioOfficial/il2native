@@ -602,6 +602,9 @@ public sealed class FlowSolver
     public readonly HashSet<TypeDesc> OpenDefs = [];
     /// <summary>A MakeGenericType call whose definition cannot be followed either (a Type read from a collection): any generic definition the code names with typeof.</summary>
     public bool OpenUnknownDef;
+    /// <summary>A MakeGenericMethod call (outside the core library) is on a MethodInfo the flow cannot follow (one found in a lookup of Type.GetMethods' results, as
+    /// Queryable's EnumerableRewriter does): any generic method a record lists may be made, so each is served by shared canonical code.</summary>
+    public bool OpenUnknownMethod;
     /// <summary>The generic method definitions a MakeGenericMethod call may be made on whose type arguments cannot be followed: shared canonical code makes them for any reference arguments.</summary>
     public readonly HashSet<MethodDesc> OpenMethodDefs = [];
     /// <summary>The type system's: a generic definition over arguments (null when it is not valid); the generic method definitions a
@@ -814,7 +817,7 @@ public sealed class FlowSolver
 
     void ResolveMakes(Func<FlowLoc, Value> of, Func<TypeDesc, IEnumerable<TypeDesc>> derived, Action<string> warn)
     {
-        MadeTypes.Clear(); MadeMethods.Clear(); OpenDefs.Clear(); OpenMethodDefs.Clear(); OpenUnknownDef = false;
+        MadeTypes.Clear(); MadeMethods.Clear(); OpenDefs.Clear(); OpenMethodDefs.Clear(); OpenUnknownDef = false; OpenUnknownMethod = false;
         var seenT = new HashSet<TypeDesc>(); var seenM = new HashSet<MethodDesc>();
         foreach (var mk in _makes)
         {
@@ -837,6 +840,7 @@ public sealed class FlowSolver
             }
             var args = ArgValues(mk.Args, of, derived);
             bool unknown = mk.Method.Unknown || args == null;
+            if ((mk.Method.Unknown || mk.Method.Sources.Count == 0) && !mk.Lib) OpenUnknownMethod = true;
             // (the definitions are found even when the arguments cannot be followed: shared canonical code serves them)
             if (true)
                 foreach (var (receiver, name, scope) in mk.Method.Sources)
