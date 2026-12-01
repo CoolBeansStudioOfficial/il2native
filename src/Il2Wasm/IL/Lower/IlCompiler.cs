@@ -747,7 +747,7 @@ public sealed partial class IlCompiler
         for (int i = 0; i < _literalOrder.Count; i++)
             lines.Add($"L\t{18 + 2 * _literalOrder[i].Length}\t{_literalWhy.GetValueOrDefault(i)}\t{Clip(_literalOrder[i])}");
         foreach (var b in _blobs.Where(b => !_rva.ContainsValue(b))) lines.Add($"B\t{b.Bytes.Length}\t{b.Why}");
-        System.IO.File.WriteAllLines(path, lines);
+        System.IO.File.WriteAllLines(path, lines.Select(Il2Wasm.Wasm.WasmModule.EscapeLoneSurrogates), new System.Text.UTF8Encoding(false));
         static string Clip(string s) => (s.Length > 80 ? s[..80] : s).Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
     }
 
