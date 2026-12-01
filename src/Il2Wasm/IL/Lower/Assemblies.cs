@@ -168,7 +168,9 @@ public sealed partial class IlCompiler
         {
             if (!IsReflectable(t) || _typeAttributesDone.Contains(t)
                 || (t.IsGenericDefinition ? attributeType == null || !IsSubclassOf(t, attributeType) : t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
-            if (!anyTarget && !targets.Contains(t) && !KeptWhole(t)) continue;
+            // (an attribute class keeps its own [AttributeUsage]: what the inheritance and multiplicity rules of a query over the types that carry it read)
+            bool attributeClass = attributeType != null && !s_noUsageAttributes && IsSubclassOf(t, attributeType);
+            if (!anyTarget && !targets.Contains(t) && !KeptWhole(t) && !attributeClass) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
             var m = (EcmaModule)et.Module;
@@ -181,6 +183,7 @@ public sealed partial class IlCompiler
                 var at = ctor.OwningType;
                 bool wanted = anyType || KeptWhole(t);
                 wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
+                if (!wanted && attributeClass && at is MetadataType { Name: var _ } um && um.GetName() == "AttributeUsageAttribute" && um.GetNamespace() == "System") wanted = true;
                 if (!wanted) continue;
                 var f = AttributeFactory(m, ca, ctor);
                 if (f == null) continue;
@@ -197,6 +200,7 @@ public sealed partial class IlCompiler
     static bool NoFactsGathered() => Il2Wasm.IL.Reach.ProgramFacts.Off;
 
     static readonly bool s_noTypeAttributes = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_ATTRIBUTES") == "1";
+    static readonly bool s_noUsageAttributes = Environment.GetEnvironmentVariable("IL2WASM_NO_USAGE_ATTRIBUTES") == "1";
 
     /// <summary>A type's reflection record for Meta: ten words (Boundary/Meta.cs): the fields, properties, methods and
     /// constructors the program can ask for (words 0 to 7: MemberRecords.cs), nattrs (word 8) and attrs (word 9, a list of
