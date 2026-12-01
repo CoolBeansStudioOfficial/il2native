@@ -1693,6 +1693,7 @@ namespace Il2Wasm.Runtime
             int w = Mem.LoadI32(b);
             if (w == 0) return;
             int o = w <= PrefixMark ? b + ArenaPrefix : b;
+            if (mode == 2) { MsReachObject(b, o); return; }
             if (mode == 0)
             {
                 string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
@@ -1791,6 +1792,65 @@ namespace Il2Wasm.Runtime
             for (int h = 0; h < MergeSlots; h++) { int e = s_mergeTab + h * MergeEntry; if (Mem.LoadI32(e + 12) > 0 && Mem.LoadI32(e + 16) < 0) Mem.StoreI32(e + 16, -Mem.LoadI32(e + 16) - 1); }
         }
 
+        // IL2WASM_MEMSTATS=1: which live objects the statics reach (a leak audit). Every word of the data and statics (the program's
+        // static fields, its preinitialized objects, the runtime's own fields) that is an address inside a block of the heap marks that block, and
+        // the words of a marked block mark the blocks they point into, a conservative walk (a number that looks like an address marks a block too,
+        // so an unreachable count is a lower bound). What is live (a block whose count word is not zero) and unmarked is reported by type.
+        // The thread statics of a thread that has ended are not roots: an object only they hold shows as unreachable.
+        [Intrinsic] static extern int StaticsEnd();
+        static int s_rbm, s_rstack, s_rtop, s_rcap, s_rReach, s_rUnreach, s_rShown;
+
+        static int MsBlockSize(int b)
+        {
+            int e = MapGet(b), k = e & 7;
+            if (k == 1 || k == 4) return (Mem.LoadI32((e & ~7) + 20) >> 1) << 2;
+            if (k == 2) { int n = 0; while ((uint)(b + (n << GShift)) < (uint)s_top && MapGet(b + (n << GShift)) == e) n++; return n << GShift; }
+            return 0;
+        }
+
+        static void MsMark(int v)
+        {
+            if ((uint)v >= (uint)s_top || (uint)v < (uint)s_runLo) return;
+            int b = BlockOf(v);
+            if (b == 0 || b == s_rbm - 8 || b == s_rstack - 8) return;
+            int bit = (b - s_runLo) >> 2;
+            int at = s_rbm + ((bit >> 5) << 2), w = Mem.LoadI32(at), mask = 1 << (bit & 31);
+            if ((w & mask) != 0) return;
+            Mem.StoreI32(at, w | mask);
+            if (s_rtop < s_rcap) { Mem.StoreI32(s_rstack + (s_rtop << 2), b); s_rtop++; }
+        }
+
+        static void MsReachObject(int b, int o)
+        {
+            if (b == s_rbm - 8 || b == s_rstack - 8) return;
+            int bit = (b - s_runLo) >> 2;
+            if ((Mem.LoadI32(s_rbm + ((bit >> 5) << 2)) & (1 << (bit & 31))) != 0) { s_rReach++; return; }
+            string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
+            if (tn == null) return;
+            s_rUnreach++;
+            if (s_rShown < 300) { s_rShown++; MsText("memstats unreachable type "); MsText(tn); MsText(" count "); MsNum(Mem.LoadI32(o)); MsEnd(); }
+        }
+
+        static void MsReach()
+        {
+            int lo = s_runLo, top = s_top;
+            int words = (((top - lo) >> 2) >> 5) + 2;
+            s_rbm = Alloc(words * 4); Mem.Fill(s_rbm, 0, words * 4);
+            s_rcap = 1 << 18; s_rstack = Alloc(s_rcap * 4); s_rtop = 0; s_rReach = 0; s_rUnreach = 0; s_rShown = 0;
+            int end = StaticsEnd();
+            for (int a = 16; a + 4 <= end; a += 4) MsMark(Mem.LoadI32(a));
+            bool overflow = false;
+            while (s_rtop > 0)
+            {
+                int b = Mem.LoadI32(s_rstack + ((--s_rtop) << 2)), size = MsBlockSize(b);
+                for (int off = 0; off + 4 <= size; off += 4) MsMark(Mem.LoadI32(b + off));
+                if (s_rtop >= s_rcap) overflow = true;
+            }
+            MsEach(2, "", 0);
+            MsText("memstats reach: objects reachable from the statics "); MsNum(s_rReach); MsText(", not reachable "); MsNum(s_rUnreach);
+            MsText(overflow ? " (the mark stack overflowed)" : ""); MsEnd();
+        }
+
         static void MsRefs(string name)
         {
             s_msList = Alloc(64 * 4); s_msListN = 0;
@@ -1809,6 +1869,7 @@ namespace Il2Wasm.Runtime
             MsFull("now");
             MsMergeReport();
             MsRefs("Il2Wasm.IL.Lower.IlCompiler");
+            MsReach();
         }
 
         // Blocks above MaxSmall: their sizes are rounded up to one of eight steps per power of two (an eighth more at
