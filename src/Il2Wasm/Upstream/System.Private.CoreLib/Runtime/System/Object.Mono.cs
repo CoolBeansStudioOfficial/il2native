@@ -20,6 +20,9 @@ namespace System
             // il2wasm: a new object of the same type with the same contents; the references it copies are counted
             int id = Il2Wasm.Runtime.Rt.TypeId(this);
             if (this is string) return this;
+            // (a made type: its objects' header id is its template's; a made array copies its exact id too)
+            if (Il2Wasm.Runtime.Rt.CanonOn() && Il2Wasm.Runtime.DynTypes.IsDynamic(id) && this is Array dynArr) return Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.CloneArray(dynArr));
+            id = Il2Wasm.Runtime.Rt.CanonOn() ? Il2Wasm.Runtime.DynTypes.HeaderId(id) : id;
             if (this is Array arr)
             {
 

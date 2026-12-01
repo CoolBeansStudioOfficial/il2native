@@ -45,10 +45,32 @@ namespace Il2Wasm.Runtime
         static void Unlock() { Atomic.Store32(ref s_lock, 0); }
 
         /// <summary>The template a canonical instance of the definition is made from (-1: the definition has none, as an interface).</summary>
+        /// <summary>The template an instance of the definition over these arguments is made from: the canonical form whose concrete arguments are equal and whose __Canon
+        /// positions are reference types (-1: none).</summary>
+        public static int TemplateFor(int def, int[] args)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 8), canon = CanonId;
+            for (int i = 0; i < n; i++)
+            {
+                if (Mem.LoadI32(info + 12 + 32 * i) != def) continue;
+                int t = Mem.LoadI32(info + 16 + 32 * i), ga = TypeInfo.GenericArgs(t);
+                if (Mem.LoadI32(ga) != args.Length) continue;
+                bool fits = true;
+                for (int k = 0; k < args.Length && fits; k++)
+                {
+                    int ta = Mem.LoadI32(ga + 4 + 4 * k);
+                    if (ta == canon) fits = (TypeInfo.Flags(args[k]) & 1) == 0 && (TypeInfo.Flags2(args[k]) & 32) == 0;
+                    else fits = ta == args[k];
+                }
+                if (fits) return t;
+            }
+            return -1;
+        }
+
         public static int TemplateOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 24 * i) == def) return Mem.LoadI32(info + 16 + 24 * i);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 12 + 32 * i) == def) return Mem.LoadI32(info + 16 + 32 * i);
             return -1;
         }
 
@@ -56,14 +78,14 @@ namespace Il2Wasm.Runtime
         public static int HiddenOffset(int template)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 24 * i) == template) return Mem.LoadI32(info + 20 + 24 * i);
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 32 * i) == template) return Mem.LoadI32(info + 20 + 32 * i);
             return -1;
         }
 
         static int SpecOf(int def)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            int p = info + 12 + 24 * n;
+            int p = info + 12 + 32 * n;
             int count = Mem.LoadI32(p);
             p += 4;
             for (int i = 0; i < count; i++)
@@ -154,9 +176,10 @@ namespace Il2Wasm.Runtime
                     for (int k = 0; k < args.Length && same; k++) same = Mem.LoadI32(r + RFixed + 4 * k) == args[k];
                     if (same) return Base + i;
                 }
-                int template = TemplateOf(def);
-                if (template < 0 && SpecOf(def) == 0) return -1;
-                if (template >= 0) for (int k = 0; k < args.Length; k++) if (args[k] < 0 || (TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0) return -1;
+                int template = def == ArrayDef ? ArrayTemplateFor(args[0]) : TemplateFor(def, args);
+                if (def == ArrayDef && template < 0) return -1;
+                if (template < 0 && SpecOf(def) == 0 && (TypeInfo.Flags(def) & 8) == 0) return -1;
+                for (int k = 0; k < args.Length; k++) if (args[k] < 0) return -1;
                 if (!create) return -1;
                 int rec = Rt.Alloc(RFixed + 4 * args.Length);
                 Mem.StoreI32(rec + RDef, def); Mem.StoreI32(rec + RTemplate, template); Mem.StoreI32(rec + RCount, args.Length);
@@ -182,9 +205,10 @@ namespace Il2Wasm.Runtime
         public static int MakeGeneric(int def, int[] args)
         {
             if (TemplateOf(def) < 0) return -1;
-            for (int k = 0; k < args.Length; k++)
-                if ((TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0)
-                    throw new PlatformNotSupportedException("il2wasm: " + TypeInfo.FullName(def) + " over the value type " + TypeInfo.FullName(args[k]) + " is not a type the program makes (no code exists for it)");
+            if (TemplateFor(def, args) < 0)
+                for (int k = 0; k < args.Length; k++)
+                    if ((TypeInfo.Flags(args[k]) & 1) != 0 || (TypeInfo.Flags2(args[k]) & 32) != 0)
+                        throw new PlatformNotSupportedException("il2wasm: " + TypeInfo.FullName(def) + " over the value type " + TypeInfo.FullName(args[k]) + " is not a type the program makes (no code exists for it)");
             return Intern(def, args, true);
         }
 
@@ -376,7 +400,7 @@ namespace Il2Wasm.Runtime
         static int TemplateRow(int template)
         {
             int info = Info(), n = Mem.LoadI32(info + 8);
-            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 24 * i) == template) return info + 12 + 24 * i;
+            for (int i = 0; i < n; i++) if (Mem.LoadI32(info + 16 + 32 * i) == template) return info + 12 + 32 * i;
             return 0;
         }
 
@@ -407,12 +431,53 @@ namespace Il2Wasm.Runtime
         /// <summary>The block of statics (0 plain, 1 references) of an instance: a made one's own, or the program's for an instance it makes.</summary>
         public static int StaticBase(int tid, int kind)
         {
+            if (kind >= 2) return ThreadStaticBase(tid, kind);
             if (!IsDynamic(tid)) return ProgramStatics(tid, kind);
             EnsureStatics(tid);
             int b = Mem.LoadI32(Rec(tid) + (kind == 0 ? RStatic0 : RStatic1));
             if (b == 0) throw new PlatformNotSupportedException("shared generic code: the statics of " + TypeInfo.FullName(tid) + " have no shared code");
             return b;
         }
+
+        /// <summary>The calling thread own block of thread statics (kind 2 plain, 3 references) of a made instance: made on the thread first use, zeroed (the
+        /// static constructor ran once, for the first thread, as .NET). The references in it are not released when the thread ends.</summary>
+        public static int ThreadStaticBase(int tid, int kind)
+        {
+            if (!IsDynamic(tid)) throw new PlatformNotSupportedException("shared generic code: thread statics of " + TypeInfo.FullName(tid) + " have no shared code");
+            EnsureStatics(tid);
+            int key = tid * 2 + (kind - 2);
+            for (int p = s_threadBlocks; p != 0; p = Mem.LoadI32(p)) if (Mem.LoadI32(p + 4) == key) return Mem.LoadI32(p + 8);
+            int row = TemplateRow(Mem.LoadI32(Rec(tid) + RTemplate));
+            int size = row == 0 ? 0 : Mem.LoadI32(row + (kind == 2 ? 24 : 28));
+            if (size <= 0) throw new PlatformNotSupportedException("shared generic code: the thread statics of " + TypeInfo.FullName(tid) + " have no shared code (row " + row + " kind " + kind + " size " + size + ")");
+            int b = Rt.Alloc(size);
+            Mem.Fill(b, 0, size);
+            int node = Rt.Alloc(12);
+            Mem.StoreI32(node, s_threadBlocks); Mem.StoreI32(node + 4, key); Mem.StoreI32(node + 8, b);
+            s_threadBlocks = node;
+            return b;
+        }
+        [ThreadStatic] static int s_threadBlocks;
+        /// <summary>The release of the references of a template's thread-static block (the compiler's: each reference field loaded, zeroed and released).</summary>
+        [Intrinsic] static extern void ReleaseDynBlock(int template, int block);
+
+        /// <summary>A thread ends: the blocks of thread statics it made for made instances are released (their references) and freed.</summary>
+        public static void ReleaseThreadBlocks()
+        {
+            int p = s_threadBlocks;
+            s_threadBlocks = 0;
+            while (p != 0)
+            {
+                int next = Mem.LoadI32(p), tid = Mem.LoadI32(p + 4) >> 1, b = Mem.LoadI32(p + 8);
+                int template = Mem.LoadI32(Rec(tid) + RTemplate), row = TemplateRow(template);
+                ReleaseDynBlock(template, b);
+                Rt.Free(b, Mem.LoadI32(row + 28));
+                Rt.Free(p, 12);
+                p = next;
+            }
+        }
+
+
 
         /// <summary>Lookup for a static method of a template: the context is an instance id, not an object.</summary>
         public static int LookupOn(int exact, int ownerDef, int expr)
@@ -474,7 +539,16 @@ namespace Il2Wasm.Runtime
                 margs[i] = Mem.LoadI32(chunk + 8 + 4 * (i % 3));
             }
             var args = new int[0];
-            if (ownerDef >= 0)
+            if (ownerDef == -3) args = margs; // (a shared generic struct's method: the record holds the struct's own arguments)
+            else if (ownerDef <= -100)
+            {
+                // (a generic method of a shared generic struct: the struct's arguments, -100 - ownerDef of them, then the method's)
+                int k = -100 - ownerDef;
+                args = new int[k]; for (int i = 0; i < k; i++) args[i] = margs[i];
+                var mm = new int[margs.Length - k]; for (int i = 0; i < mm.Length; i++) mm[i] = margs[k + i];
+                margs = mm;
+            }
+            else if (ownerDef >= 0)
             {
                 int exact = o != null ? ExactTypeId(o) : Mem.LoadI32(rec);
                 bool found = false;
@@ -509,6 +583,79 @@ namespace Il2Wasm.Runtime
 
         /// <summary>The id of the canonical-argument id (__Canon): what the compiler's generic instance entry of a method made for any reference arguments names.</summary>
         public static int CanonTypeId => CanonId;
+
+        // ---- arrays of made instances (and of reference types the program makes no arrays of): the template is the program's array of __Canon; an object's exact array type is
+        // a word after its elements (16 + 4 * length), so the header id, dispatch, destroy and the element copies are the template's
+
+        /// <summary>The reserved definition of an array record.</summary>
+        const int ArrayDef = -2;
+
+        /// <summary>The program's array of __Canon: the template every made array type shares.</summary>
+        public static int CanonArrayId => TypeInfo.ArrayOf(CanonId);
+
+        /// <summary>The id of the one-dimensional array of a type: the program's own, or (a reference type: the shared canonical array) a made one. -1: none.</summary>
+        public static int ArrayFor(int elem)
+        {
+            int a = IsDynamic(elem) ? -1 : TypeInfo.ArrayOf(elem);
+            if (a >= 0 || !Rt.CanonOn() || elem < 0) return a;
+            if ((TypeInfo.Flags2(elem) & 32) != 0 || (TypeInfo.Flags(elem) & 4) != 0 && TypeInfo.Rank(elem) != 1) return -1;
+            // (a value type: only a made instance of a shared generic struct, whose template has a program array: Entry<__Canon,int>[])
+            if (ArrayTemplateFor(elem) < 0) return -1;
+            return Intern(ArrayDef, new[] { elem }, true);
+        }
+
+        /// <summary>The program's array type every array of this element shares: __Canon[] for a reference type, the array of the struct template for a made struct (-1: none).</summary>
+        static int ArrayTemplateFor(int elem)
+        {
+            if (IsDynamic(elem))
+            {
+                int t = Forward(elem);
+                if ((TypeInfo.Flags(t) & 1) != 0) return TypeInfo.ArrayOf(t);
+                return CanonArrayId;
+            }
+            return (TypeInfo.Flags(elem) & 1) != 0 ? -1 : CanonArrayId;
+        }
+
+        /// <summary>A new array of a made array type (its exact id after its elements).</summary>
+        public static int NewDynArray(int length, int arrayId)
+        {
+            if (length < 0) ThrowHelpers.Overflow();
+            int es = ElementSizeOf(arrayId);
+            long total = 16L + (long)es * length + 4;
+            if (total > 0x7FFF0000L) ThrowHelpers.OutOfMemory();
+            int a = Rt.AllocObject((int)total, Forward(arrayId));
+            Mem.StoreI32(a + 12, length);
+            Mem.StoreI32(a + 16 + es * length, arrayId);
+            return a;
+        }
+
+        /// <summary>The size of an element of a made array type: a reference's, or its struct template's.</summary>
+        static int ElementSizeOf(int arrayId)
+        {
+            int el = TypeInfo.ElementId(Forward(arrayId));
+            return (TypeInfo.Flags(el) & 1) != 0 ? TypeInfo.Size(el) : 4;
+        }
+
+        /// <summary>The header id a made type's objects have: the template's.</summary>
+        public static int HeaderId(int id) => IsDynamic(id) ? Forward(id) : id;
+
+        /// <summary>A store of the object `val` into the made array `arr`: its element type is the exact one.</summary>
+        public static void ArrayStore(int arr, int val)
+        {
+            int exact = Mem.LoadI32(arr + 16 + 4 * Mem.LoadI32(arr + 12));
+            int elem = TypeInfo.ElementId(exact);
+            if (!TypeInfo.IsAssignable(elem, ExactTypeId(Rt.Borrow<object>(val)))) throw new ArrayTypeMismatchException();
+        }
+
+        /// <summary>A copy of a made array (its elements counted).</summary>
+        public static int CloneArray(object source)
+        {
+            int exact = ExactTypeId(source);
+            int len = ((Array)source).Length;
+            int copy = NewDynArray(len, exact);
+            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Take<Array>(copy), 0, len, ElementSizeOf(exact));
+            return copy;
+        }
 
         /// <summary>The target of a delegate over an instance generic method of shared code: the real target and the instantiation's context record (NativeAOT's instantiating stub holds
         /// the dictionary beside the target).</summary>
@@ -557,15 +704,51 @@ namespace Il2Wasm.Runtime
         /// <summary>A new array of a reference element type: the array type the program has for it.</summary>
         public static int NewRefArray(int length, int elementId)
         {
-            int at = TypeInfo.ArrayOf(elementId);
+            int at = ArrayFor(elementId);
             if (at < 0) throw new PlatformNotSupportedException("shared generic code: an array of " + TypeInfo.FullName(elementId) + " is not a type the program makes (no code exists for it)");
-            return Rt.AllocArray(length, 4, at);
+            return IsDynamic(at) ? NewDynArray(length, at) : Rt.AllocArray(length, (TypeInfo.Flags(elementId) & 1) != 0 ? TypeInfo.Size(elementId) : 4, at);
         }
 
         /// <summary>The definition of a made instance (-1: not one).</summary>
         public static int DefinitionOf(int id) => IsDynamic(id) ? Mem.LoadI32(Rec(id) + RDef) : -1;
 
         // ---- what the tables answer for an id above the program's own (the compiler's table functions call these)
+
+        static int NameOf(int r, string s, int slot = 0)
+        {
+            int at = r + (slot == 0 ? RName : RIfaces + 0);
+            if (slot == 0 && Mem.LoadI32(at) != 0) return Mem.LoadI32(at);
+            int addr = Rt.AddressOf(s);
+            Mem.StoreI32(addr, -1); // (a name lives as long as the program, as a literal does)
+            if (slot == 0) Mem.StoreI32(at, addr);
+            return addr;
+        }
+
+        /// <summary>The interfaces of a made array: the template array's, those over __Canon made over the element.</summary>
+        static int ArrayInterfaces(int r)
+        {
+            int b = Mem.LoadI32(r + RIfaces);
+            if (b != 0) return b;
+            int elem = Mem.LoadI32(r + RFixed), tmpl = Mem.LoadI32(r + RTemplate);
+            int tb = TypeInfo.Interfaces(tmpl), n = Mem.LoadI32(tb);
+            var ids = new int[n];
+            int k = 0;
+            for (int i = 0; i < n; i++)
+            {
+                int it = Mem.LoadI32(tb + 4 + 4 * i), ga = TypeInfo.GenericArgs(it);
+                if (Mem.LoadI32(ga) == 1 && Mem.LoadI32(ga + 4) == CanonId)
+                {
+                    int made = Intern(DefOf(it), new[] { elem }, true);
+                    if (made >= 0) ids[k++] = made;
+                }
+                else ids[k++] = it;
+            }
+            var list = new int[k];
+            for (int i = 0; i < k; i++) list[i] = ids[i];
+            b = Blob(list);
+            Mem.StoreI32(r + RIfaces, b);
+            return b;
+        }
 
         /// <summary>The program's id whose table entry is this instance's, for the kinds the template (or the definition) answers.</summary>
         public static int Forward(int id)
@@ -598,6 +781,12 @@ namespace Il2Wasm.Runtime
             int r = Rec(id), def = Mem.LoadI32(r + RDef);
             switch (kind)
             {
+                case 0 when def == ArrayDef: return NameOf(r, TypeInfo.FullName(Mem.LoadI32(r + RFixed)) + "[]");
+                case 6: return def == ArrayDef ? NameOf(r + 0, TypeInfo.Name(Mem.LoadI32(r + RFixed)) + "[]", 1) : Rt.AddressOf(TypeInfo.Name(Forward(id)));
+                case 7: return def == ArrayDef ? Mem.LoadI32(r + RFixed) : TypeInfo.ElementId(Forward(id));
+                case 8: return def == ArrayDef ? Rt.AddressOf(TypeInfo.Namespace(Mem.LoadI32(r + RFixed))) : Rt.AddressOf(TypeInfo.Namespace(Forward(id)));
+                case 9: return IsDynamic(id) ? Intern(ArrayDef, new[] { id }, true) : -1;
+                case 2 when def == ArrayDef: return ArrayInterfaces(r);
                 case 0:
                 {
                     int name = Mem.LoadI32(r + RName);
@@ -611,6 +800,7 @@ namespace Il2Wasm.Runtime
                     Mem.StoreI32(r + RName, addr);
                     return addr;
                 }
+                case 1 when def == ArrayDef: return TypeInfo.BaseId(Forward(id));
                 case 1:
                 {
                     int b = Mem.LoadI32(r + RBase);
@@ -647,14 +837,14 @@ namespace Il2Wasm.Runtime
                     Mem.StoreI32(r + RIfaces, b);
                     return b;
                 }
-                case 3: return Blob(ArgsOf(r));
+                case 3: return def == ArrayDef ? Blob(new int[0]) : Blob(ArgsOf(r));
                 case 4:
                 {
                     int spec = SpecOf(def);
                     return spec == 0 ? 0 : Mem.LoadI32(spec + 8);
                 }
                 default: // flags2: an instance (not the definition), whatever the definition says
-                    return (TypeInfo.Flags2(Forward(id)) & ~64) | 4;
+                    return def == ArrayDef ? TypeInfo.Flags2(Forward(id)) : (TypeInfo.Flags2(Forward(id)) & ~64) | 4;
             }
         }
     }

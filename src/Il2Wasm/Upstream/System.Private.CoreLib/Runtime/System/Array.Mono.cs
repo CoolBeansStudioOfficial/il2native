@@ -311,10 +311,10 @@ namespace System
         {
             // il2wasm: one-dimensional arrays of a type the program makes arrays of (TypeInfo.ArrayOf)
             int e = (int)elementType;
-            int at = rank == 1 && (lowerBounds == null || lowerBounds[0] == 0) ? Il2Wasm.Runtime.TypeInfo.ArrayOf(e) : -1;
+            int at = rank == 1 && (lowerBounds == null || lowerBounds[0] == 0) ? Il2Wasm.Runtime.DynTypes.ArrayFor(e) : -1;
             if (at < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
             int size = (Il2Wasm.Runtime.TypeInfo.Flags(e) & 1) != 0 ? Il2Wasm.Runtime.TypeInfo.Size(e) : 4;
-            result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.Rt.AllocArray(lengths[0], size, at));
+            result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.IsDynamic(at) ? Il2Wasm.Runtime.DynTypes.NewDynArray(lengths[0], at) : Il2Wasm.Runtime.Rt.AllocArray(lengths[0], size, at));
         }
 
         private static unsafe Array InternalCreateFromArrayType(Type arrayType, int rank, int* pLengths, int* pLowerBounds)

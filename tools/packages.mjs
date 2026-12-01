@@ -76,6 +76,7 @@ for (const name of probes) {
     const t0 = performance.now();
     const c = run(cli, [probe, '--no-build', '-o', wasm, '--framework', framework(), ...props, ...(mode === 'checked' ? ['--checked'] : [])]);
     const warnings = (c.stderr ?? '').split('\n').filter((l) => l.startsWith('warning:'));
+    if (process.env.IL2WASM_TRACE_CANON === '1') for (const l of new Set((c.stderr ?? '').split('\n').filter((x) => x.startsWith('open instance')))) console.log(l);
     if (c.status !== 0) { console.log(`${name} ${mode}: il2wasm-il failed (${c.status})\n${c.stderr}`); failed++; continue; }
     const r = run('node', [join(root, 'host', 'run.mjs'), wasm], { timeout: 120_000 });
     const got = lines(r.stdout ?? '');

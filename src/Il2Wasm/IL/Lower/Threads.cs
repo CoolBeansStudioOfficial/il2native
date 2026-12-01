@@ -705,6 +705,8 @@ public sealed partial class IlCompiler
                     e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType));
                 }
             }
+            // (the blocks a thread made for made instances of shared canonical code, DynTypes.ReleaseThreadBlocks)
+            if (_releaseDynThread != null) e.Call(_releaseDynThread);
         }
     }
 

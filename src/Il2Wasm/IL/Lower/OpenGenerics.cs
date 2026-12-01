@@ -50,7 +50,9 @@ public sealed partial class IlCompiler
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
             if (def is not MetadataType md || !md.IsGenericDefinition || md.Instantiation.Length is < 1 or > 2 || md.IsValueType) continue;
-            if (CanonActive)
+            // (shared canonical code for a definition the flow names, or, when the definitions cannot be followed, for those one of whose interfaces or base is a generic type the program
+            // names: the others cannot be asked for by a request for a service type, and their code would only be size)
+            if (CanonActive && (Facts.Flow.OpenDefs.Contains(def) || NamesSupertypeDefinition(md, named)))
             {
                 try
                 {
@@ -100,6 +102,16 @@ public sealed partial class IlCompiler
 
     /// <summary>Not a canonical subtype, or the template itself (the compiler's code for the shared instances).</summary>
     internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t);
+
+    /// <summary>Whether the definition's base or one of its interfaces is an instance of a generic definition that a type the program names is an instance of.</summary>
+    static bool NamesSupertypeDefinition(MetadataType md, HashSet<TypeDesc> named)
+    {
+        var defs = new HashSet<TypeDesc>();
+        foreach (var n in named) defs.Add(n.GetTypeDefinition());
+        if (md.BaseType is { HasInstantiation: true } bt && defs.Contains(bt.GetTypeDefinition())) return true;
+        foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation && defs.Contains(it.GetTypeDefinition())) return true;
+        return false;
+    }
 
     static bool IsReferenceArgument(TypeDesc a) =>
         !a.IsValueType && !a.IsPointer && !a.IsByRef && !a.IsFunctionPointer && !a.IsVoid && !a.IsGenericParameter && !a.IsCanonicalSubtype(CanonicalFormKind.Any)
