@@ -653,7 +653,7 @@ namespace Il2Wasm.Runtime
             int exact = ExactTypeId(source);
             int len = ((Array)source).Length;
             int copy = NewDynArray(len, exact);
-            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Take<Array>(copy), 0, len, ElementSizeOf(exact));
+            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Borrow<Array>(copy), 0, len, ElementSizeOf(exact));
             return copy;
         }
 
