@@ -600,6 +600,27 @@ over 16 bytes goes to `memory.copy`/`memory.fill`.
   the component argument has at the call (its type set, else the cone of its static type), or a Type argument's flow
   (`IL2WASM_NO_TYPEDESCRIPTOR_PROPERTIES=1` turns it off). `GetConverter` and `GetAttributes` are not covered.
 
+## The libraries the NetWasm suite finds missing: what each needs (the plan)
+
+The framework above CoreLib is the stock `Microsoft.NETCore.App.Runtime.Mono.browser-wasm` IL (docs/CORELIB.md section 2), and
+dotnet/runtime's browser builds of these libraries are PlatformNotSupported builds (a project with no platform identifier gets
+`GeneratePlatformNotSupportedAssemblyMessage`). The NetWasm suite's library cases therefore fail with "X is not supported on this platform".
+What each needs, and a rough estimate of the work (not yet built unless the line says so):
+
+| Library (suite case) | Kind | What it needs | Estimate |
+| --- | --- | --- | --- |
+| System.IO.IsolatedStorage | managed, dropped | the library's Unix build instead of the browser one (managed over the file system); it reads its identity hash through System.Security.Cryptography | 0.5 day, plus the hash dependency |
+| System.Net.Requests | managed, dropped | the Unix build (managed WebRequest over HttpClient, reaching the host's `fetch`); the suite's cases need no network | about 1 day |
+| System.IO.Compression: deflate | done | zlib-ng is ported to C# (Boundary/Natives/ZLibNg*.cs) | none |
+| System.IO.Compression: Brotli | native library | libbrotli (MIT) as a wasm side module (docs/PACKAGES.md section 2), exporting the entry points of libSystem.IO.Compression.Native | 2 to 3 days |
+| Zstandard (Http content, `ZstandardStream`) | native library | libzstd (BSD-3) as a side module | about 2 days |
+| the side-module build | shared | clang `--target=wasm32` (C:/tools/emsdk on the desk) with a small libc (memcpy, memset, strlen, an allocator over the host's) | 1 to 2 days once |
+| System.IO.Compression.ZipFile, System.Net.Mail's pickup directory | none | the host's temp path (claude/nw-hostpath) | done there |
+| System.Net.Sockets, NameResolution; System.Net.Mail over the network | host capability | `Interop.Sys` socket calls as host imports (Node `net`/`dgram`; a browser has none) with poll-style blocking | 1 to 2 weeks |
+| System.Security.Cryptography | native library, or a subset | OpenSSL as wasm as NetWasm does (its apibridge shims, 270 P/Invokes; libcrypto is large), or only hashes, HMAC, random and PBKDF2 | 2 to 3 weeks (OpenSSL), 3 to 5 days (the subset) |
+
+Out of scope before the deadline: Sockets, OpenSSL and the cryptography subset. Order: IsolatedStorage and Requests, then the side-module build, Brotli, Zstandard.
+
 ## Suggested implementation order
 
 1. **Unwritten-field folding, known-null callees, and type patterns on a known null** (items 2 and 4, and the basis of

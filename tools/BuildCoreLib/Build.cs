@@ -187,6 +187,8 @@ static class Build
                 File.Copy(f, dst, true);
             n++;
         }
+        // (the libraries built from dotnet/runtime's sources over the pack's PlatformNotSupported ones: Extra.cs)
+        ExtraLibs.Run(outDir);
         var list = Directory.EnumerateFiles(outDir).Where(f => f.EndsWith(".dll") || f.EndsWith(".pdb") || f.EndsWith(".txt") && !f.EndsWith("framework.txt") && !f.EndsWith("corelib-errors.txt"))
             .Order(StringComparer.Ordinal)
             .Select(f => $"{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(f)))}  {new FileInfo(f).Length,9}  {Path.GetFileName(f)}");
