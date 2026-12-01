@@ -98,7 +98,8 @@ sealed class ReflectionThunk : ILStubMethod
     {
         c.EmitLdArg(1); c.EmitLdc(i); c.Emit(ILOpcode.ldelem_ref);
         if (t.IsValueType) c.Emit(ILOpcode.unbox_any, e.NewToken(t));
-        else if (!t.IsObject) c.Emit(ILOpcode.castclass, e.NewToken(t));
+        // (a parameter of shared canonical code, IEnumerable<__Canon>: the binder checked the argument against the exact type the method was made over)
+        else if (!t.IsObject && !t.IsCanonicalSubtype(CanonicalFormKind.Any)) c.Emit(ILOpcode.castclass, e.NewToken(t));
     }
 
     /// <summary>The target on the stack: a class's object, a struct's box (its data's address).</summary>

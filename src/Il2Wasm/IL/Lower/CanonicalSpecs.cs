@@ -46,7 +46,7 @@ public sealed partial class IlCompiler
         get
         {
             if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
-            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0)) s_canonKnown = true;
+            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod)) s_canonKnown = true;
             return s_canonKnown;
         }
     }
@@ -78,7 +78,7 @@ public sealed partial class IlCompiler
             any = true;
         }
         // (a generic method made over __Canon: the argument ids of its entry name __Canon)
-        if (Facts.Flow.OpenMethodDefs.Count > 0 && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
+        if ((Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod) && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
         if (_canonTemplateList.Count == 0) return any;
         if (_dynEntry == null)
         {
