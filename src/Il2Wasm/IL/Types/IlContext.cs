@@ -167,8 +167,17 @@ sealed class Il2WasmFieldLayout : MetadataFieldLayoutAlgorithm
     {
         var lm = type.GetClassLayout();
         // (a class with layout over a base without it: auto, as CoreCLR lays it out)
+        // (and a canonical template over a base class has its hidden word as any other: the word after its fields)
         if (!type.IsValueType && type.BaseType is MetadataType { IsObject: false, IsAutoLayout: true })
-            return ComputeAutoFieldLayout(type, numInstanceFields, lm);
+        {
+            var derived = ComputeAutoFieldLayout(type, numInstanceFields, lm);
+            if (IlContext.IsCanonTemplate(type))
+            {
+                derived.ByteCountUnaligned = LayoutInt.AlignUp(derived.ByteCountUnaligned, new LayoutInt(4), type.Context.Target) + new LayoutInt(4);
+                derived.FieldSize = derived.ByteCountUnaligned;
+            }
+            return derived;
+        }
         var layout = lm.Kind switch
         {
             MetadataLayoutKind.Explicit => ComputeExplicitFieldLayout(type, numInstanceFields, lm),

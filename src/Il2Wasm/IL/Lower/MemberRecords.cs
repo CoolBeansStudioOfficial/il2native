@@ -188,7 +188,7 @@ public sealed partial class IlCompiler
         foreach (var gt in Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList())
             if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
         _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList();
-        _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Concat(OpenGenericMethodInstances()).Distinct().ToList();
+        _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Concat(OpenGenericMethodInstances()).Concat(QueryableCounterparts()).Distinct().ToList();
         if (!hasMeta) return made;
         foreach (var mm in _madeMethods)
         {

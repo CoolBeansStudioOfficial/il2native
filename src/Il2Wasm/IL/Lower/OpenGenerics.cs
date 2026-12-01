@@ -156,6 +156,61 @@ public sealed partial class IlCompiler
 
     static bool HasStaticAbstract(TypeDesc t) => t.IsInterface && t.GetMethods().Any(m => m.Signature.IsStatic && m.IsVirtual);
 
+    /// <summary>The Enumerable methods a reached Queryable method stands for: EnumerableRewriter maps the Queryable.ThenBy&lt;Person, int&gt; of a query's expression tree to the Enumerable method of
+    /// the same name with the same generic arguments (and the parameters Expression&lt;Func&lt;..&gt;&gt; as Func&lt;..&gt;, IQueryable&lt;T&gt; as IEnumerable&lt;T&gt;), found by name at run time and
+    /// made with MakeGenericMethod: the instance is made here, so reflection finds exact code (a value-type argument needs it: shared code has none for one).</summary>
+    List<MethodDesc> QueryableCounterparts()
+    {
+        var made = new List<MethodDesc>();
+        var seen = new HashSet<MethodDesc>();
+        foreach (var m in _functions.Keys.ToList())
+        {
+            if (!m.HasInstantiation || m.IsGenericMethodDefinition || m.OwningType is not MetadataType { } q || q.GetName() != "Queryable" || q.GetNamespace() != "System.Linq"
+                || (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || Enumerable.Range(0, m.Instantiation.Length).Any(i => m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) || m.IsCanonicalMethod(CanonicalFormKind.Any)) continue;
+            if (_enumerableType == null)
+            {
+                try { _enumerableType = _ctx.ResolveAssembly(System.Reflection.Metadata.AssemblyNameInfo.Parse("System.Linq"), false)?.GetType("System.Linq"u8, "Enumerable"u8, throwIfNotFound: false) as MetadataType; }
+                catch (Exception) { }
+                if (_enumerableType == null) return made;
+            }
+            foreach (var cand in _enumerableType.GetMethods())
+            {
+                if (!cand.IsGenericMethodDefinition || cand.GetName() != m.GetName() || cand.Instantiation.Length != m.Instantiation.Length || cand.Signature.Length != m.Signature.Length) continue;
+                MethodDesc inst;
+                try { inst = _ctx.GetInstantiatedMethod(cand, m.Instantiation); if (!inst.CheckConstraints()) continue; }
+                catch (TypeSystemException) { continue; }
+                bool same = true;
+                for (int i = 0; i < m.Signature.Length && same; i++) same = QueryableShape(m.Signature[i], inst.Signature[i]);
+                if (same && seen.Add(inst)) made.Add(inst);
+            }
+        }
+        return made;
+    }
+
+    MetadataType? _enumerableType;
+
+    /// <summary>A Queryable parameter type and an Enumerable one are the same up to the query's wrappers: Expression&lt;D&gt; is D, IQueryable&lt;T&gt; is IEnumerable&lt;T&gt;, IOrderedQueryable&lt;T&gt; is IOrderedEnumerable&lt;T&gt;.</summary>
+    static bool QueryableShape(TypeDesc q, TypeDesc e)
+    {
+        if (q is InstantiatedType { } qi && qi.GetTypeDefinition() is MetadataType qd)
+        {
+            string qn = qd.GetName();
+            if (qn == "Expression`1" && qd.GetNamespace() == "System.Linq.Expressions") return QueryableShape(qi.Instantiation[0], e);
+            if (e is InstantiatedType ei && ei.GetTypeDefinition() is MetadataType ed && qi.Instantiation.Length == ei.Instantiation.Length)
+            {
+                string en = ed.GetName();
+                bool names = qn == en && qd.GetNamespace() == ed.GetNamespace()
+                    || qn == "IQueryable`1" && en == "IEnumerable`1" || qn == "IOrderedQueryable`1" && en == "IOrderedEnumerable`1";
+                if (!names) return false;
+                for (int i = 0; i < qi.Instantiation.Length; i++) if (!QueryableShape(qi.Instantiation[i], ei.Instantiation[i])) return false;
+                return true;
+            }
+            return false;
+        }
+        if (q is ParameterizedType qp && e is ParameterizedType ep && q.Category == e.Category) return QueryableShape(qp.ParameterType, ep.ParameterType);
+        return q == e;
+    }
+
     /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
     internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
 

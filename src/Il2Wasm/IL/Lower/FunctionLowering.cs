@@ -1464,7 +1464,8 @@ sealed partial class FunctionLowering
             return;
         }
         if (kind == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Op(WOp.Drop); }
-        bool rdCall = kind == CallKind.Direct && n.I != 0 && RdTypeOf(n) != null;
+        // (a call of a generic method over type arguments of shared code, a virtual one too: its caller leaves the record of its instantiation in the context global)
+        bool rdCall = n.I != 0 && RdTypeOf(n) != null && (kind == CallKind.Direct || RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true });
         if (kind == CallKind.Direct && !rdCall) C.CctorCheckForCall(E, m);
         if (kind != CallKind.Direct) EntryOnly(n);
         // (a call that adds an element to a part list or removes one: Lower/Parts.cs)
