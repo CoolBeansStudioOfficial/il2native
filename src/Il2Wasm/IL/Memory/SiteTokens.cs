@@ -33,6 +33,7 @@ public sealed partial class ProgramSolution
     /// <summary>The token solve is running, or a query is reading its sets (the ordinary state is swapped out).</summary>
     bool _tokMode;
     /// <summary>The site tokens were solved for this round's program.</summary>
+    internal static readonly bool SiteGroupsRequested = Environment.GetEnvironmentVariable("IL2WASM_SITE_GROUPS") == "1";
     internal bool SiteTokensSolved { get; private set; }
     internal (long Ms, int Tokens, int Evaluations, int TopVars) SiteTokenTime;
 
@@ -305,7 +306,7 @@ public sealed partial class ProgramSolution
     internal void SolveSiteTokens(IReadOnlyCollection<MethodDesc> externalRoots)
     {
         SiteTokensSolved = false;
-        if (s_noSiteTokens || !Threaded || !TypeSetsSolved || s_noTypeSets) return;
+        if (s_noSiteTokens || !Threaded && !SiteGroupsRequested || !TypeSetsSolved || s_noTypeSets) return;
         var clock = Stopwatch.StartNew();
         EnsureIndex();
         if (!RegisterTokens())
@@ -335,6 +336,15 @@ public sealed partial class ProgramSolution
 
     /// <summary>A token for a trace: the type, and where it is allocated.</summary>
     internal string TokenName(int id) => id < _tokN ? "unknown " + _all![id] : _tokType.Count > id - _tokN && _tokDesc.Count > id - _tokN ? _all![_tokType[id - _tokN]] + " at " + _tokDesc[id - _tokN] : "?";
+
+    /// <summary>The number of ids (the constructed types' own and the sites').</summary>
+    internal int TokenIdCount => _tokN + _tokType.Count;
+
+    /// <summary>The number of the constructed types' own ids (the sites' follow).</summary>
+    internal int TokenTypeCount => _tokN;
+
+    /// <summary>The index of the constructed type an id stands for (its own, or its site's).</summary>
+    internal int TokenTypeIndex(int id) => id < _tokN ? id : _tokType[id - _tokN];
 
     /// <summary>Is the id a site's token (not a constructed type's own)?</summary>
     internal bool IsSiteToken(int id) => id >= _tokN;

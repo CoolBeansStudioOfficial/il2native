@@ -449,7 +449,7 @@ public sealed partial class ProgramSolution
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue)
     {
-        if (_tokMode && s_siteHeap > 0 && !_inSiteStore && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Field or KeyKind.Elem) WriteSite(st, v.Key, -1, add, enqueue);
+        if (_tokMode && s_siteHeap > 0 && !_inSiteStore && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Field or KeyKind.Elem && SiteKeyWorthy(v.Key)) WriteSite(st, v.Key, -1, add, enqueue);
         int id = VarId(st, v);
         var old = st.Sets[id];
         if (old == null) return;
@@ -1267,7 +1267,7 @@ public sealed partial class ProgramSolution
     internal bool TokSlotHolds(int tok, MemKey k, out IdSet? set)
     {
         set = null;
-        if (s_siteHeap <= 0 || !SiteTokensSolved) return false;
+        if (s_siteHeap <= 0 || !SiteTokensSolved || !SiteKeyWorthy(k)) return false;
         using var _ = new TokScope(this);
         if (_ts is not { } st || tok < _tokN || !SitePrecise(Pool.Of(tok))) return false;
         int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
@@ -1277,6 +1277,17 @@ public sealed partial class ProgramSolution
     }
 
     internal static bool SiteHeapOn => s_siteHeap > 0;
+
+    /// <summary>A key that gets slots of its own per site: an imprecise one, a field or an element declared object, an interface or an abstract
+    /// class (what it holds is not told by its type). The others keep the one shared key (the prototype gave every key slots and ran out
+    /// of memory on the self-compile). IL2WASM_SITE_ALL_KEYS=1: all, as the prototype did.</summary>
+    static readonly bool s_siteAllKeys = Environment.GetEnvironmentVariable("IL2WASM_SITE_ALL_KEYS") == "1";
+    static bool SiteKeyWorthy(MemKey k)
+    {
+        if (s_siteAllKeys) return true;
+        TypeDesc? t = k.Kind == KeyKind.Field && k.Target is FieldDesc fd ? fd.FieldType : k.Kind == KeyKind.Elem ? k.Target as TypeDesc : null;
+        return t != null && !t.IsValueType && (t.IsObject || t.IsInterface || t is MetadataType { IsAbstract: true });
+    }
 
     void WriteSite(State st, MemKey k, int token, IdSet? add, Action<MethodDesc> enqueue)
     {
@@ -1292,7 +1303,7 @@ public sealed partial class ProgramSolution
 
     SiteRead? ReadSite(State st, MemKey k, Node? recv, Func<Node, IdSet?> of, MethodDesc reader)
     {
-        if (!_tokMode || s_siteHeap <= 0 || recv == null || recv.Kind != VK.Ref) return null;
+        if (!_tokMode || s_siteHeap <= 0 || recv == null || recv.Kind != VK.Ref || !SiteKeyWorthy(k)) return null;
         var r = of(recv);
         if (!SitePrecise(r)) return null;
         int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
@@ -1686,7 +1697,7 @@ public sealed partial class ProgramSolution
         void Key(MemKey k, Node v, Node? recv = null)
         {
             if (v.Kind != VK.Ref) return;
-            if (_tokMode && s_siteHeap > 0 && recv != null && k.Kind is KeyKind.Field or KeyKind.Elem)
+            if (_tokMode && s_siteHeap > 0 && recv != null && k.Kind is KeyKind.Field or KeyKind.Elem && SiteKeyWorthy(k))
             {
                 var val = of(v);
                 var r = of(recv);

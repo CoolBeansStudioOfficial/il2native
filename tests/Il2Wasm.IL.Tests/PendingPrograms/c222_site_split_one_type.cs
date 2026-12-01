@@ -1,8 +1,10 @@
 // live: 0
-// One type for the long-lived registry and for the rounds' objects: they share a cycle group by type, and are told apart only by where they are
-// made. Each round is a cycle (a <-> b) whose head points at the registry (an object-typed field: the registry holds the last round back
-// through the same field). The registry is let go at the end: every object is gone, those of the rounds as they are replaced and the registry
-// last. Memory/Groups.cs, the site-sensitive hubs: a store between objects of different sites is a counted reference, not a link.
+// One type for the long-lived registry and for the rounds' objects: they share a cycle group by type (Node.Link and Node.Tag can close a
+// cycle between any two Nodes), and are told apart only by where they are made. Each round is a cycle (a <-> b, and an array that holds a), and
+// the registry holds the latest round's head through an object-typed field; nothing in a round points back at the registry. As the registry
+// moves on, the earlier rounds are garbage at once: Live is 3 after the loop (the registry and the last round's two), as in .NET.
+// Memory/Groups.cs, the allocation sites' graph: the store registry.Tag = a closes no cycle, a counted reference, not a link into the
+// registry's arena.
 using System;
 
 class Node
@@ -25,8 +27,7 @@ static class P
         var a = new Node { Id = i };
         var b = new Node { Id = -i };
         a.Link = b; b.Link = a;
-        a.Tag = s_registry;
-        b.Tag = new object[] { a, s_registry };
+        b.Tag = new object[] { a };
         s_registry.Tag = a;
     }
 

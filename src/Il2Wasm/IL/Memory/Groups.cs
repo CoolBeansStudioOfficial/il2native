@@ -2353,6 +2353,9 @@ public sealed partial class ProgramSolution
             foreach (var s in _sites)
             {
                 bool capable = s.Unknown ? UnknownCapable(s, facts) : s.Hubs.Any(HubCapable);
+                // (IL2WASM_SITE_GROUPS=1: a store whose container and value are objects of sites that are not on one cycle of the allocation sites' graph
+                // closes none: a counted reference, whatever their types' group)
+                if (capable && SiteGroupsOn && !s.Unknown && SiteStoreAcyclic(s)) { capable = false; s.Reason = StoreReason.Acyclic; _siteSplit++; }
                 if (!capable) { if (s.Reason == StoreReason.Fallback) s.Reason = StoreReason.Acyclic; s.Kind = StoreKind.Plain; continue; }
                 s.Kind = s.Shape switch
                 {
@@ -2510,12 +2513,198 @@ public sealed partial class ProgramSolution
             return sb.ToString();
         }
 
+        // ---- the allocation sites' graph (IL2WASM_SITE_GROUPS=1; needs the token solve, IL2WASM_SITE_HEAP=N for per-site slots)
+        static readonly bool SiteGroupsOn = Environment.GetEnvironmentVariable("IL2WASM_SITE_GROUPS") == "1";
+        int _siteSplit;
+        readonly Dictionary<string, int> _siteNo = new();
+        int[]? _tokComp;
+        bool _tokCompTried;
+
+        /// <summary>The store's container and value are told by their allocation sites: every site token the container can be is in another
+        /// strongly connected component of the sites' graph than every token the value can be. The graph has an edge from a token to each token
+        /// its slots can hold (the site's own slots for the imprecise keys of types with few sites, the type's shared slots otherwise), this
+        /// store's own edge included: a store closes a cycle only when its value reaches its container, so the two are on one component.</summary>
+        bool SiteStoreAcyclic(Site s)
+        {
+            bool No(string why) { _siteNo[why] = _siteNo.GetValueOrDefault(why) + 1; if (Environment.GetEnvironmentVariable("IL2WASM_SITE_GROUPS_TRACE") == "1" && s.M.ToString()!.Contains("c2")) Console.Error.WriteLine("site: " + why + " in " + s.M + " " + s.N.Op); return false; }
+            if (s.Base == null || s.Value == null) return No("no base or value");
+            if (s.Shape != Shape.Direct) return No("not direct");
+            if (!S.TryTokensOfNode(s.M, s.Base.Id, out var cs)) return No("no tokens of the container");
+            if (cs is not { } c || c.IsEmpty) return No("container unknown");
+            if (!S.TryTokensOfNode(s.M, s.Value.Id, out var vs)) return No("no tokens of the value");
+            if (vs is not { } v || v.IsEmpty) return No("value unknown");
+            EnsureTokenComponents();
+            if (_tokComp == null) return No("no components");
+            foreach (int ci in c.Items)
+            {
+                if (ci >= _tokComp.Length || _tokComp[ci] < 0) return No("container token out of range");
+                foreach (int vi in v.Items)
+                    if (vi >= _tokComp.Length || _tokComp[vi] < 0) return No("value token out of range");
+                    else if (_tokComp[vi] == _tokComp[ci]) return No("same component");
+            }
+            return true;
+        }
+
+        void EnsureTokenComponents()
+        {
+            if (_tokCompTried) return;
+            _tokCompTried = true;
+            if (!S.SiteTokensSolved) return;
+            int nTok = S.TokenIdCount;
+            var adj = new List<int>?[nTok];
+            var keyNode = new Dictionary<MemKey, int>();
+            var keyAdj = new List<List<int>>();
+            int KeyNode(MemKey k, FieldDesc? f, TypeDesc? elem)
+            {
+                if (keyNode.TryGetValue(k, out int kn)) return nTok + kn;
+                var l = new List<int>();
+                IdSet? set = f != null ? S.TokFieldHolds(f) : elem != null ? S.TokElementsHoldExact(elem) : null;
+                if (set is { } ss) l.AddRange(ss.Items.ToArray());
+                else l.AddRange(S.TokenCone(f != null ? f.FieldType : elem!));
+                keyNode[k] = keyAdj.Count;
+                keyAdj.Add(l);
+                return nTok + keyAdj.Count - 1;
+            }
+            // (the keys of a type: its reference fields, a struct field's fields among them, or its array's elements)
+            List<(MemKey Key, FieldDesc? Field, TypeDesc? Elem)> KeysOf(TypeDesc t)
+            {
+                var r = new List<(MemKey, FieldDesc?, TypeDesc?)>();
+                if (t is ArrayType at)
+                {
+                    var e = at.ElementType;
+                    if (!Il2Wasm.IL.Ir.Kinds.IsStruct(e)) { if (Counted(e)) r.Add((MemKey.Elem(e), null, e)); }
+                    else foreach (var x in StructFields(e, 0)) r.Add((FKey(x), x, null));
+                }
+                else
+                    for (var b = t; b != null; b = b.BaseType)
+                        foreach (var f in InstanceFields(b))
+                        {
+                            if (!Counted(f.FieldType)) continue;
+                            if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType)) foreach (var x in StructFields(f.FieldType, 1)) r.Add((FKey(x), x, null));
+                            else r.Add((FKey(f), f, null));
+                        }
+                return r;
+            }
+            IEnumerable<FieldDesc> StructFields(TypeDesc st, int depth)
+            {
+                if (depth > 6) yield break;
+                foreach (var f in InstanceFields(st))
+                {
+                    if (!Counted(f.FieldType)) continue;
+                    if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType)) { foreach (var x in StructFields(f.FieldType, depth + 1)) yield return x; }
+                    else yield return f;
+                }
+            }
+            List<int> Succ(int id)
+            {
+                var t = _all[S.TokenTypeIndex(id)];
+                var l = new List<int>();
+                if (id < S.TokenTypeCount)
+                    foreach (int x in S.TokensOfType(id)) if (x != id) l.Add(x);   // (any object of the type: its sites too)
+                foreach (var (k, f, e) in KeysOf(t))
+                {
+                    if (id >= S.TokenTypeCount && S.TokSlotHolds(id, k, out var set) && set is { } ss) l.AddRange(ss.Items.ToArray());
+                    else l.Add(KeyNode(k, f, e));
+                }
+                return l;
+            }
+            // (Tarjan, iterative, over the tokens and the shared slot nodes)
+            int total = nTok;
+            var index = new List<int>(); var low = new List<int>(); var onStack = new List<bool>(); var comp = new List<int>();
+            void Grow(int n) { while (index.Count < n) { index.Add(-1); low.Add(0); onStack.Add(false); comp.Add(-1); } }
+            var succCache = new Dictionary<int, List<int>>();
+            List<int> SuccOf(int n) => succCache.TryGetValue(n, out var l) ? l : succCache[n] = n < nTok ? Succ(n) : keyAdj[n - nTok];
+            int counter = 0, comps = 0;
+            var stack = new Stack<int>();
+            var work = new Stack<(int Node, int Next)>();
+            for (int root = 0; root < nTok; root++)
+            {
+                Grow(nTok + keyAdj.Count + 1);
+                if (index[root] >= 0) continue;
+                work.Push((root, 0));
+                while (work.Count > 0)
+                {
+                    var (n, i) = work.Pop();
+                    Grow(nTok + keyAdj.Count + 1);
+                    if (i == 0) { index[n] = low[n] = counter++; stack.Push(n); onStack[n] = true; }
+                    var succ = SuccOf(n);
+                    bool pushed = false;
+                    for (; i < succ.Count; i++)
+                    {
+                        int w = succ[i];
+                        Grow(Math.Max(w + 1, nTok + keyAdj.Count + 1));
+                        if (index[w] < 0) { work.Push((n, i + 1)); work.Push((w, 0)); pushed = true; break; }
+                        if (onStack[w]) low[n] = Math.Min(low[n], index[w]);
+                    }
+                    if (pushed) continue;
+                    if (low[n] == index[n])
+                    {
+                        int w;
+                        do { w = stack.Pop(); onStack[w] = false; comp[w] = comps; } while (w != n);
+                        comps++;
+                    }
+                    if (work.Count > 0) { var (p, _) = work.Peek(); low[p] = Math.Min(low[p], low[n]); }
+                }
+            }
+            _tokComp = new int[nTok];
+            for (int i = 0; i < nTok; i++) _tokComp[i] = i < comp.Count ? comp[i] : -1;
+            if (Groups.Trace != null) Console.Error.WriteLine($"groups: site graph {nTok} tokens, {keyAdj.Count} shared slots, {comps} components");
+        }
+
+        /// <summary>IL2WASM_GROUPS_LASTHOPS=1 (a diagnosis): the distinct ways from the type-system side to the round side, one for each last hub:
+        /// the shortest path is found, the last field, element or box hub on it is taken out of the graph (a scratch copy: the node is skipped),
+        /// and the search goes on, until none is left. Each line: the hub (its slot type and why it can close a cycle), the type before it,
+        /// the number of nodes of the path. The same sides as IL2WASM_GROUPS_MINCUT_SIDES.</summary>
+        string LastHopReport()
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_LASTHOPS") != "1") return "";
+            string spec = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_MINCUT_SIDES") is { Length: > 0 } e ? e : "]Internal.TypeSystem.Ecma.EcmaType,]Internal.TypeSystem.Ecma.EcmaMethod,]Internal.TypeSystem.Ecma.EcmaModule,]Internal.TypeSystem.FieldDesc,]Internal.TypeSystem.Ecma.EcmaField;]Il2Wasm.IL.Lower.IlCompiler,]Il2Wasm.IL.Ir.Body,]Il2Wasm.IL.Memory.Analyzer,]Il2Wasm.IL.Memory.ProgramSolution";
+            var parts = spec.Split(';');
+            HashSet<int> Side(string names) { var ns = names.Split(','); return Enumerable.Range(0, N).Where(i => { var k = StableKey.Of(_all[i]); return ns.Any(x => k.Contains(x, StringComparison.Ordinal)); }).ToHashSet(); }
+            var a = Side(parts[0]); var b = Side(parts[1]);
+            foreach (int x in a.Intersect(b).ToList()) { a.Remove(x); b.Remove(x); }
+            var removed = new HashSet<int>();
+            var sb = new StringBuilder();
+            string TypeLabel(int x) => x < N ? StableKey.Of(_all[x]) : "node" + x;
+            var kinds = new Dictionary<string, int>();
+            for (int it = 0; it < 400; it++)
+            {
+                var prev = new Dictionary<int, int>(); var q = new Queue<int>();
+                foreach (int s0 in a) { prev[s0] = -1; q.Enqueue(s0); }
+                int hit = -1;
+                while (q.Count > 0)
+                {
+                    int x = q.Dequeue();
+                    if (b.Contains(x)) { hit = x; break; }
+                    foreach (int y in _adj[x]) if (!removed.Contains(y) && prev.TryAdd(y, x)) q.Enqueue(y);
+                }
+                if (hit < 0) break;
+                var path = new List<int>();
+                for (int x = hit; x >= 0; x = prev[x]) path.Add(x);
+                path.Reverse();
+                int lastHub = -1;
+                for (int i = path.Count - 1; i >= 0; i--) if (path[i] >= N && _hubOfNode[path[i]] is { } hh && hh.Kind != HubKind.Dependent) { lastHub = i; break; }
+                if (lastHub < 0) { sb.Append("lasthop: a path of " + path.Count + " nodes with no hub: " + string.Join(" > ", path.Where(x => x < N).Select(TypeLabel)) + "\n"); break; }
+                var h = _hubOfNode[path[lastHub]]!;
+                var slot = SlotType(h);
+                string cls = h.Kind + " of " + (slot == null ? "?" : slot.IsObject ? "object" : slot.IsInterface ? "an interface" : slot.IsDelegate ? "a delegate" : slot is ArrayType ? "an array" : slot.IsValueType ? "a struct" : "a class");
+                kinds[cls] = kinds.GetValueOrDefault(cls) + 1;
+                var before = lastHub > 0 ? path.Take(lastHub).LastOrDefault(x => x < N) : -1;
+                sb.Append($"lasthop #{it}: {h.Name} [{cls}{(h.Closing ? "; closing: " + h.Why : "")}] after {(before >= 0 ? TypeLabel(before) : "?")}, {path.Count} nodes\n");
+                removed.Add(path[lastHub]);
+            }
+            sb.Append("lasthop: by kind: " + string.Join("; ", kinds.OrderByDescending(k => k.Value).Select(k => k.Key + " x" + k.Value)) + "\n");
+            return sb.ToString();
+        }
+
         string Report(List<(int c, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
         {
             var sb = new StringBuilder();
             sb.Append(PathReport());
+            sb.Append(LastHopReport());
             sb.Append(MinCutReport());
             int closing = _hubs.Count(h => h.Closing);
+            if (SiteGroupsOn) sb.Append($"groups: {_siteSplit} store sites are plain by their allocation sites; not: {string.Join(", ", _siteNo.Select(kv => kv.Key + " " + kv.Value))}\n");
             sb.Append($"groups: graph {N} types, {_hubs.Count} hubs ({closing} can close a cycle), {_adj.Count} nodes, {_edges} edges; {_bodies} bodies ({_skippedBodies} past the flow's budget); {graphMs} ms graph, {scanMs} ms proofs, {sccMs} ms components\n");
             var sizes = capable.Select(x => x.types.Count).OrderByDescending(x => x).ToList();
             var cyclic = Enumerable.Range(0, _members.Count).Select(c => _members[c].Count(x => x < N)).Where(x => x > 0).OrderByDescending(x => x).ToList();
