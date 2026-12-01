@@ -52,7 +52,9 @@ static class ExtraLibs
         var files = lines.Where(l => l.StartsWith("file ")).Select(l => l[5..]).ToList();
         var edits = lines.Where(l => l.StartsWith("edit\t")).Select(l => l.Split('\t')).Where(p => p.Length >= 4)
             .GroupBy(p => p[1]).ToDictionary(g => g.Key, g => g.Select(p => (From: p[2], To: p[3])).ToList());
-        var root = Build.SourcesRoot;
+        // (a clone of its own: the shared one's sparse list is rewritten by other builds, which took these libraries' files out of its working tree between
+        // the fetch and the read; IL2WASM_RUNTIME_SOURCES, when set, is the tree to read as it is)
+        var root = Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 } fixedRoot ? fixedRoot : Build.SourcesRoot + "-extra";
         var sources = ReadSources(root, files);
 
         var po = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, preprocessorSymbols: defines);
