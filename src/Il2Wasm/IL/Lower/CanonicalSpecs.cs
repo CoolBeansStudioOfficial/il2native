@@ -1,6 +1,7 @@
 #nullable enable
 using System.Collections.Generic;
 using System.Linq;
+using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.TypeSystem;
@@ -38,6 +39,10 @@ public sealed partial class IlCompiler
     internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
     WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
     WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+    WasmFunction? _releaseDynBlock, _releaseDynThread;
+    WasmFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new FuncType([ValType.I32, ValType.I32], []));
+    /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
+    internal void NoteDynThreadStatics() { if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
 
     /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2WASM_CANONICAL=1).</summary>
@@ -306,6 +311,30 @@ public sealed partial class IlCompiler
                 e.End();
             }
             e.Op(WOp.Unreachable);
+        }
+        // (the thread-static blocks of made instances, released when a thread ends: the references of each template's thread-static fields)
+        if (_releaseDynBlock != null)
+        {
+            var e = new Emitter(_releaseDynBlock);
+            foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x)))
+            {
+                var fields = ((MetadataType)t).GetFields().Where(f => f.IsStatic && f.IsThreadStatic && !f.IsLiteral && (Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType))).ToList();
+                if (fields.Count == 0) continue;
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                foreach (var f in fields)
+                {
+                    int off = f.Offset.AsInt;
+                    if (Kinds.Of(f.FieldType) == VK.Ref)
+                    {
+                        int old = e.AddLocal(ValType.I32);
+                        e.Get(1); e.Load(WOp.I32Load, off); e.Set(old);
+                        e.Get(1); e.I32(0); e.Store(WOp.I32Store, off);
+                        e.Get(old); e.Call(Rt.Release);
+                    }
+                    else { e.Get(1); e.I32(off); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType)); }
+                }
+                e.End();
+            }
         }
         if (_programStatics != null)
         {

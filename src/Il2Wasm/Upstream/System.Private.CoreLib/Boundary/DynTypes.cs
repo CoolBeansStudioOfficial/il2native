@@ -458,6 +458,25 @@ namespace Il2Wasm.Runtime
             return b;
         }
         [ThreadStatic] static int s_threadBlocks;
+        /// <summary>The release of the references of a template's thread-static block (the compiler's: each reference field loaded, zeroed and released).</summary>
+        [Intrinsic] static extern void ReleaseDynBlock(int template, int block);
+
+        /// <summary>A thread ends: the blocks of thread statics it made for made instances are released (their references) and freed.</summary>
+        public static void ReleaseThreadBlocks()
+        {
+            int p = s_threadBlocks;
+            s_threadBlocks = 0;
+            while (p != 0)
+            {
+                int next = Mem.LoadI32(p), tid = Mem.LoadI32(p + 4) >> 1, b = Mem.LoadI32(p + 8);
+                int template = Mem.LoadI32(Rec(tid) + RTemplate), row = TemplateRow(template);
+                ReleaseDynBlock(template, b);
+                Rt.Free(b, Mem.LoadI32(row + 28));
+                Rt.Free(p, 12);
+                p = next;
+            }
+        }
+
 
 
         /// <summary>Lookup for a static method of a template: the context is an instance id, not an object.</summary>

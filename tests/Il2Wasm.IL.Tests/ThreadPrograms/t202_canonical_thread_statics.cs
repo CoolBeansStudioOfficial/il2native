@@ -11,9 +11,13 @@ sealed class Slot<T> where T : class
     [ThreadStatic] static string? t_name;
     public int Add(int n) { t_count += n; return t_count; }
     public string Name(string s) { var old = t_name ?? "none"; t_name = s + typeof(T).Name; return old; }
+    [ThreadStatic] static Box? t_box;
+    public void Keep(int v) { t_box = new Box { V = v }; }
+    public void Clear() { t_box = null; }
     public int Count => t_count;
     public string Current => t_name ?? "none";
 }
+sealed class Box { public int V; }
 sealed class Apple { }
 sealed class Pear { }
 
@@ -37,6 +41,7 @@ static class Program
             {
                 int last = 0;
                 for (int j = 0; j < 100 * (k + 1); j++) last = (int)add[which].Invoke(objs[which], new object[] { 1 })!;
+                types[which].GetMethod("Keep")!.Invoke(objs[which], new object[] { k });
                 var before = (string)setName[which].Invoke(objs[which], new object[] { "t" + k })!;
                 var cur = (string)types[which].GetProperty("Current")!.GetValue(objs[which])!;
                 var other = (int)types[1 - which].GetProperty("Count")!.GetValue(objs[1 - which])!;
@@ -46,7 +51,9 @@ static class Program
             t.Start();
             t.Join();
         }
+        types[0].GetMethod("Keep")!.Invoke(objs[0], new object[] { 99 });
         foreach (var r in results) Console.WriteLine(r);
         Console.WriteLine("main " + types[0].GetProperty("Count")!.GetValue(objs[0]) + " " + types[0].GetProperty("Current")!.GetValue(objs[0]));
+        types[0].GetMethod("Clear")!.Invoke(objs[0], null);
     }
 }

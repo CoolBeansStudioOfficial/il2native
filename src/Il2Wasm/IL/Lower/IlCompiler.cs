@@ -1363,6 +1363,7 @@ public sealed partial class IlCompiler
                 break;
             }
             case "DynTypes.ProgramStatics": e.Call(ProgramStaticsFn); break;
+            case "DynTypes.ReleaseDynBlock": e.Call(ReleaseDynBlockFn); break;
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
