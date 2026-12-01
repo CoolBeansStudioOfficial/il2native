@@ -1,6 +1,7 @@
 #!/bin/bash
 # The System.Text.Json probe compiled by il2wasm-il directly at one commit, with the phase trace on stderr (packages.mjs swallows it).
 # usage: bash tools/stj-phases.sh <commit> [gb cap, default 12]      (for the homelab, inside tools/hl-detach.sh)
+# With IL2WASM_IL_LIST_FUNCS=<file> set, the lowered functions are listed there and a histogram by namespace is printed at the end.
 cd "$(dirname "$0")/.."
 sha=${1:?commit}; gb=${2:-12}
 self=$(git rev-parse HEAD)
@@ -18,5 +19,10 @@ export IL2WASM_IL_PHASES=1 IL2WASM_IL_ROUNDS_TRACE=1
 mkdir -p tests/out/stjp
 node tools/watch-run.mjs --gb "$gb" --timeout 3000 -- src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.exe $probe --no-build -o tests/out/stjp/probe.wasm --framework "$(pwd)/artifacts/framework"
 echo "exit $?"
+if [ -n "$IL2WASM_IL_LIST_FUNCS" ] && [ -f "$IL2WASM_IL_LIST_FUNCS" ]; then
+  echo "functions: $(wc -l < "$IL2WASM_IL_LIST_FUNCS")"
+  echo "namespaces (top 40):"
+  sed -e 's/^\[[^]]*\]//' -e 's/(.*//' "$IL2WASM_IL_LIST_FUNCS" | awk -F. '{ if (NF >= 3) print $1 "." $2 "." $3; else print $0 }' | sort | uniq -c | sort -rn | head -40
+fi
 git reset -q --hard
 git checkout -q --detach "$self"
