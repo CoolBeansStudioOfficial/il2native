@@ -85,7 +85,8 @@ public static class ConsoleIdiom
             || sys.GetType("System.Text"u8, "EncoderNLS"u8, throwIfNotFound: false) is not MetadataType nls
             || sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("the types are not as expected");
         var made = facts.ConstructedOf(encoder);
-        if (made.Length != 1 || made[0] != nls) return Skip("encoders constructed: " + string.Join(", ", made.Select(t => t.ToString())));
+        // (the worklist's live view starts optimistic: no encoder made yet proves the shape, and it holds until another is made)
+        if (!(facts.Optimistic && made.Length == 0) && (made.Length != 1 || made[0] != nls)) return Skip("encoders constructed: " + string.Join(", ", made.Select(t => t.ToString())));
         // (every encoding the program constructs is of the UTF-8 family: UTF8Encoding, its sealed subclass (Encoding.UTF8 and the
         // no-BOM one), and the console's wrapper, which hands out its inner encoding's encoder; so every encoder is UTF-8's)
         foreach (var t in facts.ConstructedOf(encoding))
@@ -97,7 +98,7 @@ public static class ConsoleIdiom
         if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType utf8 || utf8.GetField("_isThrowException"u8) is not { } thr) return Skip("UTF8Encoding is not as expected");
         var tv = facts.Field(thr);
         // (IL2WASM_CONSOLE_IDIOM_FORCE=1, a test aid that is not sound: skips this fact, to run the helper where the proof does not hold yet)
-        if ((!tv.IsConst || tv.V != 0) && Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_FORCE") != "1")
+        if (!(facts.Optimistic && tv.State == Val.S.Top) && (!tv.IsConst || tv.V != 0) && Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_FORCE") != "1")
         {
             if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw)
                 foreach (var c in sw.GetMethods().Where(x => x.IsConstructor && x.Signature.Length == 4)) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + facts.Arg(c, 2) + ", stream " + facts.Arg(c, 1));

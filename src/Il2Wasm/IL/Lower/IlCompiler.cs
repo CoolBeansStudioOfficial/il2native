@@ -155,6 +155,8 @@ public sealed partial class IlCompiler
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
+        if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
+            return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileSolveRounds(entry);
         if (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -435,13 +437,29 @@ public sealed partial class IlCompiler
     }
 
     List<MethodDesc>? _seedMethods;
+    /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
+    internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
     List<TypeDesc>? _seedTypes;
+
+    /// <summary>Each seed's requesters: this round's record of the late ones, and the earlier rounds' for a seed carried on.</summary>
+    internal Dictionary<MethodDesc, MethodDesc[]?> NeedsOfSeeds(IEnumerable<MethodDesc> seeds)
+    {
+        var r = new Dictionary<MethodDesc, MethodDesc[]?>();
+        foreach (var m in seeds)
+        {
+            var now = Needs.MethodRequesters(m);
+            if (_seedNeeds != null && _seedNeeds.TryGetValue(m, out var before) && !_lateWhy.ContainsKey(m)) r[m] = before;
+            else r[m] = now;
+        }
+        return r;
+    }
 
     /// <summary>The next round's seeds from this round: the methods lowering imported itself and this round's seeds
     /// that were lowered, and the types lowering constructed that the reach phase did not see in the IR.</summary>
     void SeedNext(IlCompiler next)
     {
         next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
+        next._seedNeeds = NeedsOfSeeds(next._seedMethods);
         CarryQueries(next);
         next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
         // (this round's solve is done with: its summaries go)
@@ -512,8 +530,20 @@ public sealed partial class IlCompiler
     }
 
 
+    static string Worklist_Alive() => $"{s_weakWl?.IsAlive}/{s_weakHost?.IsAlive}";
+
     byte[] Emit(WasmFunction? main)
     {
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, worklist alive {Worklist_Alive()}, impl cache {_impl.Count}, preinit scans {(_ctx.PreinitState is Il2Wasm.IL.Lower.Preinit.PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
+        // (IL2WASM_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
+        // analysis does not cover: the lowered functions outside the solution's call graph, and the late seeds the analysis took in)
+        if (ThreadBuild && Environment.GetEnvironmentVariable("IL2WASM_THREADS_COMPARE") == "1" && Solution is { } cs)
+        {
+            var outside = _functions.Keys.Where(m => !cs.Covers(m)).Select(m => m.ToString()!).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            Console.Error.WriteLine($"threads-compare: round {_round}: {outside.Count} lowered functions outside the analysis (the interim rule's), {_seedNeeds?.Count ?? 0} late seeds with requesters");
+            foreach (var o in outside) Console.Error.WriteLine("threads-compare:   outside: " + o);
+        }
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));
         _lateClosed = true;
         GenerateLate();
         AddPluginSections();
@@ -777,6 +807,8 @@ public sealed partial class IlCompiler
         {
             u = ImportMethod(m);
             _solver?.Late(u);
+            _lateWhy[m] = _compiling;
+            Needs.Method(m, _compiling);
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }
         if (u.ErrorBeforeImport) u.Error!.Throw();
@@ -840,6 +872,7 @@ public sealed partial class IlCompiler
     internal void Constructed(TypeDesc t)
     {
         TypeId(t);
+        Needs.Type(t, _compiling);
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
@@ -847,6 +880,11 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, MethodDesc?> _whyConstructed = new();
+    /// <summary>The method being lowered when lowering imported a method late (the worklist ties the seed to it).</summary>
+    internal readonly Dictionary<MethodDesc, MethodDesc?> _lateWhy = new();
+    /// <summary>Every request of lowering that the IR's summaries do not show, with its requesters (Lower/Need.cs).</summary>
+    internal readonly NeedLog Needs = new();
+    internal MethodDesc? WhyConstructed(TypeDesc t) => _whyConstructed.GetValueOrDefault(t);
 
     // ------------------------------------------------------------------ dispatch
 

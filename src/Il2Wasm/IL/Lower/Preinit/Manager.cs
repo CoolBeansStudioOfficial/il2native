@@ -37,6 +37,7 @@ internal sealed class PreinitManager
     public readonly Substitutions Substitutions;
     readonly Func<TypeDesc, MethodDesc, MethodDesc?> _impl;
     readonly Dictionary<TypeDesc, TypeResult> _results = new();
+    internal (int All, int Ok) ResultCounts => (_results.Count, _results.Values.Count(r => r.Ok));
     readonly Dictionary<string, PStr> _literals = new();
     readonly TypeDesc _stringType;
 

@@ -54,14 +54,39 @@ public sealed class Solver
     readonly List<MethodDesc> _externalRoots = [];
     bool _reaching;
 
-    public void Root(MethodDesc m)
+    /// <summary>The worklist's hooks (Lower/Worklist.cs): a method imported (again), a type constructed, a slot resolved on
+    /// a type to an implementation, a method rooted other than by a direct call.</summary>
+    public Action<MethodDesc, ImportedMethod?>? OnImported;
+    public Action<TypeDesc>? OnConstructed;
+    public Action<MethodDesc, MethodDesc>? OnResolved;
+    public Action<MethodDesc>? OnIndirectRoot;
+    /// <summary>The method whose summary is being walked (diagnostics).</summary>
+    public MethodDesc? Importing;
+    /// <summary>A type whose static constructor a method may start: returns true when the hook decided (a preinitialized type's constructor is not reached).</summary>
+    public Func<TypeDesc, bool>? OnInitialize;
+    readonly HashSet<MethodDesc> _pending = [];
+
+    public void Root(MethodDesc m) => Root(m, false);
+
+    public void Root(MethodDesc m, bool direct)
     {
         if (!_reaching) _externalRoots.Add(m);
+        if (!direct) OnIndirectRoot?.Invoke(m);
         if (_units.ContainsKey(m)) return;
         _units[m] = null;
         _order.Add(m);
         _work.Enqueue(m);
+        _pending.Add(m);
     }
+
+    /// <summary>An imported method is to be imported again (a fact it read changed).</summary>
+    public void Requeue(MethodDesc m)
+    {
+        if (!_units.ContainsKey(m)) return;
+        if (_pending.Add(m)) _work.Enqueue(m);
+    }
+
+    public bool IsReached(MethodDesc m) => _units.ContainsKey(m);
 
     /// <summary>Reaches the program from the roots given: imports every method reached, to a fixed point.</summary>
     public void Reach()
@@ -72,11 +97,21 @@ public sealed class Solver
             while (_work.Count > 0)
             {
                 var m = _work.Dequeue();
+                _pending.Remove(m);
                 var u = _host.Import(m);
                 _units[m] = u;
+                OnImported?.Invoke(m, u);
                 if (u?.Summary is not { } s) continue;
-                foreach (var c in s.Calls) Root(c);
-                foreach (var t in s.Initializes) if (_initialized.Add(t) && t.GetStaticConstructor() is { } cctor) Root(cctor);
+                Importing = m;
+                if (OnImported != null && Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at2) foreach (var c in s.Calls) if (c.ToString()!.Contains(at2)) Console.Error.WriteLine($"calls of {m}: {c} direct {s.Direct.Contains(c)}, direct count {s.Direct.Count}, calls {s.Calls.Count}, ctor-like {c.IsConstructor}");
+                foreach (var c in s.Calls)
+                {
+                    // (the worklist: an edge of a call counts once its block is executable under the facts the import read; the
+                    // summary has every call of the body, the facts only some of them)
+                    if (OnImported != null && s.CallTargets.Contains(c) && !s.Direct.Contains(c) && !s.FunctionPointers.Contains(c)) continue;
+                    Root(c, OnImported != null && s.Direct.Contains(c));
+                }
+                foreach (var t in s.Initializes) if (_initialized.Add(t) && !(OnInitialize?.Invoke(t) ?? false) && t.GetStaticConstructor() is { } cctor) Root(cctor);
                 foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
                 foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
             }
@@ -109,6 +144,7 @@ public sealed class Solver
     {
         if (!_constructedSet.Add(t)) return;
         _constructed.Add(t);
+        OnConstructed?.Invoke(t);
         foreach (var m in _host.TypeEdges(t)) Root(m);
     }
 
@@ -123,7 +159,11 @@ public sealed class Solver
             int n = _constructed.Count;
             _index ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
             foreach (int i in _index.Candidates(_constructed, slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
-                if (_host.Resolve(_constructed[i], slot) is { } impl && !_units.ContainsKey(impl)) { Root(impl); any = true; }
+                if (_host.Resolve(_constructed[i], slot) is { } impl)
+                {
+                    OnResolved?.Invoke(slot, impl);
+                    if (!_units.ContainsKey(impl)) { Root(impl); any = true; }
+                }
             _resolvedUpTo[slot] = n;
         }
         return any || _work.Count > 0;
@@ -168,6 +208,12 @@ public sealed class Solver
     /// <summary>A method that only throws (no return in its body: a throw helper).</summary>
     bool NeverReturns(MethodDesc m) => _units.TryGetValue(m, out var u) && u?.Summary is { MayReturn: false };
 
+    public MethodSummary? SummaryOf(MethodDesc m) => _units.TryGetValue(m, out var u) ? u?.Summary : null;
+    public List<TypeDesc> ConstructedList => _constructed;
+    public List<MethodDesc> SlotList => _slots;
+    public HashSet<MethodDesc> LoweredSet() { var r = new HashSet<MethodDesc>(_taken); r.UnionWith(_late); return r; }
+    public HashSet<MethodDesc> ReachedSet() { var r = new HashSet<MethodDesc>(); foreach (var m in _order) if (_units[m] is { Summary: not null }) r.Add(m); return r; }
+
     /// <summary>A method lowering reached and imported itself.</summary>
     public void Late(ImportedMethod u)
     {
@@ -178,6 +224,9 @@ public sealed class Solver
         // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
         // object, imported late in the last round. A method it calls that is new is imported late itself)
         if (_typeSets && !RefFree(u)) NeedsAnotherRound = true;
+        // (a threaded build: the analysis decided its statics' and counts' plainness before this function was known; the next round
+        // has it as a seed, with the edges from its requesters, so its statics and the covered functions' on the same statics agree)
+        if (Il2Wasm.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) NeedsAnotherRound = true;
         if (ProgramState.IsDependentSetter(u.Method))
         {
             // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
@@ -338,6 +387,9 @@ public sealed partial class ProgramSolution
     bool _frozen;
 
     internal ProgramSolution(IReachHost host) { _host = host; }
+
+    /// <summary>The late-imported seeds with their requesters (IReachHost.SeedNeeds).</summary>
+    internal Dictionary<MethodDesc, MethodDesc[]?>? SeedNeeds => _host.SeedNeeds;
 
     internal void SetReleased(MethodDesc m, TypeDesc[]? released, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning)
     {

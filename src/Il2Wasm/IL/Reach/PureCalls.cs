@@ -25,6 +25,8 @@ public sealed class PureCalls
     readonly Substitutions _subs;
     Dictionary<MethodDesc, Body?> _bodies = new();
     Dictionary<(MethodDesc, string), (bool, Val)> _memo = new();
+    internal int MemoCount => _memo.Count;
+    internal int BodyCount => _bodies.Count;
 
     /// <summary>The bodies and answers of another round's evaluator are this one's too: an answer is a function of the
     /// call alone (nothing of a round's facts is read), so the rounds of one compilation keep one memo.</summary>

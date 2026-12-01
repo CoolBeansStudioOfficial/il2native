@@ -214,6 +214,17 @@ public sealed class ThreadEscape
             foreach (var fp in s.FunctionPointers) functionPointers.Add(fp);
         }
         if (run == null) { Trace("Threads.Run not reached: every object may be shared"); return false; }
+        // (the methods lowering imported late in an earlier round, seeds now: the summaries have no call to them, so the call graph
+        // gets an edge from each requester; a seed asked for by no method is called from anywhere: a worker runs it)
+        var calledBy = new Dictionary<MethodDesc, List<MethodDesc>>();
+        var anywhere = new List<MethodDesc>();
+        if (_sol.SeedNeeds is { } sn)
+            foreach (var (lm, reqs) in sn)
+            {
+                if (_sol.Summary(lm) == null) continue;
+                if (reqs == null) { anywhere.Add(lm); continue; }
+                foreach (var r in reqs) { if (!calledBy.TryGetValue(r, out var l)) calledBy[r] = l = []; l.Add(lm); }
+            }
         // (a delegate made by reflection calls a method no construction site names: any delegate may call anything)
         if (methods.Any(m => m.GetName() is "CreateDelegate" or "CreateDelegateInternal" && m.OwningType is MetadataType dt && dt.GetNamespace() is "System" or "System.Reflection"))
         { Trace("delegates made by reflection: every object may be shared"); return false; }
@@ -240,6 +251,7 @@ public sealed class ThreadEscape
             void Add(MethodDesc m) { if (w.Add(m)) { q.Enqueue(m); if (s_why != null) _parent[m] = cur; } }
             Add(run);
             foreach (var f in finalizers) Add(f);
+            foreach (var lm in anywhere) Add(lm);
             bool pointersSeen = false;
             var invoked = new HashSet<TypeDesc>();
             while (q.Count > 0)
@@ -247,6 +259,7 @@ public sealed class ThreadEscape
                 var m = q.Dequeue(); cur = m;
                 if (_sol.Summary(m) is not { } s) continue;
                 foreach (var c in s.Calls) Add(c);
+                if (calledBy.TryGetValue(m, out var lates)) foreach (var lm in lates) Add(lm);
                 foreach (var (slot, receiver, _) in s.SlotCalls) foreach (var t in _sol.Targets(slot, receiver)) Add(t);
                 foreach (var it in s.Initializes) if (it.GetStaticConstructor() is { } cc) Add(cc);
                 // (a delegate's Invoke: the methods of the delegates a worker can reach of a type that converts to it,

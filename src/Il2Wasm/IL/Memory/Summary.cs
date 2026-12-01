@@ -46,6 +46,10 @@ public sealed class ImportedMethod
 /// finalizer).</summary>
 public interface IReachHost
 {
+    /// <summary>The methods lowering imported late in an earlier round and this round roots as seeds, each with the methods that
+    /// asked for it (Lower/Need.cs); null for a seed asked for by generated code (no method). The thread escape analysis treats a
+    /// seed as called from each requester, and one with no requester as run by every thread.</summary>
+    Dictionary<MethodDesc, MethodDesc[]?>? SeedNeeds => null;
     /// <summary>The method, imported (or why not); null when lowering makes its function without IL (an import, a
     /// P/Invoke, an array's method, a delegate's Invoke): nothing to import.</summary>
     ImportedMethod? Import(MethodDesc m);
@@ -105,6 +109,8 @@ public sealed class MethodSummary
     // ---- reach edges (from the body lowering lowers)
     /// <summary>Direct calls, constructors and function pointers lowering makes a function for.</summary>
     public readonly List<MethodDesc> Calls = [];
+    /// <summary>The targets of calls and constructor calls in the body (each a reach edge in Calls): the worklist follows one only when its block is executable under the facts the import saw (it is then in Direct).</summary>
+    public readonly HashSet<MethodDesc> CallTargets = [];
     /// <summary>Virtual and interface slots called (each a dispatch over the constructed types).</summary>
     public readonly List<MethodDesc> Slots = [];
     /// <summary>Each virtual or interface call's slot with its receiver's static type (null: not a reference, or none),
@@ -324,7 +330,7 @@ public sealed class MethodSummary
                         if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; DelegateInvokes.Add(m.OwningType); break; }
                         if ((CallKind)n.Sub == CallKind.Direct)
                         {
-                            Calls.Add(m);
+                            Calls.Add(m); CallTargets.Add(m);
                             if (!m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType) && m.OwningType is MetadataType { IsBeforeFieldInit: false } it) Initializes.Add(it);
                         }
                         else { Slots.Add(m); SlotCalls.Add((m, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null, n.Id)); }
@@ -346,7 +352,7 @@ public sealed class MethodSummary
                         }
                         if (!t.IsValueType) Constructs.Add(t);
                         var target = host.ConstructorTarget(ctor);
-                        Calls.Add(target);
+                        Calls.Add(target); CallTargets.Add(target);
                         if (t is MetadataType { IsBeforeFieldInit: false } ct && !t.IsString) Initializes.Add(ct);
                         break;
                     }
