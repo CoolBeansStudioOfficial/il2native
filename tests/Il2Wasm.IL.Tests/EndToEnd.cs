@@ -91,7 +91,7 @@ static class EndToEnd
     {
         if (!LeakCheckOn || LastReach is not { } r) return;
         var detail = r.Unreachable == 0 ? "" : $" ({r.Unreachable} are not, with {r.Threads} threads still running: {string.Join(", ", r.Types.GroupBy(t => t).Select(g => g.Key + (g.Count() > 1 ? " x" + g.Count() : "")).Take(6))})";
-        c.True($"{name}: every live object is reachable from the statics at exit{detail}", r.Unreachable == 0 || r.Threads > 0);
+        c.True($"{name}: every live object is reachable from the statics at exit{detail}", r.Unreachable == 0);
     }
 
     public static void Run(Checks c)
