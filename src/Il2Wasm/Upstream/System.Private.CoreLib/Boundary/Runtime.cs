@@ -1848,7 +1848,10 @@ namespace Il2Wasm.Runtime
             }
             MsEach(2, "", 0);
             MsText("memstats reach: objects reachable from the statics "); MsNum(s_rReach); MsText(", not reachable "); MsNum(s_rUnreach);
-            MsText(overflow ? " (the mark stack overflowed)" : ""); MsEnd();
+            MsText(overflow ? " (the mark stack overflowed)" : "");
+            // (a thread still running at the end, a thread pool's idle workers above all, holds objects on its stack and in its thread statics, which
+            // are no root here: what only they reach shows as not reachable)
+            MsText("; threads still running "); MsNum(Threads.LiveCount()); MsEnd();
         }
 
         static void MsRefs(string name)
