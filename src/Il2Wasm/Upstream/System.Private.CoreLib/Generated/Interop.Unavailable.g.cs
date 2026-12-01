@@ -145,8 +145,6 @@ unsafe partial class Sys {
     internal static partial void FreeLibrary(nint @handle) => throw new global::System.PlatformNotSupportedException();
     [global::Il2Wasm.Runtime.MissingCapability("platform invoke (libSystem.Native!SystemNative_GetDefaultSearchOrderPseudoHandle)")]
     internal static partial nint GetDefaultSearchOrderPseudoHandle() => throw new global::System.PlatformNotSupportedException();
-    [global::Il2Wasm.Runtime.MissingCapability("platform invoke (libSystem.Native!SystemNative_GetCpuUtilization)")]
-    internal static partial double GetCpuUtilization(ref global::Interop.Sys.ProcessCpuInformation @previousCpuInfo) => throw new global::System.PlatformNotSupportedException();
     [global::Il2Wasm.Runtime.MissingCapability("platform invoke (libSystem.Native!SystemNative_Pipe)")]
     internal static unsafe partial int Pipe(int* @pipefd, global::Interop.Sys.PipeFlags @flags) => throw new global::System.PlatformNotSupportedException();
     [global::Il2Wasm.Runtime.MissingCapability("platform invoke (libSystem.Native!SystemNative_GetTimeZoneData)")]

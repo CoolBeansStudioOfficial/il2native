@@ -231,10 +231,13 @@ public sealed partial class IlCompiler
             _tlsOffsets[i] = at;
             at += Math.Max(size, 0);
         }
+        at = (at + 15) & ~15;
+        if (_anyFilter) { _ehTlsOff = at; at += EhRecordsSize; } // (this thread's exception records stack, Filters.cs)
         _tlsSize = (at + 15) & ~15;
         return _tlsOffsets;
     }
 
+    int _ehTlsOff;
     int TlsSize { get { TlsOffsets(); return _tlsSize; } }
 
     /// <summary>Layout's start: the main thread's block of thread statics among the statics.</summary>

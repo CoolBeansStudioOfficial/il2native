@@ -84,6 +84,9 @@ namespace Il2Wasm.Runtime
         [Import("il2wasm", "now_ms")] public static extern double NowMs();
         /// <summary>Monotonic time in nanoseconds.</summary>
         [Import("il2wasm", "monotonic_ns")] public static extern long MonotonicNs();
+        /// <summary>The process's CPU time in nanoseconds: user time (0) or kernel time (1). A host with no CPU clock answers the
+        /// monotonic time since its start as user time, and zero as kernel time.</summary>
+        [Import("il2wasm", "cpu_time_ns")] public static extern long CpuTimeNs(int kernel);
         /// <summary>Sleeps the calling thread for at least this many milliseconds (the one sleep every host gives a module: the run loop of a build
         /// with one thread waits for its next timer with it, EventLoop.cs).</summary>
         [Import("il2wasm", "sleep_ms")] public static extern void SleepMs(int ms);

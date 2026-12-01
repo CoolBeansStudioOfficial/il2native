@@ -272,6 +272,8 @@ export function il2wasmImports(module, getMemory, out) {
     main_can_block: () => (out.mainCanBlock ? 1 : 0),
     now_ms: () => Date.now(),
     monotonic_ns: () => process.hrtime.bigint(),
+    // the process's CPU time in ns (Environment.CpuUsage): user (0) or system (1)
+    cpu_time_ns: (kernel) => { const u = process.cpuUsage(); return BigInt(kernel ? u.system : u.user) * 1000n; },
     // sleeps the calling thread (the run loop of a build with one thread waits for its next timer with it)
     sleep_ms: (ms) => { Atomics.wait(sleepCell, 0, 0, ms); },
     // Console.Clear (Natives/InternalCalls.cs: as Mono's browser runtime, the console's own clear)
