@@ -833,8 +833,11 @@ public sealed partial class IlCompiler
                 pe.Op(WOp.Unreachable);
                 return;
             }
-            Warnings.Add($"{m} has no IL body: it traps");
-            new Emitter(f).Op(WOp.Unreachable);
+            // (any other member without a body, a method the runtime would implement: the same catchable exception, not a trap)
+            Warnings.Add($"{m} has no IL body: it throws PlatformNotSupportedException");
+            var ne = new Emitter(f);
+            ne.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
+            ne.Op(WOp.Unreachable);
             return;
         }
         if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
@@ -1020,6 +1023,17 @@ public sealed partial class IlCompiler
     }
 
     // ------------------------------------------------------------------ type tests
+
+    /// <summary>(this) -> 1 when the receiver's exact type implements any of the slots by another method than the slot
+    /// itself (Stream.HasOverriddenBeginEndRead); the body is made with the type tests.</summary>
+    internal WasmFunction OverriddenFn(string key, MethodDesc[] slots)
+    {
+        if (_overridden.TryGetValue(key, out var f)) return f.Item1;
+        var fn = Module.AddFunction("rt.overridden " + key, new FuncType([ValType.I32], [ValType.I32]));
+        _overridden[key] = (fn, slots);
+        return fn;
+    }
+    readonly Dictionary<string, (WasmFunction, MethodDesc[])> _overridden = new();
 
     internal WasmFunction IsInstFn(TypeDesc t)
     {
@@ -1658,6 +1672,16 @@ public sealed partial class IlCompiler
             if (reachable) { for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
             else { e.Get(0); e.Call(Rt.NonNull); e.Op(WOp.Drop); e.Op(WOp.Unreachable); }
             if (Environment.GetEnvironmentVariable("IL2WASM_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Type.Params)}] results [{string.Join(",", f.Type.Results)}] body {f.Body.Count} reachable {reachable}");
+        }
+        // overridden slots: the constructed types that implement one of the slots by another method
+        foreach (var (_, (f, slots)) in _overridden)
+        {
+            var e = new Emitter(f);
+            var ids = RelatedConstructed(slots[0].OwningType, 0, _constructedOrder.Count).Where(x => slots.Any(s => Implementation(x, s) is { } impl && impl != s)).Select(Final).ToList();
+            if (ids.Count == 0) { e.I32(0); continue; }
+            int tid = e.AddLocal(ValType.I32);
+            e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
+            EmitIdTest(e, tid, ids);
         }
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
         foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())

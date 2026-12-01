@@ -180,7 +180,7 @@ public sealed partial class IlCompiler
     /// runs, so the constant propagation reads nothing from it (Reach/ProgramFacts.Opaque).</summary>
     static readonly HashSet<string> s_upstreamIntrinsics =
     [
-        "System.Double.ConvertToIntegerNative", "System.Numerics.BitOperations.LeadingZeroCount", "System.Numerics.BitOperations.Log2", "System.Numerics.BitOperations.PopCount",
+        "System.Double.ConvertToIntegerNative", "System.IO.Stream.HasOverriddenBeginEndRead", "System.IO.Stream.HasOverriddenBeginEndWrite", "System.Numerics.BitOperations.LeadingZeroCount", "System.Numerics.BitOperations.Log2", "System.Numerics.BitOperations.PopCount",
         "System.Numerics.BitOperations.RotateLeft", "System.Numerics.BitOperations.RotateRight", "System.Numerics.BitOperations.TrailingZeroCount", "System.Object.GetType",
         "System.Runtime.CompilerServices.RuntimeHelpers.GetRawData", "System.Runtime.CompilerServices.RuntimeHelpers.IsBitwiseEquatable",
         "System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences", "System.Runtime.CompilerServices.RuntimeHelpers.ObjectHasComponentSize",
@@ -285,6 +285,17 @@ public sealed partial class IlCompiler
                 // a string or an array
                 fl.PushArgs(n);
                 e.Load(WOp.I32Load, 4); e.Call(HasComponentSizeFn()); break;
+            }
+            // (Stream: whether the exact type overrides BeginRead or EndRead, BeginWrite or EndWrite, as the CLR answers it: ReadAsync and
+            // WriteAsync then go through the overrides, not the Read and Write the base class would run)
+            case "System.IO.Stream.HasOverriddenBeginEndRead":
+            case "System.IO.Stream.HasOverriddenBeginEndWrite":
+            {
+                bool rd = name == "HasOverriddenBeginEndRead";
+                fl.PushArgs(n);
+                MethodDesc Slot(string s) => ot.GetMethods().First(x => x.GetName() == s);
+                e.Call(OverriddenFn(name, [Slot(rd ? "BeginRead" : "BeginWrite"), Slot(rd ? "EndRead" : "EndWrite")]));
+                break;
             }
             case "System.Object.GetType":
                 fl.PushArgs(n);

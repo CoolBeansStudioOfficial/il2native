@@ -82,7 +82,9 @@ public sealed partial class IlCompiler
         var top = EhGlobal(ref _ehTop, "__eh_top");
         var record = EhGlobal(ref _ehRecord, "__eh_record");
         var clauseG = EhGlobal(ref _ehClause, "__eh_clause");
-        var records = NamedStatic("rt.eh.records", EhRecordsSize, 8);
+        var records = ThreadBuild ? null : NamedStatic("rt.eh.records", EhRecordsSize, 8);
+        // (the threaded build: the records stack is in the thread's own block, after its thread statics: one per thread)
+        void RecBase(Emitter em) { if (records != null) em.I32Addr(records); else { em.GGet(TlsBaseGlobal); em.I32Addr(new LateAddr(() => { TlsOffsets(); return _ehTlsOff; })); em.Op(WOp.I32Add); } }
         _ = EhPush; _ = EhPop; _ = FirstPass; _ = EhDecide; _ = EhSaveRecord; _ = EhSaveClause; _ = EhRestore;
         new Emitter(_ehSaveRecord!).GGet(record);
         new Emitter(_ehSaveClause!).GGet(clauseG);
@@ -93,10 +95,10 @@ public sealed partial class IlCompiler
             // eh_push(site, frame base) -> the record
             var e = new Emitter(_ehPush!);
             int r = e.AddLocal(I);
-            e.GGet(top); e.Op(WOp.I32Eqz); e.If(); e.I32Addr(records); e.GSet(top); e.End();
+            e.GGet(top); e.Op(WOp.I32Eqz); e.If(); RecBase(e); e.GSet(top); e.End();
             e.GGet(top); e.Set(r);
             // (more tries under way than the records hold: the stack overflows, as .NET's would long before)
-            e.Get(r); e.I32Addr(records); e.Op(WOp.I32Sub); e.I32(EhRecordsSize - 8); e.Op(WOp.I32GeU); e.If(); e.Op(WOp.Unreachable); e.End();
+            e.Get(r); RecBase(e); e.Op(WOp.I32Sub); e.I32(EhRecordsSize - 8); e.Op(WOp.I32GeU); e.If(); e.Op(WOp.Unreachable); e.End();
             e.Get(r); e.Get(0); e.Store(WOp.I32Store);
             e.Get(r); e.Get(1); e.Store(WOp.I32Store, 4);
             e.Get(r); e.I32(8); e.Op(WOp.I32Add); e.GSet(top);
@@ -112,7 +114,7 @@ public sealed partial class IlCompiler
             var e = new Emitter(_firstPassFrom);
             int c = e.AddLocal(I);
             var brk = e.Block(); var loop = e.Loop();
-            e.Get(1); e.I32Addr(records); e.Op(WOp.I32LtS); e.BrIf(brk);
+            e.Get(1); RecBase(e); e.Op(WOp.I32LtS); e.BrIf(brk);
             e.Get(1); e.Load(WOp.I32Load); e.Get(1); e.Load(WOp.I32Load, 4); e.Get(0); e.Call(_ehTest); e.Tee(c);
             e.If(); e.Get(1); e.GSet(record); e.Get(c); e.GSet(clauseG); e.Op(WOp.Return); e.End();
             e.Get(1); e.I32(8); e.Op(WOp.I32Sub); e.Set(1);

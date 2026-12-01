@@ -17,6 +17,24 @@ internal static partial class Interop
         /// <summary>Milliseconds of monotonic time (Environment.TickCount64).</summary>
         internal static partial long GetLowResolutionTimestamp() => Engine.MonotonicNs() / 1000000;
 
+        /// <summary>The process's CPU time, from the host's cpu_time_ns (Environment.CpuUsage, AppDomain.MonitoringTotalProcessorTime): the
+        /// user and kernel nanoseconds, the clock reading, and the utilisation since the reading in previousCpuInfo, as the native
+        /// function reports it (busy time over elapsed time, in percent).</summary>
+        internal static partial double GetCpuUtilization(ref ProcessCpuInformation previousCpuInfo)
+        {
+            ulong now = (ulong)Engine.MonotonicNs(), user = (ulong)Engine.CpuTimeNs(0), kernel = (ulong)Engine.CpuTimeNs(1);
+            double utilization = 0;
+            if (previousCpuInfo.lastRecordedCurrentTime != 0 && now > previousCpuInfo.lastRecordedCurrentTime)
+            {
+                ulong busy = user + kernel - previousCpuInfo.lastRecordedUserTime - previousCpuInfo.lastRecordedKernelTime;
+                utilization = Math.Min(100.0, (double)busy * 100.0 / (now - previousCpuInfo.lastRecordedCurrentTime));
+            }
+            previousCpuInfo.lastRecordedCurrentTime = now;
+            previousCpuInfo.lastRecordedUserTime = user;
+            previousCpuInfo.lastRecordedKernelTime = kernel;
+            return utilization;
+        }
+
         static ulong s_random;
         static int s_randomLock;
 
