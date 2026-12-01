@@ -14,8 +14,11 @@ const err = (e) => -(E[e?.code] ?? E.EIO);
 
 /** The file system's process-wide state (descriptor positions, the working directory), shared with worker threads
  * (their instances are threads of one process, as on POSIX): made once, handed to workers by thread_spawn. */
+// An open directory is a slot of a table every thread sees (a directory opened on one thread is read on another when an await moves the
+// code: Directory.EnumerateFileSystemEntries inside an async method): used flag, path length, the next entry's index, a generation, the path.
+const DIR_SLOTS = 256, DIR_SLOT = 16 + 4096;
 export function fsShared() {
-  return globalThis.__il2wasmFs ??= { pos: new SharedArrayBuffer(8 * 4096), cwd: new SharedArrayBuffer(4 + 4096) };
+  return globalThis.__il2wasmFs ??= { pos: new SharedArrayBuffer(8 * 4096), cwd: new SharedArrayBuffer(4 + 4096), dirs: new SharedArrayBuffer(DIR_SLOTS * DIR_SLOT) };
 }
 
 export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? process.cwd()) {
@@ -75,11 +78,13 @@ export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? proce
     return r;
   };
   const timesOf = (p) => { if (p === 0) { const n = Date.now() / 1000; return [n, n]; } p >>>= 0; const m = dv(); return [Number(m.getBigInt64(p, true)) + Number(m.getBigInt64(p + 8, true)) / 1e9, Number(m.getBigInt64(p + 16, true)) + Number(m.getBigInt64(p + 24, true)) / 1e9]; };
-  const dirs = new Map(); let nextDir = 1;
+  const dirTable = new Int32Array(shared.dirs), dirBytes = new Uint8Array(shared.dirs);
+  const dirOff = (h) => (h - 1) * DIR_SLOT;
+  const dirOpen = (h) => h >= 1 && h <= DIR_SLOTS && Atomics.load(dirTable, dirOff(h) >> 2) === 1;
+  const dirLists = new Map(); // this thread's listing of an open directory, by handle: { gen, list }
   // each descriptor's file position (Node keeps none it reports), as the kernel keeps it, for every thread
   const pos = { set: (fd, v) => { posArr[fd & 4095] = BigInt(v); }, delete: (fd) => { posArr[fd & 4095] = 0n; } };
   const at = (fd) => Number(posArr[fd & 4095]);
-  const pending = new Map(); // a directory's entry read but not yet taken (its name did not fit)
   const NT = (d) => d.isDirectory() ? 4 : d.isFile() ? 8 : d.isSymbolicLink() ? 10 : d.isFIFO() ? 1 : d.isCharacterDevice() ? 2 : d.isBlockDevice() ? 6 : d.isSocket() ? 12 : 0;
   const tryDo = (f) => { try { return f(); } catch (e) { return err(e); } };
   // (host/snapshot.mjs: what the module asks about and what it writes, when its state is to be kept; the main thread's)
@@ -127,20 +132,43 @@ export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? proce
     fs_link: (a, al, b, bl) => tryDo(() => { fs.linkSync(reads(real(a, al)), writes(real(b, bl))); return 0; }),
     fs_symlink: (t, tl, l, ll) => tryDo(() => { fs.symlinkSync(str(t, tl), writes(real(l, ll))); return 0; }),
     fs_readlink: (p, len, buf, size) => tryDo(() => utf8Into(fs.readlinkSync(reads(real(p, len))), buf, size)),
-    fs_opendir: (p, len) => tryDo(() => { const d = fs.opendirSync(reads(real(p, len))); const h = nextDir++; dirs.set(h, d); watch?.opened(); return h; }),
+    fs_opendir: (p, len) => tryDo(() => {
+      const r = reads(real(p, len));
+      if (!fs.statSync(r).isDirectory()) return -E.ENOTDIR;
+      fs.readdirSync(r); // (the errors of opening: no such directory, no access)
+      const path = Buffer.from(r, 'utf8');
+      if (path.length > DIR_SLOT - 16) return -E.ENAMETOOLONG;
+      for (let h = 1; h <= DIR_SLOTS; h++) {
+        const o = dirOff(h) >> 2;
+        if (Atomics.compareExchange(dirTable, o, 0, 2) !== 0) continue; // 2: being filled
+        Atomics.store(dirTable, o + 1, path.length); Atomics.store(dirTable, o + 2, 0); Atomics.add(dirTable, o + 3, 1);
+        dirBytes.set(path, dirOff(h) + 16);
+        Atomics.store(dirTable, o, 1);
+        watch?.opened();
+        return h;
+      }
+      return -E.EMFILE;
+    }),
     fs_readdir: (h, buf, size, typeOut) => tryDo(() => {
-      const d = dirs.get(h);
-      if (!d) return -E.EBADF;
-      const e = pending.get(h) ?? d.readSync();
+      if (!dirOpen(h)) return -E.EBADF;
+      const o = dirOff(h) >> 2, gen = Atomics.load(dirTable, o + 3);
+      let c = dirLists.get(h);
+      if (!c || c.gen !== gen) {
+        const path = Buffer.from(dirBytes.subarray(dirOff(h) + 16, dirOff(h) + 16 + Atomics.load(dirTable, o + 1))).toString('utf8');
+        c = { gen, list: fs.readdirSync(path, { withFileTypes: true }) };
+        dirLists.set(h, c);
+      }
+      const i = Atomics.load(dirTable, o + 2);
+      const e = c.list[i];
       if (!e) return 0;
       const name = Buffer.from(e.name, 'utf8');
-      if (name.length > size) { pending.set(h, e); return name.length; }
-      pending.delete(h);
+      if (name.length > size) return name.length; // (not taken: read again with room)
+      Atomics.store(dirTable, o + 2, i + 1);
       u8().set(name, buf >>> 0);
       dv().setInt32(typeOut >>> 0, NT(e), true);
       return name.length;
     }),
-    fs_closedir: (h) => tryDo(() => { dirs.get(h)?.closeSync(); if (dirs.delete(h)) watch?.closed(); pending.delete(h); return 0; }),
+    fs_closedir: (h) => tryDo(() => { if (dirOpen(h)) { Atomics.store(dirTable, dirOff(h) >> 2, 0); watch?.closed(); } dirLists.delete(h); return 0; }),
     fs_getcwd: (buf, size) => utf8Into(getCwd(), buf, size),
     fs_chdir: (p, len) => tryDo(() => { const r = real(p, len); if (!fs.statSync(r).isDirectory()) return -E.ENOTDIR; setCwd(virt(r)); watch?.unsafe('the working directory was changed'); return 0; }),
     fs_chmod: (p, len, mode) => tryDo(() => { fs.chmodSync(writes(real(p, len)), mode); return 0; }),
