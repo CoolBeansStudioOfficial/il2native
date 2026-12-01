@@ -833,8 +833,11 @@ public sealed partial class IlCompiler
                 pe.Op(WOp.Unreachable);
                 return;
             }
-            Warnings.Add($"{m} has no IL body: it traps");
-            new Emitter(f).Op(WOp.Unreachable);
+            // (any other member without a body, a method the runtime would implement: the same catchable exception, not a trap)
+            Warnings.Add($"{m} has no IL body: it throws PlatformNotSupportedException");
+            var ne = new Emitter(f);
+            ne.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
+            ne.Op(WOp.Unreachable);
             return;
         }
         if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
