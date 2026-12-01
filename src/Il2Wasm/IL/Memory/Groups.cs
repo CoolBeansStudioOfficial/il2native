@@ -1624,6 +1624,7 @@ public sealed partial class ProgramSolution
                     Console.Error.WriteLine($"groups: key {StableKey.Of(kv.Key)}: " + (S.HoldsIds(FKey(kv.Key)) is { } ks ? ks.Items.Length + " types: " + string.Join(", ", ks.Items.ToArray().Take(8).Select(i => StableKey.Of(_all[i]))) : "Top"));
             if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_NO_DEPENDENT") == "1") return; // (measurement only: unsound)
             if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
+            if (Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_PAIRS") != "1" && AddDependentPairs()) return;
             IdSet? values = IdSet.Empty;
             // (the targets: the types DependentHandle's constructor is given as the target, Rt.LinkDependent's second argument there; the
             // setter reads the target back from the slot the constructor filled. Null when a constructor's target is unknown: every type)
@@ -1666,6 +1667,61 @@ public sealed partial class ProgramSolution
             // to the types and from which no type points, left the hub unreached: a value that held its key, c200)
             if (targets is { } tgs && Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_TARGETS") != "1") foreach (int x in tgs.Items) Edge(x, h.Node);
             else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
+        }
+
+        /// <summary>One dependent hub for each ConditionalWeakTable instantiation instead of one for the program: a key reaches the values
+        /// of its own table, not every table's. Each DependentHandle is made and its dependent set only inside a Container of a
+        /// ConditionalWeakTable (the sites' owners), the key types are the target argument of its constructor there and the values the
+        /// dependent arguments of its constructor and setter; an unknown set is every type. False (the one hub as before) when a handle is
+        /// made or set elsewhere, by a canonical (shared) instantiation, or when the runtime links a dependent anywhere but in
+        /// DependentHandle itself. IL2WASM_NO_DEPENDENT_PAIRS=1: the one hub.</summary>
+        bool AddDependentPairs()
+        {
+            static bool IsHandle(TypeDesc t) => t is MetadataType { } h && h.GetName() == "DependentHandle" && h.GetNamespace() == "System.Runtime";
+            var groups = new Dictionary<TypeDesc, (IdSet? Keys, IdSet? Values)>();
+            IdSet? Of(MethodDesc m, Node a)
+            {
+                if (S.ExactTypes(m, a) is not { } ex) return null;
+                return S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
+            }
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (n.Op is not (Opc.Call or Opc.NewObj) || n.X is not MethodDesc cm) continue;
+                        // (the runtime's own dependents: only DependentHandle links and exchanges them)
+                        if (cm.GetName() is "ExchangeDependent" or "LinkDependent" && !IsHandle(m.OwningType)) return false;
+                        if (!IsHandle(cm.OwningType) || IsHandle(m.OwningType)) continue;
+                        bool create = n.Op == Opc.NewObj && cm.IsConstructor;
+                        bool setter = cm.GetName() is "UnsafeSetDependent" or "set_Dependent";
+                        if (!create && !setter) continue;
+                        var owner = m.OwningType;
+                        if (owner is not MetadataType { Name: var _ } om || om.GetName() != "Container" || om.ContainingType is not MetadataType { } cwt || cwt.GetName() != "ConditionalWeakTable`2" || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+                        var (k, v) = groups.TryGetValue(owner, out var g) ? g : (IdSet.Empty, IdSet.Empty);
+                        int ai = create ? 1 : 1;
+                        if (n.A.Length <= ai) return false;
+                        var vals = Of(m, n.A[ai]);
+                        v = v is { } v0 && vals is { } v1 ? S.Pool.Join(v0, v1) : null;
+                        if (create)
+                        {
+                            var keys = Of(m, n.A[0]);
+                            k = k is { } k0 && keys is { } k1 ? S.Pool.Join(k0, k1) : null;
+                        }
+                        groups[owner] = (k, v);
+                    }
+            }
+            if (groups.Count == 0) return false;
+            var obj0 = _all[0].Context.GetWellKnownType(WellKnownType.Object);
+            foreach (var (owner, (keys, values)) in groups)
+            {
+                var h = NewHub(HubKind.Dependent, "dependent handles' values of " + StableKey.Of(owner), values is { } vs ? SetNode(vs) : ConeNode(obj0));
+                Close(h, "a dependent handle's value (held for its target)");
+                if (keys is { } ks) foreach (int x in ks.Items) Edge(x, h.Node);
+                else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
+            }
+            return true;
         }
 
         /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
