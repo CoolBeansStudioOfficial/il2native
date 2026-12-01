@@ -155,6 +155,15 @@ public sealed partial class IlCompiler
             SpecOf(d);
             any = true;
         }
+        // (the instances the program makes of a generic type a template's base or interfaces name (IEnumerable<Person> for Iter<__Canon>): the interner must find them, so a made
+        // instance's interface and the type a cast asks for are one id)
+        if (_specDefs.Count > 0)
+        {
+            var named = _specDefs.ToHashSet();
+            foreach (var t in _types.ToList())
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } si && !si.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
+                    && named.Contains(si.GetTypeDefinition()) && !_reflectable.Contains(t)) { if (s_traceCanon) System.Console.Error.WriteLine("spec instance reflectable: " + t); Reflectable(t); any = true; }
+        }
         return any;
     }
 

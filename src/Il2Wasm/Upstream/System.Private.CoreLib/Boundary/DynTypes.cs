@@ -738,9 +738,11 @@ namespace Il2Wasm.Runtime
         public static int Allocate(int tid)
         {
             int header = IsDynamic(tid) ? Forward(tid) : tid;
+
             EnsureStatics(tid);
             int o = Rt.AllocObject(TypeInfo.Size(tid), header);
             if (header != tid) Mem.StoreI32(o + HiddenOffset(header), tid);
+            if (TypeInfo.FullName(tid).Contains("Iter")) throw new InvalidOperationException("PROBE tid=" + tid + " dyn=" + IsDynamic(tid) + " header=" + header + " hid=" + HiddenOffset(header) + " size=" + TypeInfo.Size(tid) + " exact=" + ExactTypeId(Rt.Borrow<object>(o)) + " name=" + TypeInfo.FullName(tid));
             return o;
         }
 

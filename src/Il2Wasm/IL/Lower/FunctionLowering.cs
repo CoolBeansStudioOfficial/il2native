@@ -1676,8 +1676,10 @@ sealed partial class FunctionLowering
             return;
         }
         C.Constructed(t);
+        if (RdTypeOf(n) != null) IlCompiler.NoteRdOwner(t); else if (IlContext.IsCanonTemplate(t) && System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1") System.Console.Error.WriteLine("PLAIN newobj of template " + t + " in " + _body.Method + " I=" + n.I);
         if (RdTypeOf(n) == null) C.CctorCheckForCall(E, ctor);
         // (2.3: an object that does not outlive the frame is made in it)
+        if (System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1" && IlContext.IsCanonTemplate(t)) System.Console.Error.WriteLine("NEWOBJ " + t + " in " + _body.Method + " frame=" + _frameObj.ContainsKey(n) + " rd=" + (RdTypeOf(n) != null) + " I=" + n.I);
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
         else if (RdTypeOf(n) is { } rdNew) { int rtid = RdTid(n, rdNew); E.Get(rtid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate"))); Set(n); }
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }
