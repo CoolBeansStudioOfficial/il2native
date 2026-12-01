@@ -40,6 +40,8 @@ public sealed class FlowExpr
     public readonly List<FlowMake> Makes = [];
     /// <summary>Type.GetInterface(name) and an element of GetInterfaces() of these (ILLink: the interfaces of the types the receiver can be).</summary>
     public readonly List<(FlowExpr Receiver, string? Name)> Interfaces = [];
+    /// <summary>Objects of a call's argument (TypeDescriptor.GetProperties(object)): the types the type sets say the argument has at that call, else its static type's cone.</summary>
+    public readonly List<(MethodDesc Caller, Node Node)> ObjectRefs = [];
     public bool Unknown;
     public static readonly FlowExpr UnknownExpr = new() { Unknown = true };
     public void Add(FlowExpr o)
@@ -48,10 +50,11 @@ public sealed class FlowExpr
         foreach (var b in o.BaseOf) if (!BaseOf.Contains(b)) BaseOf.Add(b);
         foreach (var k in o.Makes) if (!Makes.Contains(k)) Makes.Add(k);
         foreach (var k in o.Interfaces) if (!Interfaces.Contains(k)) Interfaces.Add(k);
+        foreach (var k in o.ObjectRefs) if (!ObjectRefs.Contains(k)) ObjectRefs.Add(k);
     }
     /// <summary>The places this expression reads, those under a BaseType included.</summary>
     public IEnumerable<FlowLoc> AllLocs() => Locs.Concat(BaseOf.SelectMany(b => b.AllLocs())).Concat(Makes.SelectMany(k => k.AllLocs())).Concat(Interfaces.SelectMany(k => k.Receiver.AllLocs()));
-    public bool IsEmpty => !Unknown && Types.Count == 0 && Locs.Count == 0 && Instances.Count == 0 && Makes.Count == 0 && Interfaces.Count == 0;
+    public bool IsEmpty => !Unknown && Types.Count == 0 && Locs.Count == 0 && Instances.Count == 0 && Makes.Count == 0 && Interfaces.Count == 0 && ObjectRefs.Count == 0;
 }
 
 /// <summary>A MethodInfo the code gets from Type.GetMethod(name, flags) of a Type flow (the methods it can be, found when the flow is solved), or
@@ -410,6 +413,7 @@ sealed class FlowBuilder
         // (MethodInfo.MakeGenericMethod: the instantiations of the method it is called on that the arguments name)
         if (c.GetName() == "MakeGenericMethod" && !sig.IsStatic && n.A.Length == 2 && c.OwningType is MetadataType { Name: var _ } mo && mo.GetNamespace() == "System.Reflection" && mo.GetName() is "MethodInfo" or "RuntimeMethodInfo")
             Facts.Makes.Add(new FlowMake(null, EvalMethod(n.A[0]), ArrayElems(n.A[1]), Site(n, c), Lib));
+        TypeDescriptorQuery(n, c);
         // (a reflection call of a known shape is a sink; the receiver of another call on a Type goes to the callee's own annotation)
         if (!Sink(n, c) && !sig.IsStatic && n.A.Length > 0 && IsTypeType(c.OwningType)) Facts.Edges.Add((new FlowLoc(c, 0), Eval(n.A[0]), _m));
     }
@@ -516,6 +520,23 @@ sealed class FlowBuilder
     bool Lib => _m.OwningType is MetadataType lm && lm.Module == lm.Context.SystemModule;
     string Site(Node n, MethodDesc c) => $"{_m} calls {c.OwningType}.{c.GetName()}";
 
+    static readonly bool s_noTypeDescriptor = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPEDESCRIPTOR_PROPERTIES") == "1";
+
+    /// <summary>TypeDescriptor.GetProperties / GetEvents / GetDefaultProperty / GetDefaultEvent of a component or a Type: reflection over the public properties
+    /// or events of what the argument is (the component's types from the type sets at the call, or its static type's cone; a Type's from its flow).</summary>
+    void TypeDescriptorQuery(Node n, MethodDesc c)
+    {
+        if (s_noTypeDescriptor || !c.Signature.IsStatic || c.OwningType is not MetadataType { } o || o.GetName() != "TypeDescriptor" || o.GetNamespace() != "System.ComponentModel" || n.A.Length == 0) return;
+        var kind = c.GetName() switch { "GetProperties" or "GetDefaultProperty" => QKind.Property, "GetEvents" or "GetDefaultEvent" => QKind.Event, _ => (QKind?)null };
+        if (kind is not { } k) return;
+        var first = c.Signature[0];
+        FlowExpr recv;
+        if (IsTypeType(first)) recv = Eval(n.A[0]);
+        else if (first.IsObject) { recv = new FlowExpr(); recv.ObjectRefs.Add((_m, n.A[0])); }
+        else return;
+        Facts.Sinks.Add(new FlowSink(k, null, Instance | Static | Public, recv, Site(n, c), Lib));
+    }
+
     bool Sink(Node n, MethodDesc c)
     {
         if (c.OwningType is not MetadataType owner) return false;
@@ -570,6 +591,10 @@ public sealed class FlowSolver
     public bool OpenUnknownDef;
     /// <summary>The type system's: a generic definition over arguments (null when it is not valid); the generic method definitions a
     /// type has (by name and scope); a generic method definition over arguments.</summary>
+    /// <summary>The exact types a value has in a method's body (the type sets), or null when not known.</summary>
+    public Func<MethodDesc, Node, IEnumerable<TypeDesc>?> ExactTypes = (_, _) => null;
+    /// <summary>The type sets were solved for this round: before that an object's types are not known, and are left to the round that has them.</summary>
+    public Func<bool> TypeSetsReady = () => false;
     public Func<TypeDesc, TypeDesc[], TypeDesc?> MakeType = (_, _) => null;
     public Func<TypeDesc, string?, int, IEnumerable<MethodDesc>> GenericMethods = (_, _, _) => [];
     public Func<MethodDesc, TypeDesc[], MethodDesc?> MakeMethod = (_, _) => null;
@@ -663,6 +688,13 @@ public sealed class FlowSolver
         foreach (var mk in src.Makes) ch |= ExpandType(d, mk, of, derived);
         foreach (var t in src.Types) ch |= d.Types.Add(t);
         foreach (var t in src.Instances) ch |= d.Instances.Add(t);
+        if (TypeSetsReady())
+        foreach (var (caller, node) in src.ObjectRefs)
+        {
+            if (ExactTypes(caller, node) is { } exact) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: {string.Join(',', exact.Take(12))}"); foreach (var t in exact) ch |= d.Types.Add(t); }
+            else if (node.Type is { } st) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: static {st}"); ch |= d.Instances.Add(st); }
+            else if (!d.Unknown) { d.Unknown = true; ch = true; }
+        }
         if (src.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }
         foreach (var l in src.Locs)
         {

@@ -124,6 +124,8 @@ public sealed partial class IlCompiler
         Facts.Flow.MakeMethod = (d, a) => d.IsGenericMethodDefinition && d.Instantiation.Length == a.Length
             ? d.Context.GetInstantiatedMethod(d, new Instantiation(a)) is var m && m.CheckConstraints() ? m : null : null;
         Facts.Flow.GenericMethods = (t, name, scope) => GenericMethodsOf(t, name, scope);
+        Facts.Flow.ExactTypes = (m, n) => Solution?.ExactTypes(m, n);
+        Facts.Flow.TypeSetsReady = () => Solution?.TypeSetsSolved == true;
         var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warnings.Add("reflection: " + w); });
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
         var seen = new HashSet<MemberQuery>(qs);
