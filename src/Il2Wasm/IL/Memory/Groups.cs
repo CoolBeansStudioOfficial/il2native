@@ -2595,17 +2595,25 @@ public sealed partial class ProgramSolution
                     else yield return f;
                 }
             }
+            var kindCache = new Dictionary<int, List<byte>>();
+            var keyNameCache = new Dictionary<int, List<string>>();
+            var keyNodeName = new Dictionary<int, string>();
+            var keyNodeKey = new Dictionary<int, MemKey>();
             List<int> Succ(int id)
             {
                 var t = _all[S.TokenTypeIndex(id)];
                 var l = new List<int>();
+                var kd = new List<byte>();
+                var kn = new List<string>();
                 if (id < S.TokenTypeCount)
-                    foreach (int x in S.TokensOfType(id)) if (x != id) l.Add(x);   // (any object of the type: its sites too)
+                    foreach (int x in S.TokensOfType(id)) if (x != id) { l.Add(x); kd.Add(2); kn.Add("(the sites of the type)"); }   // (any object of the type: its sites too)
                 foreach (var (k, f, e) in KeysOf(t))
                 {
-                    if (id >= S.TokenTypeCount && S.TokSlotHolds(id, k, out var set) && set is { } ss) l.AddRange(ss.Items.ToArray());
-                    else l.Add(KeyNode(k, f, e));
+                    if (id >= S.TokenTypeCount && S.TokSlotHolds(id, k, out var set) && set is { } ss) { foreach (int x in ss.Items.ToArray()) { l.Add(x); kd.Add(1); kn.Add(k.ToString()); } }
+                    else { int node = KeyNode(k, f, e); l.Add(node); kd.Add(0); kn.Add(k.ToString()); keyNodeName[node] = k.ToString(); keyNodeKey[node] = k; }
                 }
+                kindCache[id] = kd;
+                keyNameCache[id] = kn;
                 return l;
             }
             // (Tarjan, iterative, over the tokens and the shared slot nodes)
@@ -2649,6 +2657,73 @@ public sealed partial class ProgramSolution
             _tokComp = new int[nTok];
             for (int i = 0; i < nTok; i++) _tokComp[i] = i < comp.Count ? comp[i] : -1;
             if (Groups.Trace != null) Console.Error.WriteLine($"groups: site graph {nTok} tokens, {keyAdj.Count} shared slots, {comps} components");
+            if (Environment.GetEnvironmentVariable("IL2WASM_SITE_GROUPS_REPORT") == "1")
+            {
+                // (the type system's tokens in the largest component and how each is entered from inside it: by a site's own slot, by a type's
+                // shared slot node, or as one of the sites of an object of its type)
+                var size = new Dictionary<int, int>();
+                for (int i = 0; i < nTok; i++) if (comp[i] >= 0) size[comp[i]] = size.GetValueOrDefault(comp[i]) + 1;
+                int giant = size.OrderByDescending(kv => kv.Value).First().Key;
+                int giantTokens = size[giant];
+                bool IsSystem(int id) { var k = StableKey.Of(_all[S.TokenTypeIndex(id)]); return k.Contains("]Internal.TypeSystem.") || k.Contains("]Il2Wasm.IL.Types.IlContext") || k.Contains("System.Reflection.Metadata]"); }
+                var viaSite = new Dictionary<int, int>(); var viaShared = new Dictionary<int, int>(); var viaType = new Dictionary<int, int>();
+                var sampleSite = new Dictionary<int, int>();
+                for (int u = 0; u < nTok; u++)
+                {
+                    if (comp[u] != giant) continue;
+                    var succ = SuccOf(u);
+                    for (int i = 0; i < succ.Count; i++)
+                    {
+                        int w = succ[i];
+                        if (w < nTok && comp[w] == giant && w != u && kindCache.TryGetValue(u, out var kd) && i < kd.Count)
+                        {
+                            var d = kd[i] == 1 ? viaSite : kd[i] == 2 ? viaType : viaShared;
+                            d[w] = d.GetValueOrDefault(w) + 1;
+                            if (kd[i] == 1) sampleSite.TryAdd(w, u);
+                        }
+                        else if (w >= nTok && comp[w] == giant)
+                            foreach (int m in keyAdj[w - nTok]) if (m < nTok && comp[m] == giant) viaShared[m] = viaShared.GetValueOrDefault(m) + 1;
+                    }
+                }
+                // (the edges back: from a type-system token's slots to a round-side token, both in the largest component, grouped by the slot)
+                bool IsRound(int id) { var k = StableKey.Of(_all[S.TokenTypeIndex(id)]); return k.Contains("]Il2Wasm.IL.Lower.") || k.Contains("]Il2Wasm.IL.Ir.") || k.Contains("]Il2Wasm.IL.Memory.") || k.Contains("]Il2Wasm.IL.Reach.") || k.Contains("]Il2Wasm.Wasm."); }
+                var back = new Dictionary<string, (int Site, int Shared, string Sample)>();
+                var seenBack = new HashSet<(int, int)>();
+                for (int u = 0; u < nTok; u++)
+                {
+                    if (comp[u] != giant || !IsSystem(u) || IsRound(u)) continue;
+                    var succ = SuccOf(u);
+                    var kd = kindCache.GetValueOrDefault(u); var kn = keyNameCache.GetValueOrDefault(u);
+                    for (int i = 0; i < succ.Count && kd != null && kn != null && i < kd.Count; i++)
+                    {
+                        int w = succ[i];
+                        IEnumerable<int> targets = w < nTok ? [w] : keyAdj[w - nTok];
+                        foreach (int m in targets)
+                        {
+                            if (m >= nTok || comp[m] != giant || !IsRound(m) || !seenBack.Add((u, m))) continue;
+                            string key = kn[i] + (kd[i] == 1 ? "  [site slot]" : kd[i] == 0 ? "  [shared slot]" : "  [type ids]");
+                            var cur = back.GetValueOrDefault(key);
+                            back[key] = (cur.Site + (kd[i] == 1 ? 1 : 0), cur.Shared + (kd[i] == 1 ? 0 : 1), cur.Sample ?? (S.TokenName(u) + " -> " + S.TokenName(m)));
+                        }
+                    }
+                }
+                Console.Error.WriteLine($"groups: {seenBack.Count} edges from a type-system token to a round-side token inside the largest component, over {back.Count} slots:");
+                foreach (var kv in back.OrderByDescending(x => x.Value.Site + x.Value.Shared).Take(60))
+                    Console.Error.WriteLine($"  back {kv.Value.Site + kv.Value.Shared,6} (site {kv.Value.Site}, shared {kv.Value.Shared}) {kv.Key}   e.g. {kv.Value.Sample}");
+                int sys = 0, sysSiteEntered = 0, sysSites = 0, sysSitesSite = 0;
+                var lines = new List<string>();
+                for (int t = 0; t < nTok; t++)
+                {
+                    if (comp[t] != giant || !IsSystem(t)) continue;
+                    sys++;
+                    bool site = viaSite.ContainsKey(t);
+                    if (site) sysSiteEntered++;
+                    if (t >= S.TokenTypeCount) { sysSites++; if (site) sysSitesSite++; if (lines.Count < 60) lines.Add($"  REAL {(site ? "SITE  " : "shared")} {S.TokenName(t)}"); continue; }
+                    if (lines.Count < 20) lines.Add($"  {(site ? "SITE  " : "shared")} {S.TokenName(t)}{(site && sampleSite.TryGetValue(t, out var su) ? "   <- " + S.TokenName(su) : "")}");
+                }
+                Console.Error.WriteLine($"groups: the largest component has {giantTokens} tokens, {sys} of the type system's, {sysSiteEntered} entered through a site's own slot, {sys - sysSiteEntered} only through shared slots or the type's own id; real site tokens among them {sysSites} ({sysSitesSite} entered through a site slot), the other {sys - sysSites} are 'unknown object of the type' ids");
+                foreach (var ln in lines) Console.Error.WriteLine(ln);
+            }
         }
 
         /// <summary>IL2WASM_GROUPS_LASTHOPS=1 (a diagnosis): the distinct ways from the type-system side to the round side, one for each last hub:

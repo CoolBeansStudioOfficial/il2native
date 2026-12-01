@@ -147,3 +147,52 @@ f154/f155 generation tests failing intermittently, which also pass alone):
 cut edges need `IlContext` and its readers to be provably held to the end, which strict liveness refuses on the Cli's error path; the
 other two need flow proofs the solve does not have. The group is a known limit of the analysis today; the memory growth it causes is
 the round leak above.
+
+## Round 5 (2026-12-01): the groups of the self-compile, what is left and why
+
+**Landed on claude/selfhost-leak-1 (gated):** the constructor-arity fix in the type flow (GetConstructor(Type[]) asks for the
+constructors of the array's parameter count: 111,667 methods reached in two rounds became 83,245, generated functions 10,236 to 2,626; the
+self-hosted module 25.5 MB to 19.6 MB, its build 638 s to 396 s, peak 5.6 GB), one dependent hub per ConditionalWeakTable instantiation
+(the one cycle component of 8,069/10,571 types became 57/353 components, the largest about 6,000 types), and an init-only delegate field's
+hub holding the targets of the delegates its stores make in place (PreinitManager._impl no longer reaches IlCompiler).
+
+**Diagnostics (IL2WASM_GROUPS_MINCUT, IL2WASM_GROUPS_LASTHOPS, IL2WASM_SITE_GROUPS_REPORT with IL2WASM_SITE_TOKENS_TRACE):** the minimum edge
+cut between the type system's types and the round's is 3 edges in both rounds: IlContext (held by 16-18 round-side fields),
+MetadataReader and EcmaModule._peReader. The distinct last hubs of paths from the type system to Ir.Body: round 0 has 201 (153 are per-delegate
+type target hubs reached through the plain Delegate[] of round 0, whose D[] types do not exist yet), round 1 has 18: object-typed library fields
+(Task.m_stateObject, Task<object>.m_result, Delegate._target), arrays of structs with object members (Dictionary entries, KeyValuePair<string,
+object>[], Instr[]), struct fields (async state machine boxes), class fields (Exception._innerException, ExceptionDispatchInfo._exception, Node.X)
+and PreinitManager._impl.
+
+**Allocation-site graph (IL2WASM_SITE_GROUPS=1, branch claude/site-groups-1, site slots only for imprecise keys: IL2WASM_SITE_HEAP=N):** 59,303
+tokens in round 0 and 65,530 in round 1, 27,464 and 30,214 components, one giant one of 37,446 and 41,111 tokens. 77 store sites become plain
+by their sites (of about 10,000 capable ones); cost: none measurable (5.1 and 5.7 s a token solve, peak 8.77 GB). All-keys site slots, as the
+prototype's, run out of memory (OutOfMemoryException at 470 s, 7.86 GB). Of the 673 type-system tokens in the giant component of round 1, 572 are
+real site tokens, 360 of them entered through a site's own slot.
+
+**The edges back (type-system token to round-side token, inside the giant component): 2,765 over 18 slots.** 2,226 are Exception._innerException
+(shared slot; the round-side token is IlCompiler+GenerationsSeen, an exception the compiler throws to restart a round), 432 are the elements of
+MethodDesc[] (the round-side token is ReflectionThunk, a MethodDesc subclass the compiler makes), about 105 are sixteen MethodDesc- or object-typed
+fields (MethodImplRecord.Decl, UnificationGroup.DefiningMethod, InstantiatedMethod._methodDef, MethodForInstantiatedType._typicalMethodDef,
+EcmaObjectLookupWrapper._obj, GetVirtualMethods's <>2__current, LockFreeReaderHashtable._entryInProcessOfWritingSentinel), and 3 are the real edge
+IlContext.PreinitState -> PreinitManager (the context holds a manager made by IlCompiler.get_PreMgr()). None goes through a library container's insert:
+object-sensitive cloning of containers would not touch them.
+
+**Why they are there.** IL2WASM_TYPESETS_WHYTOP names the store that made Exception._innerException unknown: the store in Exception..ctor,
+whose parameter is the union of every caller of every exception constructor and whose `this` is every exception type (a constructor body is
+analysed once, not per subclass). The 16 small fields are the same pattern (a base constructor's store). Elem(MethodDesc) is the static cone of
+MethodDesc, which includes ReflectionThunk; WHYTOP found no store that made it unknown.
+
+**What would fix them, and why it was not done.**
+1. Exception flow (a caught exception is the union of what the try body can throw): useless in this lattice. A type set is capped at 64 types, and
+   the runtime raises framework exceptions without a visible throw (null reference, bounds, cast, overflow, helper functions lowering inserts), which
+   are over a hundred types, so the set is Top again; and GenerationsSeen is thrown and caught by catch (Exception), so a sound model keeps it in the
+   shared field.
+2. Constructor contexts: a base constructor that stores parameters into fields analysed once per exact type at the root of the chain, so a
+   type-system exception's inner holds only what its own constructors were given (per-(method, context) variables and method states in the
+   solver: its core, about 2 to 3 days, the payoff uncertain with the real PreinitState edge and Elem(MethodDesc) still there).
+3. Option 1 in docs: delegate creation-site tokens in the type sets (the general form of the delegate-field rule above).
+4. Immortal roots for IlContext, MetadataReader and PEReader (Memory/Immortals.cs): refused by strict liveness on the Cli's error path.
+
+**Conclusion.** The self-compile's rounds and the type system still share one group, by 18 slots whose cause is constructor and cone
+imprecision in the type solve, plus one real edge. The gains above are landed; the rest is a known limit documented here.
