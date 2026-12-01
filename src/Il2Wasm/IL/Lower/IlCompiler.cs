@@ -781,6 +781,16 @@ public sealed partial class IlCompiler
                 pe.Op(WOp.Unreachable);
                 return;
             }
+            // (an internal call the runtime does not serve, or a member that needs a capability the module lacks (MissingCapability): what
+            // .NET throws where the platform lacks a feature, catchable, instead of a trap that ends the program)
+            if (typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Wasm.Runtime", "MissingCapabilityAttribute") == true)
+            {
+                Warnings.Add($"{m} needs a capability the module does not have: it throws PlatformNotSupportedException");
+                var pe = new Emitter(f);
+                pe.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
+                pe.Op(WOp.Unreachable);
+                return;
+            }
             Warnings.Add($"{m} has no IL body: it traps");
             new Emitter(f).Op(WOp.Unreachable);
             return;

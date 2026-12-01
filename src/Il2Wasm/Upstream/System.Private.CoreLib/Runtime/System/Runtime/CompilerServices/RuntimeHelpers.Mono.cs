@@ -111,7 +111,7 @@ namespace System.Runtime.CompilerServices
         public static void PrepareMethod(RuntimeMethodHandle method)
         {
             if (method.IsNullHandle())
-                throw new ArgumentException(SR.Argument_InvalidHandle);
+                throw new ArgumentException(SR.InvalidOperation_HandleIsNotInitialized, nameof(method));
             unsafe
             {
                 PrepareMethod(method.Value, null, 0);
@@ -121,7 +121,7 @@ namespace System.Runtime.CompilerServices
         public static void PrepareMethod(RuntimeMethodHandle method, RuntimeTypeHandle[]? instantiation)
         {
             if (method.IsNullHandle())
-                throw new ArgumentException(SR.Argument_InvalidHandle);
+                throw new ArgumentException(SR.InvalidOperation_HandleIsNotInitialized, nameof(method));
             unsafe
             {
                 IntPtr[]? instantiations = RuntimeTypeHandle.CopyRuntimeTypeHandles(instantiation, out int length);
