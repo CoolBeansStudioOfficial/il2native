@@ -406,7 +406,15 @@ function memstatsOf(stderr) {
   const m = /objects (\d+)/.exec(lines.find((l) => /^memstats now objects /.test(l)) ?? '');
   const small = /small-live (\d+) KB \(objects (\d+) KB\)/.exec(lines[0] ?? '');
   const types = lines.filter((l) => l.startsWith('memstats now type ')).map((l) => l.slice('memstats now type '.length));
-  return { objects: m ? +m[1] : null, smallLiveKB: small ? +small[1] : null, types };
+  // (the mark pass: the objects the statics reach and those they do not, the latter by type)
+  const reach = lines.find((l) => l.startsWith('memstats reach: ')) ?? '';
+  const rm = /reachable from the statics (\d+), not reachable (\d+).*threads still running (\d+)/.exec(reach);
+  const unreachable = {};
+  for (const l of lines) {
+    const u = /^memstats unreachable type (.*) count (-?\d+)$/.exec(l);
+    if (u) unreachable[u[1]] = (unreachable[u[1]] ?? 0) + 1;
+  }
+  return { objects: m ? +m[1] : null, smallLiveKB: small ? +small[1] : null, reachable: rm ? +rm[1] : null, unreachableCount: rm ? +rm[2] : null, threadsRunning: rm ? +rm[3] : null, unreachable, types };
 }
 
 function diff(expected, actual) {
