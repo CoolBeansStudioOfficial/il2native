@@ -153,6 +153,7 @@ sealed partial class FunctionLowering
         if (n.I == 0 || RdTypeOf(n) is not { } owner || f.IsLiteral || f.HasRva || !IlContext.IsCanonTemplate(f.OwningType)) return false;
         C.Constructed(f.OwningType); // (the owner is a template too: its statics and static constructor exist)
         if (f.IsThreadStatic) C.NoteDynThreadStatics();
+        IlCompiler.NoteRdOwner(f.OwningType);
         int tid = RdTid(n, owner);
         bool refBlock = Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType);
         E.Get(tid); E.I32(f.IsThreadStatic ? (f.HasGCStaticBase ? 3 : 2) : refBlock ? 1 : 0);

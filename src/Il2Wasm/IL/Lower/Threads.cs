@@ -185,8 +185,16 @@ public sealed partial class IlCompiler
             e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(WOp.I32Add);
             return;
         }
-        var owner = f.OwningType;
-        int kind = f.HasGCStaticBase ? 3 : 2;
+        int idx = TlsBlockFor(f.OwningType, f.HasGCStaticBase ? 3 : 2);
+        if (_tlsFieldSet.Add(f)) _tlsFields.Add(f);
+        int off = f.Offset.AsInt, i = idx;
+        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add);
+    }
+
+    /// <summary>The index of a type's block of thread statics among the thread-local blocks (made when first asked, before the layout).</summary>
+    internal int TlsBlockFor(TypeDesc owner, int kind)
+    {
+        NoteStaticOwner(owner);
         if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
         {
             if (_tlsOffsets != null) throw new InvalidOperationException($"a thread static of {owner} reached after the thread-local block was laid out");
@@ -197,9 +205,17 @@ public sealed partial class IlCompiler
             _tlsBlockAt[(owner, kind)] = idx;
             _tlsBlocks.Add((owner, size, align));
         }
-        if (_tlsFieldSet.Add(f)) _tlsFields.Add(f);
-        int off = f.Offset.AsInt, i = idx;
-        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add);
+        return idx;
+    }
+
+    /// <summary>The program's instances of a shared template's definition that have thread statics: their blocks are made and their fields noted (threaded build) before the layout,
+    /// for shared code that reaches them (rt.program_thread_statics).</summary>
+    internal void NoteProgramThreadStatics(TypeDesc t)
+    {
+        if (!ThreadBuild) return;
+        TlsBlockFor(t, 3);
+        foreach (var f in ((MetadataType)t).GetFields())
+            if (f.IsStatic && f.IsThreadStatic && !f.IsLiteral && _tlsFieldSet.Add(f)) _tlsFields.Add(f);
     }
 
     /// <summary>Each thread-local block's offset in a thread's block (laid out once, when first asked: after lowering).</summary>
