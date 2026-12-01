@@ -2055,7 +2055,7 @@ namespace System
         private static void make_array_type(QCallTypeHandle type, int rank, ObjectHandleOnStack res)
         {
             int id = Il2Wasm.Runtime.TypeInfo.Id(type);
-            int a = rank == 0 ? Il2Wasm.Runtime.TypeInfo.ArrayOf(id) : -1;
+            int a = rank == 0 ? Il2Wasm.Runtime.DynTypes.ArrayFor(id) : -1;
             if (a < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + (rank == 0 ? "[]" : "[" + new string(',', rank - 1) + "]") + " is not an array type the program makes (no code exists for it)");
             Il2Wasm.Runtime.TypeInfo.Set(res, FromId(a));
         }

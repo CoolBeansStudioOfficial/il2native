@@ -347,7 +347,7 @@ public sealed partial class Importer
         if (!_rdTried)
         {
             _rdTried = true;
-            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
+            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || Il2Wasm.IL.Types.IlContext.IsCanonStruct(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
                 && Internal.IL.EcmaMethodIL.Create(em) is { } typicalIl)
                 _rdIl = new InstantiatedMethodIL(_method.GetSharedRuntimeFormMethodTarget(), typicalIl);
         }
@@ -360,6 +360,15 @@ public sealed partial class Importer
             return any ? RdRegistry.Add(o) : 0;
         }
         return o is TypeDesc { IsRuntimeDeterminedSubtype: true } or MethodDesc { OwningType.IsRuntimeDeterminedSubtype: true } or FieldDesc { OwningType.IsRuntimeDeterminedSubtype: true } ? RdRegistry.Add(o) : 0;
+    }
+
+    /// <summary>In shared code, a callee whose owner or instantiation is partly canonical (Span&lt;Holder&lt;__Canon&gt;&gt;.get_Item) is the canonical form's (Span&lt;__Canon&gt;'s), as NativeAOT's
+    /// dependency graph keys on canonical forms; the lookups keep the runtime-determined form.</summary>
+    internal MethodDesc CanonicalCallee(MethodDesc m)
+    {
+        if (_rdIl == null || m.IsGenericMethodDefinition || !m.IsCanonicalMethod(CanonicalFormKind.Any)) return m;
+        var c = m.GetCanonMethodTarget(CanonicalFormKind.Specific);
+        return c;
     }
 
     /// <summary>The value of a call at this offset to a constant getter, or null.</summary>
@@ -946,7 +955,7 @@ public sealed partial class Importer
                 case ILOpcode.endfinally: S.Clear(); Terminate(Opc.EndFinally); return false;
                 case ILOpcode.endfilter: Terminate(Opc.EndFilter, Pop()); return false;
 
-                case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); if ((km.Signature.IsStatic && op == ILOpcode.call) || km.HasInstantiation) _rdPending = I.RdIndexOf(ktok); Call(km, op == ILOpcode.callvirt); return true; }
+                case ILOpcode.call: case ILOpcode.callvirt: { int ktok = rd.ReadILToken(); var km = (MethodDesc)I._il.GetObject(ktok); _rdPending = I.RdIndexOf(ktok); Call(I.CanonicalCallee(km), op == ILOpcode.callvirt); return true; }
                 case ILOpcode.newobj:
                 {
                     int ntok = rd.ReadILToken();
@@ -961,7 +970,7 @@ public sealed partial class Importer
                         Push(ftn);
                     }
                     _rdPending = I.RdIndexOf(ntok);
-                    NewObj(nctor);
+                    NewObj(I.CanonicalCallee(nctor));
                     return true;
                 }
                 case ILOpcode.newarr:
@@ -1349,7 +1358,7 @@ public sealed partial class Importer
         Node CompareWith(CmpOp op, Node a, Node b)
         {
             // (typeof(A) and typeof(B) compared as references: the same Type object exactly when the same type)
-            if (a.Op == Opc.TypeOf && b.Op == Opc.TypeOf && op is CmpOp.Eq or CmpOp.Ne) return Const(VK.I32, (op == CmpOp.Eq) == (a.X == b.X) ? 1 : 0);
+            if (a.Op == Opc.TypeOf && b.Op == Opc.TypeOf && a.I == 0 && b.I == 0 && op is CmpOp.Eq or CmpOp.Ne) return Const(VK.I32, (op == CmpOp.Eq) == (a.X == b.X) ? 1 : 0);
             if (CompareBoxWithNull(op, a, b) is { } boxCmp) return boxCmp; // (BoxFolds.cs)
             bool ok = a.SType == b.SType && a.SType != StackType.None
                 || a.SType is StackType.Int32 or StackType.NativeInt && b.SType is StackType.Int32 or StackType.NativeInt
@@ -1453,7 +1462,7 @@ public sealed partial class Importer
                 return;
             }
             // typeof(T).IsValueType and its kind: known for the instantiation (as the JIT and NativeAOT fold it)
-            if (S.Count > 0 && S[^1].Op == Opc.TypeOf && !m.Signature.IsStatic && m.Signature.Length == 0 && m.OwningType is MetadataType { Name: var _ } tt0 && tt0.GetName() == "Type"
+            if (S.Count > 0 && S[^1].Op == Opc.TypeOf && S[^1].I == 0 && !m.Signature.IsStatic && m.Signature.Length == 0 && m.OwningType is MetadataType { Name: var _ } tt0 && tt0.GetName() == "Type"
                 && S[^1].X is TypeDesc known && TypeQuery(m.GetName(), known) is bool q)
             {
                 DropFolded(Pop());
@@ -1462,7 +1471,7 @@ public sealed partial class Importer
             }
             // typeof(A) == typeof(B), both known: a constant (as NativeAOT and ILLink fold it)
             if (m.GetName() is "op_Equality" or "op_Inequality" && m.OwningType is MetadataType ot && ot.GetName() == "Type" && S.Count >= 2
-                && S[^1].Op == Opc.TypeOf && S[^2].Op == Opc.TypeOf)
+                && S[^1].Op == Opc.TypeOf && S[^2].Op == Opc.TypeOf && S[^1].I == 0 && S[^2].I == 0)
             {
                 var b2 = Pop(); var a2 = Pop();
                 bool same = a2.X == b2.X;

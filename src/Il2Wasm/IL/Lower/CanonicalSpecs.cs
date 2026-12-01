@@ -1,6 +1,7 @@
 #nullable enable
 using System.Collections.Generic;
 using System.Linq;
+using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.TypeSystem;
@@ -38,6 +39,15 @@ public sealed partial class IlCompiler
     internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
     WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
     WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+    readonly HashSet<TypeDesc> _programThreadInstances = [];
+    readonly List<TypeDesc> _programThreadStatic = [];
+    WasmFunction? _programThreadFn;
+    /// <summary>rt.program_thread_statics(type): the calling thread's block of thread statics (references kind) of an instance the program makes itself; 0: none.</summary>
+    WasmFunction ProgramThreadStaticsFn => _programThreadFn ??= Module.AddFunction("rt.program_thread_statics", new FuncType([ValType.I32], [ValType.I32]));
+    WasmFunction? _releaseDynBlock, _releaseDynThread;
+    WasmFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new FuncType([ValType.I32, ValType.I32], []));
+    /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
+    internal void NoteDynThreadStatics() { if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
 
     /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2WASM_CANONICAL=1).</summary>
@@ -53,6 +63,17 @@ public sealed partial class IlCompiler
 
     /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
     [System.ThreadStatic] static HashSet<string>? s_fatSigs;
+    /// <summary>The templates whose statics shared code reaches (their instances made by the program must be found by the interner: constructed, reflectable, in the instance table).</summary>
+    [System.ThreadStatic] static HashSet<TypeDesc>? s_rdOwners;
+    internal static int RdOwnerCount => (s_rdOwners?.Count ?? 0) + (s_staticOwners?.Count ?? 0);
+    /// <summary>The generic instances the program has statics of (with shared canonical code in the program): the interner must find them, so the program's statics and a made instance's are one.</summary>
+    [System.ThreadStatic] static HashSet<TypeDesc>? s_staticOwners;
+    void NoteStaticOwner(TypeDesc owner)
+    {
+        if (s_canonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
+            (s_staticOwners ??= []).Add(owner);
+    }
+    internal static void NoteRdOwner(TypeDesc t) => (s_rdOwners ??= []).Add(t);
     internal static int FatSigCount => s_fatSigs?.Count ?? 0;
     internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
     internal static void NoteFatSig(FuncType t) => (s_fatSigs ??= []).Add(SigKey(t));
@@ -70,11 +91,16 @@ public sealed partial class IlCompiler
     {
         if (!CanonActive) return false;
         bool any = false;
+        // (the templates whose statics shared code reaches, found while an earlier round lowered: constructed, so the program's own instances of them are found by the interner)
+        if (s_rdOwners != null)
+            foreach (var o in s_rdOwners.ToList())
+                if (!_constructed.Contains(o)) { Constructed(o); any = true; }
         for (; _canonScan < _constructedOrder.Count; _canonScan++)
         {
             var t = _constructedOrder[_canonScan];
             if (!IlContext.IsCanonTemplate(t)) continue;
-            _canonTemplateList.Add(t);
+            _canonTemplateList.Add(t); if (s_traceCanon) System.Console.Error.WriteLine("canon template: " + t);
+            Reflectable(t);
             any = true;
         }
         // (a generic method made over __Canon: the argument ids of its entry name __Canon)
@@ -90,29 +116,37 @@ public sealed partial class IlCompiler
             FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupOn"));
             // (__Canon has an id: the arguments of a template name it)
             TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType);
+            // (the array of __Canon: the template of every array type made at run time)
+            _canonArrayType = _ctx.CanonType.MakeArrayType();
+            Constructed(_canonArrayType); Reflectable(_canonArrayType);
+            _arrayStore = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ArrayStore"));
+            FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "NewDynArray")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "CloneArray")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ArrayFor"));
             any = true;
         }
-        // (the arrays of the reference types the program can name (typeof, Type.GetType): a made instance's `new T[n]` of such an argument finds the array type, as
-        // NativeAOT's type loader would make it; an argument the program never names has none, a clear PlatformNotSupportedException)
-        foreach (var t in _typeOfOrder.Concat(Facts.TypeObjects).ToList())
-            if (t is MetadataType { IsValueType: false, IsInterface: false, IsGenericDefinition: false } && IsReferenceArgument(t) && !t.IsString && !t.IsObject)
-            {
-                var at = t.MakeArrayType();
-                if (!_constructed.Contains(at)) { Constructed(at); Reflectable(at); any = true; }
-            }
         // (the static constructors the generated parts call: a template's, and those of the instances of its definition the program makes)
         foreach (var t in _canonTemplateList)
             if (t.GetStaticConstructor() is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
         {
             var defs = _canonTemplateList.Select(c => c.GetTypeDefinition()).ToHashSet();
-            foreach (var t in _constructedOrder.ToList())
-                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition())
-                    && t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
+            foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition()))
+                {
+                    if (t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
+                    // (its thread statics, for shared code that runs for it: its blocks exist before the thread-local layout)
+                    if (_programThreadInstances.Add(t) && ((MetadataType)t).GetFields().Any(f => f.IsStatic && f.IsThreadStatic && !f.IsLiteral)) { _programThreadStatic.Add(t); NoteProgramThreadStatics(t); any = true; }
+                }
         }
+        // (the shared generic structs the program has types of: a made instance's record finds its template among them)
+        foreach (var t in _types.ToList())
+            if (IlContext.IsCanonStruct(t) && !_canonStructList.Contains(t)) { _canonStructList.Add(t); Reflectable(t); TypeId(t.GetTypeDefinition()); Reflectable(t.GetTypeDefinition()); any = true; }
         // (the instances the program makes of a definition with a template are types a made instance can be asked to be: they have names and arguments)
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } mi && !mi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
                 && _canonTemplateList.Any(c => c.GetTypeDefinition() == mi.GetTypeDefinition()) && !_reflectable.Contains(t)) { Reflectable(t); any = true; }
+        // (the instances the program has statics of, of a definition with a template: found by the interner, as the made instances' statics are the program's)
+        if (s_staticOwners != null)
+            foreach (var o in s_staticOwners.ToList())
+                if (_canonTemplateList.Any(c => c.GetTypeDefinition() == o.GetTypeDefinition()) && !_reflectable.Contains(o)) { TypeId(o); Reflectable(o); any = true; }
         // (the definitions: each template's, and the generic types its supertypes name)
         for (int i = 0; i < _canonTemplateList.Count || _specQueue.Count > 0;)
         {
@@ -224,13 +258,13 @@ public sealed partial class IlCompiler
         void W(int v) => b.AddRange(System.BitConverter.GetBytes(v));
         W(count);
         W(_typeIds.ContainsKey(_ctx.CanonType) ? final(_ctx.CanonType) : -1);
-        var templates = CanonTemplates.Where(t => _typeIds.ContainsKey(t) && _typeIds.ContainsKey(t.GetTypeDefinition())).ToList();
+        var templates = CanonTemplates.Concat(_canonStructList).Where(t => _typeIds.ContainsKey(t) && _typeIds.ContainsKey(t.GetTypeDefinition())).ToList();
         W(templates.Count);
         foreach (var t in templates)
         {
             var dt = (DefType)t;
-            W(final(t.GetTypeDefinition())); W(final(t)); W(IlContext.HiddenIdOffset(dt));
-            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0);
+            W(final(t.GetTypeDefinition())); W(final(t)); W(t.IsValueType ? 0 : IlContext.HiddenIdOffset(dt));
+            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0); W(dt.ThreadNonGcStaticFieldSize.AsInt); W(dt.ThreadGcStaticFieldSize.AsInt);
         }
         W(_specDefs.Count);
         foreach (var def in _specDefs)
@@ -243,7 +277,7 @@ public sealed partial class IlCompiler
         }
         var relocs = new List<(int, IAddress)>();
         // (a spec's variance word: found by walking the written blob once more)
-        int p = 12 + 24 * templates.Count + 4;
+        int p = 12 + 32 * templates.Count + 4;
         foreach (var def in _specDefs)
         {
             if (VarianceBlobOfDefinition(def) is { } vb) relocs.Add((p + 8, vb));
@@ -306,11 +340,49 @@ public sealed partial class IlCompiler
             }
             e.Op(WOp.Unreachable);
         }
+        // (the thread-static blocks of made instances, released when a thread ends: the references of each template's thread-static fields)
+        if (_releaseDynBlock != null)
+        {
+            var e = new Emitter(_releaseDynBlock);
+            foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x)))
+            {
+                var fields = ((MetadataType)t).GetFields().Where(f => f.IsStatic && f.IsThreadStatic && !f.IsLiteral && (Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType))).ToList();
+                if (fields.Count == 0) continue;
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                foreach (var f in fields)
+                {
+                    int off = f.Offset.AsInt;
+                    if (Kinds.Of(f.FieldType) == VK.Ref)
+                    {
+                        int old = e.AddLocal(ValType.I32);
+                        e.Get(1); e.Load(WOp.I32Load, off); e.Set(old);
+                        e.Get(1); e.I32(0); e.Store(WOp.I32Store, off);
+                        e.Get(old); e.Call(Rt.Release);
+                    }
+                    else { e.Get(1); e.I32(off); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType)); }
+                }
+                e.End();
+            }
+        }
+        if (_programThreadFn != null)
+        {
+            var e = new Emitter(_programThreadFn);
+            foreach (var t in _programThreadStatic.Where(x => _typeIds.ContainsKey(x)))
+            {
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                CctorCheck(e, t);
+                if (ThreadBuild) { int idx = TlsBlockFor(t, 3); e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[idx])); e.Op(WOp.I32Add); }
+                else e.I32Addr(StaticBlock(t, 3));
+                e.Op(WOp.Return);
+                e.End();
+            }
+            e.I32(0);
+        }
         if (_programStatics != null)
         {
             var e = new Emitter(_programStatics);
             var defs = CanonTemplates.Select(t => t.GetTypeDefinition()).ToHashSet();
-            foreach (var t in _constructedOrder.ToList())
+            foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
             {
                 if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || IlContext.IsCanonTemplate(t) || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !defs.Contains(t.GetTypeDefinition())) continue;
                 var dt = (DefType)t;
@@ -342,9 +414,54 @@ public sealed partial class IlCompiler
             e.Get(0); e.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Op(WOp.Return);
             e.End();
         }
+        // (a made array: its exact id is the word after its elements)
+        foreach (var (cat, es) in CanonArrayTemplates())
+        {
+            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
+            e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
+            e.End();
+        }
         e.Get(tid);
     }
 
     /// <summary>Kinds of type tables a made instance answers itself (DynTypes.Entry's numbers); the others are its template's or definition's.</summary>
-    static int DynKind(string kind) => kind switch { "name" => 0, "base" => 1, "interfaces" => 2, "generic_args" => 3, "variance" => 4, "flags2" => 5, _ => -1 };
+    static int DynKind(string kind) => kind switch { "name" => 0, "base" => 1, "interfaces" => 2, "generic_args" => 3, "variance" => 4, "flags2" => 5, "short_name" => 6, "element" => 7, "namespace" => 8, "array_of" => 9, _ => -1 };
+
+    /// <summary>The program's array of __Canon: the template of the arrays of made instances and of reference types the program makes no arrays of.</summary>
+    TypeDesc? _canonArrayType;
+    readonly List<ArrayType> _canonStructArrays = [];
+    readonly List<TypeDesc> _canonStructList = [];
+
+    /// <summary>The program's arrays of shared generic structs (Entry&lt;__Canon,int&gt;[]): template arrays like the array of __Canon, with their elements' own size.</summary>
+    internal void NoteCanonStructArray(ArrayType at)
+    {
+        if (_canonStructArrays.Contains(at)) return;
+        _canonStructArrays.Add(at);
+        Constructed(at); Reflectable(at);
+    }
+
+    /// <summary>Every template array: the array of __Canon (a reference's size), and the arrays of shared generic structs.</summary>
+    IEnumerable<(ArrayType At, int Size)> CanonArrayTemplates()
+    {
+        if (_canonArrayType is ArrayType ca && _typeIds.ContainsKey(ca)) yield return (ca, 4);
+        foreach (var at in _canonStructArrays) if (_typeIds.ContainsKey(at)) yield return (at, SizeOfAny(at.ElementType));
+    }
+    WasmFunction? _arrayStore;
+
+    /// <summary>Wraps Rt.StoreCheck: a store into a made array is checked against its exact element type.</summary>
+    void EmitCanonStoreCheck(System.Func<TypeDesc, int> final)
+    {
+        if (_canonArrayType == null || !_typeIds.ContainsKey(_canonArrayType) || _arrayStore == null) return;
+        var m = CoreMethod("Il2Wasm.Runtime", "Rt", "StoreCheck");
+        if (!_functions.TryGetValue(m, out var f)) return;
+        var inner = Module.AddFunction("rt.store_check_canon", f.Type);
+        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
+        f.Body.Clear(); f.Locals.Clear();
+        var e = new Emitter(f);
+        e.Get(1); e.If();
+        e.Get(0); e.Load(WOp.I32Load, 4); e.I32(final(_canonArrayType)); e.Op(WOp.I32Eq); e.If();
+        e.Get(0); e.Get(1); e.Call(_arrayStore); e.Op(WOp.Return);
+        e.End(); e.End();
+        e.Get(0); e.Get(1); e.Call(inner);
+    }
 }

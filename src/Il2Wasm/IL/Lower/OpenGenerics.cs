@@ -47,10 +47,18 @@ public sealed partial class IlCompiler
         if (_typeNames != null && s_openWide)
             foreach (var t in _types.Concat(Facts.TypeObjects).ToList())
                 if (t is MetadataType { IsGenericDefinition: false, HasInstantiation: false } pt && !pt.IsInterface && IsReferenceArgument(t) && AssemblyIndexOf(t) == 0 && !wide.Contains(t) && !seenArg.Contains(t)) wide.Add(t);
+        // (the instances named, by their generic definition: the arguments of a definition are bound by what its base and interfaces say, so that a program with
+        // thousands of types never tries each pair of them)
+        var namedBy = new Dictionary<TypeDesc, List<TypeDesc>>();
+        foreach (var g in named) (namedBy.TryGetValue(g.GetTypeDefinition(), out var nl2) ? nl2 : namedBy[g.GetTypeDefinition()] = []).Add(g);
+        var madeSet = new HashSet<TypeDesc>();
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
             if (def is not MetadataType md || !md.IsGenericDefinition || md.Instantiation.Length is < 1 or > 2 || md.IsValueType) continue;
-            if (CanonActive)
+            int arity = md.Instantiation.Length;
+            // (shared canonical code for a definition the flow names, or, when the definitions cannot be followed, for those one of whose interfaces or base is a generic type the program
+            // names: the others cannot be asked for by a request for a service type, and their code would only be size)
+            if (CanonActive && (Facts.Flow.OpenDefs.Contains(def) || NamesSupertypeDefinition(md, named)))
             {
                 try
                 {
@@ -59,17 +67,48 @@ public sealed partial class IlCompiler
                 }
                 catch (TypeSystemException) { }
             }
-            var combos = md.Instantiation.Length == 1 ? args.Select(a => new[] { a }) : args.SelectMany(a => args.Select(b => new[] { a, b }));
-            if (md.Instantiation.Length == 1) combos = combos.Concat(wide.Select(a => new[] { a }));
-            foreach (var combo in combos)
+            var supers = new List<TypeDesc>();
+            if (md.BaseType is { HasInstantiation: true } b0) supers.Add(b0);
+            foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation) supers.Add(it);
+            foreach (var sup in supers)
             {
-                TypeDesc? inst;
-                try { inst = md.Context.GetInstantiatedType(md, new Instantiation(combo)); if (!inst.CheckConstraints()) continue; }
-                catch (TypeSystemException) { continue; }
-                bool wanted = combo.Length == 1 && wide.Contains(combo[0]);
-                if (!wanted) wanted = inst.BaseType is { } bt && bt.HasInstantiation && named.Contains(bt);
-                if (!wanted) foreach (var it in inst.RuntimeInterfaces) if (it.HasInstantiation && named.Contains(it)) { wanted = true; break; }
-                if (wanted) made.Add(inst);
+                if (!namedBy.TryGetValue(sup.GetTypeDefinition(), out var instances)) continue;
+                foreach (var n in instances)
+                {
+                    // (unify the definition's own base or interface, over its parameters, with the instance the program names)
+                    var bound = new TypeDesc?[arity];
+                    bool ok = true;
+                    for (int k = 0; k < sup.Instantiation.Length && ok; k++)
+                    {
+                        var want = sup.Instantiation[k];
+                        var have = n.Instantiation[k];
+                        int pi = want switch { SignatureTypeVariable sv => sv.Index, GenericParameterDesc { Kind: GenericParameterKind.Type } gp => gp.Index, _ => -1 };
+                        if (pi >= 0 && pi < arity)
+                        {
+                            if (!IsReferenceArgument(have)) ok = false;
+                            else if (bound[pi] is { } prev && prev != have) ok = false;
+                            else bound[pi] = have;
+                        }
+                        else if (want != have) ok = false; // (a concrete argument that differs, or one built over the parameters: not followed)
+                    }
+                    if (!ok) continue;
+                    // (a parameter no base or interface binds: any argument the program has, for a one-parameter definition)
+                    IEnumerable<TypeDesc[]> combos = [[]];
+                    for (int k = 0; k < arity; k++)
+                    {
+                        var bk = bound[k];
+                        if (bk != null) combos = combos.Select(c => c.Append(bk).ToArray());
+                        else if (arity == 1) combos = combos.SelectMany(c => args.Concat(wide).Select(a => c.Append(a).ToArray()));
+                        else { combos = []; break; }
+                    }
+                    foreach (var combo in combos.ToList())
+                    {
+                        TypeDesc? inst;
+                        try { inst = md.Context.GetInstantiatedType(md, new Instantiation(combo)); if (!inst.CheckConstraints()) continue; }
+                        catch (TypeSystemException) { continue; }
+                        if (madeSet.Add(inst)) made.Add(inst);
+                    }
+                }
             }
         }
         if (s_traceCanon) foreach (var m in made) Console.Error.WriteLine("open instance: " + m);
@@ -100,6 +139,16 @@ public sealed partial class IlCompiler
 
     /// <summary>Not a canonical subtype, or the template itself (the compiler's code for the shared instances).</summary>
     internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t);
+
+    /// <summary>Whether the definition's base or one of its interfaces is an instance of a generic definition that a type the program names is an instance of.</summary>
+    static bool NamesSupertypeDefinition(MetadataType md, HashSet<TypeDesc> named)
+    {
+        var defs = new HashSet<TypeDesc>();
+        foreach (var n in named) defs.Add(n.GetTypeDefinition());
+        if (md.BaseType is { HasInstantiation: true } bt && defs.Contains(bt.GetTypeDefinition())) return true;
+        foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation && defs.Contains(it.GetTypeDefinition())) return true;
+        return false;
+    }
 
     static bool IsReferenceArgument(TypeDesc a) =>
         !a.IsValueType && !a.IsPointer && !a.IsByRef && !a.IsFunctionPointer && !a.IsVoid && !a.IsGenericParameter && !a.IsCanonicalSubtype(CanonicalFormKind.Any)

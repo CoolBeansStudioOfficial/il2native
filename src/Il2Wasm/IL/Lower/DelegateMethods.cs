@@ -48,6 +48,8 @@ public sealed partial class IlCompiler
         _ => 0,
     };
 
+    static readonly bool s_noAccessorProperties = Environment.GetEnvironmentVariable("IL2WASM_NO_ACCESSOR_PROPERTIES") == "1";
+
     void TokenQueries(List<MemberQuery> queries)
     {
         foreach (var o in _tokenMembers)
@@ -69,6 +71,11 @@ public sealed partial class IlCompiler
                     break;
                 case MethodDesc m:
                     queries.Add(new MemberQuery(owner, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+                    // (the accessor of a property: Expression.Property(expression, method) finds the property from it, as the expression trees the C# compiler
+                    // writes for `s => s.Length` do, so the property is kept with the accessor)
+                    if (m.GetName() is { Length: > 4 } an && (an.StartsWith("get_", StringComparison.Ordinal) || an.StartsWith("set_", StringComparison.Ordinal)) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsSpecialName: true }
+                        && !s_noAccessorProperties)
+                        queries.Add(new MemberQuery(owner, QKind.Property, an.Substring(4), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
                     if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
                     break;
             }

@@ -727,8 +727,8 @@ public sealed partial class IlCompiler
             {
                 e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If();
                 int dk = DynKind(kind);
-                if (kind == "array_of") { e.I32(-1); e.Op(WOp.Return); }
-                else if (dk >= 0) { e.I32(dk); e.Get(id); e.Call(_dynEntry!); e.Op(WOp.Return); }
+
+                if (dk >= 0) { e.I32(dk); e.Get(id); e.Call(_dynEntry!); e.Op(WOp.Return); }
                 else { e.Get(id); e.Call(_dynForward!); e.Set(id); }
                 e.End();
             }

@@ -352,10 +352,10 @@ public sealed partial class IlCompiler
             round++;
             last = Fresh(round, true);
             bool canonBefore = s_canonKnown;
-            int fatBefore = FatSigCount;
+            int fatBefore = FatSigCount, rdBefore = RdOwnerCount;
             main = last.Reach(entry);
             // (shared canonical code found to be wanted while this round lowered: its early code was written without it, so the round is made again)
-            if (s_canonKnown && !canonBefore || FatSigCount != fatBefore) { round++; last = Fresh(round, true); main = last.Reach(entry); }
+            if (s_canonKnown && !canonBefore || FatSigCount != fatBefore || RdOwnerCount != rdBefore) { round++; last = Fresh(round, true); main = last.Reach(entry); }
             if (!hybrid || !fixedPoint || whole >= MaxWholeRounds) break;
             var wf = last.Facts.Close(last.SlotImplementations(), last._constructedOrder);
             bool settled = wf.SameAs(facts) && FieldsText(wf) == FieldsText(facts);
@@ -823,6 +823,16 @@ public sealed partial class IlCompiler
                 pe.Op(WOp.Unreachable);
                 return;
             }
+            // (an internal call the runtime does not serve, or a member that needs a capability the module lacks (MissingCapability): what
+            // .NET throws where the platform lacks a feature, catchable, instead of a trap that ends the program)
+            if (typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Wasm.Runtime", "MissingCapabilityAttribute") == true)
+            {
+                Warnings.Add($"{m} needs a capability the module does not have: it throws PlatformNotSupportedException");
+                var pe = new Emitter(f);
+                pe.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
+                pe.Op(WOp.Unreachable);
+                return;
+            }
             Warnings.Add($"{m} has no IL body: it traps");
             new Emitter(f).Op(WOp.Unreachable);
             return;
@@ -1073,6 +1083,7 @@ public sealed partial class IlCompiler
     /// (one thread for now: a thread static is a static of its own block).</summary>
     IAddress StaticBlock(TypeDesc owner, int kind)
     {
+        NoteStaticOwner(owner);
         if (!_staticBlockAt.TryGetValue((owner, kind), out int i))
         {
             var dt = (DefType)owner;
@@ -1423,6 +1434,8 @@ public sealed partial class IlCompiler
                 break;
             }
             case "DynTypes.ProgramStatics": e.Call(ProgramStaticsFn); break;
+            case "DynTypes.ReleaseDynBlock": e.Call(ReleaseDynBlockFn); break;
+            case "DynTypes.ProgramThreadStatics": e.Call(ProgramThreadStaticsFn); break;
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
@@ -1653,9 +1666,10 @@ public sealed partial class IlCompiler
             var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
             e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
             // (the objects of a canonical template are the instance they hold the id of: the test is DynTypes.IsInstance's, the template's own test aside)
-            if (!unbox && CanonTemplates.Count > 0)
+            if (!unbox && (CanonTemplates.Count > 0 || _canonArrayType != null))
             {
                 var tmplIds = CanonTemplates.Where(x => _typeIds.ContainsKey(x)).Select(Final).ToList();
+                foreach (var (cat, _) in CanonArrayTemplates()) tmplIds.Add(Final(cat));
                 int th = e.AddLocal(ValType.I32);
                 e.Get(0); e.Load(WOp.I32Load, 4); e.Set(th);
                 if (!IlContext.IsCanonTemplate(t))
@@ -1707,7 +1721,7 @@ public sealed partial class IlCompiler
                         e.End(); e.End();
                     }
                     else if (Kinds.Counted(at.ElementType)) { e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false)); }
-                    e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add);
+                    e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at) + (IlContext.CanonEnabled && (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType)) ? 4 : 0)); e.Op(WOp.I32Add);
                 }
                 else if (x.IsString)
                 {
@@ -1787,6 +1801,7 @@ public sealed partial class IlCompiler
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
         FillCanonInfo(Final, _types.Count + 2);
         EmitExactTid(Final);
+        EmitCanonStoreCheck(Final);
         EmitStaticsSupport(Final);
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
