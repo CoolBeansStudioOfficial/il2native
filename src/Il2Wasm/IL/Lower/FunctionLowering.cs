@@ -1464,7 +1464,8 @@ sealed partial class FunctionLowering
             return;
         }
         if (kind == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Op(WOp.Drop); }
-        bool rdCall = kind == CallKind.Direct && n.I != 0 && RdTypeOf(n) != null;
+        // (a call of a generic method over type arguments of shared code, a virtual one too: its caller leaves the record of its instantiation in the context global)
+        bool rdCall = n.I != 0 && RdTypeOf(n) != null && (kind == CallKind.Direct || RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true });
         if (kind == CallKind.Direct && !rdCall) C.CctorCheckForCall(E, m);
         if (kind != CallKind.Direct) EntryOnly(n);
         // (a call that adds an element to a part list or removes one: Lower/Parts.cs)
@@ -1676,8 +1677,10 @@ sealed partial class FunctionLowering
             return;
         }
         C.Constructed(t);
+        if (RdTypeOf(n) != null) IlCompiler.NoteRdOwner(t); else if (IlContext.IsCanonTemplate(t) && System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1") System.Console.Error.WriteLine("PLAIN newobj of template " + t + " in " + _body.Method + " I=" + n.I);
         if (RdTypeOf(n) == null) C.CctorCheckForCall(E, ctor);
         // (2.3: an object that does not outlive the frame is made in it)
+        if (System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1" && IlContext.IsCanonTemplate(t)) System.Console.Error.WriteLine("NEWOBJ " + t + " in " + _body.Method + " frame=" + _frameObj.ContainsKey(n) + " rd=" + (RdTypeOf(n) != null) + " I=" + n.I);
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
         else if (RdTypeOf(n) is { } rdNew) { int rtid = RdTid(n, rdNew); E.Get(rtid); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate"))); Set(n); }
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }

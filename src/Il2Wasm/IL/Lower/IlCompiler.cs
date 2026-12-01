@@ -401,7 +401,7 @@ public sealed partial class IlCompiler
     {
         var r = new Dictionary<MethodDesc, MethodDesc[]>();
         foreach (var slot in _stubs.Keys)
-            r[slot] = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => Implementation(x, slot)).Where(i => i != null).Distinct().ToArray()!;
+            r[slot] = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => Implementation(x, slot)).Concat(TemplateDispatch(slot).Select(p => Implementation(p.Template, p.Slot))).Where(i => i != null).Distinct().ToArray()!;
         return r;
     }
 
@@ -1008,6 +1008,9 @@ public sealed partial class IlCompiler
             {
                 if (Implementation(x, slot) is { } impl && !_functions.ContainsKey(impl)) { _compiling = null; _dispatchWhy = (slot, x); FunctionFor(impl); _dispatchWhy = default; any = true; }
             }
+            // (the templates that serve this slot of an instance over reference arguments: the canonical slot's implementations)
+            foreach (var (tmpl, cslot, _) in TemplateDispatch(slot))
+                if (Implementation(tmpl, cslot) is { } timpl && !_functions.ContainsKey(timpl)) { _compiling = null; _dispatchWhy = (slot, tmpl); FunctionFor(timpl); _dispatchWhy = default; any = true; }
             _resolvedUpTo[slot] = n;
         }
         if (RequestFinalizers()) any = true;
@@ -1634,13 +1637,25 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
             {
                 EmitIdTest(e, tid, g.Select(p => Final(p.x)));
                 e.If();
                 // (a struct's method on its box: this is the value, after the header)
                 for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && g.Key.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
                 e.Call(FunctionFor(g.Key));
+                e.Op(WOp.Return);
+                e.End();
+            }
+            // (a generic virtual method on a template's object: the canonical instantiation, told the arguments by the context record before the call)
+            foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot).Where(p => p.MethodArgs != null))
+            {
+                if (Implementation(tmpl, cslot) is not { } gimpl) continue;
+                EmitIdTest(e, tid, [Final(tmpl)]);
+                e.If();
+                EmitMethodContext(e, margs!);
+                for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i);
+                e.Call(FunctionFor(gimpl));
                 e.Op(WOp.Return);
                 e.End();
             }

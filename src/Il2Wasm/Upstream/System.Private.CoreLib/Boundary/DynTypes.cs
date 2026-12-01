@@ -232,11 +232,42 @@ namespace Il2Wasm.Runtime
             int gp = TypeInfo.GenericParam(rt.TypeId);
             // (a made generic method's own parameter: the argument it was made with)
             if (gp >= 0 && TypeInfo.GenericParamMethod(rt.TypeId) != 0 && member is RuntimeMethodInfo { MadeArguments: { } made } && (gp & 0xFFFF) < made.Length) return TypeInfo.Type(made[gp & 0xFFFF]);
+            // (a type built over the made method's own parameters, IEnumerable<!!0> or Func<!!0, bool>[]: made over the arguments, when the program has the instance)
+            if (gp < 0 && member is RuntimeMethodInfo { MadeArguments: { } made2 }) return SubstMethodParams(t, made2);
             if (member?.ReflectedType is not RuntimeType refl || !IsDynamic(refl.TypeId)) return t;
             if (gp < 0 || TypeInfo.GenericParamMethod(rt.TypeId) != 0) return t;
             if (AsDeclaring(member.DeclaringType!, refl) is not RuntimeType d || !IsDynamic(d.TypeId)) return t;
             int args = TypeInfo.GenericArgs(d.TypeId), pos = gp & 0xFFFF;
             return pos < Mem.LoadI32(args) ? TypeInfo.Type(Mem.LoadI32(args + 4 + 4 * pos)) : t;
+        }
+
+        /// <summary>A type with a made generic method's own type parameters replaced by the arguments it was made with, as far as the program has the resulting type
+        /// (otherwise the type itself: the member then reads as over its parameters).</summary>
+        static Type SubstMethodParams(Type t, int[] made)
+        {
+            if (t is not RuntimeType rt) return t;
+            int gp = TypeInfo.GenericParam(rt.TypeId);
+            if (gp >= 0) return TypeInfo.GenericParamMethod(rt.TypeId) != 0 && (gp & 0xFFFF) < made.Length ? TypeInfo.Type(made[gp & 0xFFFF]) : t;
+            try
+            {
+                if (rt.HasElementType)
+                {
+                    var e = rt.GetElementType()!;
+                    var se = SubstMethodParams(e, made);
+                    if (ReferenceEquals(e, se)) return t;
+                    return rt.IsByRef ? se.MakeByRefType() : rt.IsPointer ? se.MakePointerType() : rt.IsSZArray ? se.MakeArrayType() : se.MakeArrayType(rt.GetArrayRank());
+                }
+                if (rt.IsGenericType && !rt.IsGenericTypeDefinition)
+                {
+                    var args = rt.GetGenericArguments();
+                    var sub = new Type[args.Length];
+                    bool changed = false;
+                    for (int i = 0; i < args.Length; i++) { sub[i] = SubstMethodParams(args[i], made); changed |= !ReferenceEquals(sub[i], args[i]); }
+                    return changed ? rt.GetGenericTypeDefinition().MakeGenericType(sub) : t;
+                }
+            }
+            catch (PlatformNotSupportedException) { }
+            return t;
         }
 
         // ---- the lookups of template code (Lower/CanonicalLookups.cs): a type that depends on the instance's type arguments, at run time
@@ -707,6 +738,7 @@ namespace Il2Wasm.Runtime
         public static int Allocate(int tid)
         {
             int header = IsDynamic(tid) ? Forward(tid) : tid;
+
             EnsureStatics(tid);
             int o = Rt.AllocObject(TypeInfo.Size(tid), header);
             if (header != tid) Mem.StoreI32(o + HiddenOffset(header), tid);

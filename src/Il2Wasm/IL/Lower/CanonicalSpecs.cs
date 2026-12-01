@@ -56,7 +56,7 @@ public sealed partial class IlCompiler
         get
         {
             if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
-            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0)) s_canonKnown = true;
+            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod)) s_canonKnown = true;
             return s_canonKnown;
         }
     }
@@ -104,7 +104,7 @@ public sealed partial class IlCompiler
             any = true;
         }
         // (a generic method made over __Canon: the argument ids of its entry name __Canon)
-        if (Facts.Flow.OpenMethodDefs.Count > 0 && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
+        if ((Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod) && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
         if (_canonTemplateList.Count == 0) return any;
         if (_dynEntry == null)
         {
@@ -155,6 +155,15 @@ public sealed partial class IlCompiler
             SpecOf(d);
             any = true;
         }
+        // (the instances the program makes of a generic type a template's base or interfaces name (IEnumerable<Person> for Iter<__Canon>): the interner must find them, so a made
+        // instance's interface and the type a cast asks for are one id)
+        if (_specDefs.Count > 0)
+        {
+            var named = _specDefs.ToHashSet();
+            foreach (var t in _types.ToList())
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } si && !si.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
+                    && named.Contains(si.GetTypeDefinition()) && !_reflectable.Contains(t)) { if (s_traceCanon) System.Console.Error.WriteLine("spec instance reflectable: " + t); Reflectable(t); any = true; }
+        }
         return any;
     }
 
@@ -165,6 +174,9 @@ public sealed partial class IlCompiler
     void Expr(TypeDesc t, List<int> o, Dictionary<int, TypeDesc> consts)
     {
         if (t is GenericParameterDesc { Kind: GenericParameterKind.Type } gp) { o.Add(0); o.Add(gp.Index); return; }
+        // (a definition's own parameter as a signature gives it, `!0` in IEnumerable<!0>: the same parameter)
+        if (t is SignatureTypeVariable sv) { o.Add(0); o.Add(sv.Index); return; }
+        if (t is SignatureMethodVariable mv) { o.Add(5); o.Add(mv.Index); return; }
         if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
         {
             if (t is ArrayType { IsSzArray: true } at) { o.Add(3); Expr(at.ElementType, o, consts); return; }
@@ -433,6 +445,36 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _canonStructList = [];
 
     /// <summary>The program's arrays of shared generic structs (Entry&lt;__Canon,int&gt;[]): template arrays like the array of __Canon, with their elements' own size.</summary>
+    /// <summary>The templates that serve a slot of a generic type over reference arguments (IEnumerable&lt;Person&gt;.GetEnumerator): a made instance is a template's object, whose
+    /// type implements the canonical form of the slot's owner (IEnumerable&lt;__Canon&gt;), so the slot's dispatch has the template as a case, with the canonical slot's implementation.</summary>
+    IEnumerable<(TypeDesc Template, MethodDesc Slot, TypeDesc[]? MethodArgs)> TemplateDispatch(MethodDesc slot)
+    {
+        if (!CanonActive || _canonTemplateList.Count == 0 || slot.IsGenericMethodDefinition || slot.OwningType is not InstantiatedType owner || owner.IsCanonicalSubtype(CanonicalFormKind.Any)
+            || owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) yield break;
+        if (owner.ConvertToCanonForm(CanonicalFormKind.Specific) is not InstantiatedType canonOwner || canonOwner == owner) yield break;
+        var canonSlot = _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), canonOwner);
+        TypeDesc[]? margs = null;
+        if (slot.HasInstantiation)
+        {
+            // (a generic virtual method: the template's body is the canonical instantiation over __Canon, the arguments (reference types) told by the context record)
+            if (slot.Instantiation.Length > 3 || Enumerable.Range(0, slot.Instantiation.Length).Any(i => slot.Instantiation[i].IsValueType || slot.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) yield break;
+            margs = Enumerable.Range(0, slot.Instantiation.Length).Select(i => slot.Instantiation[i]).ToArray();
+            canonSlot = _ctx.GetInstantiatedMethod(canonSlot, new Instantiation(margs.Select(_ => (TypeDesc)_ctx.CanonType).ToArray()));
+        }
+        foreach (var t in _canonTemplateList.ToList()) if (t.CanCastTo(canonOwner)) yield return (t, canonSlot, margs);
+    }
+
+    /// <summary>Sets the context global to the record of a generic method's instantiation over these reference types (up to three), as a call site of shared code does.</summary>
+    void EmitMethodContext(Emitter e, TypeDesc[] args)
+    {
+        foreach (var a in args) { TypeId(a); Reflectable(a); }
+        e.I32(-1); e.I32(args.Length);
+        for (int j = 0; j < 3; j++) { if (j < args.Length) e.Tid(TypeId(args[j])); else e.I32(-1); }
+        e.I32(0);
+        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "MethodContext")));
+        e.GSet(CanonCtxGlobal());
+    }
+
     internal void NoteCanonStructArray(ArrayType at)
     {
         if (_canonStructArrays.Contains(at)) return;

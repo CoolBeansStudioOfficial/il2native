@@ -350,7 +350,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (m.OwningType is not MetadataType ot) return null;
         string owner = ot.GetNamespace() + "." + ot.GetName();
         if (owner == "System.Object" && m.GetName() == "GetType" && args[0].State == Val.S.NonNull && args[0].Type is MetadataType exact && args[0].Obj == null
-            && !exact.IsNullable && !exact.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+            && !exact.IsNullable && !exact.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !exact.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any))
             return Val.Object(exact, null);
         if (owner is "System.Type" or "System.RuntimeType" or "System.Reflection.MemberInfo" && args[0].Obj is MetadataType t && PlainName(t) is var (ns, name, full))
             return m.GetName() switch
