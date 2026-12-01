@@ -14,6 +14,15 @@ export function nativeLibraries(module) {
   });
 }
 
+// The module's exports, once it is instantiated (bindNatives): a library's malloc and free are the module's heap's
+// (the library imports il2wasm.alloc and il2wasm.free; the module exports il2wasm_native_alloc and il2wasm_native_free).
+let moduleExports = null;
+export function bindNatives(exports) { moduleExports = exports; }
+const heap = {
+  alloc: (n) => moduleExports.il2wasm_native_alloc(n),
+  free: (p) => moduleExports.il2wasm_native_free(p),
+};
+
 /** Instantiates each library the module links on memory (read(file) gives its bytes, as the module's directory
  * holds them); returns { [library name]: its exports } for the module's import object. */
 export function linkNatives(module, memory, read, { worker = false } = {}) {
@@ -41,7 +50,7 @@ export function linkNatives(module, memory, read, { worker = false } = {}) {
       if (imp.module === 'GOT.mem') gotMem[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
       else if (imp.module === 'GOT.func') gotFunc[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
     }
-    const instance = new WebAssembly.Instance(libModule, { env, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
+    const instance = new WebAssembly.Instance(libModule, { env, il2wasm: heap, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
     const x = instance.exports;
     for (const [name, g] of Object.entries(gotMem)) g.value = lib.base + (x[name] instanceof WebAssembly.Global ? x[name].value : 0);
     for (const [name, g] of Object.entries(gotFunc)) { const at = table.grow(1); table.set(at, x[name]); g.value = at; }
