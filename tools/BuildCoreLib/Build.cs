@@ -223,7 +223,12 @@ static class Sources
             Git(root, patterns, "sparse-checkout", "set", "--no-cone", "--stdin");
             Git(root, null, "checkout", Build.Tag);
         }
-        else Git(root, patterns, "sparse-checkout", "add", "--stdin");
+        else
+        {
+            Git(root, patterns, "sparse-checkout", "add", "--stdin");
+            // (a pattern already in the list changes nothing, and the files stay out of the working tree when another build left it behind the list)
+            Git(root, null, "sparse-checkout", "reapply");
+        }
     }
 
     static FileStream Lock(string path)
