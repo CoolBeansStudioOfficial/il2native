@@ -59,7 +59,7 @@ public sealed partial class IlCompiler
     /// <summary>The next round's start: this round's queries and named types (SeedNext).</summary>
     void CarryQueries(IlCompiler next)
     {
-        next._carriedQueries = _memberQueries;
+        next._carriedQueries = _memberQueries?.Where(q => !Facts.Flow.FallbackQueries.Contains(q)).ToList();
         next._carriedNamed = [.. Facts.NamedTypes, .. _carriedNamed ?? []];
         next._carriedMadeTypes = _madeTypes;
         next._carriedMadeMethods = _madeMethods;
@@ -124,6 +124,8 @@ public sealed partial class IlCompiler
         Facts.Flow.MakeMethod = (d, a) => d.IsGenericMethodDefinition && d.Instantiation.Length == a.Length
             ? d.Context.GetInstantiatedMethod(d, new Instantiation(a)) is var m && m.CheckConstraints() ? m : null : null;
         Facts.Flow.GenericMethods = (t, name, scope) => GenericMethodsOf(t, name, scope);
+        Facts.Flow.ExactTypes = (m, n) => Solution?.ExactTypes(m, n);
+        Facts.Flow.TypeSetsReady = () => Solution?.TypeSetsSolved == true;
         var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warnings.Add("reflection: " + w); });
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
         var seen = new HashSet<MemberQuery>(qs);
