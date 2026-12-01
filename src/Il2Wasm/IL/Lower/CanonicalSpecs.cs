@@ -39,6 +39,11 @@ public sealed partial class IlCompiler
     internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
     WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
     WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+    readonly HashSet<TypeDesc> _programThreadInstances = [];
+    readonly List<TypeDesc> _programThreadStatic = [];
+    WasmFunction? _programThreadFn;
+    /// <summary>rt.program_thread_statics(type): the calling thread's block of thread statics (references kind) of an instance the program makes itself; 0: none.</summary>
+    WasmFunction ProgramThreadStaticsFn => _programThreadFn ??= Module.AddFunction("rt.program_thread_statics", new FuncType([ValType.I32], [ValType.I32]));
     WasmFunction? _releaseDynBlock, _releaseDynThread;
     WasmFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new FuncType([ValType.I32, ValType.I32], []));
     /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
@@ -58,6 +63,17 @@ public sealed partial class IlCompiler
 
     /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
     [System.ThreadStatic] static HashSet<string>? s_fatSigs;
+    /// <summary>The templates whose statics shared code reaches (their instances made by the program must be found by the interner: constructed, reflectable, in the instance table).</summary>
+    [System.ThreadStatic] static HashSet<TypeDesc>? s_rdOwners;
+    internal static int RdOwnerCount => (s_rdOwners?.Count ?? 0) + (s_staticOwners?.Count ?? 0);
+    /// <summary>The generic instances the program has statics of (with shared canonical code in the program): the interner must find them, so the program's statics and a made instance's are one.</summary>
+    [System.ThreadStatic] static HashSet<TypeDesc>? s_staticOwners;
+    void NoteStaticOwner(TypeDesc owner)
+    {
+        if (s_canonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
+            (s_staticOwners ??= []).Add(owner);
+    }
+    internal static void NoteRdOwner(TypeDesc t) => (s_rdOwners ??= []).Add(t);
     internal static int FatSigCount => s_fatSigs?.Count ?? 0;
     internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
     internal static void NoteFatSig(FuncType t) => (s_fatSigs ??= []).Add(SigKey(t));
@@ -75,11 +91,15 @@ public sealed partial class IlCompiler
     {
         if (!CanonActive) return false;
         bool any = false;
+        // (the templates whose statics shared code reaches, found while an earlier round lowered: constructed, so the program's own instances of them are found by the interner)
+        if (s_rdOwners != null)
+            foreach (var o in s_rdOwners.ToList())
+                if (!_constructed.Contains(o)) { Constructed(o); any = true; }
         for (; _canonScan < _constructedOrder.Count; _canonScan++)
         {
             var t = _constructedOrder[_canonScan];
             if (!IlContext.IsCanonTemplate(t)) continue;
-            _canonTemplateList.Add(t);
+            _canonTemplateList.Add(t); if (s_traceCanon) System.Console.Error.WriteLine("canon template: " + t);
             Reflectable(t);
             any = true;
         }
@@ -108,9 +128,13 @@ public sealed partial class IlCompiler
             if (t.GetStaticConstructor() is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
         {
             var defs = _canonTemplateList.Select(c => c.GetTypeDefinition()).ToHashSet();
-            foreach (var t in _constructedOrder.ToList())
-                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition())
-                    && t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
+            foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition()))
+                {
+                    if (t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
+                    // (its thread statics, for shared code that runs for it: its blocks exist before the thread-local layout)
+                    if (_programThreadInstances.Add(t) && ((MetadataType)t).GetFields().Any(f => f.IsStatic && f.IsThreadStatic && !f.IsLiteral)) { _programThreadStatic.Add(t); NoteProgramThreadStatics(t); any = true; }
+                }
         }
         // (the shared generic structs the program has types of: a made instance's record finds its template among them)
         foreach (var t in _types.ToList())
@@ -119,6 +143,10 @@ public sealed partial class IlCompiler
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } mi && !mi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
                 && _canonTemplateList.Any(c => c.GetTypeDefinition() == mi.GetTypeDefinition()) && !_reflectable.Contains(t)) { Reflectable(t); any = true; }
+        // (the instances the program has statics of, of a definition with a template: found by the interner, as the made instances' statics are the program's)
+        if (s_staticOwners != null)
+            foreach (var o in s_staticOwners.ToList())
+                if (_canonTemplateList.Any(c => c.GetTypeDefinition() == o.GetTypeDefinition()) && !_reflectable.Contains(o)) { TypeId(o); Reflectable(o); any = true; }
         // (the definitions: each template's, and the generic types its supertypes name)
         for (int i = 0; i < _canonTemplateList.Count || _specQueue.Count > 0;)
         {
@@ -336,11 +364,25 @@ public sealed partial class IlCompiler
                 e.End();
             }
         }
+        if (_programThreadFn != null)
+        {
+            var e = new Emitter(_programThreadFn);
+            foreach (var t in _programThreadStatic.Where(x => _typeIds.ContainsKey(x)))
+            {
+                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                CctorCheck(e, t);
+                if (ThreadBuild) { int idx = TlsBlockFor(t, 3); e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[idx])); e.Op(WOp.I32Add); }
+                else e.I32Addr(StaticBlock(t, 3));
+                e.Op(WOp.Return);
+                e.End();
+            }
+            e.I32(0);
+        }
         if (_programStatics != null)
         {
             var e = new Emitter(_programStatics);
             var defs = CanonTemplates.Select(t => t.GetTypeDefinition()).ToHashSet();
-            foreach (var t in _constructedOrder.ToList())
+            foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
             {
                 if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || IlContext.IsCanonTemplate(t) || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !defs.Contains(t.GetTypeDefinition())) continue;
                 var dt = (DefType)t;
