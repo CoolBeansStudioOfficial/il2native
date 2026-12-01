@@ -417,6 +417,8 @@ sealed class FlowBuilder
     /// <summary>The calls ILLink follows more narrowly than the annotation of their Type parameter says (HandleCallAction: Activator.CreateInstance with
     /// arguments, Expression.New, Field, Property, Call): their own sinks, with the names, binding flags and parameter counts they give. Returns the
     /// index of the argument whose annotation edge is then not needed (-1: none).</summary>
+    static readonly bool s_noCtorArity = Environment.GetEnvironmentVariable("IL2WASM_NO_CTOR_ARITY") == "1";
+
     int Narrowed(Node n, MethodDesc c)
     {
         if (c.OwningType is not MetadataType o || !c.Signature.IsStatic) return -1;
@@ -527,7 +529,18 @@ sealed class FlowBuilder
             if (nm != null && q.Kind == QKind.Member && nm.Contains('*')) nm = null;
             int dflt = q.Kind == QKind.Ctor ? Instance | Public : q.Kind == QKind.Nested ? Public : DefaultScope;
             int scope = name == "InvokeMember" ? ScopeOf(ConstArg(n, 2) ?? (Instance | Static | Public | NonPublic)) : ScopeOfCall(n, c, off, dflt);
-            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib));
+            // (GetConstructor(Type[]) and its overloads return a constructor of the parameter count of the array they are given: Type.EmptyTypes,
+            // or an array made in place; a call that cannot say asks for any. IL2WASM_NO_CTOR_ARITY=1: any, as before)
+            int arity = -1;
+            if (q.Kind == QKind.Ctor && name == "GetConstructor" && !s_noCtorArity)
+                for (int i = 0; i < c.Signature.Length; i++)
+                    if (c.Signature[i] is ArrayType { IsSzArray: true } pat && IsTypeType(pat.ElementType) && n.A.Length > i + off)
+                    {
+                        var arr = Origin(n.A[i + off]);
+                        arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
+                        break;
+                    }
+            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity));
             return true;
         }
         // Enum.GetValues(Type) makes an array of the enum type (ILLink's Enum_GetValues: the array type of each enum the Type can be)
