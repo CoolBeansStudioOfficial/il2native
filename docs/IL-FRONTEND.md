@@ -360,3 +360,66 @@ Steps, smallest end-to-end slice first. Sizes are judgments from the code, not m
 What is reused without change throughout: `Wasm/*` (all passes, the encoder, the sections), the runtime in
 `Boundary/*`, the host and snapshot, the decision halves of the field borrows, arenas, typed counts and field and
 static loads, `SharingFlow`, the tests, stress, frames and bench tools.
+
+## Shared canonical generics (`__Canon`)
+
+A generic type or method made at run time over reference-type arguments the compiler cannot know (`MakeGenericType`,
+`MakeGenericMethod` over a type found by name or a flow the analysis does not follow) runs on shared code, ported from
+NativeAOT (ILCompiler, MIT). `IL2WASM_NO_CANONICAL=1` turns it off (`IlContext.CanonEnabled`); with no template made, the
+output is byte-identical to the switch off (hello, bench).
+
+**Scheme.**
+- *Template*: the instance over `__Canon` (`Repo<__Canon>`), compiled as an ordinary constructed type. A partly canonical
+  form (`Dictionary<__Canon,int>`) has at least one `__Canon` and concrete other arguments; shared generic structs likewise.
+- *Exact ids*: a class template has a hidden 4-byte word after its fields holding the exact type id
+  (`IlContext.HiddenIdOffset`); the header id is the template, so dispatch, destroy and static casts need no per-instance
+  tables. `rt.exact_tid(obj)` reads the exact id. Ids at or above the static count are dynamic (`Boundary/DynTypes.cs`).
+- *Records*: one per (definition, arguments), interned, in raw memory; the program own instance is preferred. The
+  `CanonInfo` blob lists the templates and, per definition, a type-expression spec (type parameter, constant id, instance,
+  array, method parameter) for base and interfaces. The table functions `rt.type_<kind>_by_id` fall back to `DynTypes.Entry`
+  for dynamic ids.
+- *Lookups*: type-dependent operations in shared code (`typeof`, cast, `isinst`, `newobj`, `newarr`, statics, generic
+  calls) carry a runtime-determined form (`RdRegistry`, `Node.I`) and evaluate its expression over the exact instance
+  (`DynTypes.Lookup`, `LookupOn` in static methods, `LookupGM` for generic methods and structs). They are made once at
+  method entry (`PrepareRdLookups`).
+- *`__canon_ctx`*: a mutable wasm global (so per thread). A static method of a template reads the instance id at entry; a
+  generic method or shared struct reads an interned record chain (owner, count, three ids, next link), set by the caller.
+- *Statics*: per exact instance (`EnsureStatics`), with the ordinary static-constructor protocol (`rt.cctor_enter/exit`).
+- *Stubs*: a delegate over a static template method or generic method has a hidden `DynContext` target the thunk sets
+  (`Delegate.Target` hides it; equality and hash as .NET). Instance generic methods use a `DynClosure`. Reflection
+  `Invoke` thunks set the context and check canonical-typed arguments.
+- *Fat pointers*: a function pointer to such a method has the high bit set and points to a cached {function, context}
+  record; `calli` tests the bit only for signatures in `FatSigPossible`.
+- *Arrays*: the program `__Canon[]` is the template of every array of a made instance; the exact array id is a word after
+  the elements. Struct elements use the array of the struct template. Stores are checked against the exact element type.
+  `DynTypes.ArrayFor` interns the array type on demand (no array type is built ahead for named types).
+- The IR inliner never inlines into canonical bodies (the context global would be the caller own). Statics of canonical
+  owners are always shared in the thread-escape analysis.
+
+**When templates are made (the soundness rule).** The compile-time closure (`OpenGenerics.cs`) already instantiates open
+definitions over the reference types the program names. A template is added for a definition only when the flow cannot
+prove the closure covers every instance: `Facts.Flow.OpenDefs` (a `MakeGenericType` whose definition or arguments are
+unknown), or, when the definitions are unknown, those whose base or an interface is a generic type the program names.
+Generic method definitions are templates only for `MakeGenericMethod` calls reaching a method named by a string
+(`OpenMethodDefs`). Narrowing further (for example to by-name lookups only) would throw where .NET succeeds, so it is not
+done.
+
+**Supported:** class templates of 1 and 2 type parameters and their statics, generic methods (up to any number of
+arguments), shared generic structs and partly canonical forms, arrays of made instances (rank 1), delegates and function
+pointers to static and generic methods, instance generic methods as delegate targets, reflection on made types and
+methods, per-thread contexts, cycles (canonical-typed values are unknown reference types). Tests: f177 to f189, f193,
+c200, t200, t201.
+
+**Not supported (a clear `PlatformNotSupportedException`, never a wrong result):** value-type arguments not known at compile
+time (as in NativeAOT); arrays of value-type elements of non-canonical structs and arrays above rank one; raw function
+pointers to instance generic methods; thread-static fields of made instances; other type-dependent operations in shared
+code that have no lookup yet ("shared generic code: ... not supported yet").
+
+**Size (diopen, 3.53 MB, switch off versus on).** +5.0% at 6bdd7d48; +2.6% after the eager array types were removed
+(5a08f74b: code +74 KB of which the DynTypes runtime about 7 KB, `rt.program_statics` 7.3 KB, ConcurrentDictionary over
+`__Canon` about 8 KB, the Options templates and their reflection thunks). The rest is the sound cost of shared code for a
+program that uses open generics whose arguments cannot be followed. `rt.program_statics` is an if-chain with an inlined
+static-constructor check per exact instance of a templated definition; a data table would save about 4 to 6 KB
+(0.1 to 0.2%) and was not done. di was +0.36% before the array change. Hello and bench are identical with and without the
+switch. NativeAOT shares the code of exact instances with the template; here exact instances keep their own code (it would
+need the hidden id word in every exact instance), which is the remaining duplicate.
