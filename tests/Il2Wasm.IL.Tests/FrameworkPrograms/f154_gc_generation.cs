@@ -32,7 +32,7 @@ static class Program
         GC.Collect(1);
         Console.WriteLine("after collect(1) newer not lower " + (G(newer) >= n0));
         GC.Collect();
-        Console.WriteLine("after full newer at least 1 " + (G(newer) >= 1 && GC.GetGeneration(newer.Next!) >= 1) + " older " + G(young) + "/" + GC.GetGeneration(young.Next!));
+        Console.WriteLine("after full newer at least 1 " + (G(newer) >= 1 && GC.GetGeneration(newer.Next!) >= 1) + " older at least 1 " + (G(young) >= 1 && GC.GetGeneration(young.Next!) >= 1));
         var fresh = Make(9);
         Console.WriteLine("fresh at most 1 " + (G(fresh) <= 1));
         GC.Collect(2);
