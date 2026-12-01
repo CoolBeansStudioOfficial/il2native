@@ -36,13 +36,18 @@ export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? proce
   // ("/tmp" is the module's temporary directory (the TMPDIR the environment gives it, host/engine.mjs): this machine's own, unless the root has
   // a tmp directory of its own)
   const tmpReal = process.env.IL2WASM_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'tmp')) ? null : os.tmpdir();
+  // ("/home/user" is the module's home directory (the HOME the environment gives it, host/engine.mjs): a private directory under this machine's
+  // temporary one, so a module never writes to the user's own, unless the root has a home directory of its own)
+  const homeReal = process.env.IL2WASM_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'home')) ? null : path.join(os.tmpdir(), 'il2wasm-home');
   const real = (p, len) => {
     const v = path.posix.resolve(getCwd(), str(p, len));
     const parts = v.split('/').filter(Boolean);
     if (tmpReal && parts[0] === 'tmp') return path.join(tmpReal, ...parts.slice(1));
+    if (homeReal && parts[0] === 'home' && parts[1] === 'user') { fs.mkdirSync(homeReal, { recursive: true }); return path.join(homeReal, ...parts.slice(2)); }
     return path.join(root, ...parts);
   };
   const virt = (r) => {
+    if (homeReal) { const t = path.relative(homeReal, r); if (t === '' || (!t.startsWith('..') && !path.isAbsolute(t))) return '/' + ['home', 'user', ...t.split(path.sep).filter(Boolean)].join('/'); }
     if (tmpReal) { const t = path.relative(tmpReal, r); if (t === '' || (!t.startsWith('..') && !path.isAbsolute(t))) return '/' + ['tmp', ...t.split(path.sep).filter(Boolean)].join('/'); }
     return '/' + path.relative(root, r).split(path.sep).filter(Boolean).join('/');
   };
