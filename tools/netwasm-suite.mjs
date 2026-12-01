@@ -402,15 +402,16 @@ async function runIl2wasm(cases) {
 
 /** The heap report a module built with IL2WASM_MEMSTATS=1 prints at exit: the objects live then, as a count and per type. */
 function memstatsOf(stderr) {
-  const lines = (stderr ?? '').split(/\r?\n/).filter((l) => l.startsWith('memstats now '));
+  const all = (stderr ?? '').split(/\r?\n/);
+  const lines = all.filter((l) => l.startsWith('memstats now '));
   const m = /objects (\d+)/.exec(lines.find((l) => /^memstats now objects /.test(l)) ?? '');
   const small = /small-live (\d+) KB \(objects (\d+) KB\)/.exec(lines[0] ?? '');
   const types = lines.filter((l) => l.startsWith('memstats now type ')).map((l) => l.slice('memstats now type '.length));
   // (the mark pass: the objects the statics reach and those they do not, the latter by type)
-  const reach = lines.find((l) => l.startsWith('memstats reach: ')) ?? '';
+  const reach = all.find((l) => l.startsWith('memstats reach: ')) ?? '';
   const rm = /reachable from the statics (\d+), not reachable (\d+).*threads still running (\d+)/.exec(reach);
   const unreachable = {};
-  for (const l of lines) {
+  for (const l of all) {
     const u = /^memstats unreachable type (.*) count (-?\d+)$/.exec(l);
     if (u) unreachable[u[1]] = (unreachable[u[1]] ?? 0) + 1;
   }
