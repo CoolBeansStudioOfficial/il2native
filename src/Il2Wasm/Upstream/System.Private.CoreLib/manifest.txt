@@ -39,6 +39,7 @@ substitute	method	System.Diagnostics.StackTrace	System.Void ToString(System.Diag
 substitute	method	System.Diagnostics.StackFrame	System.Reflection.MethodBase GetMethod()	=>Il2Wasm.Runtime.Meta.FrameMethodOf
 substitute	method	System.Enum	System.Boolean AreSorted(TStorage[])	true
 substitute	method	System.RuntimeTypeHandle	System.RuntimeType GetTypeByName(System.String,System.Boolean,System.Boolean,System.Threading.StackCrawlMark&)	=>Il2Wasm.Runtime.TypeInfo.GetTypeByName
+edit	src/libraries/System.Private.CoreLib/src/System/Reflection/AssemblyName.cs	return GetAssemblyNameInternal(null, assemblyFile);	ArgumentNullException.ThrowIfNull(assemblyFile); throw new PlatformNotSupportedException(SR.PlatformNotSupported_AssemblyName_GetAssemblyName); /* il2wasm: no assembly files to read (the program is one module): NetWasm's answer */
 edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	#define RARE_ENUMS	#undef RARE_ENUMS
 edit	src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/ConditionalWeakTable.cs	if (!_finalized)	if (false) /* il2wasm: a finalizer runs when the last reference has gone, once: nothing can reach the container any more */
 edit	src/libraries/System.Private.CoreLib/src/System/AppContext.cs	private static void OnFirstChanceException(Exception e, object? sender)	internal static void OnFirstChanceException(Exception e, object? sender)
