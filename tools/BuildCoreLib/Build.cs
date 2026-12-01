@@ -187,6 +187,8 @@ static class Build
                 File.Copy(f, dst, true);
             n++;
         }
+        // (the libraries built from dotnet/runtime's sources over the pack's PlatformNotSupported ones: Extra.cs)
+        ExtraLibs.Run(outDir);
         var list = Directory.EnumerateFiles(outDir).Where(f => f.EndsWith(".dll") || f.EndsWith(".pdb") || f.EndsWith(".txt") && !f.EndsWith("framework.txt") && !f.EndsWith("corelib-errors.txt"))
             .Order(StringComparer.Ordinal)
             .Select(f => $"{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(f)))}  {new FileInfo(f).Length,9}  {Path.GetFileName(f)}");
@@ -207,6 +209,11 @@ static class Sources
         if (missing.Count == 0) return;
         if (Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 })
             throw new ToolException($"{missing.Count} files missing from IL2WASM_RUNTIME_SOURCES, e.g. {missing[0]}");
+        // (one build at a time changes the clone's sparse list: concurrent builds, the compiler's own fetch and other agents' builds rewrote it under each other)
+        Directory.CreateDirectory(Path.GetDirectoryName(root)!);
+        using var guard = Lock(root + ".lock");
+        missing = files.Where(f => !File.Exists(Path.Combine(root, f))).ToList();
+        if (missing.Count == 0) return;
         var patterns = string.Join("\n", missing.Select(f => "/" + f.Replace('\\', '/'))) + "\n";
         if (!Directory.Exists(Path.Combine(root, ".git")))
         {
@@ -216,7 +223,21 @@ static class Sources
             Git(root, patterns, "sparse-checkout", "set", "--no-cone", "--stdin");
             Git(root, null, "checkout", Build.Tag);
         }
-        else Git(root, patterns, "sparse-checkout", "add", "--stdin");
+        else
+        {
+            Git(root, patterns, "sparse-checkout", "add", "--stdin");
+            // (a pattern already in the list changes nothing, and the files stay out of the working tree when another build left it behind the list)
+            Git(root, null, "sparse-checkout", "reapply");
+        }
+    }
+
+    static FileStream Lock(string path)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (IOException) when (i < 1800) { Thread.Sleep(1000); }
+        }
     }
 
     static void Git(string? dir, string? input, params string[] args)

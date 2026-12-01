@@ -58,6 +58,13 @@ namespace Il2Wasm.Runtime
         /// passes it).</summary>
         public static string[] MainArgs() { var all = Args(); return all.Length <= 1 ? [] : all[1..]; }
 
+        /// <summary>Environment.ProcessPath: the program the host started (its name as the command line gives it, made absolute), null when the host gave none.</summary>
+        public static string? ProcessPath()
+        {
+            var name = Args()[0];
+            return string.IsNullOrEmpty(name) ? null : System.IO.Path.GetFullPath(name);
+        }
+
         public static string[] Args()
         {
             int n = Block(null, 0);

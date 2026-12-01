@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { availableParallelism, tmpdir, homedir } from 'node:os';
+import { availableParallelism, hostname, tmpdir, homedir } from 'node:os';
 import { writeSync } from 'node:fs';
 import { fsImports, fsShared } from './fs.mjs';
 import { httpImports, ioShared } from './http.mjs';
@@ -261,6 +261,12 @@ export function il2wasmImports(module, getMemory, out) {
       // directory is "/home/user", a private directory of the temporary one, not the user's own)
       const hostPath = (v) => typeof v === 'string' && (/^[A-Za-z]:[\\/]/.test(v) || v.replace(/[\\/]+$/, '') === tmpdir().replace(/[\\/]+$/, ''));
       const bytes = new TextEncoder().encode(Object.entries(process.env).map(([k, v]) => `${k}=${k === 'TMPDIR' && hostPath(v) ? '/tmp' : k === 'HOME' && (hostPath(v) || v === homedir()) ? '/home/user' : v}\0`).join(''));
+      if (buf && size >= bytes.length) new Uint8Array(getMemory().buffer).set(bytes, buf >>> 0);
+      return bytes.length;
+    },
+    // the host's name (UTF-8), Node's os.hostname(): SystemNative_GetHostName (Natives/SystemNative.cs); the length it needs
+    host_name: (buf, size) => {
+      const bytes = new TextEncoder().encode(hostname());
       if (buf && size >= bytes.length) new Uint8Array(getMemory().buffer).set(bytes, buf >>> 0);
       return bytes.length;
     },
