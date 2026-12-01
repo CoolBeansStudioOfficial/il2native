@@ -153,7 +153,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>The solve's variables: a parameter's or a result's types, a key's types, and for references (byrefs) a
     /// parameter's or a result's address set: the keys (dense ids) it may point at.</summary>
-    enum VarKind : byte { Param, Ret, Key, AddrParam, AddrRet }
+    enum VarKind : byte { Param, Ret, Key, AddrParam, AddrRet, Site }
     readonly record struct Var(VarKind Kind, MethodDesc? Method, int Index, MemKey Key);
 
     sealed class State
@@ -392,7 +392,7 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.AddrRet && !Covers(v.Method!)) init = null;
         // (a constructor's this: the object an allocation made, of exactly its type, whoever allocated it; a base
         // constructor's comes from its subclasses' constructors in the IR)
-        else if (v.Kind == VarKind.Param && v.Index == 0 && v.Method!.IsConstructor && !v.Method.Signature.IsStatic) init = Exact(v.Method.OwningType) ?? IdSet.Empty;
+        else if (v.Kind == VarKind.Param && v.Index == 0 && v.Method!.IsConstructor && !v.Method.Signature.IsStatic) init = _tokMode && s_siteHeap > 0 ? IdSet.Empty : Exact(v.Method.OwningType) ?? IdSet.Empty;
         if (v.Kind == VarKind.Ret && !Covers(v.Method!)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
@@ -449,6 +449,7 @@ public sealed partial class ProgramSolution
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue)
     {
+        if (_tokMode && s_siteHeap > 0 && !_inSiteStore && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Field or KeyKind.Elem && SiteKeyWorthy(v.Key)) WriteSite(st, v.Key, -1, add, enqueue);
         int id = VarId(st, v);
         var old = st.Sets[id];
         if (old == null) return;
@@ -747,6 +748,78 @@ public sealed partial class ProgramSolution
         Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType at => MemKey.Elem(at.ElementType),
         _ => null,
     };
+
+    // ---- constructor init stores (IL2WASM_NO_CTOR_INIT=1: off). A field only constructors store, each by one store of one of its own parameters
+    // (this.f = p), holds for each exact type of the object what that type's constructors were given: a base constructor's body is
+    // analysed once, with the union of every subclass's arguments, so its store goes where the call is instead: the caller names the exact
+    // type (newobj C(args), or base..ctor(this, args) with this's types), and the field's key is (field, that type).
+    static readonly bool s_noCtorInit = Environment.GetEnvironmentVariable("IL2WASM_NO_CTOR_INIT") == "1";
+    readonly Dictionary<MethodDesc, (FieldDesc F, int P)[]> _ctorInits = new();
+    readonly Dictionary<FieldDesc, bool> _initField = new();
+    bool? _ctorReflSets;
+
+    /// <summary>The constructor's own-parameter stores: field and parameter number (this is 0).</summary>
+    (FieldDesc F, int P)[] CtorInits(MethodDesc ctor)
+    {
+        if (_ctorInits.TryGetValue(ctor, out var r)) return r;
+        var l = new List<(FieldDesc, int)>();
+        if (ctor.IsConstructor && !ctor.Signature.IsStatic && Covers(ctor) && HeldBody(ctor) is { } body)
+            foreach (var b in body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0)
+                        l.Add((f, (int)n.A[1].I));
+        return _ctorInits[ctor] = [.. l];
+    }
+
+    /// <summary>The key of the field for the objects of one exact type (a constructed type's index), or for any (the wild key, int.MaxValue).</summary>
+    internal static MemKey HolderKey(FieldDesc f, int typeIndex) => new(KeyKind.Field, f, typeIndex == int.MaxValue ? int.MaxValue : typeIndex + 1);
+
+    /// <summary>Every store of the field is a constructor's store of one of its parameters, one in each, and its address is never taken: the
+    /// field is split by the holder's exact type.</summary>
+    internal bool InitPatternField(FieldDesc f)
+    {
+        if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn1 && f.ToString()!.Contains(tn1)) Console.Error.WriteLine("ctorinit: asked " + f + " off " + s_noCtorInit + " tok " + _tokMode + " solved " + TypeSetsSolved + " known " + _initField.ContainsKey(f));
+        if (s_noCtorInit || _tokMode) return false;
+        if (_initField.TryGetValue(f, out bool known)) return known;
+        bool ok = false;
+        try
+        {
+            if (!f.IsStatic && !f.FieldType.IsValueType && !f.FieldType.IsPointer && !f.FieldType.IsByRef && f.FieldType is not ArrayType)
+            {
+                _ctorReflSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+                var typical = MemKey.Field(f);
+                if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn0 && f.ToString()!.Contains(tn0)) Console.Error.WriteLine("ctorinit: " + f + " reflSets " + _ctorReflSets + " addr " + StoreIdx.AddrFields.Contains(typical));
+                if (_ctorReflSets != true && !StoreIdx.AddrFields.Contains(typical))
+                {
+                    var stores = StoresOfKey(typical);
+                    ok = stores.Count > 0 && stores.All(x => x.N == 1 && x.M.IsConstructor && CtorInits(x.M).Any(c => c.F.GetTypicalFieldDefinition() == f.GetTypicalFieldDefinition()));
+                    if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn && f.ToString()!.Contains(tn))
+                        Console.Error.WriteLine("ctorinit: " + f + " " + (ok ? "pattern" : "not: " + string.Join(" | ", stores.Select(x => x.M + " x" + x.N + (x.M.IsConstructor ? " ctor inits " + string.Join(",", CtorInits(x.M).Select(c => c.F.GetName() + "=" + c.P)) : "")))));
+                }
+            }
+        }
+        catch (Exception) { ok = false; }
+        return _initField[f] = ok;
+    }
+
+    /// <summary>A constructor call's init stores: each own-parameter store of the callee goes to the key of the receiver's exact type.</summary>
+    void WriteCtorInits(State st, MethodDesc caller, Node n, MethodDesc ctor, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
+    {
+        if (s_noCtorInit || _tokMode) return;
+        var inits = CtorInits(ctor);
+        if (inits.Length == 0) return;
+        bool isNew = n.Op == Opc.NewObj;
+        foreach (var (f, p) in inits)
+        {
+            if (!InitPatternField(f)) continue;
+            int ai = isNew ? p - 1 : p;
+            if (ai < 0 || ai >= n.A.Length || n.A[ai].Kind != VK.Ref) continue;
+            var val = of(n.A[ai]);
+            IdSet? holders = isNew ? Exact(ctor.OwningType) : n.A.Length > 0 && n.A[0].Kind == VK.Ref ? of(n.A[0]) : null;
+            if (holders is not { } hs) { Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, int.MaxValue)), val, enqueue); continue; }
+            foreach (int h in hs.Items) Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, h)), val, enqueue);
+        }
+    }
 
     // IL2WASM_NO_REF_FIELDS=1: a ref field (Span<T>._reference) has no address set: what a load of it points at is unknown, as before.
     static readonly bool s_noRefFields = Environment.GetEnvironmentVariable("IL2WASM_NO_REF_FIELDS") == "1";
@@ -1235,6 +1308,92 @@ public sealed partial class ProgramSolution
     }
 
     static readonly bool s_noStringCtorResult = Environment.GetEnvironmentVariable("IL2WASM_NO_STRING_CTOR_RESULT") == "1";
+    // ---- the site heap (prototype, IL2WASM_SITE_HEAP=N): in the token solve, a field or element read and written through
+    // objects that are all site tokens of types with at most N sites sees only those objects' own slots (and what was written
+    // through an object it cannot place: the wild variable), not every object of the type. Soundness holes of the prototype: a
+    // constructor's `this` starts empty (an object made without a site is not followed).
+    static readonly int s_siteHeap = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SITE_HEAP"), out int sh) ? sh : 0;
+    bool _inSiteStore;
+    MethodDesc? _siteReader;
+
+    /// <summary>The set holds only site tokens of types with at most N sites.</summary>
+    bool SitePrecise(IdSet? r)
+    {
+        if (r is not { } set || set.IsEmpty || _tokByType == null) return false;
+        foreach (int i in set.Items)
+        {
+            if (i < _tokN) return false;
+            int ti = _tokType[i - _tokN];
+            if (_tokByType[ti] is not { } l || l.Count > s_siteHeap) return false;
+        }
+        return true;
+    }
+
+    /// <summary>The key's own slots are all the solve knows of it: not escaped (its reads see no Slot writes), not written by raw stores,
+    /// not a delegate's field.</summary>
+    bool SiteKeyOk(State st, MemKey k, int uid) =>
+        !st.Escaped.Contains(uid) && !st.RawRefStore && !(k.Kind == KeyKind.Field && k.Target is FieldDesc fd && fd.OwningType is MetadataType ot && IsDelegateBase(ot));
+
+    /// <summary>What an object's slot (a field, or the elements of an array) holds, by its site token: null result: the key's own set (the
+    /// token has no slots of its own).</summary>
+    internal bool TokSlotHolds(int tok, MemKey k, out IdSet? set)
+    {
+        set = null;
+        if (s_siteHeap <= 0 || !SiteTokensSolved || !SiteKeyWorthy(k)) return false;
+        using var _ = new TokScope(this);
+        if (_ts is not { } st || tok < _tokN || !SitePrecise(Pool.Of(tok))) return false;
+        int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
+        if (!SiteKeyOk(st, k, uid)) return false;
+        set = Join(st.Sets[VarId(st, new Var(VarKind.Site, null, tok, k))], st.Sets[VarId(st, new Var(VarKind.Site, null, -1, k))]);
+        return true;
+    }
+
+    internal static bool SiteHeapOn => s_siteHeap > 0;
+
+    /// <summary>A key that gets slots of its own per site: an imprecise one, a field or an element declared object, an interface or an abstract
+    /// class (what it holds is not told by its type). The others keep the one shared key (the prototype gave every key slots and ran out
+    /// of memory on the self-compile). IL2WASM_SITE_ALL_KEYS=1: all, as the prototype did.</summary>
+    static readonly bool s_siteAllKeys = Environment.GetEnvironmentVariable("IL2WASM_SITE_ALL_KEYS") == "1";
+    static bool SiteKeyWorthy(MemKey k)
+    {
+        if (s_siteAllKeys) return true;
+        TypeDesc? t = k.Kind == KeyKind.Field && k.Target is FieldDesc fd ? fd.FieldType : k.Kind == KeyKind.Elem ? k.Target as TypeDesc : null;
+        return t != null && !t.IsValueType && (t.IsObject || t.IsInterface || t is MetadataType { IsAbstract: true });
+    }
+
+    void WriteSite(State st, MemKey k, int token, IdSet? add, Action<MethodDesc> enqueue)
+    {
+        bool was = _inSiteStore;
+        _inSiteStore = true;
+        try { Write(st, new Var(VarKind.Site, null, token, k), add, enqueue); }
+        finally { _inSiteStore = was; }
+    }
+
+    /// <summary>A read through a receiver of site tokens: those tokens' slots and the wild writes; null: not precise (the key's set).</summary>
+    sealed class SiteRead { public IdSet? Value; }
+    readonly SiteRead _siteRead = new();
+
+    SiteRead? ReadSite(State st, MemKey k, Node? recv, Func<Node, IdSet?> of, MethodDesc reader)
+    {
+        if (!_tokMode || s_siteHeap <= 0 || recv == null || recv.Kind != VK.Ref || !SiteKeyWorthy(k)) return null;
+        var r = of(recv);
+        if (!SitePrecise(r)) return null;
+        int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
+        if (!SiteKeyOk(st, k, uid)) { st.Readers[uid].Add(ReaderState(reader)); return null; }
+        st.Readers[uid].Add(ReaderState(reader));
+        IdSet? acc = st.Sets[VarId(st, new Var(VarKind.Site, null, -1, k))];
+        foreach (int t in r!.Value.Items)
+        {
+            int sid = VarId(st, new Var(VarKind.Site, null, t, k));
+            st.Readers[sid].Add(ReaderState(reader));
+            acc = Join(acc, st.Sets[sid]);
+            if (acc == null) break;
+        }
+        st.Readers[VarId(st, new Var(VarKind.Site, null, -1, k))].Add(ReaderState(reader));
+        _siteRead.Value = acc;
+        return _siteRead;
+    }
+
     static readonly bool s_noPassThrough = Environment.GetEnvironmentVariable("IL2WASM_NO_PASS_THROUGH") == "1";
     readonly Dictionary<MethodDesc, int[]?> _passThrough = new();
 
@@ -1291,6 +1450,17 @@ public sealed partial class ProgramSolution
     /// parameters it passes through, where it has a pass-through summary; else its return set.</summary>
     IdSet? CallResult(State st, MethodDesc caller, MethodDesc target, Node call, Func<Node, IdSet?> of)
     {
+        // (a direct call of a method with fresh results, in the token solve: this call's own tokens, not the method's)
+        if (CallTokens(caller, call) is { } toks && (call.X == target || call.Op == Opc.NewObj))
+        {
+            var ps0 = PassThrough(target);
+            if (ps0 == null || ps0.All(p => p < call.A.Length && call.A[p].Kind == VK.Ref))
+            {
+                var acc0 = Join(ReadVar(st, new Var(VarKind.Ret, target, 2, default), caller), Pool.Of(toks));
+                if (ps0 != null) foreach (int p in ps0) { acc0 = Join(acc0, of(call.A[p])); if (acc0 == null) break; }
+                return acc0;
+            }
+        }
         if (PassThrough(target) is { } ps && ps.All(p => p < call.A.Length && call.A[p].Kind == VK.Ref))
         {
             var acc = ReadVar(st, new Var(VarKind.Ret, target, 1, default), caller);
@@ -1337,12 +1507,18 @@ public sealed partial class ProgramSolution
                 return acc;
             }
             case Opc.CastClass or Opc.IsInst when n.X is TypeDesc ct: return Filter(of(n.A[0]), ct);
-            case Opc.LdFld when n.X is FieldDesc f: return ReadKey(st, FKey(f), n.Type, m);
+            case Opc.LdFld when n.X is FieldDesc f && !_tokMode && n.A.Length > 0 && n.A[0].Kind == VK.Ref && InitPatternField(f) && of(n.A[0]) is { } recvSet && recvSet.Count <= 4096:
+            {
+                IdSet? acc = ReadKey(st, HolderKey(f, int.MaxValue), n.Type, m);
+                foreach (int h in recvSet.Items) { if (acc == null) break; acc = Join(acc, ReadKey(st, HolderKey(f, h), n.Type, m)); }
+                return acc;
+            }
+            case Opc.LdFld when n.X is FieldDesc f: return ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
+            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
             // (a string.FastAllocateString call in the token solve: its site's token)
-            case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && (IsFastAllocateString(sfa) || IsTakeOfNewString(n)): return Pool.Of(st0);
+            case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && IsTakeOfNewString(n): return Pool.Of(st0);
             case Opc.Call when n.X is MethodDesc cm:
             {
                 // (Interlocked.Exchange/CompareExchange and Volatile.Read of a reference, whatever their IL does with
@@ -1596,7 +1772,21 @@ public sealed partial class ProgramSolution
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Sinks(MethodDesc m, Node n, State st, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {
-        void Key(MemKey k, Node v) { if (v.Kind == VK.Ref) { Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue); } }
+        void Key(MemKey k, Node v, Node? recv = null)
+        {
+            if (v.Kind != VK.Ref) return;
+            if (_tokMode && s_siteHeap > 0 && recv != null && k.Kind is KeyKind.Field or KeyKind.Elem && SiteKeyWorthy(k))
+            {
+                var val = of(v);
+                var r = of(recv);
+                _inSiteStore = true;
+                try { Write(st, new Var(VarKind.Key, null, 0, k), val, enqueue); } finally { _inSiteStore = false; }
+                if (SitePrecise(r)) foreach (int t in r!.Value.Items) WriteSite(st, k, t, val, enqueue);
+                else WriteSite(st, k, -1, val, enqueue);
+                return;
+            }
+            Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue);
+        }
         if (!s_noFieldEscapes)
             for (int k = 0; k < n.A.Length; k++)
                 if (IsRef(n.A[k]) && !Follows(m, n, k)) EscapeKeys(st, AddrOf(m, n.A[k], st, addrs), enqueue);
@@ -1612,16 +1802,18 @@ public sealed partial class ProgramSolution
         switch (n.Op)
         {
             case Opc.StFld when !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
-            case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1]); break;
+            case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1], n.A[0]); break;
             case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0: Key(FKey(sf), n.A[0]); break;
             case Opc.StElem when n.A.Length > 2:
-                Key(n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? _all![0].Context.GetWellKnownType(WellKnownType.Object)), n.A[2]);
+                Key(n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? _all![0].Context.GetWellKnownType(WellKnownType.Object)), n.A[2], n.A[0].Type is ArrayType ? n.A[0] : null);
                 break;
             case Opc.StInd when n.A.Length > 1 && n.A[1].Kind == VK.Ref: WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue); break;
             case Opc.Ret when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
                 Write(st, new Var(VarKind.Ret, m, 0, default), of(n.A[0]), enqueue);
                 // (a method that returns some of its parameters: what else it returns, apart from them: PassThrough)
                 if (PassThrough(m) is { } pt) foreach (var leaf in OtherLeaves(n.A[0])) Write(st, new Var(VarKind.Ret, m, 1, default), of(leaf), enqueue);
+                // (in the token solve, apart from the fresh allocations, whose tokens are each call's own: FreshInfo)
+                if (_tokMode && FreshInfo(m) is { } fi) foreach (var leaf in OtherLeaves(n.A[0])) if (!fi.Leaves.Contains(leaf)) Write(st, new Var(VarKind.Ret, m, 2, default), of(leaf), enqueue);
                 break;
             case Opc.Ret when n.A.Length > 0 && IsRef(n.A[0]): WriteAddr(st, new Var(VarKind.AddrRet, m, 0, default), AddrOf(m, n.A[0], st, addrs), enqueue); break;
             case Opc.NewObj when n.X is MethodDesc ctor:
@@ -1629,7 +1821,7 @@ public sealed partial class ProgramSolution
                 var target = _host.ConstructorTarget(ctor);
                 // (string's constructors are static methods: the arguments shift down)
                 if (target != ctor) Args(target, n, 0, null);
-                else Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType));
+                else { Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType)); WriteCtorInits(st, m, n, ctor, of, enqueue); }
                 break;
             }
             case Opc.Call when n.X is MethodDesc cm:
@@ -1651,7 +1843,7 @@ public sealed partial class ProgramSolution
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 1) WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue);
                     break;
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) Args(cm, n, 0, null);
+                if ((CallKind)n.Sub == CallKind.Direct) { Args(cm, n, 0, null); if (cm.IsConstructor) WriteCtorInits(st, m, n, cm, of, enqueue); }
                 else foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) Args(t, n, 0, null);
                 break;
             }
