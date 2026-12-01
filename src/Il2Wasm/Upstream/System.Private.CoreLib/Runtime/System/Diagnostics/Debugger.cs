@@ -22,10 +22,8 @@ namespace System.Diagnostics
 
                 public static bool IsLogging() => false;
 
-        public static bool Launch()
-        {
-            throw new NotImplementedException();
-        }
+        // (no debugger to start: false, as CoreCLR on Linux reports when it cannot start one)
+        public static bool Launch() => false;
 
                 private static void Log_icall(int level, ref string category, ref string message) { }
 
