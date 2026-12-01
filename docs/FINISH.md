@@ -104,6 +104,24 @@ an interface call's result). So the walk is right but the recording is too coars
 recorded precisely at every store, argument and return (and recorded without threads too), which is work across
 the whole front end, not a pass of its own.
 
+## Determinism (measured 2026-12-01, claude/nw-hostpath-2)
+
+The same commit and corelib build give the same bytes: on one machine run twice, and on the desk against the homelab. `tools/determinism.sh <label> [hello bench thread canon cm]` compiles a fixed set and prints the sha256 prefix and size of the corelib and of every module; `tools/hl-detach.sh` runs it on the homelab. Four runs (two on the desk without ComponentModel, two on the homelab with it) agreed on every line:
+
+| Item | sha256 (first 16) | Size |
+|---|---|---|
+| System.Private.CoreLib.dll | 15571ca3c58e141b | |
+| hello | 391000a435cc5672 | 216,667 B |
+| bench (tools/bench/Programs.cs) | 121600f1cc8ce3c3 | 559,526 B |
+| t021_threads | a42c8d22fd144d55 | 297,213 B |
+| t022_threadpool | 20804a81a01d0c48 | 890,898 B |
+| f177_make_generic_from_names | 727b3392c9de61f9 | 858,007 B |
+| f178_canonical_box | 3bc458c8236de643 | 855,517 B |
+| f193_canonical_partial_forms | 0a064038c9eacc37 | 877,254 B |
+| ComponentModel (homelab only) | cdaf678f91caaf4b | 13,630,591 B |
+
+The file-name caveat: a module carries the name of its source file (the line table and a data string), and the bench builder (`tools/il-build.mjs`) names its source after the output file. Two builds of the same program to differently named outputs therefore differ in three small places (`desk1-bench0.cs` against `desk2-bench0.cs`). Compare modules built to the same file name (the script writes `tests/out/det/<label>/<name>.wasm` for this). With that, no difference was found: no hash-ordered iteration, parallelism, timestamp or path reaches the output for this set. (Not covered: Roslyn, which is too long to repeat; a changed program, which `tools/wasmdiff.mjs` locates function by function.)
+
 ## Work streams
 
 Each stream is independent of the others' files where marked, so it can run in a session of its own.
