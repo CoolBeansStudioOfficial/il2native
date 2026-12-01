@@ -304,6 +304,12 @@ public sealed class ThreadEscape
                 }
             }
             if (thread != null) foreach (var c in Cone(thread)) Share(c);
+            if (thread?.Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is { } rtypeObj)
+            {
+                foreach (var c in Cone(rtypeObj)) Share(c);
+                // (what its fields can hold, whatever the stores the analysis saw: its caches are made by a compare-exchange through an address)
+                foreach (var f in rtypeObj.GetFields()) if (!f.IsStatic && Kinds.Of(f.FieldType) == VK.Ref) { via = f.ToString(); ShareAll(null, f.FieldType); }
+            }
             // (an object made from an address, Rt.Take<T>: its address may have come from another thread, a thread
             // start's, which no type set follows: every T so made is shared)
             foreach (var t in takes) ShareAll(null, t);
@@ -433,6 +439,12 @@ public sealed class ThreadEscape
             }
         }
         if (thread != null) foreach (int c in _sol.TokenCone(thread)) Share(c);
+        // (the type objects: every thread reaches any of them by typeof, Object.GetType or Type.GetType, and what their caches hold; no code the analysis follows publishes them)
+        if (thread?.Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is { } rtype)
+        {
+            foreach (int c in _sol.TokenCone(rtype)) Share(c);
+            foreach (var f in rtype.GetFields()) if (!f.IsStatic && Kinds.Of(f.FieldType) == VK.Ref) ShareSet(null, f.FieldType);
+        }
         foreach (var t in takes) ShareSet(null, t);
         foreach (var f in _workerStatics)
         {

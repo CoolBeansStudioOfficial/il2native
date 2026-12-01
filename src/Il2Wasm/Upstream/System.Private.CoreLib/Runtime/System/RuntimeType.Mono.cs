@@ -1692,10 +1692,15 @@ namespace System
 
         private TypeCache? cache;
 
-        internal TypeCache Cache =>
-            Volatile.Read(ref cache) ??
-            Interlocked.CompareExchange(ref cache, new TypeCache(), null) ??
-            cache;
+        internal TypeCache Cache => Volatile.Read(ref cache) ?? MakeCache();
+
+        // a type's object lives as long as the program, and so does its cache: made immortal (its count never reaches zero), so no count of it can free what the type's flags are read from
+        private TypeCache MakeCache()
+        {
+            var made = new TypeCache();
+            Il2Wasm.Runtime.Mem.StoreI32(Il2Wasm.Runtime.Rt.AddressOf(made), -1);
+            return Interlocked.CompareExchange(ref cache, made, null) ?? cache!;
+        }
 
         [Flags]
         // Types of entries cached in TypeCache

@@ -47,6 +47,7 @@ sealed partial class FunctionLowering
     static readonly bool s_noPlainLinkedStores = System.Environment.GetEnvironmentVariable("IL2WASM_NO_PLAIN_LINKED_STORES") == "1";
     /// <summary>The count of a value stored into a linked (cycle-capable), part or delegate slot: the plain one where the value's objects
     /// can be reached by no other thread, as every other store's. IL2WASM_NO_PLAIN_LINKED_STORES=1: always the atomic one.</summary>
+    static readonly bool s_tracePlainCounts = System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_PLAIN_COUNTS") == "1";
     WasmFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
     WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
     WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
@@ -55,7 +56,7 @@ sealed partial class FunctionLowering
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
-        if (InPartProtocol || !Shares(v)) return retain ? C.RetainPlain : C.ReleasePlain;
+        if (InPartProtocol || !Shares(v)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); return retain ? C.RetainPlain : C.ReleasePlain; }
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
@@ -83,7 +84,12 @@ sealed partial class FunctionLowering
     /// <summary>An Atomic.* intrinsic's location (its first argument) is one no other thread can reach: its operation may be
     /// the plain one (Interlocked, Volatile and the Lock's state words on an object that stays on one thread).
     /// IL2WASM_NO_PLAIN_ATOMICS=1: always the atomic instruction.</summary>
-    internal bool UnsharedLocation(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
+    internal bool UnsharedLocation(Node call) => UnsharedLocationCore(call) is var u && (!u || TracePlain(call)) && u;
+
+    static readonly bool s_tracePlain = System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_PLAIN_ATOMICS") == "1";
+    bool TracePlain(Node call) { if (s_tracePlain) System.Console.Error.WriteLine("PLAIN ATOMIC in " + _body.Method + " : " + call.X); return true; }
+
+    bool UnsharedLocationCore(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
 
     /// <summary>A static of the runtime's own classes (Il2Wasm.Runtime): the runtime functions generated code calls (the part
     /// protocol's slow paths, a table's lock) are imported after the thread escape analysis ran, so the statics they touch are not
