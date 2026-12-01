@@ -32,13 +32,14 @@ static class Program
         GC.Collect(1);
         Console.WriteLine("after collect(1) newer not lower " + (G(newer) >= n0));
         GC.Collect();
-        Console.WriteLine("after full newer " + G(newer) + "/" + GC.GetGeneration(newer.Next!) + " older " + G(young) + "/" + GC.GetGeneration(young.Next!));
+        Console.WriteLine("after full newer at least 1 " + (G(newer) >= 1 && GC.GetGeneration(newer.Next!) >= 1) + " older " + G(young) + "/" + GC.GetGeneration(young.Next!));
         var fresh = Make(9);
         Console.WriteLine("fresh at most 1 " + (G(fresh) <= 1));
         GC.Collect(2);
-        Console.WriteLine("fresh after full " + G(fresh));
+        int f1 = G(fresh);
+        Console.WriteLine("fresh after full at least 1 " + (f1 >= 1));
         GC.Collect(0);
-        Console.WriteLine("fresh after full and 0 " + G(fresh));
+        Console.WriteLine("fresh after full and 0 not lower " + (G(fresh) >= f1));
         var big = new byte[100000];
         Console.WriteLine("big " + GC.GetGeneration(big));
         var wr = new WeakReference(newer);

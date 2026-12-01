@@ -47,7 +47,7 @@ namespace System
             if (d is null) return this;
             if (!InternalEqualTypes(this, d)) throw new ArgumentException(SR.Arg_DlgtTypeMis);
             int n = Count + d.Count;
-            var list = new Delegate[n];
+            var list = NewList(n);
             int k = 0;
             CopyTo(list, ref k);
             d.CopyTo(list, ref k);
@@ -68,12 +68,21 @@ namespace System
                 int rn = sn - vn;
                 if (rn == 0) return null;
                 if (rn == 1) return i == 0 ? s[vn] : s[0];
-                var r = new Delegate[rn];
+                var r = NewList(rn);
                 int m = 0;
                 for (int j = 0; j < sn; j++) if (j < i || j >= i + vn) r[m++] = s[j];
                 return WithList(r);
             }
             return this;
+        }
+
+        /// <summary>An invocation list for this delegate's type: an array of the delegate's own type (D[], covariant as a Delegate[]), so
+        /// that the compiler's analysis sees the list's elements are D's (the compiler makes D[] a type of the program with each delegate
+        /// type D when this method is compiled, IlCompiler.RequestArrayTypes); a plain Delegate[] where the program has none.</summary>
+        Delegate[] NewList(int n)
+        {
+            int at = TypeInfo.ArrayOf(Rt.TypeId(this));
+            return at < 0 ? new Delegate[n] : Rt.Take<Delegate[]>(Rt.AllocArray(n, 4, at));
         }
 
         /// <summary>A delegate of this one's type invoking the list in order (its own target and function: the first's).</summary>

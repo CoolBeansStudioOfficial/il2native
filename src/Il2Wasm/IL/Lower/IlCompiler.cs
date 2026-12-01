@@ -180,7 +180,13 @@ public sealed partial class IlCompiler
                 if (stable)
                 {
                     // (stable before the cap with the gate on: one more round from the same facts, the encoded one)
-                    if (!h.C!.FinalRound) LastRound(h, entry, r + 1);
+                    if (!h.C!.FinalRound)
+                    {
+                        LastRound(h, entry, r + 1);
+                        // (the encoded round can lower what no round reached (a made type's constructor thunk), and import it late: the solve did not
+                        // cover it, so another encoded round is made from it, up to ExtraRounds, as for the cap's last round: Solver.NeedsAnotherRound)
+                        for (int extra = 2; h.C!._solver?.NeedsAnotherRound == true && extra <= ExtraRounds + 1; extra++) LastRound(h, entry, r + extra);
+                    }
                     break;
                 }
             }
@@ -205,6 +211,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
+        PhaseLog.NoteRound();
         var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
@@ -268,6 +275,7 @@ public sealed partial class IlCompiler
     byte[] EmitRound(RoundHolder h)
     {
         var c = h.C!;
+        c.WriteLinkSites();
         h.C = null; h.Facts = null;
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
@@ -406,9 +414,12 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Phase 1: the program reached from its roots (the entry and the exports), each method imported.</summary>
+    MethodDesc? _entryMethod;
+
     void ReachPhase(MethodDesc? entry)
     {
-        _solver = new Il2Wasm.IL.Memory.Solver(this);
+        _entryMethod = entry;
+        _solver = new Il2Wasm.IL.Memory.Solver(this) { Entry = entry };
         if (entry != null) _solver.Root(entry);
         foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
@@ -456,6 +467,7 @@ public sealed partial class IlCompiler
     void SolvePhase()
     {
         Solution = _solver!.Solve();
+        Solution.Entry = _entryMethod;
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);
@@ -501,7 +513,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
+        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -827,6 +839,7 @@ public sealed partial class IlCompiler
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
             var body = u.TakeBody()!;
+            Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Wasm.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
             var plan = PlanMethod(m, body, variant);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
@@ -879,6 +892,21 @@ public sealed partial class IlCompiler
         f = Module.AddFunction("dispatch " + slot, Sig(slot));
         _stubs[slot] = f;
         _whyStub[slot] = _compiling;
+        return f;
+    }
+
+    readonly Dictionary<string, (WasmFunction F, MethodDesc Slot, HashSet<TypeDesc> Tested)> _guardFallbacks = new();
+    /// <summary>The last case of a guarded devirtualization (Ir/GuardedDevirt.cs): the dispatch of the call. Where every constructed class that
+    /// has an implementation of the slot is among the ones tested before it (known once the types are final: GenerateLate), the case can only
+    /// be reached by null, and is the null check and a trap: nothing returns to the loop, whose values the engine then keeps in registers
+    /// across it (a call that returns, in a loop, costs three times the loop in the engine's optimizing tier). Otherwise it is the stub.</summary>
+    internal WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested)
+    {
+        var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
+        if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
+        DispatchFor(slot);
+        var f = Module.AddFunction("guard fallback " + slot, Sig(slot));
+        _guardFallbacks[key] = (f, slot, tested.ToHashSet());
         return f;
     }
 
@@ -1188,6 +1216,7 @@ public sealed partial class IlCompiler
                 fl.SetResult(n); return true;
             }
             case "TypeInfo.Instances": e.I32Addr(InstancesTable); fl.SetResult(n); return true;
+            case "TypeInfo.AttributeData": e.I32Addr(AttributeDataTable); fl.SetResult(n); return true;
             case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
             case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
             case "TypeInfo.GenericConstraints": e.Op(WOp.Drop); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
@@ -1576,6 +1605,15 @@ public sealed partial class IlCompiler
             // (IL2WASM_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(WOp.I32Load); e.Get(0); e.Call(TraceImport); }
             e.Op(WOp.Unreachable);
+        }
+        // the guarded devirtualizations' last cases (GuardFallback)
+        foreach (var (f, slot, tested) in _guardFallbacks.Values)
+        {
+            var e = new Emitter(f);
+            bool reachable = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Any(x => !tested.Contains(x) && Implementation(x, slot) != null);
+            if (reachable) { for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
+            else { e.Get(0); e.Call(Rt.NonNull); e.Op(WOp.Drop); e.Op(WOp.Unreachable); }
+            if (Environment.GetEnvironmentVariable("IL2WASM_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Type.Params)}] results [{string.Join(",", f.Type.Results)}] body {f.Body.Count} reachable {reachable}");
         }
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
         foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())

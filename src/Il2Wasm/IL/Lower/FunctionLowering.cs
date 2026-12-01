@@ -187,7 +187,7 @@ sealed partial class FunctionLowering
     /// none of them when Ir/BoundsFacts.cs has proven the index in range of an array that is not null.</summary>
     void ElemAddress(Node n, TypeDesc et)
     {
-        Get(n.A[0]); Get(n.A[1]);
+        Get(n.A[0]); if (C.CheckLiveOn) E.Call(C.CheckLive); Get(n.A[1]);
         if (!_inBounds.Contains(n)) { E.Call(C.Rt.ElemAddr(Kinds.SizeOf(et))); return; }
         int size = Kinds.SizeOf(et);
         if (size != 1) { E.I32(size); E.Op(WOp.I32Mul); }
@@ -788,6 +788,21 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.Bin: Binary(n); Set(n); return;
+            case Opc.TypeIs when n.I == 1:
+                // (the value is known not null: the type id alone)
+                Get(n.A[0]); E.Load(WOp.I32Load, 4); E.Tid(C.TypeId((TypeDesc)n.X!)); E.Op(WOp.I32Eq); Set(n);
+                return;
+            case Opc.TypeIs:
+            {
+                // (an exact type: not null, and its header's type id is the class's)
+                int tmp = E.AddLocal(ValType.I32);
+                Get(n.A[0]); E.Set(tmp);
+                E.Get(tmp); E.If(ValType.I32);
+                E.Get(tmp); E.Load(WOp.I32Load, 4); E.Tid(C.TypeId((TypeDesc)n.X!)); E.Op(WOp.I32Eq);
+                E.Else(); E.I32(0); E.End();
+                Set(n);
+                return;
+            }
             case Opc.Select: Get(n.A[1]); Get(n.A[2]); Get(n.A[0]); E.Op(WOp.Select); Set(n); return; // (IfConversion.cs)
             case Opc.Un:
                 if ((UnOp)n.Sub == UnOp.Neg)
@@ -864,6 +879,7 @@ sealed partial class FunctionLowering
                 var f = (FieldDesc)n.X!;
                 Get(n.A[0]);
                 if (n.A[0].Kind == VK.Ref && !NonNullAccess(n)) E.Call(C.Rt.NonNull);
+                if (n.A[0].Kind == VK.Ref && C.CheckLiveOn) E.Call(C.CheckLive);
                 // (the owner of a part list, kept for the wrapper of the call that uses the list: its variable may be let go by then)
                 if (C.Parts && n.Kind == VK.Ref && C.Groups.PartListOfSlot(f) != null) { int ot = E.AddLocal(ValType.I32); E.Tee(ot); _partOwner[n] = ot; }
                 if (n.Kind == VK.Struct) { E.I32(IlContext.FieldOffset(f)); E.Op(WOp.I32Add); LoadStruct(n); return; }
@@ -1187,6 +1203,12 @@ sealed partial class FunctionLowering
     void StoreLinked(int addr, int offset, Node v, bool moved, Node site, StoreKind gk)
     {
         bool element = site.Op == Opc.StElem;
+        if (Il2Wasm.IL.Ir.Constants.MemStats)
+        {
+            // (the diagnosis of the arena merges: which store made each)
+            E.I32(C.LinkSite(_body.Method + " | " + site.Op + " " + (site.X is FieldDesc lf ? lf.OwningType + "::" + lf.GetName() : site.X?.ToString()) + " | container " + (site.A.Length > 0 ? site.A[0].Type : null) + " | value " + v.Type + " | " + gk));
+            E.Call(C.LinkSiteFn);
+        }
         int val = E.AddLocal(ValType.I32), old = E.AddLocal(ValType.I32);
         void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
         void Container() => Get(site.A[0]);
@@ -1368,6 +1390,13 @@ sealed partial class FunctionLowering
     /// <summary>ECMA's conv.u8 zero-extends; conv.i8 sign-extends an int32 (an unsigned native int is zero-extended too).</summary>
     static bool IsUnsignedSource(Node src) => src.Kind == VK.Ptr && src.Type?.Category == TypeFlags.UIntPtr;
 
+    WasmFunction GuardFallbackChecked(Node n, MethodDesc m, TypeDesc[] tested)
+    {
+        var f = C.GuardFallback(m, tested);
+        if (f.Type.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Type.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
+        return f;
+    }
+
     void Call(Node n)
     {
         var m = (MethodDesc)n.X!;
@@ -1393,7 +1422,7 @@ sealed partial class FunctionLowering
         Action? afterWrapped = C.Parts && C.Groups.IsPartListMethod(m) && _body.Method.OwningType != m.OwningType ? PartListWrap(n, m) : null;
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
-        E.Call(kind == CallKind.Direct ? Direct(n, m) : C.DispatchFor(m));
+        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);
@@ -1580,6 +1609,8 @@ sealed partial class FunctionLowering
         // (2.3: an object that does not outlive the frame is made in it)
         if (_frameObj.ContainsKey(n)) AllocFrame(n);
         else { E.I32(IlContext.InstanceSize(t)); E.Tid(C.TypeId(t)); E.Call(C.Rt.AllocObject); Set(n); }
+        // (IL2WASM_IMMORTAL_ROOTS: the entry method's one object of a type nothing else makes is never freed, Memory/Immortals.cs)
+        if (!_frameObj.ContainsKey(n) && C.Solution is { } immSol && immSol.IsImmortalType(t)) { E.Get(L(n)); E.I32(-1); E.Store(WOp.I32Store); }
         E.Get(L(n));
         PushCallArgs(n);
         E.Call(Direct(n, ctor));

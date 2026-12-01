@@ -93,7 +93,24 @@ public sealed partial class IlCompiler
         bool anyAttribute = NoFactsGathered() || Facts.AttributeQueryUnknownType;
         IEnumerable<TypeDesc> attributeArrays = Facts.AttributeQueryTypes.Where(x => attributeType != null && IsSubclassOf(x, attributeType));
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
-        foreach (var t in Facts.ArrayElementTypes.Concat(attributeArrays).ToList())
+        // (each delegate type's invocation lists are arrays of the type itself, Delegate.NewList: the type sets then see that a delegate's
+        // list holds delegates of its own type and no other)
+        if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is not null)
+            foreach (var dt in _constructedOrder.ToList())
+            {
+                if (dt is ArrayType || !dt.IsDelegate || dt.IsGenericDefinition || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+                var da = dt.MakeArrayType();
+                if (_constructed.Contains(da)) continue;
+                Constructed(da);
+                any = true;
+            }
+        IEnumerable<TypeDesc> elements = Facts.ArrayElementTypes.Concat(attributeArrays);
+        // (an array made of a Type that comes from elsewhere (Facts.ArrayElementUnknown): code can use it only as an object or through the
+        // generic collection interfaces of its element type, so each T an instance of those names has its array: the array Microsoft.Extensions.
+        // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
+        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays)
+            elements = elements.Concat(_types.Concat(_stubs.Keys.Select(m => m.OwningType)).ToList().OfType<MetadataType>().Where(IsCollectionInterfaceInstance).Select(x => x.Instantiation[0]));
+        foreach (var t in elements.ToList())
         {
             if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
@@ -105,6 +122,14 @@ public sealed partial class IlCompiler
         }
         return any;
     }
+
+    static readonly bool s_noDelegateLists = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
+    static bool IsCollectionInterfaceInstance(MetadataType t) => t is { IsInterface: true, HasInstantiation: true, IsGenericDefinition: false } && t.Instantiation.Length == 1
+        && t.GetTypeDefinition() is MetadataType d && d.GetNamespace() == "System.Collections.Generic"
+        && d.GetName() is "IEnumerable`1" or "ICollection`1" or "IList`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1";
+
+    /// <summary>IL2WASM_NO_UNKNOWN_ARRAYS=1: no arrays for the element types of Type flows the analysis cannot name, and TypeInfo.ArrayOf answers with any array type that has an id.</summary>
+    internal static readonly bool s_noUnknownArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_UNKNOWN_ARRAYS") == "1";
 
     static readonly bool s_noReflectedArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECTED_ARRAYS") == "1";
 
@@ -129,11 +154,20 @@ public sealed partial class IlCompiler
         bool anyTarget = NoFactsGathered() || Facts.AttributeQueryUnknownTarget;
         bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType;
         var targets = new HashSet<TypeDesc>();
-        foreach (var q in Facts.AttributeQueryTargets) for (var b = q; b != null; b = b.BaseType) targets.Add(b);
         bool any = false;
+        foreach (var q in Facts.AttributeQueryTargets) for (var b = q; b != null; b = b.BaseType) targets.Add(b);
+        // (the inherited attributes of a type are read from its bases: each base of a type that can be asked of gets an id here, to be seen
+        // by the loop below; the tables' own closure over bases (CloseTypeIds) comes after the rounds)
         foreach (var t in _types.ToList())
         {
-            if (!IsReflectable(t) || _typeAttributesDone.Contains(t) || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            if (!IsReflectable(t) || t is not MetadataType || (!anyTarget && !targets.Contains(t))) continue;
+            for (var b = t.BaseType; b != null && !b.IsObject; b = b.BaseType)
+                if (b is MetadataType && !b.IsGenericDefinition && !_typeIds.ContainsKey(b)) { Reflectable(b); any = true; }
+        }
+        foreach (var t in _types.ToList())
+        {
+            if (!IsReflectable(t) || _typeAttributesDone.Contains(t)
+                || (t.IsGenericDefinition ? attributeType == null || !IsSubclassOf(t, attributeType) : t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
             if (!anyTarget && !targets.Contains(t) && !KeptWhole(t)) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
@@ -146,7 +180,7 @@ public sealed partial class IlCompiler
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warnings.Add($"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
                 var at = ctor.OwningType;
                 bool wanted = anyType || KeptWhole(t);
-                for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.AttributeQueryTypes.Contains(b)) wanted = true;
+                wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
                 if (!wanted) continue;
                 var f = AttributeFactory(m, ca, ctor);
                 if (f == null) continue;
@@ -207,7 +241,7 @@ public sealed partial class IlCompiler
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { _attributesDone.Add((m, h)); continue; }
                 var at = ctor.OwningType;
                 bool wanted = all;
-                for (var b = at; b != null && !wanted && !b.IsObject; b = b.BaseType) if (Facts.TypeObjects.Contains(b) && b != attributeType) wanted = true;
+                wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
                 if (!wanted) continue;
                 _attributesDone.Add((m, h));
                 var f = AttributeFactory(m, ca, ctor);
@@ -289,6 +323,7 @@ public sealed partial class IlCompiler
             return null;
         }
         e.Get(o);
+        _attributeValues[f] = (ctor, v);
         return f;
     }
 

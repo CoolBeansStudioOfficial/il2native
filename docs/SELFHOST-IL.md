@@ -97,3 +97,53 @@ check that walked 2,000 members or more (MsDropNote).
 **Size of the self-hosted module.** 13.79 MB at 456b8a70, 13.99 MB at 77c2b0df (preinit merge), 13.5 MB at cd7e24ad, 17.3 MB at
 the branch tip's own build and 20.1-20.3 MB at de794b2d / tip + main (code 10.9 MB and data 2.1 MB at 456b8a70: tools/selfhost-size.sh,
 tools/wasm-sections.mjs); the commits between 77c2b0df and de794b2d are not bisected yet.
+
+## Round 4 (2026-11-30, 12-01): why the rounds and the type system share a group, and what each edge would take
+
+Setup: tools/groups-path.sh with ROUNDS=2 on the self-compile (the .NET build of il2wasm-il compiling itself), IL2WASM_GROUPS_MINCUT=1
+(Groups.cs: the fewest edges of the type graph, by max flow with one unit per edge, whose removal leaves no path from the
+type-system types, `EcmaType`, `EcmaMethod`, `EcmaModule`, `FieldDesc`, `EcmaField`, to the round's, `IlCompiler`, `Ir.Body`, `Analyzer`,
+`ProgramSolution`; sides by exact type name, not by substring, since a `Func<FieldDesc,...>` is a round-side lambda). A cycle through both
+sides needs a path each way, so the smaller direction is what splits them.
+
+**The numbers.** One cycle-capable component of 7,766 types (round 0) and 10,201 (round 1) at cd7e24ad's analysis; 8,069 / 10,571 at the
+tip. The minimum cut type-system to round is 4 edges in round 0 and 5 in round 1 (round to type-system: 40 and 41). It does not
+move with the type sets' cap (64, 256 and 1,000,000 give identical components and the same probe path), nor with removing the
+type sets' unknown values (a root-Top report: 37,447 of 151,250 variables unknown in round 1, and removing the largest roots does
+not shrink the count, since the same variables are reached by several roots; value-source narrowing of reflection and boxing
+intrinsics is past the cap anyway), nor with tracking address-taken frame locals (IL2WASM_LOCAL_KEYS=1: 37,788 unknown, same
+component). The component is held by structure: shared long-lived objects both sides hold.
+
+**The remaining cut edges (round 1), each with the proof it would need:**
+1. `EcmaAssembly -> EcmaModule::_peReader` (an unproven store in `EcmaModule..ctor`) and the set that makes `PEReader` reachable from the
+   modules: the reader is made once per module, in a loop, stored by the module's constructor. Needs: every `PEReader`, `MetadataReader`
+   and `EcmaModule` is stored into a collection held by an immortal root's init-only field (`IlContext`'s `Dictionary<string,EcmaModule>`)
+   that is only added to. Two pieces: no Remove or Clear on that exact instantiation or its interface slots (a scan of the summaries' calls
+   and slots: cheap, not built) and a flow proof from each factory's result to the Add (not built; the solve has no receiver-sensitive
+   flow for it).
+2. `EcmaModule+EcmaObjectLookupWrapper -> ::_obj` (an unproven store in the wrapper's constructor, an `object` field): the type sets
+   give the field's values as the cone of `object`; needs the wrapper's `_obj` values from its callers (handles of the module's own
+   metadata).
+3. `set -> IlContext` and `set -> MetadataReader`: pass-through sets of fields typed `IlContext` / `MetadataReader` in 18 round-side
+   holders (`Importer._ctx`, `IlCompiler._ctx`, ...) and in the type system. These are real: both sides hold the one `IlContext`. The
+   fix is the immortal root below, or nothing.
+4. The dependent-handle hub (`ConditionalWeakTable` values held for their key): keys are type-system objects (`MethodDesc`), values
+   are round state (`Analyzer`, `Inline+State`, `InitStores+Memo`, `ProgramBorrows`, ...). Real data flow again: a key keeps its
+   value alive. It would need the values to be dropped by the round (a Remove at Close) or the table to be per round.
+
+**What was done and is sound behind switches** (all gated: cycles 52/0, IL default/naive/verify/checked 386-388 passed with only the
+f154/f155 generation tests failing intermittently, which also pass alone):
+- the delegate model (per-type target and list hubs, exact `D[]` lists, `IL2WASM_NO_DELEGATE_MODEL`, `_TARGET`, `_LISTS`), with the c205
+  fix: `D[]` types are requested whenever `Delegate.NewList` exists (an inlined NewList left the last round without them and the lists
+  were plain `Delegate[]` the groups did not model), and stores into `Delegate._target`/`_list` are sites of the per-type hubs;
+- ref-field address sets (`IL2WASM_NO_REF_FIELDS=1`), the reflection/boxing `Borrow<object>` rules (`IL2WASM_NO_REFLECT_RULES=1`);
+- immortal roots (Memory/Immortals.cs, `IL2WASM_IMMORTAL_ROOTS=0` off): the entry method's one object of a type nothing else makes,
+  live to the entry's returns by the planner's liveness, plus objects its constructor stores once in init-only fields; the type leaves
+  the cycle search and the object is never freed. `c219_immortal_context` shows it; on the self-compile `IlContext` is rejected: the
+  Cli's error path calls `Console.Error.WriteLine` after the last use of the compiler (and so of the context), where .NET could free it
+  (the owner ruled strict liveness stands).
+
+**Conclusion.** The rounds and the type system share one group because they hold the same few long-lived objects. Three of the five
+cut edges need `IlContext` and its readers to be provably held to the end, which strict liveness refuses on the Cli's error path; the
+other two need flow proofs the solve does not have. The group is a known limit of the analysis today; the memory growth it causes is
+the round leak above.

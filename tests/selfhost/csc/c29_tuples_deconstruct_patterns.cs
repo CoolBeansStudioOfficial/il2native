@@ -1,0 +1,6 @@
+using System; using System.Collections.Generic; using System.Linq;
+class Pt { public int X, Y; public Pt(int x, int y) { X = x; Y = y; } public void Deconstruct(out int x, out int y) { x = X; y = Y; } }
+static class T { static (int min, int max, double avg) Stats(IEnumerable<int> xs) { var l = xs.ToList(); return (l.Min(), l.Max(), l.Average()); }
+  static (T1, T2) Swap<T1, T2>((T2, T1) p) => (p.Item2, p.Item1);
+  static void Main() { var (mn, mx, av) = Stats(new[] { 3, 1, 4 }); var s = Stats(new[] { 9 }); Console.WriteLine(mn + mx + av + s.avg + s.Item1); var (x, y) = new Pt(1, 2); (x, y) = (y, x); Console.WriteLine(x + "" + y); (int a, string b) = (1, "z"); var sw = Swap<string, int>((5, "q")); Console.WriteLine(a + b + sw);
+    var dict = new Dictionary<string, (int n, List<string> l)> { ["k"] = (1, new() { "v" }) }; foreach (var (k, (n, l)) in dict) Console.WriteLine(k + n + l[0]); var t1 = (1, "a"); var t2 = (1, "a"); Console.WriteLine((t1 == t2) + " " + t1.Equals(t2) + t1.GetHashCode().GetType().Name + (t1.CompareTo((2, "a")) < 0)); object o = new Pt(3, 4); if (o is Pt(var px, > 3)) Console.WriteLine(px); var anon = new { Id = 1, Tags = new[] { "a" } }; var anon2 = anon with { Id = 2 }; Console.WriteLine(anon2.Id + anon.Tags[0] + anon.Equals(anon2)); } }

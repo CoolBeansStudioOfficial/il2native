@@ -48,6 +48,11 @@ public static class PhaseLog
         }, null, 250, 250);
     }
 
+    /// <summary>IL2WASM_ROUND_NOTE=1: a round begins; a self-hosted compiler built with IL2WASM_MEMSTATS=1 stamps the arenas made from
+    /// now (GC.Collect() is its signal; a no-op there otherwise), for the report of the merges across rounds.</summary>
+    public static void NoteRound() { if (s_roundNote) GC.Collect(); }
+    static readonly bool s_roundNote = Environment.GetEnvironmentVariable("IL2WASM_ROUND_NOTE") == "1";
+
     /// <summary>The end of a phase (a no-op unless IL2WASM_IL_PHASES is set).</summary>
     public static void Mark(string phase)
     {

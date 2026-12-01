@@ -1726,6 +1726,69 @@ namespace Il2Wasm.Runtime
             MsText(" inside "); MsNum(inside ? 1 : 0); MsText(" held "); MsNum(held); MsText(" outside "); MsNum(outside); MsEnd();
         }
 
+        // IL2WASM_MEMSTATS=1: the arena merges by the store that made them. The lowering sets the site before each link (LinkSite; the
+        // compiler writes the sites' descriptions to IL2WASM_LINKSITES), ArenaLink notes the value and the container, ArenaMerge
+        // tallies (site, value's type, container's type): merges, members of the smaller arena (sum, largest, those merges with
+        // 1,000 or more).
+        static int s_linkSite, s_msVal, s_msCont, s_mergeTab, s_mergeAll, s_mergeSmall, s_mergeCross, s_mergeCrossLarge;
+        public static void LinkSite(int id) { s_linkSite = id; }
+        static int s_msRound;
+        /// <summary>IL2WASM_MEMSTATS=1: a round of the compiler begins (PhaseLog.NoteRound, by GC.Collect()): the arenas made from now are stamped with it.</summary>
+        public static void NoteRound() { if (MemStatsOn()) s_msRound++; }
+        const int MergeSlots = 8192, MergeEntry = 40;
+        static void MsMerge(int a, int b)
+        {
+            if (s_mergeTab == 0) s_mergeTab = Alloc(MergeSlots * MergeEntry);
+            int site = s_linkSite, vt = s_msVal != 0 ? Mem.LoadI32(s_msVal + 4) : -1, ct = s_msCont != 0 ? Mem.LoadI32(s_msCont + 4) : -1;
+            int small = Math.Min(Mem.LoadI32(a + 8), Mem.LoadI32(b + 8)), large = Math.Max(Mem.LoadI32(a + 8), Mem.LoadI32(b + 8));
+            int cross = Mem.LoadI32(a + 32) != Mem.LoadI32(b + 32) ? 1 : 0;
+            s_mergeAll++; s_mergeSmall += small; if (cross != 0) { s_mergeCross++; s_mergeCrossLarge += large; }
+            int h = (int)((uint)(site * 73856093 ^ vt * 19349663 ^ ct * 83492791 ^ cross * 1234567) >> 5) & (MergeSlots - 1);
+            for (int n = 0; n < MergeSlots; n++, h = (h + 1) & (MergeSlots - 1))
+            {
+                int e = s_mergeTab + h * MergeEntry;
+                if (Mem.LoadI32(e + 12) == 0) { Mem.StoreI32(e, site); Mem.StoreI32(e + 4, vt); Mem.StoreI32(e + 8, ct); }
+                if (Mem.LoadI32(e + 12) == 0) Mem.StoreI32(e + 28, cross);
+                if (Mem.LoadI32(e) == site && Mem.LoadI32(e + 4) == vt && Mem.LoadI32(e + 8) == ct && Mem.LoadI32(e + 28) == cross)
+                {
+                    Mem.StoreI32(e + 32, Mem.LoadI32(e + 32) + large); if (large > Mem.LoadI32(e + 36)) Mem.StoreI32(e + 36, large);
+                    Mem.StoreI32(e + 12, Mem.LoadI32(e + 12) + 1); Mem.StoreI32(e + 16, Mem.LoadI32(e + 16) + small);
+                    if (small > Mem.LoadI32(e + 20)) Mem.StoreI32(e + 20, small);
+                    if (small >= 1000) Mem.StoreI32(e + 24, Mem.LoadI32(e + 24) + 1);
+                    return;
+                }
+            }
+        }
+
+        static void MsMergeReport()
+        {
+            if (s_mergeTab == 0) return;
+            MsText("memstats merges: "); MsNum(s_mergeAll); MsText(" merges, members of the smaller side in all "); MsNum(s_mergeSmall); MsText("; across rounds: "); MsNum(s_mergeCross); MsText(" merges, members of the larger side in all "); MsNum(s_mergeCrossLarge); MsEnd();
+            for (int rank = 0; rank < 60; rank++)
+            {
+                int best = -1, bl = 0;
+                for (int h = 0; h < MergeSlots; h++) { int e = s_mergeTab + h * MergeEntry; int lg = Mem.LoadI32(e + 32); if (Mem.LoadI32(e + 12) > 0 && Mem.LoadI32(e + 28) == 1 && lg > bl) { bl = lg; best = e; } }
+                if (best < 0) break;
+                MsText("memstats cross-round merge site "); MsNum(Mem.LoadI32(best)); MsText(" count "); MsNum(Mem.LoadI32(best + 12)); MsText(" large-sum "); MsNum(Mem.LoadI32(best + 32)); MsText(" large-max "); MsNum(Mem.LoadI32(best + 36)); MsText(" small-sum "); MsNum(Mem.LoadI32(best + 16));
+                MsText(" value "); int v0 = Mem.LoadI32(best + 4); MsText(v0 >= 0 ? TypeInfo.FullName(v0) ?? "?" : "-");
+                MsText(" into "); int c0 = Mem.LoadI32(best + 8); MsText(c0 >= 0 ? TypeInfo.FullName(c0) ?? "?" : "-"); MsEnd();
+                Mem.StoreI32(best + 32, -Mem.LoadI32(best + 32) - 1);
+            }
+            for (int h = 0; h < MergeSlots; h++) { int e = s_mergeTab + h * MergeEntry; if (Mem.LoadI32(e + 12) > 0 && Mem.LoadI32(e + 32) < 0) Mem.StoreI32(e + 32, -Mem.LoadI32(e + 32) - 1); }
+            for (int rank = 0; rank < 60; rank++)
+            {
+                int best = -1, bs = 0;
+                for (int h = 0; h < MergeSlots; h++) { int e = s_mergeTab + h * MergeEntry; int sm = Mem.LoadI32(e + 16); if (Mem.LoadI32(e + 12) > 0 && sm > bs) { bs = sm; best = e; } }
+                if (best < 0) break;
+                MsText("memstats merge site "); MsNum(Mem.LoadI32(best)); MsText(" count "); MsNum(Mem.LoadI32(best + 12)); MsText(" small-sum "); MsNum(Mem.LoadI32(best + 16));
+                MsText(" max "); MsNum(Mem.LoadI32(best + 20)); MsText(" big "); MsNum(Mem.LoadI32(best + 24));
+                MsText(" value "); int v = Mem.LoadI32(best + 4); MsText(v >= 0 ? TypeInfo.FullName(v) ?? "?" : "-");
+                MsText(" into "); int c = Mem.LoadI32(best + 8); MsText(c >= 0 ? TypeInfo.FullName(c) ?? "?" : "-"); MsEnd();
+                Mem.StoreI32(best + 16, -Mem.LoadI32(best + 16) - 1);
+            }
+            for (int h = 0; h < MergeSlots; h++) { int e = s_mergeTab + h * MergeEntry; if (Mem.LoadI32(e + 12) > 0 && Mem.LoadI32(e + 16) < 0) Mem.StoreI32(e + 16, -Mem.LoadI32(e + 16) - 1); }
+        }
+
         static void MsRefs(string name)
         {
             s_msList = Alloc(64 * 4); s_msListN = 0;
@@ -1742,6 +1805,7 @@ namespace Il2Wasm.Runtime
             s_msFinal = true;
             MsWalk();
             MsFull("now");
+            MsMergeReport();
             MsRefs("Il2Wasm.IL.Lower.IlCompiler");
         }
 
@@ -2330,7 +2394,7 @@ namespace Il2Wasm.Runtime
         const int ArenaBusy = 1, ArenaShared = 4;
         const int SharedCount = 0x40000000;
         // (record word 24: not zero when a member has a finalizer)
-        const int ArenaRecord = 32;
+        static int ArenaRecord => MemStatsOn() ? 40 : 32;
         // The words of an object of a cycle-capable type (below) are before its header, in the block with it: the block
         // is [0] the tag, [4] to [28] seven words (word k at k bytes before the header), [32] the object. The tag is
         // PrefixMark less the address of the member's side words, a block of their own for two words few members ever
@@ -2693,6 +2757,7 @@ namespace Il2Wasm.Runtime
         static int NewArena()
         {
             int ar = Alloc(ArenaRecord); MemStatsRecord(1);
+            if (MemStatsOn()) Mem.StoreI32(ar + 32, s_msRound);
             if (ArenaReport()) ReportNote(ar);
             Mem.StoreI64(ar, 0); Mem.StoreI64(ar + 8, 0); Mem.StoreI64(ar + 16, 0); Mem.StoreI64(ar + 24, 0);
             return ar;
@@ -2887,6 +2952,7 @@ namespace Il2Wasm.Runtime
         static int ArenaMerge(int a, int b)
         {
             OpStat(5);
+            if (MemStatsOn()) MsMerge(a, b);
             if (Mem.LoadI32(a + 8) < Mem.LoadI32(b + 8)) { int t = a; a = b; b = t; }
             int ha = Mem.LoadI32(a + 4), hb = Mem.LoadI32(b + 4);
             // (a few members: each one's record word straight at the survivor now, as ArenaOf would set it the first
@@ -4037,6 +4103,7 @@ namespace Il2Wasm.Runtime
         public static int ArenaLink(int val, int container, int slot)
         {
             OpStat(0);
+            if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
             if (container == 0) return val;
             // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs)
             if (ThreadMode() && t_regionC == container) RegionLock(container, val, true);
@@ -4119,6 +4186,7 @@ namespace Il2Wasm.Runtime
         /// Unless the container is an arena's member already (it was linked while it was being made): then as any store.</summary>
         public static int ArenaLinkFresh(int val, int container, int slot)
         {
+            if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
             // (an object stored into its own slot closes a cycle, whoever knows the object)
             if (container == 0 || Mem.LoadI32(container) > 0 && val != container) { t_prevSlot = 0; return val; }
             return ArenaLink(val, container, slot);

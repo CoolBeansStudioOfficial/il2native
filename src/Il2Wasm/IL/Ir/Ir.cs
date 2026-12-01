@@ -15,7 +15,7 @@ public enum StackType : byte { None, Int32, Int64, NativeInt, Float, ObjRef, ByR
 public enum Opc : byte
 {
     // values
-    Const, Arg, Phi, Select, Bin, Un, Cmp, Conv, LdNull, LdStr, LdToken, Call, NewObj, NewArr, LdLen, LdElem, StElem, LdElemA,
+    Const, Arg, Phi, Select, TypeIs, Bin, Un, Cmp, Conv, LdNull, LdStr, LdToken, Call, NewObj, NewArr, LdLen, LdElem, StElem, LdElemA,
     LdFld, StFld, LdFldA, LdSFld, StSFld, LdSFldA, LdInd, StInd, CastClass, IsInst, Box, UnboxAny, VarLd, VarSt,
     CatchVal, Intrinsic, CheckFinite, Retain, Release, LocA, LdObj, InitObj, Unbox, SizeOf, LocAlloc, TypeOf, InitArray, CreateSpan, LdFtn, LdVirtFtn, CallI, InitBlk, CpBlk, MkRefAny, RefAnyVal, RefAnyType,
     // terminators
@@ -75,6 +75,8 @@ public sealed class Node
     /// <summary>A field, static or indirect load or store with the volatile. prefix (the threaded build orders it:
     /// Lower/FunctionLowering.Threads.cs).</summary>
     public bool Volatile;
+    /// <summary>A direct call whose receiver an exact type test (TypeIs) has shown not null and of the callee's class (Ir/GuardedDevirt.cs): inlining it needs no null check of its own.</summary>
+    public bool NonNullThis;
     public Block Block = null!;
     public int Id;
     public int ILOffset = -1;

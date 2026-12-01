@@ -151,6 +151,7 @@ public sealed class ProgramFacts : ISccpOracle
         foreach (var t in sum.TypeObjects) TypeObjects.Add(t);
         foreach (var fm in sum.FunctionPointers) MarkIndirect(fm);
         foreach (var t in sum.ArrayElementTypes) ArrayElementTypes.Add(t);
+        ArrayElementUnknown |= sum.ArrayElementUnknown;
         foreach (var t in sum.AttributeQueryTargets) AttributeQueryTargets.Add(t);
         foreach (var t in sum.AttributeQueryTypes) AttributeQueryTypes.Add(t);
         foreach (var t in sum.MarshalTargets) MarshalTargets.Add(t);
@@ -185,12 +186,26 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The types code that can run makes arrays of at run time, by name (typeof straight into
     /// Array.CreateInstance or MakeArrayType).</summary>
     public readonly HashSet<TypeDesc> ArrayElementTypes = [];
+    /// <summary>Code that can run makes an array of a Type that is not a typeof (Array.CreateInstance, MakeArrayType): the element type may be any.</summary>
+    public bool ArrayElementUnknown;
     /// <summary>The Type objects the code that can run asks attributes of (the first argument of a query), and the
     /// attribute types it asks for (a Type or generic argument naming an attribute type). The Unknown flags: a query
     /// whose Type is not one the code names (any type, or any attribute type).</summary>
     public readonly HashSet<TypeDesc> AttributeQueryTargets = [];
     public readonly HashSet<TypeDesc> AttributeQueryTypes = [];
     public bool AttributeQueryUnknownTarget, AttributeQueryUnknownType;
+
+    /// <summary>Whether `set` holds the attribute type `at` or one of its bases, or the generic definition of one of them (a query
+    /// whose filter is an open generic, typeof(TagAttribute&lt;&gt;), matches every constructed instance and what derives from one).</summary>
+    public static bool ContainsInChain(HashSet<TypeDesc> set, TypeDesc at, TypeDesc? except = null)
+    {
+        for (var b = at; b != null && !b.IsObject; b = b.BaseType)
+        {
+            if (b != except && set.Contains(b)) return true;
+            if (b is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && set.Contains(b.GetTypeDefinition())) return true;
+        }
+        return false;
+    }
     /// <summary>The types the program's marshalling calls (Marshal.SizeOf, OffsetOf, StructureToPtr, PtrToStructure,
     /// DestroyStructure) name; MarshalUnknown when a call's type is not one the code names (any type then).</summary>
     public readonly HashSet<TypeDesc> MarshalTargets = [];

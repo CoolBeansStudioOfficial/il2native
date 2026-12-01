@@ -599,7 +599,7 @@ public sealed partial class IlCompiler
     {
         if (_arrayOf != null && _arrayOfCount == _typeIds.Count) return _arrayOf;
         var r = new Dictionary<TypeDesc, TypeDesc>();
-        foreach (var k in _typeIds.Keys) if (k is ArrayType { IsSzArray: true } a) r.TryAdd(a.ElementType, k);
+        foreach (var k in _typeIds.Keys) if (k is ArrayType { IsSzArray: true } a && (s_noUnknownArrays || _constructed.Contains(k))) r.TryAdd(a.ElementType, k); // (one with no code is no array to make)
         _arrayOfCount = _typeIds.Count;
         return _arrayOf = r;
     }
@@ -659,6 +659,7 @@ public sealed partial class IlCompiler
             }
             _instances.Bytes = [.. BitConverter.GetBytes(made), .. ib];
         }
+        FillAttributeData(final);
         foreach (var (kind, fn) in _typeTables)
         {
             // (no type has a record: the table is not made, and Meta reads 0)
