@@ -21,6 +21,7 @@ public sealed partial class IlCompiler
     static readonly bool s_openWide = Environment.GetEnvironmentVariable("IL2WASM_OPEN_WIDE") == "1";
     static readonly bool s_canonical = IlContext.CanonEnabled;
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1";
+    static readonly bool s_openUnknownExact = Environment.GetEnvironmentVariable("IL2WASM_OPEN_UNKNOWN_EXACT") == "1";
     static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -67,6 +68,10 @@ public sealed partial class IlCompiler
                 }
                 catch (TypeSystemException) { }
             }
+            // (a definition the flow does not name, a MakeGenericType of any definition the program has a Type object of: with canonical code active a
+            // run-time made instance of it is served by its template, made above, so no exact instance is made for it: they were every generic class named by a typeof,
+            // over every argument its bases and interfaces allowed, and added a fifth of the System.Text.Json probe's methods. IL2WASM_OPEN_UNKNOWN_EXACT=1: as before)
+            if (CanonActive && !Facts.Flow.OpenDefs.Contains(def) && !s_openUnknownExact) continue;
             var supers = new List<TypeDesc>();
             if (md.BaseType is { HasInstantiation: true } b0) supers.Add(b0);
             foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation) supers.Add(it);
