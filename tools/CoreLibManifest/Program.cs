@@ -40,7 +40,7 @@ static class Libraries
         "System.Diagnostics.DiagnosticSource", "System.Formats.Asn1", "System.Security.Claims",
         "System.Diagnostics.StackTrace", "System.Threading.Channels", "System.Diagnostics.FileVersionInfo", "System.Diagnostics.Process", "System.IO.FileSystem.Watcher", "System.Net.Primitives",
         "System.Security.Cryptography", "System.Text.Encodings.Web", "System.IO.Pipelines", "System.Text.Json", "System.Net.NameResolution", "System.Net.Sockets", "System.Net.Security",
-        "System.Net.Quic", "System.Net.NetworkInformation", "System.Net.Http", "System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient",
+        "System.Net.Quic", "System.Net.NetworkInformation", "System.Net.Http", "System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient", "System.Net.Mail",
         "System.Runtime.Serialization.Primitives", "System.Private.Xml", "System.Xml.XPath",
         "System.Private.Xml.Linq", "System.Xml.XPath.XDocument", "System.Text.Encoding.CodePages",
         "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp",
@@ -53,7 +53,12 @@ static class Libraries
 
     /// <summary>Libraries built from their Unix project, not the browser's (which is a PlatformNotSupported build): the managed implementations that run on
     /// il2wasm's file system, host and sandbox, as the NetWasm suite's library cases expect (IsolatedStorage over the file system).</summary>
-    public static readonly HashSet<string> UnixBuilds = ["System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient"];
+    public static readonly Dictionary<string, string> UnixBuilds = new()
+    {
+        ["System.IO.IsolatedStorage"] = "unix", ["System.Net.Requests"] = "unix", ["System.Net.WebClient"] = "unix", ["System.Net.Mail"] = "unix",
+        // (the platform the host follows: its files read /proc where there is one, and ask the runtime's natives for the host name and the like)
+        ["System.Net.NetworkInformation"] = "linux",
+    };
 
     public static string Project(string root, string lib) => lib == "System.Private.CoreLib"
         ? Path.Combine(root, "src", "mono", "System.Private.CoreLib", "System.Private.CoreLib.csproj")
@@ -153,7 +158,7 @@ sealed class Manifest
         // (the project's browser build when it has one; else its build for no platform, which is what a browser app
         // gets: System.Private.Xml's XmlCollation.Unix.cs)
         var projText = File.Exists(Libraries.Project(root, lib)) ? File.ReadAllText(Libraries.Project(root, lib)) : "";
-        props["TargetPlatformIdentifier"] = Libraries.UnixBuilds.Contains(lib) ? "unix" : lib == "System.Private.CoreLib" || projText.Contains("-browser") ? "browser" : "";
+        props["TargetPlatformIdentifier"] = Libraries.UnixBuilds.TryGetValue(lib, out var unixPlatform) ? unixPlatform : lib == "System.Private.CoreLib" || projText.Contains("-browser") ? "browser" : "";
         props["Is64Bit"] = "false";
         props["FeaturePerfTracing"] = "false";
         props["FeatureWasmManagedThreads"] = "false";
