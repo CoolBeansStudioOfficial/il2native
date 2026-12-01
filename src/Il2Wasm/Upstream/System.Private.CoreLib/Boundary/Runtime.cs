@@ -1825,6 +1825,10 @@ namespace Il2Wasm.Runtime
             if (b == s_rbm - 8 || b == s_rstack - 8) return;
             int bit = (b - s_runLo) >> 2;
             if ((Mem.LoadI32(s_rbm + ((bit >> 5) << 2)) & (1 << (bit & 31))) != 0) { s_rReach++; return; }
+            // (an object's count word is its count: one that is below zero is never freed, which is not a leak (a preinitialized object, an
+            // immortal one), and one of over a million is the first word of a large block that is no object, such as a big table)
+            int cnt = Mem.LoadI32(o);
+            if (cnt < 0 || cnt > (1 << 20)) return;
             string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
             if (tn == null) return;
             s_rUnreach++;
