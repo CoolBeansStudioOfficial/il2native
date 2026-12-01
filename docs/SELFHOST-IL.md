@@ -196,3 +196,34 @@ MethodDesc, which includes ReflectionThunk; WHYTOP found no store that made it u
 
 **Conclusion.** The self-compile's rounds and the type system still share one group, by 18 slots whose cause is constructor and cone
 imprecision in the type solve, plus one real edge. The gains above are landed; the rest is a known limit documented here.
+
+**Constructor contexts (claude/selfhost-leak-2, IL2WASM_NO_CTOR_INIT=1 off).** A field that only constructors store, each by one store of one of its
+own parameters (this.f = p), is split by the holder's exact type: a `newobj C(args)` writes the argument sets under C's key (field, C), a base
+constructor call `base..ctor(this, args)` writes them under each exact type of the receiver (the wild key when the receiver is unknown), a read
+through a receiver reads the keys of the receiver's exact types, and the groups graph has a hub for each (field, holder type)
+(TypeSets.InitPatternField, CtorInits, WriteCtorInits; Groups.cs). Examples: Exception._innerException, AggregateException._innerExceptions.
+Eligibility: every store of the field is such a constructor store, none takes its address, reflection cannot set fields, the field is not a
+struct, array or value type. Self-compile, two rounds: the largest cycle component 6,166 to 5,594 types (round 0) and 6,026 to 5,146 types (round 1),
+the types in capable components 6,932 to 6,176 (round 1), 179 s to 182 s and 9.41 GB to 9.57 GB peak. The min cut stays 3 edges (IlContext,
+MetadataReader, EcmaModule._peReader) and the number of distinct last hubs stays 18 in round 1, with another mix.
+
+**The long tail, with an estimate for each rule (hours of work, a gate each).** The 18 last hubs of round 1 after the constructor contexts:
+1. Task.m_stateObject and Task<object>.m_result (fields of Task, set by constructors and by methods: the pattern rule does not cover a store from a
+   method; needs a rule for a field set by a constructor and by Task's own methods, per holder type): 4 to 8 hours.
+2. Delegate._target through Delegate.WithList (a store into a delegate just made, from another delegate's target; the per-delegate-type hubs know
+   the type, the target set of the type is the union of all its creation sites): 2 to 4 hours with the init-only delegate-field rule extended to WithList.
+3. Dictionary entry arrays (Dictionary<FieldDesc,object>, <object,native int>, <string,object>, <MethodDesc,Body>), KeyValuePair<string,object>[],
+   DiagNode.Value, Instr[]: arrays of structs holding references, stored through addresses: the key is per instantiation, the imprecision is that every
+   dictionary of an instantiation shares it; needs allocation-site tokens (option 1) for the arrays or an object-sensitive clone of the container's
+   insert: 1.5 to 3 days.
+4. Async state machine boxes (AsyncStateMachineBox<..>.StateMachine, a struct stored through an address): 4 to 8 hours for a rule that treats a box's
+   struct field as its owner's.
+5. ExceptionDispatchInfo._exception, ConcurrentDictionary.Node._value (a class field set by a constructor from a parameter, plus other stores): the
+   constructor-context rule with a second store pattern: 2 to 4 hours each.
+6. HttpHeaders.HeaderStoreItemInfo.ParsedAndInvalidValues (an object field, a store through an address): 2 to 4 hours.
+7. Elem(MethodDesc) (the static cone of MethodDesc, whose subclass ReflectionThunk is the compiler's own): WHYTOP printed nothing for it; the source
+   is not found; 2 to 4 hours more to find it.
+8. The real edge IlContext.PreinitState -> PreinitManager and the three shared objects (IlContext, MetadataReader, EcmaModule._peReader): these
+   need them provably held to the end of Main (immortal roots, refused by strict liveness on the Cli's error path) or no change.
+None of these separates the two sides alone (the min cut is the shared objects); together they are about 3 to 5 days, and the group stays for the
+three shared objects whatever is done. The decision of 2026-12-01: stop here, land the gains, keep this list to resume.
