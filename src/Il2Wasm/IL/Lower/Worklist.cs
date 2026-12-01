@@ -292,6 +292,13 @@ public sealed partial class IlCompiler
             jSeeds = seeds.Where(m => !s_justified || !seedWhy.TryGetValue(m, out var sw2) || sw2.Any(wl.Sv.IsReached)).ToList();
             jTypes = seedTypes.Where(t => !s_justified || !typeWhy.TryGetValue(t, out var tw2) || tw2.Any(wl.Sv.IsReached)).ToList();
             w.Facts.Previous = facts; w._seedMethods = jSeeds; w._seedTypes = jTypes; w._seedNeeds = seedNeeds;
+            // (IL2WASM_IL_WORKLIST_EARLYDROP=1: the worklist's summaries are let go before the whole round, which then has the memory
+            // alone; a pass that finds new seeds starts a worklist again, from nothing)
+            if (s_earlyDrop && Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DIFF") != "1")
+            {
+                wl = null; host = null;
+                GC.Collect(2, GCCollectionMode.Forced, true, true);
+            }
             var wmain = w.Reach(entry);
             var wf = w.Facts.Close(w.SlotImplementations(), w._constructedOrder);
             var s2 = Capture(w, wf);
@@ -325,7 +332,7 @@ public sealed partial class IlCompiler
                 foreach (var m in s2.Seeds) if (!seeds.Contains(m)) seeds.Add(m);
                 foreach (var t in s2.SeedTypes) if (!seedTypes.Contains(t)) seedTypes.Add(t);
             }
-            if (Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_MASK") == "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
+            if (wl != null && Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_MASK") == "1") { taken = lowered; reachedBefore = wl.Sv.ReachedSet(); }
             w = null;
         }
         }
@@ -383,6 +390,7 @@ public sealed partial class IlCompiler
     }
 
     const int ConvergeWholeBound = 6;
+    static readonly bool s_earlyDrop = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_EARLYDROP") == "1";
     internal static WeakReference? s_weakWl, s_weakHost;
     static readonly bool s_fresh = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_FRESH") == "1";
     static readonly bool s_direct = Environment.GetEnvironmentVariable("IL2WASM_IL_WORKLIST_DIRECT") != "0";
