@@ -52,7 +52,46 @@ static class EndToEnd
         if (!p.WaitForExit(60_000)) { p.Kill(); return "(timed out)"; }
         var err = stderr.Result.Replace("\r\n", "\n");
         // (an unhandled exception: the host's report, as .NET prints its first line)
-        return stdout.Result.Replace("\r\n", "\n") + err;
+        return TakeHeapReport(stdout.Result.Replace("\r\n", "\n") + err);
+    }
+
+    /// <summary>What the heap report's mark pass said of the last module run: the live objects the statics reach and those they do
+    /// not (by type), and the threads still running (their stacks and thread statics are no root of the pass).</summary>
+    public sealed record ReachReport(int Reachable, int Unreachable, int Threads, List<string> Types);
+    public static ReachReport? LastReach;
+
+    /// <summary>IL2WASM_LEAK_CHECK=0: the programs are not compiled with the heap report, and not checked for live objects the statics
+    /// do not reach. On otherwise: a program that ends with a live object nothing reaches (and no thread running that could hold
+    /// it) has leaked it, whatever its "// live: n" says of the objects it counts.</summary>
+    public static readonly bool LeakCheckOn = Environment.GetEnvironmentVariable("IL2WASM_LEAK_CHECK") != "0";
+
+    /// <summary>The "memstats " lines out of a run's output (a module built with the heap report prints them at exit), the mark pass's
+    /// result kept in LastReach.</summary>
+    static string TakeHeapReport(string output)
+    {
+        LastReach = null;
+        if (!output.Contains("memstats ", StringComparison.Ordinal)) return output;
+        var keep = new System.Text.StringBuilder();
+        var types = new List<string>();
+        ReachReport? r = null;
+        foreach (var line in output.Split('\n'))
+        {
+            if (!line.StartsWith("memstats ", StringComparison.Ordinal)) { keep.Append(line).Append('\n'); continue; }
+            var m = System.Text.RegularExpressions.Regex.Match(line, @"^memstats reach: objects reachable from the statics (\d+), not reachable (\d+).*threads still running (\d+)");
+            if (m.Success) r = new ReachReport(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), types);
+            else if (line.StartsWith("memstats unreachable type ", StringComparison.Ordinal)) types.Add(line["memstats unreachable type ".Length..]);
+        }
+        LastReach = r;
+        return keep.Length > 0 ? keep.ToString(0, keep.Length - 1) : "";
+    }
+
+    /// <summary>A program's heap at exit: every live object is reachable from the statics, unless a thread still runs (a thread pool's idle
+    /// workers hold objects on their stacks and in their thread statics, which the pass does not follow).</summary>
+    public static void LeakCheck(Checks c, string name)
+    {
+        if (!LeakCheckOn || LastReach is not { } r) return;
+        var detail = r.Unreachable == 0 ? "" : $" ({r.Unreachable} are not, with {r.Threads} threads still running: {string.Join(", ", r.Types.GroupBy(t => t).Select(g => g.Key + (g.Count() > 1 ? " x" + g.Count() : "")).Take(6))})";
+        c.True($"{name}: every live object is reachable from the statics at exit{detail}", r.Unreachable == 0 || r.Threads > 0);
     }
 
     public static void Run(Checks c)
@@ -124,8 +163,11 @@ static class EndToEnd
         bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal);
         bool oldNoThreads = IlCompiler.NoThreads;
         if (noThreads) IlCompiler.NoThreads = true;
+        // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
+        bool oldMemStats = Il2Wasm.IL.Ir.Constants.MemStats;
+        if (LeakCheckOn) Il2Wasm.IL.Ir.Constants.MemStats = true;
         try { bytes = Dump("fw." + name, comp.Compile(entry)); }
-        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; }
+        finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Wasm.IL.Ir.Constants.MemStats = oldMemStats; }
         if (Environment.GetEnvironmentVariable("IL2WASM_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
@@ -188,6 +230,7 @@ static class EndToEnd
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
                 actual = Run(wasm, name);
+                LeakCheck(c, name);
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
                 // classes, by name: shared types may be reached by two threads, local ones by no more than one)
                 foreach (var el in lines.Where(l => l.StartsWith("// escape: ")))
