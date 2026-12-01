@@ -412,7 +412,7 @@ c200, t200, t201.
 
 **Not supported (a clear `PlatformNotSupportedException`, never a wrong result):** value-type arguments not known at compile
 time (as in NativeAOT); arrays of value-type elements of non-canonical structs and arrays above rank one; raw function
-pointers to instance generic methods (thread-static fields of made instances are supported: one block per thread and instance, released when the thread ends); thread-static fields of an instance the program makes itself, used from shared code; other type-dependent operations in shared
+pointers to instance generic methods (thread-static fields of made instances are supported: one block per thread and instance, released when the thread ends); other type-dependent operations in shared
 code that have no lookup yet ("shared generic code: ... not supported yet").
 
 **Size (switch off versus on, at 5a08f74b).** di 3,166,387 to 3,177,762 bytes (+0.36%); diopen 3,531,508 to 3,623,115 (+2.59%, from +5.0% at 6bdd7d48 before the eager array types were removed);

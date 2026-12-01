@@ -277,6 +277,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] static extern void RunCctor(int template, int tid);
         /// <summary>The statics block of an instance the program makes itself (the compiler's: its static initializer has run).</summary>
         [Intrinsic] static extern int ProgramStatics(int tid, int kind);
+        /// <summary>The calling thread block of thread statics of an instance the program makes itself (the compiler's; 0: none).</summary>
+        [Intrinsic] static extern int ProgramThreadStatics(int tid);
         /// <summary>The initialization protocol of ordinary static constructors (Lower/Statics.cs, Threads.cs: rt.cctor_enter and rt.cctor_exit) over a state word:
         /// InitEnter 1: this thread runs it; 0: done, this thread's own, or waiting would close a cycle; 2: it failed before.</summary>
         [Intrinsic] static extern int InitEnter(int flag);
@@ -432,7 +434,12 @@ namespace Il2Wasm.Runtime
         public static int StaticBase(int tid, int kind)
         {
             if (kind >= 2) return ThreadStaticBase(tid, kind);
-            if (!IsDynamic(tid)) return ProgramStatics(tid, kind);
+            if (!IsDynamic(tid))
+            {
+                int pb = ProgramStatics(tid, kind);
+                if (pb == 0) throw new PlatformNotSupportedException("shared generic code: the statics of " + TypeInfo.FullName(tid) + " have no shared code");
+                return pb;
+            }
             EnsureStatics(tid);
             int b = Mem.LoadI32(Rec(tid) + (kind == 0 ? RStatic0 : RStatic1));
             if (b == 0) throw new PlatformNotSupportedException("shared generic code: the statics of " + TypeInfo.FullName(tid) + " have no shared code");
@@ -443,7 +450,12 @@ namespace Il2Wasm.Runtime
         /// static constructor ran once, for the first thread, as .NET). The references in it are not released when the thread ends.</summary>
         public static int ThreadStaticBase(int tid, int kind)
         {
-            if (!IsDynamic(tid)) throw new PlatformNotSupportedException("shared generic code: thread statics of " + TypeInfo.FullName(tid) + " have no shared code");
+            if (!IsDynamic(tid))
+            {
+                int pa = ProgramThreadStatics(tid);
+                if (pa == 0) throw new PlatformNotSupportedException("shared generic code: thread statics of " + TypeInfo.FullName(tid) + " have no shared code");
+                return pa;
+            }
             EnsureStatics(tid);
             int key = tid * 2 + (kind - 2);
             for (int p = s_threadBlocks; p != 0; p = Mem.LoadI32(p)) if (Mem.LoadI32(p + 4) == key) return Mem.LoadI32(p + 8);
@@ -653,7 +665,7 @@ namespace Il2Wasm.Runtime
             int exact = ExactTypeId(source);
             int len = ((Array)source).Length;
             int copy = NewDynArray(len, exact);
-            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Take<Array>(copy), 0, len, ElementSizeOf(exact));
+            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Borrow<Array>(copy), 0, len, ElementSizeOf(exact));
             return copy;
         }
 

@@ -19,8 +19,10 @@ static class Program
     static void Main()
     {
         GC.KeepAlive(new Type[] { typeof(Apple), typeof(Pear) });
-        var a = Activator.CreateInstance(typeof(Slot<>).MakeGenericType(Type.GetType("Apple")!))!;
-        var p = Activator.CreateInstance(typeof(Slot<>).MakeGenericType(Type.GetType("Pear")!))!;
+        var made = new System.Collections.Generic.List<object>();
+        foreach (var n in new[] { "Apple", "Pear" }) made.Add(Activator.CreateInstance(typeof(Slot<>).MakeGenericType(Type.GetType(n)!))!);
+        var a = made[0];
+        var p = made[1];
         try
         {
             Console.WriteLine(a.GetType().GetProperty("Count")!.GetValue(a));
