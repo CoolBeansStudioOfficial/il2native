@@ -1513,7 +1513,19 @@ public sealed partial class ProgramSolution
                 foreach (int h in recvSet.Items) { if (acc == null) break; acc = Join(acc, ReadKey(st, HolderKey(f, h), n.Type, m)); }
                 return acc;
             }
-            case Opc.LdFld when n.X is FieldDesc f: return ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
+            case Opc.LdFld when n.X is FieldDesc f:
+            {
+                var fieldRead = ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
+                // (a field read through an address a reinterpreting call made, `Unsafe.As<T, VolatileObject>(ref location).Value`: the field named is the helper's, the memory
+                // is the ref's, so what is read is also what the location it names holds, the stores' own provenance)
+                if (fieldRead != null && n.A.Length > 0 && n.A[0].Kind != VK.Ref && n.Kind == VK.Ref && !Borrows.NoProvenance)
+                    foreach (var pk in MethodSummary.Provenance(n.A[0]))
+                    {
+                        fieldRead = Join(fieldRead, ReadKey(st, pk, n.Type, m));
+                        if (fieldRead == null) break;
+                    }
+                return fieldRead;
+            }
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
