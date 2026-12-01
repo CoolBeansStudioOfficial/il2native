@@ -467,6 +467,21 @@ public sealed partial class ProgramSolution
                             Edge(i, lh.Node);
                             continue;
                         }
+                        // (a field only constructors store, one parameter each: a hub of its own for each exact type of the holder, TypeSets' CtorInits)
+                        if (!_fieldHubs.ContainsKey(f) && !Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) && S.InitPatternField(f))
+                        {
+                            var hk = TypeSets_HolderKey(f, i);
+                            IdSet? hs = S.HoldsIds(hk);
+                            if (hs is { } hsv && S.HoldsIds(TypeSets_HolderKey(f, int.MaxValue)) is { } wild) hs = S.Pool.Join(hsv, wild); else hs = null;
+                            int ht;
+                            if (hs is { } hsx) { var cone = new HashSet<int>(ConeIds(f.FieldType)); ht = SetNode(S.Pool.Of(hsx.Items.ToArray().Where(cone.Contains))); }
+                            else ht = ConeNode(f.FieldType);
+                            var phub = NewHub(HubKind.Field, StableKey.Of(f) + "@" + StableKey.Of(t), ht);
+                            phub.Field = f; phub.Type = f.FieldType; phub.DelegateType = t;
+                            (_delegateFieldHubs.TryGetValue(f, out var phl) ? phl : _delegateFieldHubs[f] = []).Add(phub);
+                            Edge(i, phub.Node);
+                            continue;
+                        }
                         if (!_fieldHubs.TryGetValue(f, out var h))
                         {
                             bool st = Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType);
@@ -538,6 +553,7 @@ public sealed partial class ProgramSolution
         static bool HasSubArrays(ArrayType at) => !(at.ElementType.IsValueType || at.ElementType is MetadataType { IsSealed: true } && !at.ElementType.IsInterface);
 
         Hub? FieldHub(FieldDesc f) => _fieldHubs.GetValueOrDefault(f);
+        static MemKey TypeSets_HolderKey(FieldDesc f, int i) => ProgramSolution.HolderKey(f, i);
 
         /// <summary>The per-delegate-type hubs of Delegate._target and _list: a store into the field is a store into the hub of each delegate
         /// type the container can be (the whole list when its static type says none).</summary>
@@ -546,7 +562,7 @@ public sealed partial class ProgramSolution
         {
             if (FieldHub(f) is { } h) return [h];
             if (!_delegateFieldHubs.TryGetValue(f, out var l)) return [];
-            return container is { IsDelegate: true } c && c is MetadataType { } cm && !(cm.GetNamespace() == "System" && cm.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
+            return container is MetadataType { IsObject: false } c && !(c.GetNamespace() == "System" && c.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
         }
 
         /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a

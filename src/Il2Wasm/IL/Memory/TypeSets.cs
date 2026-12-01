@@ -749,6 +749,78 @@ public sealed partial class ProgramSolution
         _ => null,
     };
 
+    // ---- constructor init stores (IL2WASM_NO_CTOR_INIT=1: off). A field only constructors store, each by one store of one of its own parameters
+    // (this.f = p), holds for each exact type of the object what that type's constructors were given: a base constructor's body is
+    // analysed once, with the union of every subclass's arguments, so its store goes where the call is instead: the caller names the exact
+    // type (newobj C(args), or base..ctor(this, args) with this's types), and the field's key is (field, that type).
+    static readonly bool s_noCtorInit = Environment.GetEnvironmentVariable("IL2WASM_NO_CTOR_INIT") == "1";
+    readonly Dictionary<MethodDesc, (FieldDesc F, int P)[]> _ctorInits = new();
+    readonly Dictionary<FieldDesc, bool> _initField = new();
+    bool? _ctorReflSets;
+
+    /// <summary>The constructor's own-parameter stores: field and parameter number (this is 0).</summary>
+    (FieldDesc F, int P)[] CtorInits(MethodDesc ctor)
+    {
+        if (_ctorInits.TryGetValue(ctor, out var r)) return r;
+        var l = new List<(FieldDesc, int)>();
+        if (ctor.IsConstructor && !ctor.Signature.IsStatic && Covers(ctor) && HeldBody(ctor) is { } body)
+            foreach (var b in body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0)
+                        l.Add((f, (int)n.A[1].I));
+        return _ctorInits[ctor] = [.. l];
+    }
+
+    /// <summary>The key of the field for the objects of one exact type (a constructed type's index), or for any (the wild key, int.MaxValue).</summary>
+    internal static MemKey HolderKey(FieldDesc f, int typeIndex) => new(KeyKind.Field, f, typeIndex == int.MaxValue ? int.MaxValue : typeIndex + 1);
+
+    /// <summary>Every store of the field is a constructor's store of one of its parameters, one in each, and its address is never taken: the
+    /// field is split by the holder's exact type.</summary>
+    internal bool InitPatternField(FieldDesc f)
+    {
+        if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn1 && f.ToString()!.Contains(tn1)) Console.Error.WriteLine("ctorinit: asked " + f + " off " + s_noCtorInit + " tok " + _tokMode + " solved " + TypeSetsSolved + " known " + _initField.ContainsKey(f));
+        if (s_noCtorInit || _tokMode) return false;
+        if (_initField.TryGetValue(f, out bool known)) return known;
+        bool ok = false;
+        try
+        {
+            if (!f.IsStatic && !f.FieldType.IsValueType && !f.FieldType.IsPointer && !f.FieldType.IsByRef && f.FieldType is not ArrayType)
+            {
+                _ctorReflSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+                var typical = MemKey.Field(f);
+                if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn0 && f.ToString()!.Contains(tn0)) Console.Error.WriteLine("ctorinit: " + f + " reflSets " + _ctorReflSets + " addr " + StoreIdx.AddrFields.Contains(typical));
+                if (_ctorReflSets != true && !StoreIdx.AddrFields.Contains(typical))
+                {
+                    var stores = StoresOfKey(typical);
+                    ok = stores.Count > 0 && stores.All(x => x.N == 1 && x.M.IsConstructor && CtorInits(x.M).Any(c => c.F.GetTypicalFieldDefinition() == f.GetTypicalFieldDefinition()));
+                    if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn && f.ToString()!.Contains(tn))
+                        Console.Error.WriteLine("ctorinit: " + f + " " + (ok ? "pattern" : "not: " + string.Join(" | ", stores.Select(x => x.M + " x" + x.N + (x.M.IsConstructor ? " ctor inits " + string.Join(",", CtorInits(x.M).Select(c => c.F.GetName() + "=" + c.P)) : "")))));
+                }
+            }
+        }
+        catch (Exception) { ok = false; }
+        return _initField[f] = ok;
+    }
+
+    /// <summary>A constructor call's init stores: each own-parameter store of the callee goes to the key of the receiver's exact type.</summary>
+    void WriteCtorInits(State st, MethodDesc caller, Node n, MethodDesc ctor, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
+    {
+        if (s_noCtorInit || _tokMode) return;
+        var inits = CtorInits(ctor);
+        if (inits.Length == 0) return;
+        bool isNew = n.Op == Opc.NewObj;
+        foreach (var (f, p) in inits)
+        {
+            if (!InitPatternField(f)) continue;
+            int ai = isNew ? p - 1 : p;
+            if (ai < 0 || ai >= n.A.Length || n.A[ai].Kind != VK.Ref) continue;
+            var val = of(n.A[ai]);
+            IdSet? holders = isNew ? Exact(ctor.OwningType) : n.A.Length > 0 && n.A[0].Kind == VK.Ref ? of(n.A[0]) : null;
+            if (holders is not { } hs) { Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, int.MaxValue)), val, enqueue); continue; }
+            foreach (int h in hs.Items) Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, h)), val, enqueue);
+        }
+    }
+
     // IL2WASM_NO_REF_FIELDS=1: a ref field (Span<T>._reference) has no address set: what a load of it points at is unknown, as before.
     static readonly bool s_noRefFields = Environment.GetEnvironmentVariable("IL2WASM_NO_REF_FIELDS") == "1";
     static readonly bool s_noElementAddresses = Environment.GetEnvironmentVariable("IL2WASM_NO_ELEMENT_ADDRESSES") == "1";
@@ -1435,6 +1507,12 @@ public sealed partial class ProgramSolution
                 return acc;
             }
             case Opc.CastClass or Opc.IsInst when n.X is TypeDesc ct: return Filter(of(n.A[0]), ct);
+            case Opc.LdFld when n.X is FieldDesc f && !_tokMode && n.A.Length > 0 && n.A[0].Kind == VK.Ref && InitPatternField(f) && of(n.A[0]) is { } recvSet && recvSet.Count <= 4096:
+            {
+                IdSet? acc = ReadKey(st, HolderKey(f, int.MaxValue), n.Type, m);
+                foreach (int h in recvSet.Items) { if (acc == null) break; acc = Join(acc, ReadKey(st, HolderKey(f, h), n.Type, m)); }
+                return acc;
+            }
             case Opc.LdFld when n.X is FieldDesc f: return ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
@@ -1743,7 +1821,7 @@ public sealed partial class ProgramSolution
                 var target = _host.ConstructorTarget(ctor);
                 // (string's constructors are static methods: the arguments shift down)
                 if (target != ctor) Args(target, n, 0, null);
-                else Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType));
+                else { Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType)); WriteCtorInits(st, m, n, ctor, of, enqueue); }
                 break;
             }
             case Opc.Call when n.X is MethodDesc cm:
@@ -1765,7 +1843,7 @@ public sealed partial class ProgramSolution
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 1) WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue);
                     break;
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) Args(cm, n, 0, null);
+                if ((CallKind)n.Sub == CallKind.Direct) { Args(cm, n, 0, null); if (cm.IsConstructor) WriteCtorInits(st, m, n, cm, of, enqueue); }
                 else foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) Args(t, n, 0, null);
                 break;
             }
