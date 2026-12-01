@@ -1358,7 +1358,7 @@ public sealed partial class Importer
         Node CompareWith(CmpOp op, Node a, Node b)
         {
             // (typeof(A) and typeof(B) compared as references: the same Type object exactly when the same type)
-            if (a.Op == Opc.TypeOf && b.Op == Opc.TypeOf && op is CmpOp.Eq or CmpOp.Ne) return Const(VK.I32, (op == CmpOp.Eq) == (a.X == b.X) ? 1 : 0);
+            if (a.Op == Opc.TypeOf && b.Op == Opc.TypeOf && a.I == 0 && b.I == 0 && op is CmpOp.Eq or CmpOp.Ne) return Const(VK.I32, (op == CmpOp.Eq) == (a.X == b.X) ? 1 : 0);
             if (CompareBoxWithNull(op, a, b) is { } boxCmp) return boxCmp; // (BoxFolds.cs)
             bool ok = a.SType == b.SType && a.SType != StackType.None
                 || a.SType is StackType.Int32 or StackType.NativeInt && b.SType is StackType.Int32 or StackType.NativeInt
@@ -1462,7 +1462,7 @@ public sealed partial class Importer
                 return;
             }
             // typeof(T).IsValueType and its kind: known for the instantiation (as the JIT and NativeAOT fold it)
-            if (S.Count > 0 && S[^1].Op == Opc.TypeOf && !m.Signature.IsStatic && m.Signature.Length == 0 && m.OwningType is MetadataType { Name: var _ } tt0 && tt0.GetName() == "Type"
+            if (S.Count > 0 && S[^1].Op == Opc.TypeOf && S[^1].I == 0 && !m.Signature.IsStatic && m.Signature.Length == 0 && m.OwningType is MetadataType { Name: var _ } tt0 && tt0.GetName() == "Type"
                 && S[^1].X is TypeDesc known && TypeQuery(m.GetName(), known) is bool q)
             {
                 DropFolded(Pop());
@@ -1471,7 +1471,7 @@ public sealed partial class Importer
             }
             // typeof(A) == typeof(B), both known: a constant (as NativeAOT and ILLink fold it)
             if (m.GetName() is "op_Equality" or "op_Inequality" && m.OwningType is MetadataType ot && ot.GetName() == "Type" && S.Count >= 2
-                && S[^1].Op == Opc.TypeOf && S[^2].Op == Opc.TypeOf)
+                && S[^1].Op == Opc.TypeOf && S[^2].Op == Opc.TypeOf && S[^1].I == 0 && S[^2].I == 0)
             {
                 var b2 = Pop(); var a2 = Pop();
                 bool same = a2.X == b2.X;

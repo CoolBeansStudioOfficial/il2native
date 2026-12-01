@@ -10,6 +10,7 @@ sealed class Slot<T> where T : class
     public string Name(string s) { var old = t_name ?? "none"; t_name = s + typeof(T).Name; return old; }
     public int Count => t_count;
     public int Hit2() => ++Cache<T>.s_n;
+    public string Same() => (typeof(Cache<T>) == typeof(Cache<Pear>)) + " " + (typeof(Cache<T>) != typeof(Cache<Apple>)) + " " + typeof(T).IsSealed + " " + typeof(T).IsInterface + " " + typeof(T).IsValueType + " " + (typeof(T) == typeof(Pear));
     public int Hit() { Cache<T>.t_s = (Cache<T>.t_s ?? "") + "x"; return ++Cache<T>.t_n + Cache<T>.t_s.Length; }
     public string Current => t_name ?? "none";
 }
@@ -37,6 +38,7 @@ static class Program
             Console.WriteLine(a.GetType().GetMethod("Name")!.Invoke(a, new object[] { "x" }));
             Console.WriteLine(a.GetType().GetMethod("Name")!.Invoke(a, new object[] { "y" }));
             Console.WriteLine(p.GetType().GetProperty("Current")!.GetValue(p));
+            Console.WriteLine(p.GetType().GetMethod("Same")!.Invoke(p, null));
             Console.WriteLine(p.GetType().GetMethod("Hit2")!.Invoke(p, null));
             Console.WriteLine(p.GetType().GetMethod("Hit")!.Invoke(p, null) + " " + p.GetType().GetMethod("Hit")!.Invoke(p, null) + " " + a.GetType().GetMethod("Hit")!.Invoke(a, null));
             Console.WriteLine(a.GetType().GetProperty("Current")!.GetValue(a));
