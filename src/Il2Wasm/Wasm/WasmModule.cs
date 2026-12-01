@@ -71,6 +71,20 @@ internal sealed class WasmModule
 
     static readonly List<(int, string)>? s_sizes = Environment.GetEnvironmentVariable("IL2WASM_SIZES") == "1" ? [] : null;
     /// <summary>IL2WASM_SIZES_FILE=path: every function's encoded body size and name, one per line (a size report).</summary>
+    /// <summary>A report line with each lone surrogate (a name can hold one) written as \uXXXX, so that the report files encode.</summary>
+    public static string EscapeLoneSurrogates(string s)
+    {
+        System.Text.StringBuilder? b = null;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            bool lone = char.IsHighSurrogate(c) ? !(i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) : char.IsLowSurrogate(c) && !(i > 0 && char.IsHighSurrogate(s[i - 1]));
+            if (lone) { b ??= new System.Text.StringBuilder(s, 0, i, s.Length + 8); b.Append("\\u").Append(((int)c).ToString("x4")); }
+            else b?.Append(c);
+        }
+        return b?.ToString() ?? s;
+    }
+
     static readonly List<string>? s_sizesFile = Environment.GetEnvironmentVariable("IL2WASM_SIZES_FILE") is { Length: > 0 } ? [] : null;
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2WASM_DUMP") is { Length: > 0 } d ? d : null;
     /// <summary>The fields each loop and each call can store (Wasm/FieldLoads.cs); null: that pass is off.</summary>
@@ -588,7 +602,7 @@ internal sealed class WasmModule
             if (bodyInlines != null) foreach (var (off, scope) in bodyInlines) relInlines.Add((start + off, scope));
             code.Bytes(body.ToArray());
         }
-        if (s_sizesFile != null) { System.IO.File.WriteAllLines(Environment.GetEnvironmentVariable("IL2WASM_SIZES_FILE")!, s_sizesFile); s_sizesFile.Clear(); }
+        if (s_sizesFile != null) { System.IO.File.WriteAllLines(Environment.GetEnvironmentVariable("IL2WASM_SIZES_FILE")!, s_sizesFile.Select(EscapeLoneSurrogates), new System.Text.UTF8Encoding(false)); s_sizesFile.Clear(); }
         if (s_sizes != null)
         {
             Console.Error.WriteLine($"code {code.Length} bytes in {defined.Count} functions; largest:");
