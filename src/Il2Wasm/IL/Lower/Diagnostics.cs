@@ -110,3 +110,34 @@ namespace Il2Wasm.IL.Lower
         }
     }
 }
+
+namespace Il2Wasm.IL.Lower
+{
+    public sealed partial class IlCompiler
+    {
+        static readonly HashSet<string> s_blockingWaits = new(StringComparer.Ordinal)
+        {
+            "System.Threading.Tasks.Task.Wait", "System.Threading.Tasks.Task.WaitAll", "System.Threading.Tasks.Task.WaitAny",
+            "System.Threading.Tasks.Task`1.get_Result", "System.Runtime.CompilerServices.TaskAwaiter.GetResult",
+            "System.Runtime.CompilerServices.TaskAwaiter`1.GetResult", "System.Runtime.CompilerServices.ValueTaskAwaiter`1.GetResult",
+            "System.Threading.Thread.Join", "System.Threading.Thread.Sleep", "System.Threading.Monitor.Wait",
+            "System.Threading.WaitHandle.WaitOne", "System.Threading.WaitHandle.WaitAll", "System.Threading.WaitHandle.WaitAny",
+            "System.Threading.SemaphoreSlim.Wait", "System.Threading.ManualResetEventSlim.Wait", "System.Threading.CountdownEvent.Wait",
+            "System.Threading.Barrier.SignalAndWait",
+        };
+
+        /// <summary>SPEC 4.5: a blocking wait the compiler can see on the main thread is allowed and reported as a notice
+        /// (the browser's main thread never blocks: the runtime spins there). Seen: a call to one of .NET's blocking waits
+        /// from the program's own code outside compiler-made methods (lambdas, async and iterator bodies, which run where
+        /// they are scheduled).</summary>
+        internal void NoteBlockingWait(MethodDesc caller, MethodDesc callee, int ilOffset)
+        {
+            if (callee.OwningType is not MetadataType t || !s_blockingWaits.Contains($"{t.GetNamespace()}.{t.GetName()}.{callee.GetName()}")) return;
+            if (!IsProgramMethod(caller) || caller.GetName().Contains('<') && caller.GetName() != "<Main>$") return; // (top-level statements' Main is <Main>$)
+            for (var o = caller.OwningType as MetadataType; o != null; o = o.ContainingType)
+                if (o.GetName().Contains('<')) return;
+            Report(DiagnosticSeverity.Info, DiagnosticIds.MainThreadBlockingWait,
+                $"{t.GetName()}.{callee.GetName()} blocks; on the browser's main thread it spins until the wait ends (the main thread may not block)", caller, ilOffset);
+        }
+    }
+}

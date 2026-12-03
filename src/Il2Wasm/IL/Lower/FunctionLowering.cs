@@ -1457,6 +1457,7 @@ sealed partial class FunctionLowering
         // (an Interlocked or Volatile operation on a null location throws NullReferenceException before it reads or
         // writes, as desktop's does; a plain load of address 0 would not trap in the engine)
         if (IsLocationAccessCall(m)) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Op(WOp.Drop); }
+        C.NoteBlockingWait(_body.Method, m, n.ILOffset);
         if (TryIntrinsicCall(m, n)) return;
         var kind = (CallKind)n.Sub;
         if (IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true })

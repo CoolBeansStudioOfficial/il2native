@@ -18,6 +18,8 @@ for (const checked of [false, true]) {
   if (c.status !== 0) { console.error(c.stdout, c.stderr); process.exit(1); }
   // the diagnostic for the library with no WASM build (SPEC 6.4, 8): id, the probe's source line, the library
   if (!/Program\.cs\(\d+,\d+\): warning IL2W1001: P\/Invoke into 'nosuchlib'/.test(c.stderr)) { console.error('no IL2W1001 diagnostic at the source line:\n' + c.stderr); bad++; }
+  // the build notice for a blocking wait on the main thread (SPEC 4.5)
+  if (!/Program\.cs\(\d+,\d+\): info IL2W4001: Thread\.Sleep blocks/.test(c.stderr)) { console.error('no IL2W4001 notice:\n' + c.stderr); bad++; }
   // the source map beside the module (SPEC 6.3)
   const map = JSON.parse(readFileSync(out + '.map', 'utf8'));
   if (map.version !== 3 || !map.sources.some((f) => f.endsWith('HostImportProbe/Program.cs')) || map.mappings.length < 8) { console.error('source map:', JSON.stringify(map).slice(0, 300)); bad++; }
