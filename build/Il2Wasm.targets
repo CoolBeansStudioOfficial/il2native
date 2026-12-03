@@ -1,0 +1,43 @@
+<Project>
+  <!-- il2wasm in a project's own build (SPEC 2): `dotnet publish -p:Il2WasmPublish=true` builds the project as usual,
+       then compiles its output with il2wasm into $(PublishDir)$(AssemblyName).wasm, with the source map beside it and
+       the files a host needs (native libraries' WASM, host-import modules' JavaScript).
+       Import it from a project (or Directory.Build.targets): <Import Project="path/to/il2wasm/build/Il2Wasm.targets" />
+       Properties:
+         Il2WasmPublish        true: compile after publish
+         Il2WasmCompiler       the compiler's il2wasm.dll (default: this repository's Release build)
+         Il2WasmFramework      the framework directory (default: this repository's artifacts/framework)
+         Il2WasmOutput         the module (default: $(PublishDir)$(AssemblyName).wasm)
+         Il2WasmChecked        true: the checked build
+         Il2WasmMaxPages       the module's largest memory in 64 KiB pages
+         Il2WasmKeepMetadata   assemblies or types whose metadata is kept whole (semicolon-separated)
+         Il2WasmSourceMapUrl   the sourceMappingURL the module names
+         Il2WasmStateExports   true: the snapshot exports
+       Items: Il2WasmPlugin (plugin libraries). -->
+  <PropertyGroup>
+    <Il2WasmCompiler Condition="'$(Il2WasmCompiler)' == ''">$(MSBuildThisFileDirectory)../src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll</Il2WasmCompiler>
+    <Il2WasmFramework Condition="'$(Il2WasmFramework)' == ''">$(MSBuildThisFileDirectory)../artifacts/framework</Il2WasmFramework>
+  </PropertyGroup>
+
+  <Target Name="Il2WasmCompile" AfterTargets="Publish" Condition="'$(Il2WasmPublish)' == 'true'">
+    <PropertyGroup>
+      <_Il2WasmOutput>$(Il2WasmOutput)</_Il2WasmOutput>
+      <_Il2WasmOutput Condition="'$(_Il2WasmOutput)' == ''">$(PublishDir)$(AssemblyName).wasm</_Il2WasmOutput>
+      <_Il2WasmArgs>&quot;$(TargetPath)&quot; -o &quot;$(_Il2WasmOutput)&quot; --framework &quot;$(Il2WasmFramework)&quot;</_Il2WasmArgs>
+      <_Il2WasmArgs Condition="'$(Il2WasmChecked)' == 'true'">$(_Il2WasmArgs) --checked</_Il2WasmArgs>
+      <_Il2WasmArgs Condition="'$(Il2WasmStateExports)' == 'true'">$(_Il2WasmArgs) --state-exports</_Il2WasmArgs>
+      <_Il2WasmArgs Condition="'$(Il2WasmMaxPages)' != ''">$(_Il2WasmArgs) --max-pages $(Il2WasmMaxPages)</_Il2WasmArgs>
+      <_Il2WasmArgs Condition="'$(Il2WasmSourceMapUrl)' != ''">$(_Il2WasmArgs) --source-map-url &quot;$(Il2WasmSourceMapUrl)&quot;</_Il2WasmArgs>
+    </PropertyGroup>
+    <ItemGroup>
+      <_Il2WasmKeep Include="$(Il2WasmKeepMetadata)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_Il2WasmArgs Condition="'@(_Il2WasmKeep)' != ''">$(_Il2WasmArgs) @(_Il2WasmKeep->'--keep-metadata &quot;%(Identity)&quot;', ' ')</_Il2WasmArgs>
+      <_Il2WasmArgs Condition="'@(Il2WasmPlugin)' != ''">$(_Il2WasmArgs) @(Il2WasmPlugin->'--plugin &quot;%(FullPath)&quot;', ' ')</_Il2WasmArgs>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(Il2WasmCompiler)')" Text="il2wasm: no compiler at $(Il2WasmCompiler) (build src/Il2Wasm.Cli in Release, or set Il2WasmCompiler)" />
+    <Exec Command="dotnet &quot;$(Il2WasmCompiler)&quot; $(_Il2WasmArgs)" />
+    <Message Importance="high" Text="$(MSBuildProjectName) -> $([System.IO.Path]::GetFullPath('$(_Il2WasmOutput)'))" />
+  </Target>
+</Project>
