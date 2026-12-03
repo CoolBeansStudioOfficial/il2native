@@ -159,6 +159,11 @@ public sealed partial class IlCompiler
         return null;
     }
 
+    /// <summary>The type a generic parameter's DeclaringType gives (as .NET's): its type definition, or its method's declaring type; null for other types.</summary>
+    static TypeDesc? GenericParameterOwner(TypeDesc t) => t is GenericParameterDesc gp
+        ? gp.AssociatedTypeOrMethod switch { TypeDesc owner => owner, MethodDesc m => m.OwningType, _ => null }
+        : null;
+
     WasmFunction Thrower(MethodDesc m, string ns, string type, string message)
     {
         var f = Module.AddFunction(m.ToString(), Sig(m));
@@ -462,6 +467,7 @@ public sealed partial class IlCompiler
             if (_typeTables.ContainsKey("generic_args")) foreach (var a in t.Instantiation) Add(a);
             if (_instances != null && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) Add(gi.GetTypeDefinition());
             if (_typeTables.ContainsKey("declaring") && t is MetadataType { ContainingType: { } ct }) Add(ct);
+            if (_typeTables.ContainsKey("declaring") && GenericParameterOwner(t) is { } gpo) Add(gpo);
             if (_typeTables.ContainsKey("array_of") && !all) foreach (var x in _types.ToList()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) Add(x);
         }
         _allTypesReflectable = all;
@@ -642,6 +648,7 @@ public sealed partial class IlCompiler
             return a;
         }
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
+        // (a generic parameter's DeclaringType: the generic type it belongs to, or the declaring type of its generic method)
         if (_typeNames != null)
         {
             var nb = new List<byte>();
@@ -707,7 +714,7 @@ public sealed partial class IlCompiler
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),
                 "interfaces" => t => (Ids(t.RuntimeInterfaces), 0),
                 "generic_args" => t => (Ids(Enumerable.Range(0, t.Instantiation.Length).Select(i => t.Instantiation[i])), 0),
-                "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType)),
+                "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType ?? GenericParameterOwner(t))),
                 "attrs" => t => (null, Attributes(t)),
                 "array_of" => t => (null, IdOr(ArrayOfTable().GetValueOrDefault(t))),
                 "array_decl" => t => (null, IdOr(ArrayDeclaredTable().GetValueOrDefault(t))),

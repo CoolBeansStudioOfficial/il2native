@@ -1697,6 +1697,8 @@ namespace Il2Wasm.Runtime
             if (w == 0) return;
             int o = w <= PrefixMark ? b + ArenaPrefix : b;
             if (mode == 2) { MsReachObject(b, o); return; }
+            // (an immortal object, count below zero (Memory/Immortals.cs: held to the program's end), is a root: what it holds is live)
+            if (mode == 3) { if (Mem.LoadI32(o) < 0 && TypeInfo.FullName(Mem.LoadI32(o + 4)) != null) MsMark(o); return; }
             if (mode == 0)
             {
                 string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
@@ -1870,6 +1872,7 @@ namespace Il2Wasm.Runtime
                 for (int a = tls; a + 4 <= tlsEnd; a += 4) MsMark(Mem.LoadI32(a));
                 for (int a = stack; a + 4 <= stack + Threads.StackSize; a += 4) MsMark(Mem.LoadI32(a));
             }
+            MsEach(3, "", 0);
             bool overflow = false;
             while (s_rtop > 0)
             {

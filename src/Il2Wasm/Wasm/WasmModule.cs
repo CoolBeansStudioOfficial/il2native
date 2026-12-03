@@ -576,6 +576,9 @@ internal sealed class WasmModule
         var relLines = new List<LineEntry>();
         var relInlines = new List<(int, int)>();
         code.U32(defined.Count);
+        // (the line table gives the last position at or before an offset: a function after one with lines starts with "no line",
+        // so a library frame there is not shown at the program's last line)
+        bool lineOpen = false;
         foreach (var f in defined)
         {
             var body = new Writer();
@@ -586,9 +589,10 @@ internal sealed class WasmModule
             var bodyLines = new List<(int off, int pos)>();
             List<(int off, int scope)>? bodyInlines = null;
             int lastPos = -1;
+            if (lineOpen) { bodyLines.Add((0, -1)); lineOpen = false; }
             foreach (var ins in f.Body)
             {
-                if (ins.Pos >= 0 && ins.Pos != lastPos) { bodyLines.Add((body.Length, ins.Pos)); lastPos = ins.Pos; }
+                if (ins.Pos >= 0 && ins.Pos != lastPos) { bodyLines.Add((body.Length, ins.Pos)); lastPos = ins.Pos; lineOpen = true; }
                 if (ins.Inl != 0 && ins.Op is Op.Call or Op.CallIndirect or Op.Throw or Op.ThrowRef) (bodyInlines ??= []).Add((body.Length, ins.Inl));
                 try { EncodeInstr(body, ins, TypeOf); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
             }
