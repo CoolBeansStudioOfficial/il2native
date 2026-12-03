@@ -5,7 +5,7 @@ How a .NET project, its NuGet packages and its P/Invokes reach a module (SPEC 8,
 ## 1. A project as input
 
 ```
-il2wasm-il <project | directory | assembly> -o <module.wasm> [--checked] [--framework <dir>]
+il2wasm <project | directory | assembly> -o <module.wasm> [--checked] [--framework <dir>]
            [-c <configuration>] [-p:<name>=<value>]... [-r <assembly>]... [--no-build]
 ```
 
@@ -53,7 +53,7 @@ naming it, with a build warning. `SetLastError` is honoured.
 Link time and run time:
 
 - The module's custom section `il2wasm.natives` lists each linked library (name, file, memory base, stack, table size).
-  `il2wasm-il` copies the libraries' `.wasm` next to the module; `host/natives.mjs` (used by `host/run.mjs` and the
+  `il2wasm` copies the libraries' `.wasm` next to the module; `host/natives.mjs` (used by `host/run.mjs` and the
   worker) instantiates them on the module's memory before the module.
 - A library whose entry point is missing throws `EntryPointNotFoundException`; one with no WASM build throws
   `DllNotFoundException`, as .NET does when the library is missing; each with a build warning naming the library
@@ -72,7 +72,7 @@ none). A program's own libraries come from its packages, as in section 2.
 
 `node tools/packages.mjs [native|managed|json] [--checked-only|--shipped-only]` builds the native library twice
 (WASM, and a Windows DLL for the oracle), packs it with its managed wrapper into a local feed, runs each probe under
-.NET (the oracle), compiles it with `il2wasm-il <project>`, and compares byte for byte, as shipped and checked.
+.NET (the oracle), compiles it with `il2wasm <project>`, and compares byte for byte, as shipped and checked.
 
 - `native`: `tests/Packages/PInvokeProbe`: scalars, bool, char, strings, arrays, `ref`, structs by value and result,
   pointers, `LibraryImport`, a missing entry point and a missing library.

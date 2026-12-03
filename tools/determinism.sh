@@ -8,7 +8,7 @@ items=${*:-hello bench thread canon cm}
 export DOTNET_GCHeapHardLimit=0x300000000
 out=tests/out/det; mkdir -p $out/$label tests/out/cb
 node tools/build-corelib.mjs > /dev/null 2>&1
-dotnet build src/Il2Wasm.IL.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
+dotnet build src/Il2Wasm.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
 dotnet build tests/Il2Wasm.IL.Tests -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
 export IL2WASM_FRAMEWORK="$(pwd -W 2>/dev/null || pwd)/artifacts/framework"
 T=tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.dll
@@ -39,6 +39,6 @@ for it in $items; do
     cm)
       DLL=$(ls /c/Users/Levi/AppData/Local/il2wasm/netwasm/work-*/cases/library-System.ComponentModel.Tests/bin/Release/net11.0/win-x86/case.dll 2>/dev/null | head -1)
       [ -z "$DLL" ] && DLL=$(ls /c/Users/Levi/hl/nw-cache/work-*/cases/library-System.ComponentModel.Tests/bin/Release/net11.0/win-x86/case.dll 2>/dev/null | head -1)
-      dotnet src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll "$DLL" -o $out/$label/cm.wasm --max-pages 65536 > /dev/null 2>&1; sum $out/$label/cm.wasm cm ;;
+      dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll "$DLL" -o $out/$label/cm.wasm --max-pages 65536 > /dev/null 2>&1; sum $out/$label/cm.wasm cm ;;
   esac
 done

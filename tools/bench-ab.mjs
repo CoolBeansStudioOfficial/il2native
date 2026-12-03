@@ -17,7 +17,6 @@ const builds = args.filter((a, i) => a.includes('=') && !a.startsWith('--') && i
 const out = join(root, 'tests', 'out', 'bench-ab');
 mkdirSync(out, { recursive: true });
 const src = join(root, 'tools', 'bench');
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
 for (const b of builds) {
   b.wasm = join(out, `bench-${b.name}.wasm`);
   // (the IL front end, tools/il-build.mjs)

@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/.."
 P=${1:-diopen}
 export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_NAMES=1
-dotnet build src/Il2Wasm.IL.Cli -c Release -v q -nologo 2>&1 | grep -E "rror\(s\)"
+dotnet build src/Il2Wasm.Cli -c Release -v q -nologo 2>&1 | grep -E "rror\(s\)"
 D=$(node -e "console.log(require('path').join(process.cwd(),'tests','out','packages'))")
 for m in 1 0; do
   IL2WASM_NO_CANONICAL=$m node tools/packages.mjs $P --shipped-only 2>&1 | grep -E "shipped:|rror"

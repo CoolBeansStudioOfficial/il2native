@@ -1,15 +1,15 @@
-# Builds the compiler and runs the conformance suite in checked mode (freed memory poisoned, every function
-# type-checked): docs/AUDIT.md, step 1. The library's sources are fetched by the compiler on first use
-# (dotnet/runtime at its pinned tag) and cached between runs. The Godot checks skip themselves without the editor.
+# Builds the compiler and the framework (tools/build-corelib.mjs: CoreLib from dotnet/runtime's sources at the pinned
+# tag, fetched and cached, plus the stock browser-wasm runtime pack's IL), then runs the IL tests in the shipped and the
+# checked build (freed memory poisoned, counts verified).
 name: ci
 on:
   push:
     branches: [main]
   pull_request:
 jobs:
-  suite:
+  tests:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -24,8 +24,10 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~\AppData\Local\il2wasm
-          key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Compiler/Library.cs') }}
-      - run: dotnet build -c Debug --nologo
-      - run: dotnet run --project tests/Il2Wasm.Tests
-      # (and as shipped: a checked build never uses freed memory again, so only this run reuses it)
-      - run: dotnet run --project tests/Il2Wasm.Tests --no-build -- --unchecked
+          key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Upstream/**/manifest.txt') }}
+      - run: dotnet build il2wasm.sln -c Release --nologo
+      - run: node tools/build-corelib.mjs
+      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
+      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
+        env:
+          IL2WASM_IL_CHECKED: '1'

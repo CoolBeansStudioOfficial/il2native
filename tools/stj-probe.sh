@@ -12,7 +12,7 @@ git checkout -q --detach "$sha" || exit 3
 git checkout -q origin/main -- tools/packages.mjs
 echo "stj-probe at $(git log --oneline -1 | cut -c1-90)"
 node tools/build-corelib.mjs > /dev/null 2>&1
-dotnet build src/Il2Wasm.IL.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
+dotnet build src/Il2Wasm.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
 export DOTNET_GCHeapHardLimit=$(printf '0x%X' $((gb * 1024 * 1024 * 1024)))
 node tools/watch-run.mjs --gb "$gb" --timeout 3000 -- node tools/packages.mjs stj --shipped-only
 echo "exit $?"

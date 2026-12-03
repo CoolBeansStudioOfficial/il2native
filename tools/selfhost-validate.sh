@@ -1,21 +1,21 @@
 #!/bin/bash
-# Self-host validation (SPEC 10): the self-hosted il2wasm-il (il2wasm-il compiled by the .NET build of itself) compiles each program, and its
+# Self-host validation (SPEC 10): the self-hosted il2wasm (il2wasm compiled by the .NET build of itself) compiles each program, and its
 # module must be byte-identical to the .NET build's; time and peak private bytes of each self-hosted run. Through heavy.sh, on the homelab:
 #   bash tools/hl-detach.sh main validate bash tools/selfhost-validate.sh [program.cs ...]
 SRC=$(cd "$(dirname "$0")/.." && pwd -W)
 cd "$SRC" || exit 2
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 export DOTNET_GCHeapHardLimit=0x300000000 IL2WASM_FRAMEWORK="$SRC/artifacts/framework"
-for p in src/Il2Wasm.IL.Cli tools/selfhost-il/Csc; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
+for p in src/Il2Wasm.Cli tools/selfhost-il/Csc; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
 node tools/build-corelib.mjs 2>&1 | tail -1
 OUT=tests/out/validate
 mkdir -p $OUT
-IL=src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll
+IL=src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll
 CSC=tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll
 DN=${DOTNET_ROOT:-/c/Program Files/dotnet}
 REF=$(cygpath -m "$(ls -d "$DN/packs/Microsoft.NETCore.App.Ref/"*/ref/net11.0 | tail -1)")
 P() { echo "$1" | sed 's|^/c||; s|^[A-Za-z]:||'; }
-echo "== the self-hosted compiler: il2wasm-il compiling itself"
+echo "== the self-hosted compiler: il2wasm compiling itself"
 s=$(date +%s)
 node tools/watch-run.mjs --gb 12 --timeout 3000 -- dotnet $IL $IL -o $OUT/self.wasm --max-pages 65536 2>&1 | grep -E "watch|error"
 echo "built in $(( $(date +%s) - s )) s: $(stat -c %s $OUT/self.wasm) bytes"

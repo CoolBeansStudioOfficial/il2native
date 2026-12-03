@@ -42,7 +42,7 @@ public static class PhaseLog
             }
             if (p.PrivateMemorySize64 > limit)
             {
-                Console.Error.WriteLine($"il2wasm-il: error: private bytes {p.PrivateMemorySize64 >> 20} MB passed IL2WASM_IL_MEM_LIMIT={mb} MB at {s_clock.Elapsed.TotalSeconds:F1} s");
+                Console.Error.WriteLine($"il2wasm: error: private bytes {p.PrivateMemorySize64 >> 20} MB passed IL2WASM_IL_MEM_LIMIT={mb} MB at {s_clock.Elapsed.TotalSeconds:F1} s");
                 Environment.Exit(3);
             }
         }, null, 250, 250);

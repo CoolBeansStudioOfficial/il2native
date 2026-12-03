@@ -10,7 +10,7 @@
 //   node tools/il-rcstats.mjs share planSites.tsv plan.json naiveSites.tsv naive.json
 //   node tools/il-rcstats.mjs live sites.tsv run.json [--oracle oracle.json --asm <program assembly>] [--top N]
 //   node tools/il-rcstats.mjs run <program.cs | program.dll> [--naive-only] [--top N] [--keep dir] [--json out.json]
-//        [--live [--oracle oracle.json]] [--expected out.txt] [--fw dir] [--cli il2wasm-il.dll] [--tests Il2Wasm.IL.Tests.dll] [-- program arguments]
+//        [--live [--oracle oracle.json]] [--expected out.txt] [--fw dir] [--cli il2wasm.dll] [--tests Il2Wasm.IL.Tests.dll] [-- program arguments]
 //     compiles the program twice (as configured, and with IL2WASM_MEM_NAIVE=1), runs both, and reports each and the
 //     removal share. A .cs is compiled against the framework by the IL tests' `framework` mode, a .dll (a dotnet build
 //     output) by the CLI. The switches of the environment (IL2WASM_NO_*) go to the first build.
@@ -289,7 +289,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const o = {
       top, by, args: progArgs, naiveOnly: args.includes('--naive-only'), live: args.includes('--live'), keep: opt('--keep'), json: opt('--json'), expected: opt('--expected'), oracle: opt('--oracle'),
       fw: opt('--fw', process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework')),
-      cli: opt('--cli', join(root, 'src', 'Il2Wasm.IL.Cli', 'bin', 'Release', 'net11.0', 'il2wasm-il.dll')),
+      cli: opt('--cli', join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', 'il2wasm.dll')),
       tests: opt('--tests', join(root, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll')),
     };
     if (o.live) process.env.IL2WASM_IL_COUNT_OBJECTS = '1';

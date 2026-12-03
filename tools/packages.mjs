@@ -1,11 +1,11 @@
 // Proof 2 (SPEC 13): a .NET project with NuGet packages and a P/Invoke into a native library shipped in a package
-// as WASM, compiled by il2wasm-il from the project file; its output must equal .NET's, checked and as shipped.
+// as WASM, compiled by il2wasm from the project file; its output must equal .NET's, checked and as shipped.
 //   node tools/packages.mjs [native|managed] [--checked-only]
 // Probes: stj (SysJsonProbe: System.Text.Json with its source generator), native (PInvokeProbe: the native library), managed (PackagesProbe: System.Collections.Immutable), json (JsonProbe: Newtonsoft.Json; opt-in, its compile needs over 8 GB today).
 // Steps: the native library (tests/Packages/NativeLib/nativelib.c) built twice with Emscripten's clang: a WASM side
 // module (shared memory) and, for the .NET oracle, a Windows DLL; packed with its managed wrapper into a local feed
 // at a version from the sources' hash; the probe (tests/Packages/PInvokeProbe) built and run under .NET; then
-// `il2wasm-il <project>` and the module run on host/run.mjs. Everything is written under tests/out/packages.
+// `il2wasm <project>` and the module run on host/run.mjs. Everything is written under tests/out/packages.
 // Environment: EMSDK (default C:/tools/emsdk), IL2WASM_FRAMEWORK (else artifacts/framework here or in the main checkout).
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -54,7 +54,7 @@ const feed = join(out, 'feed');
 const props = [`-p:NativeLibVersion=${version}`, `-p:NativeLibFeed=${feed}`, `-p:NativeOut=${join(out, 'native')}`];
 if (needNative && !existsSync(join(feed, `il2wasm.samples.nativelib.${version}.nupkg`)))
   must('dotnet', ['pack', join(libDir, 'NativeLib.csproj'), '-c', 'Release', '-o', feed, '-nologo', '-v', 'q', ...props]);
-// 3. the probes: the oracle under .NET, then il2wasm-il from the project file, checked and as shipped
+// 3. the probes: the oracle under .NET, then il2wasm from the project file, checked and as shipped
 const lines = (t) => t.replaceAll('\r\n', '\n');
 const which = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const probes = (which.length ? which : ['native', 'managed']).filter((p) => ['native', 'managed', 'json', 'stj', 'markdig', 'di', 'diopen'].includes(p));
@@ -71,13 +71,13 @@ for (const name of probes) {
   writeFileSync(join(dir, 'expected.txt'), oracle);
   for (const mode of only) {
     const wasm = join(dir, mode, 'probe.wasm');
-    const cli = ['Release', 'Debug'].map((c) => join(root, 'src', 'Il2Wasm.IL.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm-il.exe' : 'il2wasm-il')).find(existsSync);
-    if (!cli) throw new Error('no il2wasm-il: dotnet build src/Il2Wasm.IL.Cli -c Release');
+    const cli = ['Release', 'Debug'].map((c) => join(root, 'src', 'Il2Wasm.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm')).find(existsSync);
+    if (!cli) throw new Error('no il2wasm: dotnet build src/Il2Wasm.Cli -c Release');
     const t0 = performance.now();
     const c = run(cli, [probe, '--no-build', '-o', wasm, '--framework', framework(), ...props, ...(mode === 'checked' ? ['--checked'] : [])]);
     const warnings = (c.stderr ?? '').split('\n').filter((l) => l.startsWith('warning:'));
     if (process.env.IL2WASM_TRACE_CANON === '1') for (const l of new Set((c.stderr ?? '').split('\n').filter((x) => x.startsWith('open instance')))) console.log(l);
-    if (c.status !== 0) { console.log(`${name} ${mode}: il2wasm-il failed (${c.status})\n${c.stderr}`); failed++; continue; }
+    if (c.status !== 0) { console.log(`${name} ${mode}: il2wasm failed (${c.status})\n${c.stderr}`); failed++; continue; }
     const r = run('node', [join(root, 'host', 'run.mjs'), wasm], { timeout: 120_000 });
     const got = lines(r.stdout ?? '');
     writeFileSync(join(dir, mode, 'output.txt'), got);

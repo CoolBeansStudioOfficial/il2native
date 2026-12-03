@@ -24,7 +24,7 @@ public interface IPlugin { int InterfaceVersion { get; } string Name { get; } vo
 ```
 
 `InterfaceVersion` returns `PluginContext.InterfaceVersion` (8). The embedder adds plugins to `IlCompiler.Plugins`
-(in process); they run in the order added. `il2wasm-il --plugin library.dll` (repeatable) loads a library into the compiler's
+(in process); they run in the order added. `il2wasm --plugin library.dll` (repeatable) loads a library into the compiler's
 own load context through `PluginLoader.Load` (one instance of each public class that implements `IPlugin` and has a
 parameterless constructor), so the plugin binds to the compiler's own `Il2Wasm.IL`. When the compiler is self-hosted,
 plugins are compiled into the toolchain module instead. `IlCompiler.ProgramModules`
