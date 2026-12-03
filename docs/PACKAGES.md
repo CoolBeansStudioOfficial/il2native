@@ -80,3 +80,23 @@ none). A program's own libraries come from its packages, as in section 2.
 - `json`: `tests/Packages/JsonProbe`: Newtonsoft.Json. Opt-in: its compile exceeds 8 GB today.
 
 The oracle runs on Windows, so the probes avoid what differs by OS (ANSI strings past ASCII, exception messages).
+
+## Host imports from a package (SPEC 6.1, 8.2)
+
+A package gives C# code something of its host (the page's DOM, an engine's loader) through ordinary P/Invokes marked
+`[WasmImportLinkage]` (System.Runtime.InteropServices, as NativeAOT-LLVM reads them):
+
+```csharp
+[DllImport("page", EntryPoint = "set_title"), WasmImportLinkage]
+static extern void SetTitle([MarshalAs(UnmanagedType.LPUTF8Str)] string title);
+```
+
+Each becomes an import of the module (module `page`, field `set_title`) with the P/Invoke's marshalling generated at
+compile time, the same as a call into a native library, and no library linked. The package carries the JavaScript that
+implements the import module beside its assembly (or under `runtimes/browser-wasm/native/`): `page.imports.mjs`, whose
+default export takes `{ memory, exports }` and returns the functions. il2wasm copies the file of every import module
+the program uses next to the module and lists them in the `il2wasm.hostimports` section; the hosts load them
+(`host/natives.mjs`). Callbacks from the host are `[UnmanagedCallersOnly(EntryPoint = ...)]` exports in the package,
+which are roots. Nothing about it is special to one package: a web framework, an engine package and a test use the
+same path, and a host that wants a module to have less supplies other functions. Check: `node tools/host-imports-check.mjs`
+(tests/Packages/HostImportProbe, shipped and checked).

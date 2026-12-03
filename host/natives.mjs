@@ -63,3 +63,25 @@ export function linkNatives(module, memory, read, { worker = false } = {}) {
   }
   return linked;
 }
+
+// Host imports a package declares ([WasmImportLinkage] P/Invokes, src/Il2Wasm/IL/Lower/NativeLibraries.cs): the
+// module's `il2wasm.hostimports` section lists, per import module, the JavaScript file the package carried
+// (`<module>.imports.mjs`, copied next to the module). Its default export takes { memory, exports } (exports() gives
+// the instance's exports once it exists) and returns that import module's functions.
+
+/** The host-import modules a module names: [{ module, file }]. */
+export function hostImportFiles(module) {
+  const sections = WebAssembly.Module.customSections(module, 'il2wasm.hostimports');
+  if (!sections.length) return [];
+  return new TextDecoder().decode(sections[0]).split('\n').filter((l) => l).map((l) => { const [name, file] = l.split('\t'); return { module: name, file }; });
+}
+
+/** Loads each host-import module's JavaScript (url(file) gives the URL to import) and returns { [module]: functions }. */
+export async function loadHostImports(module, memory, url) {
+  const linked = {};
+  for (const { module: name, file } of hostImportFiles(module)) {
+    const glue = await import(url(file));
+    linked[name] = glue.default({ memory, exports: () => moduleExports });
+  }
+  return linked;
+}

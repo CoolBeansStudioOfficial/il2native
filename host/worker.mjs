@@ -3,7 +3,8 @@
 import { workerData, parentPort } from 'node:worker_threads';
 import { writeSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { linkNatives } from './natives.mjs';
+import { linkNatives, bindNatives, loadHostImports } from './natives.mjs';
+import { pathToFileURL } from 'node:url';
 import { il2wasmImports, threadImports } from './engine.mjs';
 
 const { module, memory } = workerData;
@@ -17,6 +18,7 @@ const out = {
 };
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out) } };
 Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(workerData.argv[0]), f)), { worker: true })); // (host/natives.mjs)
+Object.assign(imports, await loadHostImports(module, memory, (f) => pathToFileURL(join(dirname(workerData.argv[0]), f)).href));
 for (const imp of WebAssembly.Module.imports(module)) {
   if (imp.kind !== 'function') continue;
   imports[imp.module] ??= {};
@@ -24,6 +26,7 @@ for (const imp of WebAssembly.Module.imports(module)) {
 }
 const trace = process.env.IL2WASM_TRACE_THREADS ? (m) => writeSync(2, `[worker ${m}]\n`) : () => {};
 const instance = new WebAssembly.Instance(module, imports);
+bindNatives(instance.exports);
 function run({ args, background }) {
   trace(`run thread ${args[2]}`);
   // (the memory may have grown since it was sent to this worker: growing it by nothing makes this thread's instance see

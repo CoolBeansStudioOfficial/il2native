@@ -5,8 +5,9 @@ import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { il2wasmImports, threadImports } from './engine.mjs';
 import { startIo } from './http.mjs';
 import { openSnapshot } from './snapshot.mjs';
-import { linkNatives, bindNatives } from './natives.mjs';
+import { linkNatives, bindNatives, loadHostImports } from './natives.mjs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 const file = args[0];
@@ -67,6 +68,8 @@ const spawned = () => { threadsStarted = true; if (!threaded) { flush(); threade
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, spawned) } };
 // the native libraries the module links (host/natives.mjs), from the module's directory
 Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(file), f))));
+// the host imports the program's packages declare, with the JavaScript they carried (host/natives.mjs)
+Object.assign(imports, await loadHostImports(module, memory, (f) => pathToFileURL(join(dirname(file), f)).href));
 // any other import is an engine boundary method: log the call (stub boundary, proof 3)
 for (const imp of WebAssembly.Module.imports(module)) {
   if (imp.kind !== 'function') continue;
