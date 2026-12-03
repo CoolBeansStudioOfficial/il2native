@@ -147,7 +147,7 @@ public sealed partial class IlCompiler
             if (_pinvokes.TryGetValue((lib, entry), out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
             if (_libraries.Contains(lib)) return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
             if (LinkedNativeFunction(m, em, md, entry) is { } linked) return linked; // (a library shipped as WASM: NativeLibraries.cs)
-            Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): the library has no WASM build; the call throws DllNotFoundException");
+            Warn(DiagnosticIds.LibraryWithoutWasm, $"P/Invoke into '{md.Module}' ({entry}): the library has no WASM build in {(PackageOf((EcmaModule)em.Module) is { } pkg ? "the package " + pkg : "the assembly " + ((EcmaModule)em.Module).Assembly.GetName().Name)}; the call throws DllNotFoundException", m);
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
         }
         if (em.IsInternalCall)

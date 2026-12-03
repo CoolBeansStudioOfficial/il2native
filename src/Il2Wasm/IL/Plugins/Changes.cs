@@ -177,7 +177,7 @@ public sealed partial class PluginContext
         using (var ps = File.Create(Path.ChangeExtension(dll, ".pdb")))
         {
             var r = comp.Emit(ds, ps, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
-            var errors = r.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && d.Id != "CS0122").ToList();
+            var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error && d.Id != "CS0122").ToList();
             if (!r.Success && errors.Count > 0)
             {
                 foreach (var e in errors.Take(20)) Report(PluginSeverity.Error, "IL2WASMP01", "generated source " + name + ": " + e);

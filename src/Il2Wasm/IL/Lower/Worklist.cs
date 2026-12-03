@@ -373,8 +373,8 @@ public sealed partial class IlCompiler
         }
         last._solver?.CheckEncodable();
         var bytes = last.Emit(main!);
-        Warnings.AddRange(last.Warnings);
-        FinalTypes = last.FinalTypeMap(); FinalEscape = last._escape;
+        Diagnostics.AddRange(last.Diagnostics);
+        FinalTypes = last.FinalTypeMap(); FinalEscape = last._escape; SourceMap = last.SourceMap;
         return bytes;
     }
 

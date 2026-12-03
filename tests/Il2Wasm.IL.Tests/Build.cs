@@ -39,7 +39,7 @@ static class Build
         using (var ps = File.Create(pdb))
         {
             var r = c.Emit(ds, ps, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
-            var errors = r.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
             if (errors.Count > 0) throw new Exception($"{name} does not compile:\n" + string.Join("\n", errors.Take(20)));
         }
         return dll;

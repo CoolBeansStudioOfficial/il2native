@@ -54,8 +54,8 @@ public sealed partial class IlCompiler
                 Ir.Constants.Generations = true;
                 var again = NewRestart(false);
                 var bytes = again.Compile(entry);
-                Warnings.AddRange(again.Warnings);
-                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                Diagnostics.AddRange(again.Diagnostics);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
                 return bytes;
             }
         }
@@ -119,8 +119,8 @@ public sealed partial class IlCompiler
             {
                 var again = NewRestart(true);
                 var bytes = again.Compile(entry);
-                Warnings.AddRange(again.Warnings);
-                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                Diagnostics.AddRange(again.Diagnostics);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
                 return bytes;
             }
             finally { Ir.Constants.Threads = false; }

@@ -67,7 +67,6 @@ public sealed partial class IlCompiler
     readonly int[] _literalAt;
     IAddress? _nameTable;
     int[] _finalIds = [];
-    public readonly List<string> Warnings = [];
     /// <summary>A static method of no arguments returning an int, exported as il2wasm_live (the tests' leak check: the
     /// blocks the allocator holds).</summary>
     public MethodDesc? LiveCounter;
@@ -226,7 +225,7 @@ public sealed partial class IlCompiler
         var c = h.C = FreshRound(0, final);
         c._main = c.Reach(entry);
         // (round 0's warnings are reported with the encoded round's, as when this compiler ran round 0 itself)
-        Warnings.AddRange(c.Warnings);
+        Diagnostics.AddRange(c.Diagnostics);
         h.Facts = c.Facts.Close(c.SlotImplementations(), c._constructedOrder);
     }
 
@@ -279,8 +278,8 @@ public sealed partial class IlCompiler
         h.C = null; h.Facts = null;
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
-        Warnings.AddRange(c.Warnings);
-        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape;
+        Diagnostics.AddRange(c.Diagnostics);
+        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
         return bytes;
     }
 
@@ -348,7 +347,7 @@ public sealed partial class IlCompiler
                 facts = nf;
                 if (same) { fixedPoint = true; break; }
             }
-            if (!fixedPoint) Warnings.Add($"rounds: the solve-only rounds stopped at their bound of {bound} before the facts' fixed point");
+            if (!fixedPoint) Warn(DiagnosticIds.RoundsBound, $"rounds: the solve-only rounds stopped at their bound of {bound} before the facts' fixed point");
             round++;
             last = Fresh(round, true);
             bool canonBefore = s_canonKnown;
@@ -370,8 +369,9 @@ public sealed partial class IlCompiler
         }
         if (trace) Console.Error.WriteLine($"round {round} (encoded): {last!._functions.Count} methods");
         var bytes = last.Emit(main!);
-        Warnings.AddRange(last.Warnings);
+        Diagnostics.AddRange(last.Diagnostics);
         FinalTypes = last.FinalTypeMap();
+        SourceMap = last.SourceMap;
         FinalEscape = last._escape;
         return bytes;
     }
@@ -848,14 +848,14 @@ public sealed partial class IlCompiler
             // .NET throws where the platform lacks a feature, catchable, instead of a trap that ends the program)
             if (typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Wasm.Runtime", "MissingCapabilityAttribute") == true)
             {
-                Warnings.Add($"{m} needs a capability the module does not have: it throws PlatformNotSupportedException");
+                Warn(DiagnosticIds.NeedsCapability, $"{m} needs a capability the module does not have: it throws PlatformNotSupportedException", m);
                 var pe = new Emitter(f);
                 pe.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
                 pe.Op(WOp.Unreachable);
                 return;
             }
             // (any other member without a body, a method the runtime would implement: the same catchable exception, not a trap)
-            Warnings.Add($"{m} has no IL body: it throws PlatformNotSupportedException");
+            Warn(DiagnosticIds.NoBody, $"{m} has no IL body: it throws PlatformNotSupportedException", m);
             var ne = new Emitter(f);
             ne.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
             ne.Op(WOp.Unreachable);
@@ -886,7 +886,7 @@ public sealed partial class IlCompiler
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
         {
             if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
-            Warnings.Add("not compiled: " + e.Message);
+            Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
             f.Body.Clear(); f.Locals.Clear(); new Emitter(f).Op(WOp.Unreachable);
         }
     }
@@ -1537,7 +1537,7 @@ public sealed partial class IlCompiler
                 break;
             default:
                 if (!Lenient) throw new NotSupportedException($"the intrinsic {key}");
-                Warnings.Add("missing intrinsic " + key);
+                Warn(DiagnosticIds.MissingIntrinsic, "missing intrinsic " + key);
                 e.Op(WOp.Unreachable);
                 return true;
         }

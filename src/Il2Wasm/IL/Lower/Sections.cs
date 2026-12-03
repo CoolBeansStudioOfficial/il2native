@@ -55,7 +55,7 @@ public sealed partial class IlCompiler
                 var section = name[SectionResourcePrefix.Length..];
                 if (section.Length == 0 || section == "name" || section.StartsWith("il2wasm.", StringComparison.Ordinal))
                 {
-                    Warnings.Add($"IL2W0002: {m.Assembly.GetName().Name}: the resource {name} names a section the compiler writes itself; left out");
+                    Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Warning, DiagnosticIds.ReservedSection, $"the resource {name} names a section the compiler writes itself; left out") { Assembly = m.Assembly.GetName().Name });
                     continue;
                 }
                 var dir = m.PEReader.PEHeaders.CorHeader!.ResourcesDirectory;

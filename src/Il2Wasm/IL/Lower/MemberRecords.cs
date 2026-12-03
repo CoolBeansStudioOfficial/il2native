@@ -99,7 +99,7 @@ public sealed partial class IlCompiler
         }
         foreach (var k in KeepMetadata)
             if (!_keptList.Any(t => FullNameOf((MetadataType)t) == k) && !_ctx.Modules.Any(m => m.Assembly.GetName().Name == k))
-                Warnings.Add($"keep-metadata: no assembly or type named {k}");
+                Warn(DiagnosticIds.KeepMetadataUnknown, $"keep-metadata: no assembly or type named {k}");
         return _keptList;
     }
 
@@ -126,7 +126,7 @@ public sealed partial class IlCompiler
         Facts.Flow.GenericMethods = (t, name, scope) => GenericMethodsOf(t, name, scope);
         Facts.Flow.ExactTypes = (m, n) => Solution?.ExactTypes(m, n);
         Facts.Flow.TypeSetsReady = () => Solution?.TypeSetsSolved == true;
-        var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warnings.Add("reflection: " + w); });
+        var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warn(DiagnosticIds.ReflectionUnfollowed, "reflection: " + w); });
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
         var seen = new HashSet<MemberQuery>(qs);
         void Add(MemberQuery q) { if (seen.Add(q)) qs.Add(q); }

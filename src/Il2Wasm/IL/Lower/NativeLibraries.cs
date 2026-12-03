@@ -95,19 +95,22 @@ public sealed partial class IlCompiler
     void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next._hostModules = _hostModules; next.FindNativeLibraries(_libraryDirs); }
 
     /// <summary>Copies the WASM builds of the libraries the module links next to it, where the host looks.</summary>
+    /// <summary>The files a host needs beside the module: the native libraries' WASM builds any round linked and the
+    /// JavaScript of the host-import modules the program uses.</summary>
+    public IEnumerable<string> FilesBesideModule()
+    {
+        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path))) yield return lib.Path;
+        foreach (var mod in _hostModules) if (_hostGlue.TryGetValue(mod, out var glue)) yield return glue;
+    }
+
+    /// <summary>Copies FilesBesideModule into the module's directory.</summary>
     public void CopyNativeLibraries(string dir)
     {
-        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path)))
+        foreach (var f in FilesBesideModule())
         {
-            var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(lib.Path));
-            if (!string.Equals(System.IO.Path.GetFullPath(lib.Path), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(lib.Path, to, true);
+            var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(f));
+            if (!string.Equals(System.IO.Path.GetFullPath(f), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
         }
-        foreach (var mod in _hostModules)
-            if (_hostGlue.TryGetValue(mod, out var glue))
-            {
-                var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(glue));
-                if (!string.Equals(System.IO.Path.GetFullPath(glue), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(glue, to, true);
-            }
     }
 
     /// <summary>The library a P/Invoke's module name names: `name`, `libname`, with or without an extension.</summary>
@@ -132,24 +135,24 @@ public sealed partial class IlCompiler
         if (lib == null) return null;
         if (lib.Unresolved.Count > 0)
         {
-            Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): its WASM build {System.IO.Path.GetFileName(lib.Path)} needs {string.Join(", ", lib.Unresolved.Take(5))}, which nothing provides; the call throws DllNotFoundException");
+            Warn(DiagnosticIds.LibraryUnresolvedImports, $"P/Invoke into '{md.Module}' ({entry}): its WASM build {System.IO.Path.GetFileName(lib.Path)} needs {string.Join(", ", lib.Unresolved.Take(5))}, which nothing provides; the call throws DllNotFoundException", m);
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
         }
         if (!lib.Functions.TryGetValue(entry, out var nativeType))
         {
-            Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): its WASM build exports no '{entry}'; the call throws EntryPointNotFoundException");
+            Warn(DiagnosticIds.EntryPointMissing, $"P/Invoke into '{md.Module}' ({entry}): its WASM build exports no '{entry}'; the call throws EntryPointNotFoundException", m);
             return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
         }
         var plan = PlanMarshalling(m, em, md.Flags);
         if (plan.Unsupported != null)
         {
-            Warnings.Add($"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException");
+            Warn(DiagnosticIds.MarshallingUnsupported, $"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException", m);
             return Thrower(m, "System", "NotSupportedException", $"il2wasm does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
         }
         var wanted = new FuncType((plan.Return.Kind == MK.StructIndirect ? [ValType.I32] : Array.Empty<ValType>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
         if (!wanted.Equals(nativeType))
         {
-            Warnings.Add($"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException");
+            Warn(DiagnosticIds.EntryPointSignature, $"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException", m);
             return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}' with the signature the declaration marshals to.");
         }
         ReserveLibrary(lib);
@@ -164,7 +167,7 @@ public sealed partial class IlCompiler
         var plan = PlanMarshalling(m, em, md.Flags);
         if (plan.Unsupported != null)
         {
-            Warnings.Add($"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException");
+            Warn(DiagnosticIds.MarshallingUnsupported, $"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException", m);
             return Thrower(m, "System", "NotSupportedException", $"il2wasm does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
         }
         var wanted = new FuncType((plan.Return.Kind == MK.StructIndirect ? [ValType.I32] : Array.Empty<ValType>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);

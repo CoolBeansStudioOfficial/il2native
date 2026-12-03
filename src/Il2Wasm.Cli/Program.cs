@@ -23,20 +23,19 @@
 //   --no-build             a project's output as the last build left it
 //   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
 //   --state-exports        export the program's state (docs/SNAPSHOT.md)
+//   --source-map-url <url> name the source map in the module's sourceMappingURL section (the map itself is always
+//                          written beside the module as <module>.map)
 //   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
 //                          reflection can find, with its attributes (repeatable; the project's Il2WasmKeepMetadata property, a
 //                          semicolon-separated list, says the same)
 using System.Diagnostics;
-using System.Reflection.Metadata;
-using Il2Wasm.IL.Lower;
-using Il2Wasm.IL.Types;
-using Internal.TypeSystem.Ecma;
 
 // (a crash, a stack overflow included, ends the process without Windows' error dialogs on the desk)
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
 string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK"), configuration = "Release";
 bool isChecked = false, noBuild = false, stateExports = false;
+string? sourceMapUrl = null;
 int maxPages = 0;
 var properties = new List<string>();
 var extra = new List<string>();
@@ -58,6 +57,7 @@ for (int i = 0; i < args.Length; i++)
         case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
         case "--no-build": noBuild = true; break;
         case "--keep-metadata": keepMetadata.Add(args[++i]); break;
+        case "--source-map-url": sourceMapUrl = args[++i]; break;
         case "": break;   // (an empty word: the suite's {checked} in the shipped build)
         default:
             if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
@@ -68,7 +68,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports]");
+    Console.Error.WriteLine("usage: il2wasm <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--source-map-url <url>]");
     return 2;
 }
 framework ??= FindFramework();
@@ -81,41 +81,24 @@ try
 {
     var assembly = ProjectBuild.MainAssembly(input, configuration!, properties, noBuild);
     if (assembly == null) return 1;
-    var ctx = new IlContext();
-    var appDir = Path.GetDirectoryName(assembly)!;
-    var frameworkFiles = Directory.GetFiles(framework, "*.dll");
-    var names = frameworkFiles.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    // (the framework's assemblies win over a copy next to the program; an assembly given by -r wins over one next to it)
-    var extraNames = extra.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    var appFiles = Directory.GetFiles(appDir, "*.dll").Where(f => !names.Contains(Path.GetFileNameWithoutExtension(f)) && !extraNames.Contains(Path.GetFileNameWithoutExtension(f))
-        && !string.Equals(Path.GetFullPath(f), assembly, StringComparison.OrdinalIgnoreCase) && IsManaged(f)).Concat(extra).ToList();
-    ctx.AddAssemblies(appFiles.Concat(frameworkFiles).Append(assembly));
-    ctx.SetCoreLib();
-    var main = ctx.Load(Path.GetFileNameWithoutExtension(assembly));
-    var entry = main.EntryPoint;
-    // (the project's feature switches: its runtimeconfig.json's configProperties)
-    Il2Wasm.IL.Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(assembly, ".runtimeconfig.json"));
-    var c = new IlCompiler(ctx) { Checked = isChecked, MaxPages = maxPages };
     // (the project's Il2WasmKeepMetadata, and --keep-metadata)
     keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
-    c.KeepMetadata.AddRange(keepMetadata.Distinct());
-    c.ProgramModule = main;
-    foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
-    if (stateExports) c.StateExports = true;
-    foreach (var p in plugins) c.Plugins.AddRange(Il2Wasm.IL.Plugins.PluginLoader.Load(p));
-    var natives = Path.Combine(framework, "il2wasm.natives.txt");
-    if (File.Exists(natives)) c.LoadNatives(natives);
-    c.FindNativeLibraries(appFiles.Append(assembly).Select(Path.GetDirectoryName).Distinct()!);
-    if (entry == null && !c.HasExports(null))
+    var result = Il2Wasm.IL.Il2WasmCompiler.Compile(new Il2Wasm.IL.CompileOptions
     {
-        Console.Error.WriteLine($"il2wasm: error: {assembly} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
-        return 1;
+        MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
+        StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl,
+    });
+    foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
+    if (!result.Success) return 1;
+    var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;
+    Directory.CreateDirectory(outDir);
+    File.WriteAllBytes(output, result.Module);
+    if (result.SourceMap != null) File.WriteAllText(output + ".map", result.SourceMap, new System.Text.UTF8Encoding(false));
+    foreach (var f in result.Files)
+    {
+        var to = Path.Combine(outDir, Path.GetFileName(f));
+        if (!string.Equals(Path.GetFullPath(f), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
     }
-    var bytes = c.Compile(entry);
-    foreach (var w in c.Warnings.Distinct()) Console.Error.WriteLine("warning: " + w);
-    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
-    File.WriteAllBytes(output, bytes);
-    c.CopyNativeLibraries(Path.GetDirectoryName(Path.GetFullPath(output))!);
     return 0;
 }
 catch (Exception e)
@@ -123,16 +106,6 @@ catch (Exception e)
     Console.Error.WriteLine("il2wasm: error: " + e.Message);
     if (Environment.GetEnvironmentVariable("IL2WASM_IL_STACK") == "1") Console.Error.WriteLine(e);
     return 1;
-}
-
-static bool IsManaged(string file)
-{
-    try
-    {
-        using var pe = new System.Reflection.PortableExecutable.PEReader(File.OpenRead(file));
-        return pe.HasMetadata && pe.GetMetadataReader().IsAssembly;
-    }
-    catch (BadImageFormatException) { return false; }
 }
 
 static string? FindFramework()

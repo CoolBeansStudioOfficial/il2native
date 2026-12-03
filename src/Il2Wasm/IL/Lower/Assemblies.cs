@@ -185,7 +185,7 @@ public sealed partial class IlCompiler
             foreach (var h in md.GetTypeDefinition(et.Handle).GetCustomAttributes())
             {
                 var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warnings.Add($"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
+                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warn(DiagnosticIds.AttributeNotKept, $"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
                 var at = ctor.OwningType;
                 bool wanted = anyType || KeptWhole(t);
                 wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
@@ -271,7 +271,7 @@ public sealed partial class IlCompiler
         {
             // (the library's decoder does not read an enum nested in a generic class: the blob is read from the constructor's signature)
             try { v = AttributeBlob.Decode(m, ca, ctor); }
-            catch (Exception ex2) when (ex2 is BadImageFormatException or TypeSystemException) { Warnings.Add($"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({ex2.GetType().Name}): not kept"); return null; }
+            catch (Exception ex2) when (ex2 is BadImageFormatException or TypeSystemException) { Warn(DiagnosticIds.AttributeNotKept, $"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({ex2.GetType().Name}): not kept"); return null; }
         }
         var t = (DefType)ctor.OwningType;
         var f = Module.AddFunction($"attribute {t} of {m.Assembly.GetName().Name}", ThunkType);
@@ -328,7 +328,7 @@ public sealed partial class IlCompiler
         }
         if (!ok)
         {
-            Warnings.Add($"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
+            Warn(DiagnosticIds.AttributeNotKept, $"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
             f.Body.Clear(); f.Locals.Clear(); new Emitter(f).I32(0);
             return null;
         }
