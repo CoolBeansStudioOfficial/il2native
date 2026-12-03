@@ -3,7 +3,7 @@
 // compiled from its project file, checked and as shipped, run on host/run.mjs, and its output compared with the
 // output the JavaScript defines. (No .NET oracle: under .NET the library "page" does not exist.)
 //   node tools/host-imports-check.mjs
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,11 @@ for (const checked of [false, true]) {
   if (!existsSync(join(dirname(out), 'page.imports.mjs'))) { console.error('page.imports.mjs was not copied next to the module'); bad++; }
   const r = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), out], { encoding: 'utf8' });
   const got = r.stdout.replace(/\r\n/g, '\n');
+  // the package's custom section, written as given, and the version section (Sections.cs)
+  const mod = new WebAssembly.Module(readFileSync(out));
+  const section = (n) => WebAssembly.Module.customSections(mod, n).map((b) => new TextDecoder().decode(b));
+  if (section('demo.section').join() !== 'from HostImportLib') { console.error('demo.section:', section('demo.section')); bad++; }
+  if (!/^il2wasm \S+\nabi 1\n$/.test(section('il2wasm.version').join())) { console.error('il2wasm.version:', section('il2wasm.version')); bad++; }
   const ok = r.status === 0 && got === expected;
   console.log(`${checked ? 'checked' : 'shipped'}: ${ok ? 'pass' : 'FAIL'}`);
   if (!ok) { bad++; console.log(got, r.stderr); }

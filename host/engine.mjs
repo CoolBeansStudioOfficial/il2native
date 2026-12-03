@@ -200,7 +200,19 @@ export function debugInfo(module) {
   };
 }
 
+/** The ABI versions this host understands (the module's il2wasm.version section, src/Il2Wasm/IL/Lower/Sections.cs). */
+export const abiVersions = [1];
+
+/** Refuses a module built for an ABI this host does not understand; a module with no version section is taken as is. */
+export function checkAbi(module) {
+  const s = WebAssembly.Module.customSections(module, 'il2wasm.version');
+  if (!s.length) return;
+  const m = /^abi (\d+)$/m.exec(new TextDecoder().decode(s[0]));
+  if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2wasm ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
+}
+
 export function il2wasmImports(module, getMemory, out) {
+  checkAbi(module);
   // (the frame names and lines, read when a stack trace is first wanted: every thread's instance would pay for them)
   let infoCache = null;
   const info = { get frames() { return (infoCache ??= debugInfo(module)).frames; }, lineAt: (o) => (infoCache ??= debugInfo(module)).lineAt(o), framesAt: (i, o, w) => (infoCache ??= debugInfo(module)).framesAt(i, o, w), countAt: (i, o) => (infoCache ??= debugInfo(module)).countAt(i, o) };

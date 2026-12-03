@@ -3,6 +3,15 @@
 // workers on the shared memory, threads.mjs). HTTP is not in this host yet: a module that calls it is told so.
 import { debugInfo } from './debuginfo.mjs';
 
+// (the ABI check of host/engine.mjs, for the browser: the module's il2wasm.version section)
+const abiVersions = [1];
+function checkAbi(module) {
+  const s = WebAssembly.Module.customSections(module, 'il2wasm.version');
+  if (!s.length) return;
+  const m = /^abi (\d+)$/m.exec(new TextDecoder().decode(s[0]));
+  if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2wasm ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
+}
+
 /** The memory a module imports (env.memory: its least and greatest size in pages), read from its bytes. */
 export function memoryLimits(bytes) {
   const leb = (p) => { let r = 0, s = 0, x; do { x = bytes[p.i++]; r += (x & 0x7f) * 2 ** s; s += 7; } while (x & 0x80); return r; };
@@ -30,6 +39,7 @@ export function memoryLimits(bytes) {
  * epoch (performance.timeOrigin of the page, so every thread's clock is one clock), fs (vfs imports),
  * threads ({ processor_count, thread_spawn }) }. */
 export function webImports(module, getMemory, out, options = {}) {
+  checkAbi(module);
   let infoCache = null;
   const info = () => (infoCache ??= debugInfo(module));
   // (a copy: TextDecoder takes no view of shared memory)

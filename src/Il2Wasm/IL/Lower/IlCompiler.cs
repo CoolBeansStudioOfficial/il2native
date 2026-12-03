@@ -577,6 +577,7 @@ public sealed partial class IlCompiler
         if (KeepEscape && Solution != null) _escape = Solution.ThreadEscape;
         _solver = null; Solution = null; Facts.Cache = null;
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
+        AddProgramSections(); // (the version section and the project's and packages' sections: Sections.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIdMap = id => _finalIds[id];
         Module.ValidateAlways = true;
