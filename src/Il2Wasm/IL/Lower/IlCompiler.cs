@@ -525,6 +525,26 @@ public sealed partial class IlCompiler
                 if (!ResolveDispatch()) break;
             }
         _compiling = null;
+        // (a native library shipped as WASM allocates from the module's heap: NativeLibraries.cs, Boundary/NativeHeap.cs)
+        if (_nativeSection)
+        {
+            var nm = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("NativeMemory"));
+            var nalloc = nm.GetMethods().First(x => x.GetName() == "AlignedAlloc" && x.Signature.Length == 2);
+            var nfree = nm.GetMethods().First(x => x.GetName() == "AlignedFree" && x.Signature.Length == 1);
+            Facts.MarkIndirect(nalloc); Facts.MarkIndirect(nfree);
+            var af = Module.AddFunction("il2wasm_native_alloc", new FuncType([ValType.I32], [ValType.I32]));
+            af.Exports.Add("il2wasm_native_alloc");
+            var ae = new Emitter(af); ae.Get(0); ae.I32(16); ae.Call(FunctionFor(nalloc)); // (16-aligned, as malloc's)
+            var ff = Module.AddFunction("il2wasm_native_free", new FuncType([ValType.I32], []));
+            ff.Exports.Add("il2wasm_native_free");
+            var fe = new Emitter(ff); fe.Get(0); fe.Call(FunctionFor(nfree));
+            for (; ; )
+            {
+                while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
+                _compiling = null;
+                if (!ResolveDispatch()) break;
+            }
+        }
         PhaseLog.Mark($"r{_round} lower");
         return main;
     }

@@ -73,12 +73,15 @@ public sealed partial class IlCompiler
         }
     }
 
-    void CarryOverLibraries(IlCompiler next) => next.FindNativeLibraries(_libraryDirs);
+    /// <summary>The libraries any round linked (the set is shared by the rounds: the first compiler copies what the last used).</summary>
+    HashSet<string> _linkedLibraries = new(StringComparer.OrdinalIgnoreCase);
+
+    void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next.FindNativeLibraries(_libraryDirs); }
 
     /// <summary>Copies the WASM builds of the libraries the module links next to it, where the host looks.</summary>
     public void CopyNativeLibraries(string dir)
     {
-        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used))
+        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path)))
         {
             var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(lib.Path));
             if (!string.Equals(System.IO.Path.GetFullPath(lib.Path), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(lib.Path, to, true);
@@ -135,6 +138,7 @@ public sealed partial class IlCompiler
     {
         if (lib.Used) return;
         lib.Used = true;
+        _linkedLibraries.Add(lib.Path);
         int align = Math.Max(16, 1 << Math.Min(lib.MemoryAlign, 12));
         int size = (lib.MemorySize + 15) / 16 * 16 + NativeStackSize;
         lib.Base = NamedStatic("native." + lib.Name, size, align);
@@ -409,6 +413,10 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the library's WASM
 
+    /// <summary>What the host gives a library from the module itself (module "il2wasm"): the module's allocator, so
+    /// a library's malloc is the one heap (the module owns the memory's growth; native/libc/ is the C side).</summary>
+    static readonly HashSet<string> s_providedHost = ["alloc", "free"];
+
     static readonly HashSet<string> s_providedEnv = ["memory", "__memory_base", "__table_base", "__stack_pointer", "__indirect_function_table"];
 
     /// <summary>A side module's dylink.0 memory info, functions and imports; null when the file is not a side module.</summary>
@@ -474,7 +482,7 @@ public sealed partial class IlCompiler
                             case 3: pos += 2; break;
                             case 4: pos++; U(); break;
                         }
-                        bool ok = module == "env" && s_providedEnv.Contains(field) || module is "GOT.mem" or "GOT.func";
+                        bool ok = module == "env" && s_providedEnv.Contains(field) || module is "GOT.mem" or "GOT.func" || module == "il2wasm" && s_providedHost.Contains(field);
                         if (module is "GOT.mem" or "GOT.func") gotImports.Add(field);
                         if (!ok) lib.Unresolved.Add(module + "." + field);
                     }
