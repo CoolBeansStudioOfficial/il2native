@@ -1476,6 +1476,7 @@ public sealed partial class IlCompiler
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
+            case "Rt.StaticsEnd": e.I32Addr(new LateAddr(() => _staticsEnd)); break;
             case "Rt.Unreachable": e.Op(WOp.Unreachable); break;
             case "Mem.RefI32": break;
             case "Rt.I32Clz": e.Op(WOp.I32Clz); break;

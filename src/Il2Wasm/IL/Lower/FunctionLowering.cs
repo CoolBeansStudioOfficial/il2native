@@ -230,7 +230,8 @@ sealed partial class FunctionLowering
         // back where the exception is caught: RestoreFrame)
         bool hasRefs = _own.CountedValues.Count > 0 || _frameObjOrder.Count > 0
             || _body.Vars.Any(v => v.Kind == VK.Ref || v.Kind == VK.Struct && v.ArgIndex < 0 && Kinds.Counted(v.Type))
-            || _fb >= 0 && NoSpAtCatch;
+            || _fb >= 0 && NoSpAtCatch
+            || !s_noArgCopyUnwind && _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
         if (_fb >= 0)
         {
             // (the shape the back end's frame promotion knows: Wasm/FrameSlots.cs)
@@ -268,6 +269,11 @@ sealed partial class FunctionLowering
                 else if (_local.TryGetValue(v, out int l)) { Rc(v, RcCategory.Unwind); E.Get(l); E.Call(ReleaseFn(v)); }
             }
             foreach (var fo in _frameObjOrder) FrameDrop(fo);
+            // (the copies of the struct arguments of the calls: the callee reads them, the caller owns their counts and lets them go after
+            // the call, AfterCall, which zeroes the copy: a call that threw is the one that has not, and a copy not in use is zero)
+            if (!s_noArgCopyUnwind)
+                foreach (var ((cn, ci), off) in _argSlot)
+                    if (ArgCopyHoldsCounts(cn, ci)) { FrameAddr(off); StructCounts(cn.A[ci].Type!, false); }
             for (int i = 0; i < _body.Vars.Count; i++)
             {
                 var vr = _body.Vars[i];
@@ -1563,6 +1569,13 @@ sealed partial class FunctionLowering
             for (int i = 0; i < end; i++)
                 if (ArgMoves(n, i) && (n.A[i].Kind == VK.Ref || n.A[i].Kind == VK.Struct && Kinds.Counted(n.A[i].Type!))) Clear(n.A[i]);
     }
+
+    /// <summary>IL2WASM_NO_ARG_COPY_UNWIND=1: an exception out of a call leaves the counts of the struct arguments' copies, as before.</summary>
+    static readonly bool s_noArgCopyUnwind = Environment.GetEnvironmentVariable("IL2WASM_NO_ARG_COPY_UNWIND") == "1";
+
+    /// <summary>The copy of a struct argument holds counts the caller lets go after the call (not handed over, not kept alive for the callee).</summary>
+    bool ArgCopyHoldsCounts(Node n, int i) =>
+        n.A[i].Kind == VK.Struct && Kinds.Counted(n.A[i].Type!) && !ArgMoves(n, i) && Conv(n, i) != ArgConv.KeepAlive;
 
     /// <summary>The argument copies' counts released after the call.</summary>
     void AfterCall(Node n)
