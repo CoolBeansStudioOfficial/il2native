@@ -150,7 +150,7 @@ namespace Il2Wasm.Runtime
 
         /// <summary>The id of the instance of a definition over the arguments: the program's own type when it makes one, else a record made here
         /// (once). With `create` false, -1 where no instance is there and none may be made.</summary>
-        public static int Intern(int def, int[] args, bool create)
+        public static int Intern(int def, int[] args, bool create, bool metadataOnly = false)
         {
             // (an instance the program makes)
             int t = TypeInfo.Instances(), n = Mem.LoadI32(t), p = t + 4;
@@ -178,7 +178,7 @@ namespace Il2Wasm.Runtime
                 }
                 int template = def == ArrayDef ? ArrayTemplateFor(args[0]) : TemplateFor(def, args);
                 if (def == ArrayDef && template < 0) return -1;
-                if (template < 0 && SpecOf(def) == 0 && (TypeInfo.Flags(def) & 8) == 0) return -1;
+                if (template < 0 && SpecOf(def) == 0 && (TypeInfo.Flags(def) & 8) == 0 && !metadataOnly) return -1;
                 for (int k = 0; k < args.Length; k++) if (args[k] < 0) return -1;
                 if (!create) return -1;
                 int rec = Rt.Alloc(RFixed + 4 * args.Length);
@@ -225,35 +225,40 @@ namespace Il2Wasm.Runtime
             return declaring;
         }
 
-        /// <summary>A member's type as a made instance has it: the generic parameter T of the member's declaring definition is the instance's argument.</summary>
+        /// <summary>A member's type as a made instance has it: the generic parameters of the member's declaring definition are the instance's arguments, and a made generic
+        /// method's own are the arguments it was made with, in the type itself and inside the types built over them (ICollection&lt;T&gt;, Func&lt;!!0, bool&gt;[]).</summary>
         public static Type InContext(Type t, MemberInfo? member)
         {
-            if (!Rt.CanonOn() || t is not RuntimeType rt) return t;
-            int gp = TypeInfo.GenericParam(rt.TypeId);
-            // (a made generic method's own parameter: the argument it was made with)
-            if (gp >= 0 && TypeInfo.GenericParamMethod(rt.TypeId) != 0 && member is RuntimeMethodInfo { MadeArguments: { } made } && (gp & 0xFFFF) < made.Length) return TypeInfo.Type(made[gp & 0xFFFF]);
-            // (a type built over the made method's own parameters, IEnumerable<!!0> or Func<!!0, bool>[]: made over the arguments, when the program has the instance)
-            if (gp < 0 && member is RuntimeMethodInfo { MadeArguments: { } made2 }) return SubstMethodParams(t, made2);
-            if (member?.ReflectedType is not RuntimeType refl || !IsDynamic(refl.TypeId)) return t;
-            if (gp < 0 || TypeInfo.GenericParamMethod(rt.TypeId) != 0) return t;
-            if (AsDeclaring(member.DeclaringType!, refl) is not RuntimeType d || !IsDynamic(d.TypeId)) return t;
-            int args = TypeInfo.GenericArgs(d.TypeId), pos = gp & 0xFFFF;
-            return pos < Mem.LoadI32(args) ? TypeInfo.Type(Mem.LoadI32(args + 4 + 4 * pos)) : t;
+            if (!Rt.CanonOn() || t is not RuntimeType) return t;
+            int[]? made = (member as RuntimeMethodInfo)?.MadeArguments, owner = null;
+            if (member?.ReflectedType is RuntimeType refl && IsDynamic(refl.TypeId) && AsDeclaring(member.DeclaringType!, refl) is RuntimeType d && IsDynamic(d.TypeId))
+            {
+                int args = TypeInfo.GenericArgs(d.TypeId), n = Mem.LoadI32(args);
+                owner = new int[n];
+                for (int i = 0; i < n; i++) owner[i] = Mem.LoadI32(args + 4 + 4 * i);
+            }
+            if (made == null && owner == null) return t;
+            return SubstParams(t, owner, made);
         }
 
-        /// <summary>A type with a made generic method's own type parameters replaced by the arguments it was made with, as far as the program has the resulting type
-        /// (otherwise the type itself: the member then reads as over its parameters).</summary>
-        static Type SubstMethodParams(Type t, int[] made)
+        /// <summary>A type with the generic parameters of a made instance's definition (owner) and of a made generic method (made) replaced by their arguments, as far as the resulting
+        /// type can be made (otherwise the type itself: the member then reads as over its parameters).</summary>
+        static Type SubstParams(Type t, int[]? owner, int[]? made)
         {
             if (t is not RuntimeType rt) return t;
             int gp = TypeInfo.GenericParam(rt.TypeId);
-            if (gp >= 0) return TypeInfo.GenericParamMethod(rt.TypeId) != 0 && (gp & 0xFFFF) < made.Length ? TypeInfo.Type(made[gp & 0xFFFF]) : t;
+            if (gp >= 0)
+            {
+                int pos = gp & 0xFFFF;
+                if (TypeInfo.GenericParamMethod(rt.TypeId) != 0) return made != null && pos < made.Length ? TypeInfo.Type(made[pos]) : t;
+                return owner != null && pos < owner.Length ? TypeInfo.Type(owner[pos]) : t;
+            }
             try
             {
                 if (rt.HasElementType)
                 {
                     var e = rt.GetElementType()!;
-                    var se = SubstMethodParams(e, made);
+                    var se = SubstParams(e, owner, made);
                     if (ReferenceEquals(e, se)) return t;
                     return rt.IsByRef ? se.MakeByRefType() : rt.IsPointer ? se.MakePointerType() : rt.IsSZArray ? se.MakeArrayType() : se.MakeArrayType(rt.GetArrayRank());
                 }
@@ -262,12 +267,31 @@ namespace Il2Wasm.Runtime
                     var args = rt.GetGenericArguments();
                     var sub = new Type[args.Length];
                     bool changed = false;
-                    for (int i = 0; i < args.Length; i++) { sub[i] = SubstMethodParams(args[i], made); changed |= !ReferenceEquals(sub[i], args[i]); }
+                    for (int i = 0; i < args.Length; i++) { sub[i] = SubstParams(args[i], owner, made); changed |= !ReferenceEquals(sub[i], args[i]); }
                     return changed ? rt.GetGenericTypeDefinition().MakeGenericType(sub) : t;
                 }
             }
-            catch (PlatformNotSupportedException) { }
+            catch (PlatformNotSupportedException)
+            {
+                // (the program makes no instance and the definition has no shared code: the type as metadata alone, which has a name and arguments and no objects)
+                if (rt.IsGenericType && !rt.IsGenericTypeDefinition && !rt.HasElementType && MetadataOnlyInstance(rt, owner, made) is { } md) return md;
+            }
             return t;
+        }
+
+        static Type? MetadataOnlyInstance(RuntimeType rt, int[]? owner, int[]? made)
+        {
+            var args = rt.GetGenericArguments();
+            var ids = new int[args.Length];
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (SubstParams(args[i], owner, made) is not RuntimeType a) return null;
+                ids[i] = a.TypeId;
+            }
+            int def = DefOf(rt.TypeId);
+            if (def < 0) return null;
+            int id = Intern(def, ids, true, true);
+            return id < 0 ? null : TypeInfo.Type(id);
         }
 
         // ---- the lookups of template code (Lower/CanonicalLookups.cs): a type that depends on the instance's type arguments, at run time

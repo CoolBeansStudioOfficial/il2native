@@ -167,6 +167,8 @@ public sealed partial class IlCompiler
     List<MethodDesc> QueryableCounterparts()
     {
         var made = new List<MethodDesc>();
+        // (IL2WASM_NO_QUERYABLE_COUNTERPARTS=1: none, the reflection of the rewriter then runs over the shared canonical instances alone)
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_QUERYABLE_COUNTERPARTS") == "1") return made;
         var seen = new HashSet<MethodDesc>();
         foreach (var m in _functions.Keys.ToList())
         {
