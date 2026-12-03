@@ -561,6 +561,7 @@ sealed partial class FunctionLowering
             E.End();
             E.Set(exn); E.Set(obj);
             RestoreFrame();
+            ReleaseArgCopiesIn(tr);
             // il-runtime: a try with a filter takes the first pass's decision (the clause, 1-based), and its record goes
             int clause = EhCaught(tr, rec, obj);
             for (int hi = 0; hi < tr.Handlers.Count; hi++)
@@ -621,6 +622,24 @@ sealed partial class FunctionLowering
         E.Get(lv);
         E.BrTable(labels.Take(labels.Length - 1).ToArray(), labels[^1]);
         for (int i = 0; i < exits.Count; i++) { E.End(); DoBranch(t, targets[i], ctx); }
+    }
+
+    /// <summary>At a catch: the copies of the struct arguments of the calls in the try (and the regions in it) let their counts go and
+    /// are zeroed. The caller owns a copy's counts and lets them go after the call (AfterCall, which zeroes it), so the call that
+    /// threw is the one whose copy still holds them; the others are zero. (The function's own handler does the same for an
+    /// exception that leaves the function.)</summary>
+    void ReleaseArgCopiesIn(Region tr)
+    {
+        if (s_noArgCopyUnwind || _argSlot.Count == 0) return;
+        var nodes = new HashSet<Node>();
+        void Walk(Region r) { foreach (var b in r.Blocks) foreach (var n in b.Code) nodes.Add(n); foreach (var c in r.Children) Walk(c); }
+        Walk(tr);
+        foreach (var ((cn, ci), off) in _argSlot)
+            if (nodes.Contains(cn) && ArgCopyHoldsCounts(cn, ci))
+            {
+                FrameAddr(off); StructCounts(cn.A[ci].Type!, false);
+                FrameAddr(off); E.I32(0); E.I32(SizeOfStruct(cn.A[ci].Type!)); E.Emit(WOp.MemoryFill);
+            }
     }
 
     /// <summary>After a catch, the stack pointer is this frame's again (the callees' frames the exception left are gone).</summary>

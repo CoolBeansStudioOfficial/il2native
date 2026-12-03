@@ -224,6 +224,9 @@ public sealed partial class IlCompiler
         int n = sig.Length;
         int res = e.AddLocal(ValType.I32);
         e.I32(n); e.I32(4); e.Tid(TypeId(arrT)); e.Call(Rt.AllocArray); e.Set(res);
+        // (a check that throws lets the array go, with the arguments converted so far: the rest are null)
+        var caught = e.Block(ValType.I32);
+        e.TryTable(null, (0, ExceptionTag, caught));
         for (int i = 0; i < n; i++)
         {
             var pt = sig[i];
@@ -264,6 +267,13 @@ public sealed partial class IlCompiler
         }
         e.Get(res);
         e.Op(WOp.Return);
+        e.End();
+        e.Op(WOp.Unreachable);
+        e.End();
+        int ex = e.AddLocal(ValType.I32);
+        e.Set(ex);
+        e.Get(res); e.Call(Rt.Release);
+        e.Get(ex); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
         return f;
     }
 

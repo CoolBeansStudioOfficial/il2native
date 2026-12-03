@@ -279,7 +279,7 @@ public sealed partial class IlCompiler
         var e = new Emitter(f);
         int o = e.AddLocal(ValType.I32);
         bool ok = true;
-        _attributeTemps.Clear();
+        _attributeTemps.Clear(); _attributeTempsAll.Clear();
         Constructed(t);
         Reflectable(t);
         // (GetCustomAttributes makes an array of the attribute's type, and reads AttributeUsage of it)
@@ -287,6 +287,9 @@ public sealed partial class IlCompiler
         if (_ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false) is { } au) Constructed(au.MakeArrayType());
         CctorCheckForCall(e, ctor);
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
+        // (an exception out of the constructor or a setter lets the attribute go, and the values made for the call)
+        var caught = e.Block(ValType.I32);
+        e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(o);
         for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value, v.FixedArguments[i].Type);
         if (ok) { e.Call(FunctionFor(ctor)); ReleaseAttributeTemps(e); }
@@ -333,6 +336,15 @@ public sealed partial class IlCompiler
             return null;
         }
         e.Get(o);
+        e.Op(WOp.Return);
+        e.End();
+        e.Op(WOp.Unreachable);
+        e.End();
+        int thrown = e.AddLocal(ValType.I32);
+        e.Set(thrown);
+        e.Get(o); e.Call(Rt.Release);
+        foreach (var l in _attributeTempsAll) { e.Get(l); e.If(); e.Get(l); e.Call(Rt.Release); e.End(); }
+        e.Get(thrown); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
         _attributeValues[f] = (ctor, v);
         return f;
     }
@@ -425,9 +437,12 @@ public sealed partial class IlCompiler
 
     void ReleaseAttributeTemps(Emitter e)
     {
-        foreach (var l in _attributeTemps) { e.Get(l); e.Call(Rt.Release); }
+        // (each let go and cleared: the factory's handler lets go what is still held when a call throws)
+        foreach (var l in _attributeTemps) { e.Get(l); e.Call(Rt.Release); e.I32(0); e.Set(l); _attributeTempsAll.Add(l); }
         _attributeTemps.Clear();
     }
+
+    readonly List<int> _attributeTempsAll = [];
 
     /// <summary>The assembly table ([count, full name..., (attribute count, list)...]; a list is (type id, factory
     /// + 1) pairs) and the manifest resources ([count, (assembly, name, offset, length, packed length)...]).</summary>
