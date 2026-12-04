@@ -157,7 +157,11 @@ namespace System.Reflection
                 // a default value: [opt] with a constant (HasDefault), as C# emits an optional parameter
                 var dv = Il2Wasm.Runtime.Meta.DefaultValue(Il2Wasm.Runtime.Meta.I(e, (h & 1) != 0 ? 8 : 11), i, pt);
                 if (dv != DBNull.Value) attrs |= (int)(ParameterAttributes.Optional | ParameterAttributes.HasDefault);
-                r[i] = new RuntimeParameterInfo(Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(names, i)), pt, i, attrs, dv!, member, null!);
+                var rp = new RuntimeParameterInfo(Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(names, i)), pt, i, attrs, dv!, member, null!);
+                // the parameter's attributes: (count, list) per parameter (MemberRecords.ParamAttrsBlob)
+                int pa = Il2Wasm.Runtime.Meta.I(e, (h & 1) != 0 ? 10 : 13);
+                if (pa != 0) { rp.attrCount = Il2Wasm.Runtime.Meta.I(pa, 2 * i); rp.attrList = Il2Wasm.Runtime.Meta.I(pa, 2 * i + 1); }
+                r[i] = rp;
             }
             return r;
         }

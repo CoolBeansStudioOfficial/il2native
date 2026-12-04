@@ -84,7 +84,7 @@ public sealed class FlowMake(FlowExpr? def, MethodExpr? method, FlowExpr[]? args
 
 /// <summary>A reflection call of the known shapes (Type.GetField, GetMethods, Activator.CreateInstance, ...): its kind,
 /// name and scope, and the Type it asks of, with where it is.</summary>
-public sealed record FlowSink(QKind Kind, string? Name, int Scope, FlowExpr Receiver, string Site, bool Lib, int Arity = -1);
+public sealed record FlowSink(QKind Kind, string? Name, int Scope, FlowExpr Receiver, string Site, bool Lib, int Arity = -1, MethodDesc? At = null);
 
 /// <summary>Type flow's facts of one method (built from its first import, with the constants the propagation found).</summary>
 public sealed class FlowFacts
@@ -561,7 +561,7 @@ sealed class FlowBuilder
                         arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
                         break;
                     }
-            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity));
+            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, _m));
             return true;
         }
         // Enum.GetValues(Type) makes an array of the enum type (ILLink's Enum_GetValues: the array type of each enum the Type can be)
@@ -625,6 +625,10 @@ public sealed class FlowSolver
     /// with the sets does not carry them.</summary>
     public readonly HashSet<MemberQuery> FallbackQueries = [];
 
+    /// <summary>The methods (outside the core library) whose Type query names no member and asks of a Type the flow cannot follow, in the last Resolve
+    /// (Lower/MemberRecords.cs: one marked [RequiresUnreferencedCode] finds framework members by the names its library holds).</summary>
+    public readonly HashSet<MethodDesc> UnknownUnnamedSinks = [];
+
     /// <summary>The queries the flows resolve to. <paramref name="indirect"/>: whether a method is reached other than by
     /// calls the analysis saw (its parameters are then unknown unless annotated). <paramref name="annotated"/>: the
     /// DynamicallyAccessedMembers mask of a place (0: none). <paramref name="derived"/>: the types an object of a
@@ -671,6 +675,7 @@ public sealed class FlowSolver
         var result = new List<MemberQuery>();
         var seen = new HashSet<MemberQuery>();
         FallbackQueries.Clear();
+        UnknownUnnamedSinks.Clear();
         void Emit(MemberQuery q) { FallbackQueries.Remove(q); if (seen.Add(q)) result.Add(q); }
         void EmitFallback(MemberQuery q) { if (seen.Add(q)) { result.Add(q); FallbackQueries.Add(q); } }
         foreach (var sk in _sinks)
@@ -683,6 +688,7 @@ public sealed class FlowSolver
             {
                 warn(sk.Site + ": the Type it asks of cannot be followed; the members of the types the program constructs are kept");
                 Emit(new MemberQuery(null, sk.Kind, sk.Name, sk.Scope, sk.Arity));
+                if (sk.Name == null && sk.At != null) UnknownUnnamedSinks.Add(sk.At);
             }
         }
         // (an argument that cannot be followed into a parameter annotated for reflection: where the call is)

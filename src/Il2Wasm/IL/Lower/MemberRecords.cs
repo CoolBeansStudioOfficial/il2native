@@ -25,7 +25,7 @@ namespace Il2Wasm.IL.Lower;
 /// IL2WASM_NO_MEMBER_RECORDS=1: none. Entries (Meta.cs): field 8 words, constructor 10, method 13, property 9.</summary>
 public sealed partial class IlCompiler
 {
-    const int MethodEntryWords = 13, FieldEntryWords = 8, CtorEntryWords = 10, PropEntryWords = 9;
+    const int MethodEntryWords = 14, FieldEntryWords = 8, CtorEntryWords = 11, PropEntryWords = 9;
 
     /// <summary>A method a type's record lists: its name, its parameters, and its invoke thunk (0: none).</summary>
     sealed record MethodRecord(MethodDesc Method, string Name, ParamInfo Params, TypeDesc Ret, WasmFunction? Thunk, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
@@ -43,7 +43,11 @@ public sealed partial class IlCompiler
 
     /// <summary>A method's parameters as a record lists them: the names, the types' words (by-ref, out and in bits: Meta.ByRef,
     /// ParamOut, ParamIn), the default values.</summary>
-    sealed record ParamInfo(string[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults);
+    sealed record ParamInfo(string[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
+    {
+        /// <summary>The attributes of each parameter an attribute query can ask for (null: none has any).</summary>
+        public List<(TypeDesc Type, WasmFunction Factory)>[]? Attrs;
+    }
 
     readonly Dictionary<TypeDesc, TypeMembers> _typeMembers = new();
     readonly Dictionary<TypeDesc, string> _typeMembersKey = new();
@@ -76,6 +80,7 @@ public sealed partial class IlCompiler
     /// type. Every member of a kept type has a record, with its attributes, as if the program asked for them all.</summary>
     public List<string> KeepMetadata { get; } = [];
     List<TypeDesc>? _keptList;
+    readonly HashSet<TypeDesc> _keptDefs = [];
     HashSet<TypeDesc>? _keptSet;
 
     List<TypeDesc> KeptTypes()
@@ -92,13 +97,15 @@ public sealed partial class IlCompiler
             bool whole = wanted.Contains(em.Assembly.GetName().Name ?? "");
             foreach (var t in em.GetAllTypes())
             {
-                if (t.IsGenericDefinition || t.Name.IsEmpty || t.GetName() == "<Module>") continue;
+                if (t.Name.IsEmpty || t.GetName() == "<Module>") continue;
                 if (!whole && !wanted.Contains(FullNameOf(t))) continue;
+                // (a generic definition: its instances the program has keep their members, KeptInstances)
+                if (t.IsGenericDefinition) { _keptDefs.Add(t); continue; }
                 if (_keptSet.Add(t)) _keptList.Add(t);
             }
         }
         foreach (var k in KeepMetadata)
-            if (!_keptList.Any(t => FullNameOf((MetadataType)t) == k) && !_ctx.Modules.Any(m => m.Assembly.GetName().Name == k))
+            if (!_keptList.Concat(_keptDefs).Any(t => FullNameOf((MetadataType)t) == k) && !_ctx.Modules.Any(m => m.Assembly.GetName().Name == k))
                 Warn(DiagnosticIds.KeepMetadataUnknown, $"keep-metadata: no assembly or type named {k}");
         return _keptList;
     }
@@ -204,6 +211,11 @@ public sealed partial class IlCompiler
         TokenQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
+        if (_keptDefs.Count > 0)
+            foreach (var kt in _types.ToList())
+                if (kt is MetadataType { HasInstantiation: true, IsGenericDefinition: false } ki && _keptDefs.Contains(ki.GetTypeDefinition()) && !ki.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+                { Reflectable(ki); NoteTypeOf(ki); queries.Add(new MemberQuery(ki, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
+        var literalNames = LiteralNames();
         // (the data of the attributes the program reads (Lower/AttributeData.cs): the attribute types' constructors and named members, which
         // CustomAttributeData.Constructor and NamedArguments find by name)
         if (_attributeData != null)
@@ -241,6 +253,12 @@ public sealed partial class IlCompiler
             var list = new List<MemberQuery>();
             foreach (var q in queries)
             {
+                if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
+                {
+                    foreach (var nm in MemberNamesOf(mt))
+                        if (literalNames.Contains(nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                    continue;
+                }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
                 if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}")) list.Add(q);
             }
@@ -284,10 +302,75 @@ public sealed partial class IlCompiler
         return r;
     }
 
+    /// <summary>A library that asks a Type the flow cannot follow for all its members and says it needs unreferenced code (the C# runtime binder's
+    /// SymbolTable, which finds a member a dynamic call names among the members of the argument's type): the framework types the program
+    /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
+    /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
+    /// IL2WASM_NO_LITERAL_MEMBERS=1: none, as before.</summary>
+    HashSet<string>? LiteralNames()
+    {
+        if (s_noLiteralMembers) return null;
+        var mods = new HashSet<EcmaModule>();
+        foreach (var m in Facts.Flow.UnknownUnnamedSinks)
+        {
+            var d = m.GetTypicalMethodDefinition();
+            bool ruc = d is EcmaMethod em && em.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
+            for (var ot = d.OwningType as MetadataType; !ruc && ot != null; ot = ot.ContainingType)
+                ruc = ot.GetTypeDefinition() is EcmaType et && et.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
+            if (ruc && d.OwningType is MetadataType { Module: EcmaModule sm }) mods.Add(sm);
+        }
+        if (mods.Count == 0) return null;
+        foreach (var m in _ctx.Modules) if (m is EcmaModule pm && pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? "")) mods.Add(pm);
+        var key = string.Join(",", mods.Select(x => x.Assembly.GetName().Name).Order(StringComparer.Ordinal));
+        if (_literalNames != null && _literalNamesKey == key) return _literalNames;
+        var r = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var m in mods)
+        {
+            var md = m.MetadataReader;
+            for (var h = MetadataTokens.UserStringHandle(1); !h.IsNil; h = md.GetNextHandle(h))
+            {
+                var str = md.GetUserString(h);
+                if (str.Length is > 0 and < 128) r.Add(str);
+            }
+        }
+        _literalNamesKey = key;
+        if (s_traceMembers) Console.Error.WriteLine($"literal member names: {r.Count} from {key}");
+        return _literalNames = r;
+    }
+    HashSet<string>? _literalNames;
+    string? _literalNamesKey;
+    static readonly bool s_noLiteralMembers = Environment.GetEnvironmentVariable("IL2WASM_NO_LITERAL_MEMBERS") == "1";
+    readonly Dictionary<TypeDesc, string[]> _memberNames = new();
+
+    /// <summary>The names of a type's members (fields, methods, properties, events, nested types), its base types' included.</summary>
+    string[] MemberNamesOf(MetadataType t)
+    {
+        if (_memberNames.TryGetValue(t, out var r)) return r;
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        for (var b = t; b != null; b = b.BaseType as MetadataType)
+        {
+            foreach (var f in b.GetFields()) set.Add(f.GetName());
+            foreach (var m in b.GetMethods()) set.Add(m.GetName());
+            foreach (var n in b.GetNestedTypes()) set.Add(n.GetName());
+            if (b.GetTypeDefinition() is EcmaType et)
+            {
+                var md = et.MetadataReader;
+                var td = md.GetTypeDefinition(et.Handle);
+                foreach (var ph in td.GetProperties()) set.Add(md.GetString(md.GetPropertyDefinition(ph).Name));
+                foreach (var eh in td.GetEvents()) set.Add(md.GetString(md.GetEventDefinition(eh).Name));
+            }
+        }
+        return _memberNames[t] = [.. set];
+    }
+
     static bool IsFrameworkModule(MetadataType t)
     {
         if (t.Module == t.Context.SystemModule) return true;
-        var n = (t.Module as EcmaModule)?.Assembly.GetName().Name ?? "";
+        return IsFrameworkName((t.Module as EcmaModule)?.Assembly.GetName().Name ?? "");
+    }
+
+    static bool IsFrameworkName(string n)
+    {
         return n.StartsWith("System.", StringComparison.Ordinal) || n.StartsWith("Microsoft.", StringComparison.Ordinal) || n is "netstandard" or "mscorlib" or "System";
     }
 
@@ -523,6 +606,7 @@ public sealed partial class IlCompiler
         {
             if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
+        ParamAttributes(em, pi);
         return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
@@ -542,6 +626,7 @@ public sealed partial class IlCompiler
                 _ctorThunks[c] = thunk;
             }
         }
+        ParamAttributes(em, pi);
         return new CtorRecord(c, pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
@@ -618,6 +703,32 @@ public sealed partial class IlCompiler
 
     /// <summary>The attributes of a member an attribute query can ask for, with their factories (the rule of a type's:
     /// the type of the attribute, or a base of it, is asked for).</summary>
+    /// <summary>The attributes of a method's parameters an attribute query can ask for (ParameterInfo.GetCustomAttributes, IsDefined).</summary>
+    void ParamAttributes(EcmaMethod em, ParamInfo pi)
+    {
+        var md = em.MetadataReader;
+        foreach (var ph in md.GetMethodDefinition(em.Handle).GetParameters())
+        {
+            var p = md.GetParameter(ph);
+            if (p.SequenceNumber < 1 || p.SequenceNumber > pi.Types.Length) continue;
+            var l = MemberAttributes(em.Module, p.GetCustomAttributes());
+            if (l.Count == 0) continue;
+            pi.Attrs ??= new List<(TypeDesc, WasmFunction)>[pi.Types.Length];
+            pi.Attrs[p.SequenceNumber - 1] = l;
+        }
+    }
+
+    /// <summary>The parameters' attribute lists: (count, list) per parameter.</summary>
+    IAddress? ParamAttrsBlob(ParamInfo pi, Func<TypeDesc, int> final)
+    {
+        if (pi.Attrs == null) return null;
+        var relocs = new List<(int, IAddress)>();
+        var words = new int[2 * pi.Types.Length];
+        for (int i = 0; i < pi.Types.Length; i++)
+            if (pi.Attrs[i] is { Count: > 0 } l && AttrList(l, final) is { } al) { words[2 * i] = l.Count; relocs.Add((8 * i + 4, al)); }
+        return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
+    }
+
     List<(TypeDesc Type, WasmFunction Factory)> MemberAttributes(EcmaModule m, CustomAttributeHandleCollection handles)
     {
         var list = new List<(TypeDesc, WasmFunction)>();
@@ -802,6 +913,7 @@ public sealed partial class IlCompiler
                 ParamWords(r.Params, final, at, 5, 6, rl);
                 if (AttrList(r.Attrs, final) is { } al) rl.Add((at + 8 * 4, al));
                 if (DefaultsBlob(r.Params) is { } db) rl.Add((at + 11 * 4, db));
+                if (ParamAttrsBlob(r.Params, final) is { } pab) rl.Add((at + 13 * 4, pab));
                 if (m.HasInstantiation && !m.IsGenericMethodDefinition && GenericInstanceBlob(m, final, ms, () => methodsBlob!) is { } gb) rl.Add((at + 10 * 4, gb));
                 else if (m.IsGenericMethodDefinition && GenericDefinitionBlob(m, final, ms, () => methodsBlob!) is { } db2) rl.Add((at + 10 * 4, db2));
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
@@ -848,6 +960,7 @@ public sealed partial class IlCompiler
                 ParamWords(cr.Params, final, at, 3, 4, rl);
                 if (AttrList(cr.Attrs, final) is { } al) rl.Add((at + 6 * 4, al));
                 if (DefaultsBlob(cr.Params) is { } db) rl.Add((at + 8 * 4, db));
+                if (ParamAttrsBlob(cr.Params, final) is { } pab) rl.Add((at + 10 * 4, pab));
                 foreach (var x in w) bytes.AddRange(BitConverter.GetBytes(x));
             }
             words[6] = ms.Ctors.Count;

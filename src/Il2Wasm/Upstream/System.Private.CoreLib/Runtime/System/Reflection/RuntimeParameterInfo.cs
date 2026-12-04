@@ -17,6 +17,9 @@ namespace System.Reflection
         internal MarshalAsAttribute? marshalAs;
 
         // Called by the runtime
+        /// <summary>il2wasm: the parameter's attributes in the compiler's reflection record (count, list).</summary>
+        internal int attrCount, attrList;
+
         internal RuntimeParameterInfo(string name, Type type, int position, int attrs, object defaultValue, MemberInfo member, MarshalAsAttribute marshalAs)
         {
             NameImpl = name;
