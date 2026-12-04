@@ -1537,3 +1537,26 @@ with IL2WASM_DUMP=name to read a function's code). Heavy runs through `tests/out
   suites: cycles 88/0, plugins 21/0, threads 132/1. The threads failure is t023_concurrent, a flake with threads still
   running at exit: it fails 6 of 6 runs on the baseline and about 1 of 3 now. Naive mode is not re-run; its 20 failures
   are the same as the baseline's. Not run: speed, NetWasm suite, self-host.
+- 2026-12-04, finish-frontend-3:
+  - **t023_concurrent fixed.** It was a false report from the heap report, not a leak. A thread that is still running
+    now roots its own Thread object. Before, the worker's reference that SpawnCore takes was held nowhere else until
+    the host started the worker. A thread-statics block reused by a later thread now counts for the later thread.
+  - **f199 is still parked.** Findings:
+    - the leak needs queryable Joins and at least three outer elements; plain Enumerable does not leak;
+    - Town[] ends with a count of 1 and no holder, so a retain is never released;
+    - naive mode leaks too, so the cause is in the model or the runtime (hand-written runtime code or thunks, such as
+      the interpreter's MethodInfo.Invoke path), not in an optimization;
+    - NO_PERSISTENT and NO_CCTOR_STATICS do not change it.
+  - **NetWasm suite** (shipped mode, all cases recompiled): 445 of 470 stable cases pass, against the bar of 283.
+    Compared case by case with the old shared cache (175 passed), one case is lost:
+    DelegateInvocationGcTests.InvokerKeepsArgumentsAcrossMulticastTargetsAndTypeInitializers.
+    - Its witness is finalized as soon as the multicast call returns, because SPEC 4.4 runs finalizers inline at
+      the last release.
+    - The case asserts the witness is not finalized yet, which only holds under a tracing GC's timing.
+    - Naive mode gives the same result. This is timing the spec allows, not a regression.
+  - **bench.mjs against NativeAOT-LLVM wasm:**
+    - time: geometric mean 1.01x;
+    - peak memory: 16.0 MB against 71.3 MB;
+    - size: 500.8 KB against 1328.4 KB plus 170 KB of JavaScript.
+  - **Open, for the owner:** proofs 4 and 5, MSBuild restore in the browser, the f69 self-host leak, f199, and the
+    naive-mode ParameterInfo leaks.
