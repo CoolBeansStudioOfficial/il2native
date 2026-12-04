@@ -55,6 +55,8 @@ public sealed partial class IlCompiler
     int AssemblyIndexOf(TypeDesc t)
     {
         while (t is ParameterizedType p) t = p.ParameterType;
+        // (a generic parameter: its owner's, as .NET's)
+        if (GenericParameterOwner(t) is { } owner) t = owner;
         return t.GetTypeDefinition() is EcmaType et ? AssemblyIndex((EcmaModule)et.Module) : 0;
     }
 

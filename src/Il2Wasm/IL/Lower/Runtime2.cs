@@ -496,6 +496,8 @@ public sealed partial class IlCompiler
     static string NamespaceOf(TypeDesc t)
     {
         while (t is ParameterizedType p) t = p.ParameterType;
+        // (a generic parameter: its owner's, as .NET's)
+        if (GenericParameterOwner(t) is { } owner) t = owner;
         while (t is MetadataType { ContainingType: { } c }) t = c;
         return t is MetadataType m ? m.GetNamespace() : "";
     }
