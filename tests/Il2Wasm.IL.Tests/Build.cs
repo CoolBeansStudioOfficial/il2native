@@ -53,7 +53,7 @@ static class Build
     public static string Oracle(string name, params string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
-        var dll = Compile(name + ".net", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        var dll = Compile(name + ".net", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
         var alc = new System.Runtime.Loader.AssemblyLoadContext(name, isCollectible: true);
         var asm = alc.LoadFromAssemblyPath(dll);
         var old = Console.Out;
