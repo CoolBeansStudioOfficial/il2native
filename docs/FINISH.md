@@ -1514,3 +1514,26 @@ with IL2WASM_DUMP=name to read a function's code). Heavy runs through `tests/out
   borrowed, frame objects; a terminator-borrow use-after-free fixed and the verifier made to see it. Removal share over
   S1-BARS's 34 programs: mean 78.8% (was 72.5%), summed 71.2% (64.5%). IL tests 188/188 planned and verified (and
   checked), 166/166 naive; NetWasm suite 283/160/7, none lost. Not run: speed, homelab suite, stress, self-host check.
+- 2026-12-04, finish-frontend(-2), the spec-completion pass. Removed the operation-tree front end (SPEC 12). Added:
+  - host imports from packages (`[WasmImportLinkage]` P/Invokes plus `<module>.imports.mjs`, docs/PACKAGES.md);
+  - the version and custom sections;
+  - diagnostics with ids and source positions (IL2W1001 and others);
+  - the MSBuild target (`build/Il2Wasm.targets`);
+  - build notice IL2W4001 for a blocking wait on the main thread.
+
+  Leaks fixed: f24 and f203 (delegate thunks release their copies when the call throws), and f207 (an object holding a
+  delegate to itself in an init-only field). Reflection:
+  - a generic parameter's namespace and assembly are its owner's;
+  - parameter custom attributes are recorded (f220);
+  - generic definitions get member records (f221);
+  - `dynamic` through the C# runtime binder works (f218, out of PendingPrograms).
+
+  For `dynamic`: a `[RequiresUnreferencedCode]` nameless Type query (GetMembers, GetMethods) keeps framework members
+  named by string literals. The program's literals count for every framework type it has; a library's own literals count
+  only for the other-assembly types it takes `typeof` of. Opt-out: `IL2WASM_NO_LITERAL_MEMBERS=1`.
+
+  IL tests: 650 passed, 2 failed, both default and checked. The failures are f199 (two queryable Joins over different
+  instantiations leak, parked) and f218 (the .NET oracle lacked Microsoft.CSharp; fixed after, f218 passes alone). Other
+  suites: cycles 88/0, plugins 21/0, threads 132/1. The threads failure is t023_concurrent, a flake with threads still
+  running at exit: it fails 6 of 6 runs on the baseline and about 1 of 3 now. Naive mode is not re-run; its 20 failures
+  are the same as the baseline's. Not run: speed, NetWasm suite, self-host.
