@@ -561,7 +561,7 @@ sealed class FlowBuilder
                         arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
                         break;
                     }
-            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, _m));
+            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, q.Named ? null : _m));
             return true;
         }
         // Enum.GetValues(Type) makes an array of the enum type (ILLink's Enum_GetValues: the array type of each enum the Type can be)
@@ -625,7 +625,7 @@ public sealed class FlowSolver
     /// with the sets does not carry them.</summary>
     public readonly HashSet<MemberQuery> FallbackQueries = [];
 
-    /// <summary>The methods (outside the core library) whose Type query names no member and asks of a Type the flow cannot follow, in the last Resolve
+    /// <summary>The methods (outside the core library) whose Type query takes no name (GetMembers, GetMethods, not a GetProperty whose name is not known) and asks of a Type the flow cannot follow, in the last Resolve
     /// (Lower/MemberRecords.cs: one marked [RequiresUnreferencedCode] finds framework members by the names its library holds).</summary>
     public readonly HashSet<MethodDesc> UnknownUnnamedSinks = [];
 

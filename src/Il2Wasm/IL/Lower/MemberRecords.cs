@@ -263,7 +263,7 @@ public sealed partial class IlCompiler
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
                 {
                     foreach (var nm in MemberNamesOf(mt))
-                        if (literalNames.Contains(nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                        if (literalNames.Has(mt, nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -314,7 +314,7 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2WASM_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    HashSet<string>? LiteralNames()
+    LiteralScope? LiteralNames()
     {
         if (s_noLiteralMembers) return null;
         var mods = new HashSet<EcmaModule>();
@@ -327,25 +327,72 @@ public sealed partial class IlCompiler
             if (ruc && d.OwningType is MetadataType { Module: EcmaModule sm }) mods.Add(sm);
         }
         if (mods.Count == 0) return null;
-        foreach (var m in _ctx.Modules) if (m is EcmaModule pm && pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? "")) mods.Add(pm);
+        var programs = _ctx.Modules.OfType<EcmaModule>().Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? "")).ToList();
         var key = string.Join(",", mods.Select(x => x.Assembly.GetName().Name).Order(StringComparer.Ordinal));
-        if (_literalNames != null && _literalNamesKey == key) return _literalNames;
-        var r = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var m in mods)
+        if (_literalScope != null && _literalScopeKey == key) return _literalScope;
+        var scope = new LiteralScope();
+        foreach (var pm in programs) Literals(pm, scope.Program);
+        foreach (var lm in mods)
         {
-            var md = m.MetadataReader;
-            for (var h = MetadataTokens.UserStringHandle(1); !h.IsNil; h = md.GetNextHandle(h))
+            if (programs.Contains(lm)) continue;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            Literals(lm, names);
+            // (the types of other assemblies the library takes typeof of (ldtoken): its names are looked up on those, as the binder's predefined types (its
+            // own types it calls, and Expression's factory names over Expression doubled f196's compile); not every type it
+            // refers to, which for System.Linq.Expressions is most of the framework)
+            var refs = new HashSet<TypeDesc>();
+            var md = lm.MetadataReader;
+            foreach (var mh in md.MethodDefinitions)
             {
-                var str = md.GetUserString(h);
-                if (str.Length is > 0 and < 128) r.Add(str);
+                if (lm.GetObject(mh, NotFoundBehavior.ReturnNull) is not EcmaMethod em || Internal.IL.EcmaMethodIL.Create(em) is not { } il) continue;
+                var rd = new Internal.IL.ILReader(il.GetILBytes());
+                while (rd.HasNext)
+                {
+                    var op = rd.ReadILOpcode();
+                    if (op != Internal.IL.ILOpcode.ldtoken) { rd.Skip(op); continue; }
+                    var h = MetadataTokens.EntityHandle(rd.ReadILToken());
+                    if (h.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification && lm.GetObject(h, NotFoundBehavior.ReturnNull) is TypeDesc tt) { var td = tt.GetTypeDefinition(); if ((td as MetadataType)?.Module != lm) refs.Add(td); }
+                }
             }
+            scope.Libraries.Add((refs, names));
         }
-        _literalNamesKey = key;
-        if (s_traceMembers) Console.Error.WriteLine($"literal member names: {r.Count} from {key}");
-        return _literalNames = r;
+        _literalScopeKey = key;
+        if (s_traceMembers) Console.Error.WriteLine($"literal member names: program {scope.Program.Count}, {string.Join(", ", scope.Libraries.Select(l => l.Names.Count + " over " + l.Refs.Count + " types"))} from {key}");
+        return _literalScope = scope;
     }
-    HashSet<string>? _literalNames;
-    string? _literalNamesKey;
+
+    static void Literals(EcmaModule m, HashSet<string> into)
+    {
+        var md = m.MetadataReader;
+        for (var h = MetadataTokens.UserStringHandle(1); !h.IsNil; h = md.GetNextHandle(h))
+        {
+            var str = md.GetUserString(h);
+            if (str.Length is > 0 and < 128) into.Add(str);
+        }
+    }
+
+    /// <summary>The literal names a type's members are kept by: the program's, and those of each library that takes typeof of the type (not of a
+    /// base: Expression's factory names over each of its hundred subclasses made a compile of System.Linq.Expressions not end).</summary>
+    sealed class LiteralScope
+    {
+        public readonly HashSet<string> Program = new(StringComparer.Ordinal);
+        public readonly List<(HashSet<TypeDesc> Refs, HashSet<string> Names)> Libraries = [];
+        public bool Has(MetadataType t, string name)
+        {
+            if (Program.Contains(name)) return true;
+            // (a library's names keep the members of the types it names, not of each instance of a generic one: Func`2's twenty over every
+            // instance the program has)
+            if (t.HasInstantiation && !t.IsGenericDefinition) return false;
+            foreach (var (refs, names) in Libraries)
+            {
+                if (!names.Contains(name)) continue;
+                if (refs.Contains(t.GetTypeDefinition())) return true;
+            }
+            return false;
+        }
+    }
+    LiteralScope? _literalScope;
+    string? _literalScopeKey;
     static readonly bool s_noLiteralMembers = Environment.GetEnvironmentVariable("IL2WASM_NO_LITERAL_MEMBERS") == "1";
     readonly Dictionary<TypeDesc, string[]> _memberNames = new();
 
