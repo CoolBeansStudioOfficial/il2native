@@ -235,6 +235,7 @@ async function setup() {
     if (b.code !== 0) { console.error(b.stdout + b.stderr); process.exit(1); }
     const r = await runDotnet(join(dir, 'bin', config, 'net11.0', rid, process.platform === 'win32' ? 'check.exe' : 'check'), { env: oracleEnv() });
     if (r.code !== 0) { console.error(`the oracle's runtime does not start: ${r.stdout}${r.stderr}`); process.exit(1); }
+    mkdirSync(dotnetRoot, { recursive: true }); // (the machine's own dotnet: no runtime assembled there)
     writeFileSync(checkFile, r.stdout);
   }
   console.log(`oracle runtime: ${readFileSync(checkFile, 'utf8').trim()}`);
