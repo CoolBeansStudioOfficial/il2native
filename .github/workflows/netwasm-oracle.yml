@@ -1,0 +1,45 @@
+# The NetWasm suite's oracle under .NET on Linux (linux-x64): NetWasm's cases built and run by the runner's own dotnet,
+# their observations uploaded as the artifact netwasm-oracle-linux-x64. A desk run takes them as one more .NET answer:
+#   gh run download <run> -n netwasm-oracle-linux-x64 -D <dir>
+#   node tools/netwasm-suite.mjs merge-oracle --from <dir> --as linux-x64
+# .NET's answers differ between Windows and Unix where the platform does (Stopwatch.Frequency, path rules, ANSI
+# marshalling as UTF-8, the C runtime's math, zip entries' Unix modes); the module's platform is a Unix-like one.
+# The cases (NetWasm's Community-licensed tests) are fetched into the runner's temp directory, never into the repository;
+# only their observations are uploaded.
+name: netwasm-oracle
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: only the cases whose id matches this regex (empty for all)
+        required: false
+        default: ''
+jobs:
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
+      - run: rm -f global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: fetch, extract, build, oracle
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          C="--cache $RUNNER_TEMP/nw --rid linux-x64 --par 4"
+          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
+          node tools/netwasm-suite.mjs fetch $C
+          node tools/netwasm-suite.mjs extract $C
+          node tools/netwasm-suite.mjs build $C "${F[@]}"
+          node tools/netwasm-suite.mjs oracle --oracle-here $C "${F[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netwasm-oracle-linux-x64
+          path: ${{ runner.temp }}/nw/work-*/oracle/
+          retention-days: 14
