@@ -178,8 +178,20 @@ public sealed partial class IlCompiler
             e.Store(WOp.I32Store, ElemDataOffset + 4 * i);
         }
         // (the handler is called with the array, which it borrows; the array is released after: its elements with it)
-        int result = e.AddLocal(ValType.I32);
+        // (a handler that throws lets the array go too)
+        int result = e.AddLocal(ValType.I32), thrown = e.AddLocal(ValType.I32);
+        var done = e.Block();
+        var caught = e.Block(ValType.I32);
+        e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(0); e.Get(arr); e.Call(handler); e.Set(result);
+        e.Br(done);
+        e.End();
+        e.Op(WOp.Unreachable);
+        e.End();
+        e.Set(thrown);
+        e.Get(arr); e.Call(Rt.Release);
+        e.Get(thrown); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.End();
         e.Get(arr); e.Call(Rt.Release);
         var rt = sig.ReturnType;
         if (rt.IsVoid) { e.Get(result); e.Call(Rt.Release); }
@@ -290,6 +302,10 @@ public sealed partial class IlCompiler
         int n = sig.Length;
         var rt = sig.ReturnType;
         var copies = new List<int>();
+        int resBox = -1;
+        // (a call that throws lets the arguments' copies and the result's box go)
+        var caught = e.Block(ValType.I32);
+        e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(0);
         for (int i = 0; i < n; i++)
         {
@@ -321,7 +337,6 @@ public sealed partial class IlCompiler
             copies.Add(copy);
             e.Get(copy); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add);
         }
-        int resBox = -1;
         if (Kinds.Of(rt) == VK.Struct && !rt.IsVoid)
         {
             Constructed(rt);
@@ -355,6 +370,14 @@ public sealed partial class IlCompiler
         else if (resBox >= 0 && !rt.IsNullable) e.Get(resBox);
         else e.Get(res);
         e.Op(WOp.Return);
+        e.End();
+        e.Op(WOp.Unreachable);
+        e.End();
+        int ex = e.AddLocal(ValType.I32);
+        e.Set(ex);
+        foreach (int c in copies) { e.Get(c); e.Call(Rt.Release); }
+        if (resBox >= 0) { e.Get(resBox); e.Call(Rt.Release); }
+        e.Get(ex); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
         return f;
     }
 
