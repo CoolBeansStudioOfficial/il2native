@@ -233,6 +233,13 @@ public sealed partial class IlCompiler
         foreach (var q in queries) if (q.Target is MetadataType qt && q.Kind != QKind.Array && !qt.IsGenericDefinition && !qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_typeIds.ContainsKey(qt)) { Reflectable(qt); NoteTypeOf(qt); made = true; }
         var candidates = new List<TypeDesc>(_types);
         var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects).Concat(open));
+        // (the C# runtime binder looks a member up on the generic definition of a constructed type (SymbolTable.AddNamesInInheritanceHierarchy),
+        // then finds the instance's member with the same metadata definition: the definitions of the framework instances the program has get records, without thunks)
+        var defsAdded = new HashSet<TypeDesc>();
+        if (literalNames != null)
+            foreach (var gi in anyTarget.ToList())
+                if (gi is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gm && IsFrameworkModule(gm) && gm.GetTypeDefinition() is MetadataType gd && defsAdded.Add(gd))
+                { anyTarget.Add(gd); if (!candidates.Contains(gd)) candidates.Add(gd); if (!_typeOfs.Contains(gd)) { Reflectable(gd); NoteTypeOf(gd); made = true; } }
         // (queries that make the array type of an enum, Enum.GetValues: not members; an unknown Type is any enum the program names)
         foreach (var aq in queries.Where(q => q.Kind == QKind.Array).ToList())
         {
@@ -247,8 +254,8 @@ public sealed partial class IlCompiler
         any = made;
         foreach (var t in candidates)
         {
-            if (t is not MetadataType mt || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(t)
-                || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+            bool openDef = t.IsGenericDefinition && literalNames != null && t is MetadataType odm && IsFrameworkModule(odm);
+            if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
             foreach (var q in queries)
@@ -407,7 +414,7 @@ public sealed partial class IlCompiler
         var propMethods = new List<MethodDesc>();
         for (TypeDesc? b = t; b != null; b = b.BaseType)
         {
-            if (b.IsGenericDefinition || b.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || b is not MetadataType) continue;
+            if (!(b == t && b.IsGenericDefinition) && (b.IsGenericDefinition || b.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || b is not MetadataType) continue;
             bool inherited = b != t;
             // fields: the instance ones, then the statics, then the literals, each in metadata order (CoreCLR's FieldDescs)
             var declared = new List<FieldRecord>();
@@ -532,7 +539,7 @@ public sealed partial class IlCompiler
     {
         if (!NotCanon(m.OwningType)) return false;
         // (a generic method definition names its own generic parameters: they are types with ids, as those of a generic type definition are)
-        bool def = m.IsGenericMethodDefinition && !m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true);
+        bool def = m.IsGenericMethodDefinition && !m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsGenericDefinition;
         bool Ok(TypeDesc p)
         {
             if (p.IsByRef) p = ((ByRefType)p).ParameterType;
@@ -551,7 +558,7 @@ public sealed partial class IlCompiler
         if (!_fieldThunks.TryGetValue(f, out var thunk))
         {
             thunk = null;
-            if (ReflectionThunk.CanAccess(f) && InvokerReached("RuntimeFieldInfo", "GetValueInternal", "SetValueInternal"))
+            if (!f.OwningType.IsGenericDefinition && ReflectionThunk.CanAccess(f) && InvokerReached("RuntimeFieldInfo", "GetValueInternal", "SetValueInternal"))
             {
                 thunk = FunctionFor(ReflectionThunk.ForField(f));
                 thunk.TableRoot = true;
@@ -616,7 +623,7 @@ public sealed partial class IlCompiler
         var pi = ParamInfoOf(c);
         foreach (var p in pi.Types) Reflectable(p);
         WasmFunction? thunk = null;
-        if (NotCanon(c.OwningType) && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+        if (NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
         {
             if (!_ctorThunks.TryGetValue(c, out thunk) && InvokerReached("RuntimeConstructorInfo", "InternalInvoke"))
@@ -634,12 +641,12 @@ public sealed partial class IlCompiler
     /// not __Canon, so that a made instance's reflection can say which argument a parameter is: DynTypes.InContext).</summary>
     static MethodSignature RecordedSignature(MethodDesc m) => (IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && !m.IsGenericMethodDefinition ? m.GetTypicalMethodDefinition().Signature : m.Signature;
 
-    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsCanonTemplate(f.OwningType) ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
+    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsCanonTemplate(f.OwningType) || f.OwningType.IsGenericDefinition && f.FieldType.ContainsSignatureVariables() ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
 
     /// <summary>A type of a generic method definition signature with its own generic parameters (a signature variable names the
     /// parameter by index: the Instantiation of the definition holds the parameters themselves); other methods types as they are.</summary>
     static TypeDesc OpenOf(MethodDesc m, TypeDesc t)
-        => (m.IsGenericMethodDefinition || IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
+        => (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
 
     /// <summary>A generic method instance over __Canon (shared code made for any reference arguments): its record lists the definition's own signature, so a made instance can say which argument each parameter is.</summary>
     static bool IsCanonGenericInstance(MethodDesc m) => IlContext.CanonEnabled && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);
@@ -754,7 +761,7 @@ public sealed partial class IlCompiler
     /// signature variables (the same as a delegate's Invoke: DelegateThunks.cs).</summary>
     static bool RecordableSignature(MethodDesc m)
     {
-        if (m.IsGenericMethodDefinition || !NotCanon(m.OwningType) || m.Signature.ReturnType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
+        if (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || !NotCanon(m.OwningType) || m.Signature.ReturnType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         if (m.OwningType is DefType { IsByRefLike: true } && !m.Signature.IsStatic) return false;
         foreach (var p in m.Signature) if (!Plain(p is ByRefType br ? br.ParameterType : p) || p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         return Plain(m.Signature.ReturnType) || m.Signature.ReturnType.IsVoid;

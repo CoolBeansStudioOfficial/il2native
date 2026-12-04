@@ -16,7 +16,7 @@ namespace Il2Wasm.Runtime
     /// </summary>
     internal static class Meta
     {
-        public const int FieldSize = 8, CtorSize = 10, MethodSize = 13, PropSize = 9;
+        public const int FieldSize = 8, CtorSize = 11, MethodSize = 14, PropSize = 9; // (Lower/MemberRecords.cs: *EntryWords)
 
         /// <summary>A parameter's default value from a defaults blob (Compiler/Reflection.cs: Defaults); DBNull when none.</summary>
         /// <summary>A field of a record entry (a closure's captured variable, for expression trees).</summary>
