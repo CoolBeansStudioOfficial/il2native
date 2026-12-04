@@ -276,6 +276,11 @@ const casesDir = resolve(opt('--cases', join(work, 'cases')));
 const binDir = (c) => join(casesDir, c.dir, 'bin', config, 'net11.0', rid);
 const exePath = (c) => join(binDir(c), process.platform === 'win32' ? 'case.exe' : 'case');
 const dllPath = (c) => join(binDir(c), 'case.dll');
+// the second .NET the oracle asks (x64, when the oracle's own is another): .NET's answers differ between its own
+// targets where the platform's math or floating point does (win-x86's C runtime transcendentals, x87 conversions), and
+// a module that gives either .NET's answer gives a .NET answer
+const secondRid = rid === 'win-x64' ? null : 'win-x64';
+const secondExe = (c) => join(casesDir, c.dir, 'bin', config, 'net11.0', secondRid, process.platform === 'win32' ? 'case.exe' : 'case');
 
 async function build(cases) {
   const todo = cases.filter((c) => !c.driverProblem);
@@ -292,6 +297,8 @@ ${todo.map((c) => `    <CaseProject Include="cases/${c.dir}/case.csproj" />`).jo
 `);
   console.log(`building ${todo.length} cases (${rid}, ${config}, -m:${par})`);
   const r = await run('dotnet', ['msbuild', all, '-restore', '-t:Build', `-p:Configuration=${config}`, `-m:${par}`, '-v:q', '-nologo', '-clp:NoSummary', `-p:Il2WasmRid=${rid}`, '-nodeReuse:false'], { cwd: work, timeout: 7_200_000 });
+  // (the second .NET's build: the same projects for its runtime identifier; a failure only costs the oracle its second answer)
+  if (secondRid) await run('dotnet', ['msbuild', all, '-restore', '-t:Build', `-p:Configuration=${config}`, `-m:${par}`, '-v:q', '-nologo', '-clp:NoSummary', `-p:Il2WasmRid=${secondRid}`, '-nodeReuse:false'], { cwd: work, timeout: 7_200_000 });
   const errors = {};
   for (const line of (r.stdout + r.stderr).split(/\r?\n/)) {
     const m = / error [^:]*:.*\[(.*case\.csproj)[^\]]*\]$/.exec(line);
@@ -342,6 +349,12 @@ async function oracle(cases) {
       others: variants.slice(1),
     };
     if (c.origin === 'sut' && outs[runs] !== outs[0]) { rec.hwDependent = true; rec.noHwIntrinsics = outs[runs]; }
+    // the second .NET (the machine's own dotnet, x64), recorded when its answer is another
+    if (secondRid && rec.stable && existsSync(secondExe(c))) {
+      const r2 = await run('dotnet', [launcherDll, secondExe(c)], { cwd: dirname(secondExe(c)), env: { DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_DbgJITDebugLaunchSetting: '1', COMPlus_DbgJITDebugLaunchSetting: '1' } });
+      const o2 = observed(r2);
+      if (!r2.timedOut && o2 !== outs[0]) rec[secondRid] = o2;
+    }
     writeJson(join(work, 'oracle', `${c.dir}.json`), rec);
     mkdirSync(join(work, 'expected'), { recursive: true });
     writeFileSync(join(work, 'expected', `${c.dir}.txt`), outs[0]);
@@ -393,9 +406,12 @@ async function runIl2wasm(cases) {
     // (IL2WASM_MEMSTATS=1 at the compile: the module's heap report at exit, kept: the objects still live and their types, a leak audit)
     const heap = process.env.IL2WASM_MEMSTATS === '1' ? memstatsOf(rs[0].stdout + '\n' + rs[0].stderr) : null;
     const expectedLf = lf(o.expected);
-    const bad = outs.findIndex((x) => x !== expectedLf);
+    // (either .NET's answer: the oracle's own, or the second .NET's where that differs; every repeat the same one)
+    const second = secondRid && o[secondRid] ? lf(o[secondRid]) : null;
+    const accepted = outs.every((x) => x === expectedLf) ? expectedLf : second !== null && outs.every((x) => x === second) ? second : null;
+    const bad = accepted !== null ? -1 : Math.max(0, outs.findIndex((x) => x !== expectedLf));
     const status = bad < 0 ? 'pass' : rs[bad].timedOut ? 'timeout' : 'fail';
-    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(heap ? { heap } : {}), ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
+    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(accepted !== null && accepted === second ? { matched: secondRid } : {}), ...(heap ? { heap } : {}), ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
   });
   writeJson(join(work, 'results.json'), results);
 }
