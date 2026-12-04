@@ -22,6 +22,8 @@
 //   all        fetch, extract, setup, build, oracle, run (if a compiler is given), report
 //   homelab <branch> [options]   run `all` on the homelab through tools/homelab.sh (the heavy-run mode)
 //   pull-oracle  copy the homelab's oracle records (scp homelab:, the same cache path) here, for a local il2wasm run
+//   merge-oracle --from <oracle dir> --as <name>   take another machine's oracle records (the netwasm-oracle
+//                workflow's linux-x64 run, downloaded) as one more .NET answer: recorded under <name> where it differs
 // options:
 //   --cache <dir>       default %LOCALAPPDATA%/il2wasm/netwasm (or $IL2WASM_NETWASM_CACHE)
 //   --commit <sha>      default the pinned commit below
@@ -29,7 +31,8 @@
 //   --filter <regex>    only the cases whose id matches
 //   --par <n>           processes at once (builds, oracle runs, module runs); default half the cores
 //   --runs <n>          oracle runs per case (default 3)
-//   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET)
+//   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET; linux-x64 on
+//                       Linux, where the machine's own dotnet runs the cases)
 //   --timeout <s>       per process (default 120)
 //   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked}
 //                       ("dotnet-standin": no compiler, the .NET build stands in for the module, to prove the plumbing)
@@ -216,9 +219,11 @@ const runDotnet = (exe, o) => run('dotnet', [launcherDll, exe], o);
 // install): host/fxr/<v>/hostfxr.dll and shared/Microsoft.NETCore.App/<v>/. The case's apphost finds it through
 // DOTNET_ROOT_<ARCH>.
 const dotnetRoot = join(cache, `dotnet-${rid}`);
+// (on Linux the machine's own dotnet is the oracle's runtime: no runtime pack to assemble, no root to point at)
+const systemDotnet = rid.startsWith('linux') || flag('--system-dotnet');
 async function setup() {
   await buildLauncher();
-  if (!existsSync(join(dotnetRoot, 'host', 'fxr'))) await assembleRuntime();
+  if (!systemDotnet && !existsSync(join(dotnetRoot, 'host', 'fxr'))) await assembleRuntime();
   // the check: a framework-dependent program, built and run as the cases are, says which runtime it ran on
   const checkFile = join(dotnetRoot, 'check.txt');
   if (!existsSync(checkFile)) {
@@ -260,7 +265,7 @@ async function assembleRuntime() {
   console.log(`oracle runtime: ${dotnetRoot} (${version})`);
 }
 
-const oracleEnv = () => ({
+const oracleEnv = () => systemDotnet ? { DOTNET_CLI_TELEMETRY_OPTOUT: '1' } : ({
   [`DOTNET_ROOT_${rid.split('-')[1].toUpperCase()}`]: dotnetRoot,
   ...(rid === 'win-x86' ? { 'DOTNET_ROOT(x86)': dotnetRoot } : {}),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
@@ -279,7 +284,9 @@ const dllPath = (c) => join(binDir(c), 'case.dll');
 // the second .NET the oracle asks (x64, when the oracle's own is another): .NET's answers differ between its own
 // targets where the platform's math or floating point does (win-x86's C runtime transcendentals, x87 conversions), and
 // a module that gives either .NET's answer gives a .NET answer
-const secondRid = rid === 'win-x64' ? null : 'win-x64';
+const secondRid = rid === 'win-x86' && process.platform === 'win32' ? 'win-x64' : null;
+// every other .NET answer a record may carry (the second .NET's, and those merge-oracle took from other machines)
+const otherAnswers = ['win-x64', 'linux-x64'];
 const secondExe = (c) => join(casesDir, c.dir, 'bin', config, 'net11.0', secondRid, process.platform === 'win32' ? 'case.exe' : 'case');
 
 async function build(cases) {
@@ -407,11 +414,12 @@ async function runIl2wasm(cases) {
     const heap = process.env.IL2WASM_MEMSTATS === '1' ? memstatsOf(rs[0].stdout + '\n' + rs[0].stderr) : null;
     const expectedLf = lf(o.expected);
     // (either .NET's answer: the oracle's own, or the second .NET's where that differs; every repeat the same one)
-    const second = secondRid && o[secondRid] ? lf(o[secondRid]) : null;
-    const accepted = outs.every((x) => x === expectedLf) ? expectedLf : second !== null && outs.every((x) => x === second) ? second : null;
+    const answers = [['', expectedLf], ...otherAnswers.filter((k) => o[k]).map((k) => [k, lf(o[k])])];
+    const match = answers.find(([, a]) => outs.every((x) => x === a));
+    const accepted = match ? match[1] : null;
     const bad = accepted !== null ? -1 : Math.max(0, outs.findIndex((x) => x !== expectedLf));
     const status = bad < 0 ? 'pass' : rs[bad].timedOut ? 'timeout' : 'fail';
-    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(accepted !== null && accepted === second ? { matched: secondRid } : {}), ...(heap ? { heap } : {}), ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
+    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(match && match[0] ? { matched: match[0] } : {}), ...(heap ? { heap } : {}), ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
   });
   writeJson(join(work, 'results.json'), results);
 }
@@ -522,6 +530,19 @@ if (command === 'homelab') {
   const rest = argv.slice(2);
   const p = spawn('bash', [join(root, 'tools', 'homelab.sh'), branch, 'node', 'tools/netwasm-suite.mjs', 'all', '--oracle-here', ...rest], { stdio: 'inherit' });
   p.on('close', (code) => process.exit(code ?? 1));
+} else if (command === 'merge-oracle') {
+  // (records are matched by the case's directory: the checkouts' line endings may differ, so its hash may)
+  const from = opt('--from'), as = opt('--as');
+  if (!from || !as || !otherAnswers.includes(as)) { console.error(`usage: merge-oracle --from <oracle dir> --as <${otherAnswers.join('|')}>`); process.exit(2); }
+  let added = 0, same = 0, missing = 0;
+  for (const f of readdirSync(from).filter((f) => f.endsWith('.json'))) {
+    const mine = readJson(join(work, 'oracle', f), null), theirs = readJson(join(from, f), null);
+    if (!mine || !theirs) { missing++; continue; }
+    delete mine[as];
+    if (theirs.stable && !theirs.timedOut && lf(theirs.expected) !== lf(mine.expected)) { mine[as] = lf(theirs.expected); added++; } else same++;
+    writeJson(join(work, 'oracle', f), mine);
+  }
+  console.log(`merge-oracle: ${added} records differ under ${as} (recorded), ${same} the same or unstable there, ${missing} without a record here`);
 } else if (command === 'pull-oracle') {
   // the homelab keeps its cache at the same path (the same user on both machines, as tools/homelab.sh assumes)
   const remote = `${opt('--remote', 'homelab')}:${work.replace(/\\/g, '/')}`;
