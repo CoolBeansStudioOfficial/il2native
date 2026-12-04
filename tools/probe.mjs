@@ -1,5 +1,5 @@
 // node tools/probe.mjs <project dir> [--checked] [--no-oracle]
-// A project run under .NET (the oracle) and compiled by il2wasm-il and run on host/run.mjs; the outputs must be equal.
+// A project run under .NET (the oracle) and compiled by il2wasm and run on host/run.mjs; the outputs must be equal.
 // The packages probes that need no native library (tests/Packages/JsonProbe, PackagesProbe) without tools/packages.mjs's
 // Emscripten step. Everything is written under tests/out/probe.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,13 +23,13 @@ if (b.status !== 0) { console.error(b.stdout + b.stderr); process.exit(1); }
 const dll = join(probe, 'bin', 'Release', 'net8.0', name + '.dll');
 const oracle = lines(run('dotnet', [dll]).stdout);
 writeFileSync(join(out, 'expected.txt'), oracle);
-const cli = ['Release', 'Debug'].map((c) => join(root, 'src', 'Il2Wasm.IL.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm-il.exe' : 'il2wasm-il')).find(existsSync);
-if (!cli) throw new Error('no il2wasm-il: dotnet build src/Il2Wasm.IL.Cli -c Release');
+const cli = ['Release', 'Debug'].map((c) => join(root, 'src', 'Il2Wasm.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm')).find(existsSync);
+if (!cli) throw new Error('no il2wasm: dotnet build src/Il2Wasm.Cli -c Release');
 const wasm = join(out, 'probe.wasm');
 const t0 = performance.now();
 const c = run(cli, [probe, '--no-build', '-o', wasm, '--framework', framework, ...(args.includes('--checked') ? ['--checked'] : [])]);
 const warnings = (c.stderr ?? '').split('\n').filter((l) => l.startsWith('warning:'));
-if (c.status !== 0) { console.log(`${name}: il2wasm-il failed (${c.status})\n${c.stdout}\n${c.stderr}`); process.exit(1); }
+if (c.status !== 0) { console.log(`${name}: il2wasm failed (${c.status})\n${c.stdout}\n${c.stderr}`); process.exit(1); }
 for (const w of warnings) console.log('  ' + w);
 const r = run('node', [join(root, 'host', 'run.mjs'), wasm], { timeout: 300_000 });
 const got = lines(r.stdout ?? '');

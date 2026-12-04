@@ -222,6 +222,39 @@ public sealed partial class IlCompiler
         return seen;
     }
 
+    /// <summary>The module's source map (SPEC 6.3): Source Map v3 as browsers read it for WebAssembly, one line whose
+    /// columns are byte offsets in the module, each instruction with a line mapped to its source file and line (column 0:
+    /// the PDB's sequence points start lines). Set by the compile; null before it. A host or a page names it with the
+    /// sourceMappingURL section (CompileOptions.SourceMapUrl).</summary>
+    public string? SourceMap { get; private set; }
+
+    string BuildSourceMap(List<(int off, int file, int line)> entries)
+    {
+        const string B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        var sb = new StringBuilder();
+        void Vlq(int v)
+        {
+            uint x = v < 0 ? ((uint)(-v) << 1) | 1 : (uint)v << 1;
+            do { uint d = x & 31; x >>= 5; if (x != 0) d |= 32; sb.Append(B64[(int)d]); } while (x != 0);
+        }
+        int lastOff = 0, lastFile = 0, lastLine = 0;
+        bool first = true;
+        foreach (var (off, file, line) in entries)
+        {
+            if (!first) sb.Append(',');
+            first = false;
+            Vlq(off - lastOff); lastOff = off;
+            if (file < 0) continue; // (code without a line from here: a segment with no source)
+            Vlq(file - lastFile); lastFile = file;
+            Vlq(line - 1 - lastLine); lastLine = line - 1;
+            Vlq(0);
+        }
+        var json = new StringBuilder("{\"version\":3,\"sources\":[");
+        for (int i = 0; i < _files.Count; i++) { if (i > 0) json.Append(','); json.Append(System.Text.Json.JsonSerializer.Serialize(_files[i].Replace('\\', '/'))); }
+        json.Append("],\"names\":[],\"mappings\":\"").Append(sb).Append("\"}");
+        return json.ToString();
+    }
+
     /// <summary>The encoded module with the frames and lines sections after it.</summary>
     byte[] WithDebugSections(WasmModule.Encoded enc)
     {
@@ -269,6 +302,7 @@ public sealed partial class IlCompiler
             if (entries.Count > 0 && entries[^1].file == p.File && entries[^1].line == p.Line) continue;
             entries.Add((l.Offset, p.File, p.Line));
         }
+        SourceMap = BuildSourceMap(entries);
         var lt = new Writer();
         lt.U32(_files.Count); foreach (var f in _files) lt.Name(f);
         lt.U32(entries.Count);

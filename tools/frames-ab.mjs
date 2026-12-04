@@ -24,7 +24,6 @@ const scenes = picked.length ? picked : ['churn', 'collections', 'strings', 'tre
 const out = join(root, 'tests', 'out', 'frames-ab');
 mkdirSync(out, { recursive: true });
 const src = join(root, 'tools', 'frames');
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
 for (const b of builds) {
   b.wasm = join(out, `frames-${b.name}.wasm`);
   // (the IL front end, tools/il-build.mjs: one module, the scene its argument)

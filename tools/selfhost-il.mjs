@@ -1,10 +1,10 @@
 // The self-hosted IL toolchain against the .NET one (SPEC 10, 13): each C# program is compiled to a DLL by Roslyn and
-// the DLL to a module by il2wasm-il, once by the .NET builds (tools/selfhost-il/Csc, src/Il2Wasm.IL.Cli) and once by
-// their WebAssembly builds (il2wasm-il compiling itself and the C# compiler: bash tools/selfhost-il.sh), and the DLLs
+// the DLL to a module by il2wasm, once by the .NET builds (tools/selfhost-il/Csc, src/Il2Wasm.Cli) and once by
+// their WebAssembly builds (il2wasm compiling itself and the C# compiler: bash tools/selfhost-il.sh), and the DLLs
 // and modules must be the same byte for byte. Exits 1 when any differs.
 // usage: node tools/selfhost-il.mjs [--il2wasm self.wasm] [--csc csc.wasm] [--framework dir] [--out dir] [--times]
 //        <program.cs>...
-// Without --csc the .NET C# compiler's DLL is given to both il2wasm-il builds; without --il2wasm only the DLLs are
+// Without --csc the .NET C# compiler's DLL is given to both il2wasm builds; without --il2wasm only the DLLs are
 // compared. The modules run with the host's file system rooted at the drive (IL2WASM_FS_ROOT), so a path is given to
 // them without the drive, as host/fs.mjs sees it, and are told they have one processor (IL2WASM_PROCESSORS=1: the
 // self-hosted compilers have no threads yet, and the back end's passes then run in order).
@@ -28,7 +28,7 @@ for (let i = 0; i < args.length; i++) {
 }
 const win = process.platform === 'win32';
 const exe = (dir, name) => join(root, dir, 'bin', 'Release', 'net11.0', win ? name + '.exe' : name);
-const nativeIl = exe('src/Il2Wasm.IL.Cli', 'il2wasm-il'), nativeCsc = exe('tools/selfhost-il/Csc', 'il2wasm-csc');
+const nativeIl = exe('src/Il2Wasm.Cli', 'il2wasm'), nativeCsc = exe('tools/selfhost-il/Csc', 'il2wasm-csc');
 for (const f of [nativeIl, nativeCsc]) if (!existsSync(f)) { console.error(`selfhost-il: no ${f} (dotnet build -c Release)`); process.exit(2); }
 // (the reference assemblies a C# program compiles against: the newest reference pack of the .NET install)
 const dn = process.env.DOTNET_ROOT ?? (win ? 'C:/Program Files/dotnet' : '/usr/share/dotnet');
@@ -74,10 +74,10 @@ for (const p of programs) {
     dllForSelf = selfDll;
   }
   const netWasm = join(dir, 'net', name + '.wasm'), selfWasm = join(dir, 'self', name + '.wasm');
-  if (!run('il2wasm-il (.NET)', nativeIl, [vpath(netDll), '-o', vpath(netWasm), '--framework', vpath(framework)])) { bad++; continue; }
+  if (!run('il2wasm (.NET)', nativeIl, [vpath(netDll), '-o', vpath(netWasm), '--framework', vpath(framework)])) { bad++; continue; }
   if (selfIl) {
     const [c, a, e] = module(selfIl, [vpath(dllForSelf), '-o', vpath(selfWasm), '--framework', vpath(framework)]);
-    if (!run('il2wasm-il (self)', c, a, e)) { bad++; continue; }
+    if (!run('il2wasm (self)', c, a, e)) { bad++; continue; }
     same('module', netWasm, selfWasm);
   }
 }

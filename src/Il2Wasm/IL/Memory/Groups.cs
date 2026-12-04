@@ -488,10 +488,13 @@ public sealed partial class ProgramSolution
                             int target = st ? StructNode(f.FieldType) : TargetsNode(FKey(f), f.FieldType);
                             // (an init-only delegate field set by constructor calls whose delegates are made in place: what it holds is the
                             // targets of those delegates, not those of every delegate of its type; DelegateFieldTargets)
-                            if (!st && f.FieldType.IsDelegate && f.IsInitOnly && !f.IsStatic && DelegateFieldTargets(f) is { } dft) target = SetNode(dft);
+                            int held = target;
+                            bool shortcut = false;
+                            if (!st && f.FieldType.IsDelegate && f.IsInitOnly && !f.IsStatic && DelegateFieldTargets(f) is { } dft) { target = SetNode(dft); shortcut = true; }
                             h = NewHub(HubKind.Field, StableKey.Of(f), target);
                             h.Field = f; h.Type = f.FieldType; h.Struct = st;
                             _fieldHubs[f] = h;
+                            if (shortcut) _delegateShortcuts[f] = (h, held);
                         }
                         Edge(i, h.Node);
                     }
@@ -675,6 +678,34 @@ public sealed partial class ProgramSolution
         }
 
         int _unsealed;
+
+        /// <summary>The init-only delegate fields whose hub goes straight to the delegates' targets (DelegateFieldTargets), with the
+        /// node of the delegates they hold.</summary>
+        readonly Dictionary<FieldDesc, (Hub Hub, int Held)> _delegateShortcuts = new();
+
+        /// <summary>A delegate field straight to its targets on a cycle-capable component after all: the cycle goes through the
+        /// delegates it holds (an object keeping a delegate bound to itself), which must be members of the group with their targets
+        /// slots of it, so the field's hub goes to the delegates again and the components are made again (at most once per field).
+        /// IL2WASM_DELEGATE_SHORTCUT_CYCLES=1: kept, as before (the delegate and its target leak).</summary>
+        void UnshortcutCapable()
+        {
+            if (Environment.GetEnvironmentVariable("IL2WASM_DELEGATE_SHORTCUT_CYCLES") == "1") return;
+            for (int round = 0; round <= _delegateShortcuts.Count; round++)
+            {
+                var bad = _delegateShortcuts.Where(e => HubCapable(e.Value.Hub)).Select(e => e.Key).ToList();
+                if (bad.Count == 0) return;
+                foreach (var f in bad)
+                {
+                    var (h, held) = _delegateShortcuts[f];
+                    _edges -= _adj[h.Node].Count;
+                    _adj[h.Node].Clear();
+                    if (held >= 0) Edge(h.Node, held);
+                    _delegateShortcuts.Remove(f);
+                }
+                _members.Clear(); _capable.Clear();
+                Components();
+            }
+        }
 
         /// <summary>An instance field of a single-dimensional array type of references, with a hub.</summary>
         internal bool IsOwnedCandidate(FieldDesc f) => !f.IsStatic && f.FieldType is ArrayType { IsSzArray: true } at && !at.ElementType.IsValueType && Counted(at.ElementType) && _fieldHubs.ContainsKey(f);
@@ -2343,6 +2374,7 @@ public sealed partial class ProgramSolution
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
             UnsealCapable();
+            UnshortcutCapable();
             DetectParts();
             DetectPartLists();
             if (Groups.Trace != null) MeasureUp();

@@ -4,7 +4,7 @@ using WOp = Il2Wasm.Wasm.Op;
 
 namespace Il2Wasm.IL.Lower;
 
-// The checked build (il2wasm-il --checked; the suites' checked mode), what the operation-tree front end's checked
+// The checked build (il2wasm --checked; the suites' checked mode), what the operation-tree front end's checked
 // build was: the module is the same program with the runtime's checks on (Rt.Checked is 1, folded at import:
 // Ir/Constants.cs), so
 //   - freed memory is poisoned (the count word 0x0EAD0000, the type word 0x7EAD0000, the rest 0xDD) and never used

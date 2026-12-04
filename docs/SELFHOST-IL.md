@@ -1,17 +1,17 @@
 # Self-hosting the IL front end (SPEC 10, 13)
 
-il2wasm-il (`src/Il2Wasm.IL.Cli`, with its compiler assemblies) compiled by itself to WebAssembly, and run on a
+il2wasm (`src/Il2Wasm.Cli`, with its compiler assemblies) compiled by itself to WebAssembly, and run on a
 program. Its output module is compared with the .NET build's byte for byte (`tools/selfhost-il.mjs`).
 
 ## Recipe (Windows, Git Bash; the numbers are from the desk machine, 24 cores, one heavy job at a time)
 
-1. `dotnet build -c Release src/Il2Wasm.IL.Cli tools/selfhost-il/Csc`
+1. `dotnet build -c Release src/Il2Wasm.Cli tools/selfhost-il/Csc`
 2. `node tools/build-corelib.mjs` (the framework: `artifacts/framework`; rebuilt whenever
    `Upstream/System.Private.CoreLib` changes, a stale one fails with "CoreLib has no ...")
 3. The self-hosted compiler, by the .NET build:
 
        DOTNET_GCHeapHardLimit=0x300000000  (12 GB: the compiler's own heap on this program)
-       il2wasm-il src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll -o il2wasm-il.self.wasm --max-pages 65536
+       il2wasm src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll -o il2wasm.self.wasm --max-pages 65536
        (IL2WASM_FRAMEWORK=artifacts/framework, or --framework)
 
    - `--max-pages 65536`: the module's largest memory, 4 GiB (the default is 1 GiB, and the compiler's own
@@ -23,11 +23,11 @@ program. Its output module is compared with the .NET build's byte for byte (`too
 4. Run it (node; the module sees the host's files under one root, `IL2WASM_FS_ROOT=C:/`, so paths are given without the
    drive):
 
-       IL2WASM_FS_ROOT=C:/ node --stack-size=4000 host/run.mjs il2wasm-il.self.wasm main -- \
+       IL2WASM_FS_ROOT=C:/ node --stack-size=4000 host/run.mjs il2wasm.self.wasm main -- \
            /path/prog.dll -o /path/prog.wasm --framework /path/artifacts/framework
 
    Do not set `IL2WASM_MEM_TRACE` for this run: the trace reads `Process`, which is not available in the module.
-5. The comparison, for several programs at once: `node tools/selfhost-il.mjs --il2wasm il2wasm-il.self.wasm
+5. The comparison, for several programs at once: `node tools/selfhost-il.mjs --il2wasm il2wasm.self.wasm
    --times a.cs b.cs` (Roslyn builds each DLL, the .NET build and the self-hosted build each make the module, the
    modules must be equal; `--csc il2wasm-csc.wasm` compares Roslyn's own DLL the same way). The programs are plain
    `static int Main`; the conformance programs with `[UnmanagedCallersOnly]` entries are not entry points for csc.
@@ -100,7 +100,7 @@ tools/wasm-sections.mjs); the commits between 77c2b0df and de794b2d are not bise
 
 ## Round 4 (2026-11-30, 12-01): why the rounds and the type system share a group, and what each edge would take
 
-Setup: tools/groups-path.sh with ROUNDS=2 on the self-compile (the .NET build of il2wasm-il compiling itself), IL2WASM_GROUPS_MINCUT=1
+Setup: tools/groups-path.sh with ROUNDS=2 on the self-compile (the .NET build of il2wasm compiling itself), IL2WASM_GROUPS_MINCUT=1
 (Groups.cs: the fewest edges of the type graph, by max flow with one unit per edge, whose removal leaves no path from the
 type-system types, `EcmaType`, `EcmaMethod`, `EcmaModule`, `FieldDesc`, `EcmaField`, to the round's, `IlCompiler`, `Ir.Body`, `Analyzer`,
 `ProgramSolution`; sides by exact type name, not by substring, since a `Func<FieldDesc,...>` is a round-side lambda). A cycle through both

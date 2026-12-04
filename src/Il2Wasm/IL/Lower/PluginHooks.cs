@@ -71,7 +71,8 @@ public sealed partial class IlCompiler
                 p.Run(new Il2Wasm.IL.Plugins.PluginContext(a.Solution!, state, _ctx, entry, program, sources, p.Name));
             }
         PluginResult = state;
-        foreach (var d in state.Diagnostics.Where(d => d.Severity == PluginSeverity.Warning)) Warnings.Add(d.ToString());
+        foreach (var d in state.Diagnostics.Where(d => d.Severity != PluginSeverity.Error))
+            Diagnostics.Add(new Diagnostic(d.Severity == PluginSeverity.Warning ? DiagnosticSeverity.Warning : DiagnosticSeverity.Info, d.Id, d.Message) { File = d.Position?.File, Line = d.Position?.Line ?? 0, Column = d.Position?.Column ?? 0, Member = d.Method?.ToString() });
         var errors = state.Diagnostics.Where(d => d.Severity == PluginSeverity.Error).ToList();
         if (errors.Count > 0) throw new InvalidOperationException("plugin errors:\n" + string.Join("\n", errors));
     }

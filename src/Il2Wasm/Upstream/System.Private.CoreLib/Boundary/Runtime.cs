@@ -1696,6 +1696,9 @@ namespace Il2Wasm.Runtime
             int w = Mem.LoadI32(b);
             if (w == 0) return;
             int o = w <= PrefixMark ? b + ArenaPrefix : b;
+            if (mode == 2) { MsReachObject(b, o); return; }
+            // (an immortal object, count below zero (Memory/Immortals.cs: held to the program's end), is a root: what it holds is live)
+            if (mode == 3) { if (Mem.LoadI32(o) < 0 && TypeInfo.FullName(Mem.LoadI32(o + 4)) != null) MsMark(o); return; }
             if (mode == 0)
             {
                 string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
@@ -1794,6 +1797,97 @@ namespace Il2Wasm.Runtime
             for (int h = 0; h < MergeSlots; h++) { int e = s_mergeTab + h * MergeEntry; if (Mem.LoadI32(e + 12) > 0 && Mem.LoadI32(e + 16) < 0) Mem.StoreI32(e + 16, -Mem.LoadI32(e + 16) - 1); }
         }
 
+        // IL2WASM_MEMSTATS=1: which live objects the statics reach (a leak audit). Every word of the data and statics (the program's
+        // static fields, its preinitialized objects, the runtime's own fields) that is an address inside a block of the heap marks that block, and
+        // the words of a marked block mark the blocks they point into, a conservative walk (a number that looks like an address marks a block too,
+        // so an unreachable count is a lower bound). What is live (a block whose count word is not zero) and unmarked is reported by type.
+        // The thread statics of a thread that has ended are not roots: an object only they hold shows as unreachable.
+        [Intrinsic] static extern int StaticsEnd();
+        static int s_rbm, s_rstack, s_rtop, s_rcap, s_rReach, s_rUnreach, s_rShown;
+
+        // The stack and the thread statics' block of each thread started (a build with the heap report only), kept as their complement so that
+        // the table does not look like addresses to the mark pass: a thread still running holds objects there, and they are roots.
+        const int MsThreadMax = 512;
+        static int s_msThr, s_msThrN;
+        public static void MsNoteThread(int stack, int tls)
+        {
+            if (!MemStatsOn()) return;
+            RuntimeLock();
+            if (s_msThr == 0) s_msThr = Alloc(MsThreadMax * 8);
+            if (s_msThrN < MsThreadMax) { Mem.StoreI32(s_msThr + s_msThrN * 8, ~stack); Mem.StoreI32(s_msThr + s_msThrN * 8 + 4, ~tls); s_msThrN++; }
+            RuntimeUnlock();
+        }
+
+        static int MsBlockSize(int b)
+        {
+            int e = MapGet(b), k = e & 7;
+            if (k == 1 || k == 4) return (Mem.LoadI32((e & ~7) + 20) >> 1) << 2;
+            if (k == 2) { int n = 0; while ((uint)(b + (n << GShift)) < (uint)s_top && MapGet(b + (n << GShift)) == e) n++; return n << GShift; }
+            return 0;
+        }
+
+        static void MsMark(int v)
+        {
+            if ((uint)v >= (uint)s_top || (uint)v < (uint)s_runLo) return;
+            int b = BlockOf(v);
+            if (b == 0 || b == s_rbm - 8 || b == s_rstack - 8) return;
+            int bit = (b - s_runLo) >> 2;
+            int at = s_rbm + ((bit >> 5) << 2), w = Mem.LoadI32(at), mask = 1 << (bit & 31);
+            if ((w & mask) != 0) return;
+            Mem.StoreI32(at, w | mask);
+            if (s_rtop < s_rcap) { Mem.StoreI32(s_rstack + (s_rtop << 2), b); s_rtop++; }
+        }
+
+        static void MsReachObject(int b, int o)
+        {
+            if (b == s_rbm - 8 || b == s_rstack - 8) return;
+            int bit = (b - s_runLo) >> 2;
+            if ((Mem.LoadI32(s_rbm + ((bit >> 5) << 2)) & (1 << (bit & 31))) != 0) { s_rReach++; return; }
+            // (an object's count word is its count: one that is below zero is never freed, which is not a leak (a preinitialized object, an
+            // immortal one), and one of over a million is the first word of a large block that is no object, such as a big table)
+            int cnt = Mem.LoadI32(o);
+            if (cnt < 0 || cnt > (1 << 20)) return;
+            string? tn = TypeInfo.FullName(Mem.LoadI32(o + 4));
+            if (tn == null) return;
+            s_rUnreach++;
+            if (s_rShown < 300) { s_rShown++; MsText("memstats unreachable type "); MsText(tn); MsText(" count "); MsNum(Mem.LoadI32(o)); MsEnd(); }
+        }
+
+        static void MsReach()
+        {
+            int lo = s_runLo, top = s_top;
+            int words = (((top - lo) >> 2) >> 5) + 2;
+            s_rbm = Alloc(words * 4); Mem.Fill(s_rbm, 0, words * 4);
+            s_rcap = 1 << 18; s_rstack = Alloc(s_rcap * 4); s_rtop = 0; s_rReach = 0; s_rUnreach = 0; s_rShown = 0;
+            int end = StaticsEnd();
+            for (int a = 16; a + 4 <= end; a += 4) MsMark(Mem.LoadI32(a));
+            // the threads still running: their thread statics' blocks and their stacks (the frames of a worker blocked in a wait)
+            for (int i = 0; i < s_msThrN; i++)
+            {
+                int stack = ~Mem.LoadI32(s_msThr + i * 8), tls = ~Mem.LoadI32(s_msThr + i * 8 + 4);
+                bool again = false;
+                for (int j = 0; j < i; j++) if (~Mem.LoadI32(s_msThr + j * 8 + 4) == tls) again = true;
+                if (again || Threads.TlsFinished(tls)) continue;
+                int tlsEnd = tls + TlsSize() + 16;
+                for (int a = tls; a + 4 <= tlsEnd; a += 4) MsMark(Mem.LoadI32(a));
+                for (int a = stack; a + 4 <= stack + Threads.StackSize; a += 4) MsMark(Mem.LoadI32(a));
+            }
+            MsEach(3, "", 0);
+            bool overflow = false;
+            while (s_rtop > 0)
+            {
+                int b = Mem.LoadI32(s_rstack + ((--s_rtop) << 2)), size = MsBlockSize(b);
+                for (int off = 0; off + 4 <= size; off += 4) MsMark(Mem.LoadI32(b + off));
+                if (s_rtop >= s_rcap) overflow = true;
+            }
+            MsEach(2, "", 0);
+            MsText("memstats reach: objects reachable from the statics "); MsNum(s_rReach); MsText(", not reachable "); MsNum(s_rUnreach);
+            MsText(overflow ? " (the mark stack overflowed)" : "");
+            // (a thread still running at the end, a thread pool's idle workers above all, holds objects on its stack and in its thread statics, which
+            // are no root here: what only they reach shows as not reachable)
+            MsText("; threads still running "); MsNum(Threads.LiveCount()); MsEnd();
+        }
+
         static void MsRefs(string name)
         {
             s_msList = Alloc(64 * 4); s_msListN = 0;
@@ -1812,6 +1906,7 @@ namespace Il2Wasm.Runtime
             MsFull("now");
             MsMergeReport();
             MsRefs("Il2Wasm.IL.Lower.IlCompiler");
+            MsReach();
         }
 
         // Blocks above MaxSmall: their sizes are rounded up to one of eight steps per power of two (an eighth more at
@@ -7214,11 +7309,20 @@ namespace Il2Wasm.Runtime
             Rt.RuntimeUnlock();
         }
 
+        /// <summary>Whether a thread statics' block is on the list of those whose thread has ended (the heap report's roots).</summary>
+        internal static bool TlsFinished(int tls)
+        {
+            int size = Rt.TlsSize();
+            for (int p = s_finished; p != 0; p = Mem.LoadI32(p + size + 4)) if (p == tls) return true;
+            return false;
+        }
+
         internal static void SpawnCore(System.Threading.Thread t)
         {
             // (a module built for an engine without threads: as .NET says there)
             if (Rt.NoThreads()) throw new System.PlatformNotSupportedException("Threads are not supported on this platform.");
             TakeBlocks(out int stack, out int tls);
+            Rt.MsNoteThread(stack, tls); // (a build with the heap report: the roots of a thread that is still running at the end)
             // (the groups' locks: before the first thread that may take one starts)
             if (Rt.ThreadMode()) Rt.InitGroupLocks();
             t._stack = stack;

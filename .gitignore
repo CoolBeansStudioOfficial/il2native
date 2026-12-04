@@ -3,7 +3,6 @@ obj/
 *.wasm
 *.wasm.map
 tests/out/
-!src/Il2Wasm.Wasm/
 .claude/
 artifacts/
 

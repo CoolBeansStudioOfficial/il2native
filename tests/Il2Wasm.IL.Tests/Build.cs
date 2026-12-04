@@ -39,7 +39,7 @@ static class Build
         using (var ps = File.Create(pdb))
         {
             var r = c.Emit(ds, ps, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
-            var errors = r.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
             if (errors.Count > 0) throw new Exception($"{name} does not compile:\n" + string.Join("\n", errors.Take(20)));
         }
         return dll;
@@ -53,7 +53,7 @@ static class Build
     public static string Oracle(string name, params string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
-        var dll = Compile(name + ".net", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        var dll = Compile(name + ".net", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
         var alc = new System.Runtime.Loader.AssemblyLoadContext(name, isCollectible: true);
         var asm = alc.LoadFromAssemblyPath(dll);
         var old = Console.Out;

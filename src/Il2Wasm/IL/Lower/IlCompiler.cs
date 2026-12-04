@@ -67,7 +67,6 @@ public sealed partial class IlCompiler
     readonly int[] _literalAt;
     IAddress? _nameTable;
     int[] _finalIds = [];
-    public readonly List<string> Warnings = [];
     /// <summary>A static method of no arguments returning an int, exported as il2wasm_live (the tests' leak check: the
     /// blocks the allocator holds).</summary>
     public MethodDesc? LiveCounter;
@@ -226,7 +225,7 @@ public sealed partial class IlCompiler
         var c = h.C = FreshRound(0, final);
         c._main = c.Reach(entry);
         // (round 0's warnings are reported with the encoded round's, as when this compiler ran round 0 itself)
-        Warnings.AddRange(c.Warnings);
+        Diagnostics.AddRange(c.Diagnostics);
         h.Facts = c.Facts.Close(c.SlotImplementations(), c._constructedOrder);
     }
 
@@ -279,8 +278,8 @@ public sealed partial class IlCompiler
         h.C = null; h.Facts = null;
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
-        Warnings.AddRange(c.Warnings);
-        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape;
+        Diagnostics.AddRange(c.Diagnostics);
+        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
         return bytes;
     }
 
@@ -348,7 +347,7 @@ public sealed partial class IlCompiler
                 facts = nf;
                 if (same) { fixedPoint = true; break; }
             }
-            if (!fixedPoint) Warnings.Add($"rounds: the solve-only rounds stopped at their bound of {bound} before the facts' fixed point");
+            if (!fixedPoint) Warn(DiagnosticIds.RoundsBound, $"rounds: the solve-only rounds stopped at their bound of {bound} before the facts' fixed point");
             round++;
             last = Fresh(round, true);
             bool canonBefore = s_canonKnown;
@@ -370,8 +369,9 @@ public sealed partial class IlCompiler
         }
         if (trace) Console.Error.WriteLine($"round {round} (encoded): {last!._functions.Count} methods");
         var bytes = last.Emit(main!);
-        Warnings.AddRange(last.Warnings);
+        Diagnostics.AddRange(last.Diagnostics);
         FinalTypes = last.FinalTypeMap();
+        SourceMap = last.SourceMap;
         FinalEscape = last._escape;
         return bytes;
     }
@@ -525,6 +525,26 @@ public sealed partial class IlCompiler
                 if (!ResolveDispatch()) break;
             }
         _compiling = null;
+        // (a native library shipped as WASM allocates from the module's heap: NativeLibraries.cs, Boundary/NativeHeap.cs)
+        if (_nativeSection)
+        {
+            var nm = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("NativeMemory"));
+            var nalloc = nm.GetMethods().First(x => x.GetName() == "AlignedAlloc" && x.Signature.Length == 2);
+            var nfree = nm.GetMethods().First(x => x.GetName() == "AlignedFree" && x.Signature.Length == 1);
+            Facts.MarkIndirect(nalloc); Facts.MarkIndirect(nfree);
+            var af = Module.AddFunction("il2wasm_native_alloc", new FuncType([ValType.I32], [ValType.I32]));
+            af.Exports.Add("il2wasm_native_alloc");
+            var ae = new Emitter(af); ae.Get(0); ae.I32(16); ae.Call(FunctionFor(nalloc)); // (16-aligned, as malloc's)
+            var ff = Module.AddFunction("il2wasm_native_free", new FuncType([ValType.I32], []));
+            ff.Exports.Add("il2wasm_native_free");
+            var fe = new Emitter(ff); fe.Get(0); fe.Call(FunctionFor(nfree));
+            for (; ; )
+            {
+                while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
+                _compiling = null;
+                if (!ResolveDispatch()) break;
+            }
+        }
         PhaseLog.Mark($"r{_round} lower");
         return main;
     }
@@ -557,6 +577,7 @@ public sealed partial class IlCompiler
         if (KeepEscape && Solution != null) _escape = Solution.ThreadEscape;
         _solver = null; Solution = null; Facts.Cache = null;
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
+        AddProgramSections(); // (the version section and the project's and packages' sections: Sections.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIdMap = id => _finalIds[id];
         Module.ValidateAlways = true;
@@ -827,14 +848,14 @@ public sealed partial class IlCompiler
             // .NET throws where the platform lacks a feature, catchable, instead of a trap that ends the program)
             if (typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Wasm.Runtime", "MissingCapabilityAttribute") == true)
             {
-                Warnings.Add($"{m} needs a capability the module does not have: it throws PlatformNotSupportedException");
+                Warn(DiagnosticIds.NeedsCapability, $"{m} needs a capability the module does not have: it throws PlatformNotSupportedException", m);
                 var pe = new Emitter(f);
                 pe.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
                 pe.Op(WOp.Unreachable);
                 return;
             }
             // (any other member without a body, a method the runtime would implement: the same catchable exception, not a trap)
-            Warnings.Add($"{m} has no IL body: it throws PlatformNotSupportedException");
+            Warn(DiagnosticIds.NoBody, $"{m} has no IL body: it throws PlatformNotSupportedException", m);
             var ne = new Emitter(f);
             ne.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "PlatformNotSupported")));
             ne.Op(WOp.Unreachable);
@@ -865,7 +886,7 @@ public sealed partial class IlCompiler
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
         {
             if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
-            Warnings.Add("not compiled: " + e.Message);
+            Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
             f.Body.Clear(); f.Locals.Clear(); new Emitter(f).Op(WOp.Unreachable);
         }
     }
@@ -1456,6 +1477,7 @@ public sealed partial class IlCompiler
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
+            case "Rt.StaticsEnd": e.I32Addr(new LateAddr(() => _staticsEnd)); break;
             case "Rt.Unreachable": e.Op(WOp.Unreachable); break;
             case "Mem.RefI32": break;
             case "Rt.I32Clz": e.Op(WOp.I32Clz); break;
@@ -1515,7 +1537,7 @@ public sealed partial class IlCompiler
                 break;
             default:
                 if (!Lenient) throw new NotSupportedException($"the intrinsic {key}");
-                Warnings.Add("missing intrinsic " + key);
+                Warn(DiagnosticIds.MissingIntrinsic, "missing intrinsic " + key);
                 e.Op(WOp.Unreachable);
                 return true;
         }
@@ -1677,6 +1699,12 @@ public sealed partial class IlCompiler
             if (_dynamicCasts) EmitDynamicDispatch(e, f, slot, tid, DynamicTypes().Select(Final).ToList(), Final);
             // (IL2WASM_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2WASM_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(WOp.I32Load); e.Get(0); e.Call(TraceImport); }
+            // (with shared canonical code about, a receiver no case has is a type of a call shared code makes that the program has no dispatch for: a clear exception, not a trap)
+            if (CanonActive && _canonTemplateList.Count > 0)
+            {
+                e.I32Addr(StringLiteral("shared generic code: a call of " + slot + " on an object whose type has no implementation of it in the program (a generic virtual method on an exact type, or a type the program does not make)"));
+                e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            }
             e.Op(WOp.Unreachable);
         }
         // the guarded devirtualizations' last cases (GuardFallback)

@@ -5,8 +5,9 @@ import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { il2wasmImports, threadImports } from './engine.mjs';
 import { startIo } from './http.mjs';
 import { openSnapshot } from './snapshot.mjs';
-import { linkNatives } from './natives.mjs';
+import { linkNatives, bindNatives, loadHostImports } from './natives.mjs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 const file = args[0];
@@ -67,6 +68,8 @@ const spawned = () => { threadsStarted = true; if (!threaded) { flush(); threade
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, spawned) } };
 // the native libraries the module links (host/natives.mjs), from the module's directory
 Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(file), f))));
+// the host imports the program's packages declare, with the JavaScript they carried (host/natives.mjs)
+Object.assign(imports, await loadHostImports(module, memory, (f) => pathToFileURL(join(dirname(file), f)).href));
 // any other import is an engine boundary method: log the call (stub boundary, proof 3)
 for (const imp of WebAssembly.Module.imports(module)) {
   if (imp.kind !== 'function') continue;
@@ -80,6 +83,7 @@ startIo(module, memory);
 if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
 const t0 = performance.now();
 const instance = new WebAssembly.Instance(module, imports);
+bindNatives(instance.exports); // (the libraries' allocator is the module's: host/natives.mjs)
 // (a module built by the IL front end with IL2WASM_COUNT_RC=1, Lower/RcStats.cs: its count sites' table written at
 // exit, however the program ends: to IL2WASM_RCSTATS_OUT as JSON for tools/il-rcstats.mjs; with IL2WASM_RCSTATS_PRINT=1
 // a summary on stderr; nothing otherwise, as the test harnesses read stderr)

@@ -1,64 +1,55 @@
 # il2wasm
 
 A compiler from a .NET project's IL to one core WebAssembly module, with no garbage collector and no .NET runtime
-(formerly cs2wasm). Today's front end still reads C# (a Roslyn `Compilation`, C# 15 / .NET 11); the IL front end that
-replaces it is mapped in [docs/IL-FRONTEND.md](docs/IL-FRONTEND.md). The design is in [docs/SPEC.md](docs/SPEC.md); what is built is what the tests check
-(`dotnet run --project tests/Il2Wasm.Tests`, `node tools/bench.mjs`).
+(formerly cs2wasm). The design is [docs/SPEC.md](docs/SPEC.md); the front end's map is
+[docs/IL-FRONTEND.md](docs/IL-FRONTEND.md), the memory model [docs/MEMORY-IR.md](docs/MEMORY-IR.md).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/Il2Wasm` | The compiler library. `Il2WasmCompiler.Compile(compilation, options)` returns module bytes, diagnostics and a source map. |
-| `src/Il2Wasm/Compiler` | Front end (library mapping, reachability), code generation from the operation tree, reference counting, runtime generation. |
-| `src/Il2Wasm/Wasm` | WASM instructions, encoder, validator, and the passes over the emitted code (inlining, locals, checks, loops). |
-| `src/Il2Wasm/Upstream` | The .NET library every module is built from: per library, a `manifest.txt` listing the files of `dotnet/runtime` (tag `v11.0.0`) it is made of, and the code that replaces what assumes a collector, native code or another runtime (`Boundary`, `Runtime`, `Generated`). The upstream files themselves are fetched on first use. |
-| `src/Il2Wasm.Wasm` | The entry point of the self-hosted compiler (`tools/selfhost.mjs`). |
-| `src/Il2Wasm.Cli` | `il2wasm`, a command-line wrapper (for tests). |
-| `host` | A reference engine in JavaScript: `engine.mjs` (the imports the library calls) and `run.mjs` (runs a module in Node). |
-| `tests/Conformance` | C# programs whose output must equal .NET's. |
-| `tests/Il2Wasm.Tests` | The runner: each program runs under .NET (the oracle) and through il2wasm + Node; plus API checks. Programs are built checked (freed memory poisoned, every function type-checked); `--unchecked` builds them as shipped. |
-| `tests/Godot` | The Godot proofs: engine calls compared with stock Godot's. |
-| `tools` | Measurements against NativeAOT compiled to WebAssembly (`bench.mjs`, `micro.mjs`), the self-hosting build, profile readers. Each file's header says how to run it. |
-| `docs/AUDIT.md` | The audit of 2026-11-18: what is wrong, where it comes from, the plan and its progress. |
+| `src/Il2Wasm/IL` | The compiler: NativeAOT's type system (`TypeSystem/`), the IL importer to the SSA IR (`Ir/`), reachability (`Reach/`), the memory model (`Memory/`), lowering (`Lower/`), plugins (`Plugins/`). `Il2WasmCompiler.Compile(CompileOptions)` is the in-process API: module bytes, diagnostics, source map, the files a host needs beside the module. |
+| `src/Il2Wasm/Wasm` | The back end: WASM instructions, their passes, the encoder and validator. |
+| `src/Il2Wasm/Upstream` | il2wasm's own part of the core library (the runtime boundary: memory, counting, groups, exceptions, threads, host imports), built with dotnet/runtime's sources into the framework by `tools/BuildCoreLib`. |
+| `src/Il2Wasm.Cli` | `il2wasm`, the command line: builds a project (or takes an assembly) and calls the API. |
+| `build/Il2Wasm.targets` | `dotnet publish -p:Il2WasmPublish=true` for a project that imports it. |
+| `host` | The reference host in JavaScript: `engine.mjs` (the `il2wasm.*` imports), `run.mjs` (runs a module in Node), `natives.mjs` (native libraries and package host imports), `web/` (the browser). |
+| `tests/Il2Wasm.IL.Tests` | The test runner: programs run under .NET (the oracle) and through il2wasm, shipped and checked, with a heap check at exit. |
+| `tests/Packages` | Projects with NuGet packages, a native library and package host imports (`tools/packages.mjs`, `tools/host-imports-check.mjs`). |
+| `tools` | The NetWasm suite (`netwasm-suite.mjs`), measurements against NativeAOT-LLVM (`bench.mjs`, `frames.mjs`), self-hosting (`selfhost-il.mjs`), determinism (`determinism.sh`). Each file's header says how to run it. |
 
 ## Use
 
 ```bash
-dotnet build
+dotnet build il2wasm.sln -c Release
+node tools/build-corelib.mjs
 ```
 
 ```bash
-dotnet run --project tests/Il2Wasm.Tests
+src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm path/to/project -o out/app.wasm
+node host/run.mjs out/app.wasm
 ```
+
+The command line builds the project (`dotnet build`, NuGet restore included) and compiles its output; an assembly may
+be given instead. The source map is written beside the module (`app.wasm.map`). Diagnostics are MSBuild's form:
+`file(line,col): warning IL2W1001: ...`. Options: `il2wasm` with no arguments lists them.
+
+An export is a static method marked `[UnmanagedCallersOnly(EntryPoint = "name")]`. A package gives code something of
+its host with `[DllImport("module"), WasmImportLinkage]` P/Invokes and a `module.imports.mjs` beside its assembly
+(docs/PACKAGES.md). The host creates the shared memory (`env.memory`), supplies the imports, calls the start export,
+then the module's exports.
+
+## Tests
 
 ```bash
-src/Il2Wasm.Cli/bin/Debug/net11.0/il2wasm game.cs -o game.wasm --map game.wasm.map
-```
-
-```bash
-node host/run.mjs game.wasm main
-```
-
-While developing, `--watch` keeps the compiler running and rebuilds whenever a `.cs` file of the inputs changes (a
-directory input picks up new files too). The library stays loaded, so only the first build pays for parsing it:
-
-```bash
-src/Il2Wasm.Cli/bin/Debug/net11.0/il2wasm src -o game.wasm --watch
-```
-
-An export is a static method marked `[UnmanagedCallersOnly(EntryPoint = "name")]`. The engine creates the shared
-memory (`env.memory`), supplies the `il2wasm.*` imports (see `host/engine.mjs`) and the boundary-table imports, calls
-`init` once, then calls exports. Engine methods are `extern` C# methods listed in a boundary table:
-
-```json
-{ "imports": [ { "method": "M:Game.Engine.Log(System.Int32)", "module": "godot", "name": "log_i32" } ] }
+tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests          # all; a name or prefix runs fewer (f161, cycles, threads, plugins)
+IL2WASM_IL_CHECKED=1 tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests
 ```
 
 ## Requirements
 
-.NET SDK 11 (Roslyn 5.12), Node 24 (for the tests: WASM exception handling with `exnref`, shared memory).
-
-The first build of a program fetches the library's sources with `git` (a sparse clone of `dotnet/runtime` at `v11.0.0`, into `%LOCALAPPDATA%/il2wasm` or `IL2WASM_CACHE`; `IL2WASM_RUNTIME_SOURCES` names a checkout to use instead). The Godot proofs need a stock Godot 4.7.2 .NET editor (`IL2WASM_GODOT_EDITOR`) and are skipped without it. The measurements against NativeAOT need the Emscripten SDK 3.1.56 (`EMSDK`).
+.NET SDK 11, Node 24 (WASM exception handling with `exnref`, shared memory). The framework build fetches dotnet/runtime's
+sources at `v11.0.0` with `git` into `%LOCALAPPDATA%/il2wasm` (or `IL2WASM_CACHE`) and the browser-wasm runtime pack
+through NuGet. The measurements against NativeAOT need the Emscripten SDK (`EMSDK`).
 
 Licence: MIT (`LICENSE`); the projects whose sources are built in are listed in `THIRD-PARTY-NOTICES.md`.

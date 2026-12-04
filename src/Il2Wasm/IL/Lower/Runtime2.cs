@@ -147,7 +147,7 @@ public sealed partial class IlCompiler
             if (_pinvokes.TryGetValue((lib, entry), out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
             if (_libraries.Contains(lib)) return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
             if (LinkedNativeFunction(m, em, md, entry) is { } linked) return linked; // (a library shipped as WASM: NativeLibraries.cs)
-            Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): the library has no WASM build; the call throws DllNotFoundException");
+            Warn(DiagnosticIds.LibraryWithoutWasm, $"P/Invoke into '{md.Module}' ({entry}): the library has no WASM build in {(PackageOf((EcmaModule)em.Module) is { } pkg ? "the package " + pkg : "the assembly " + ((EcmaModule)em.Module).Assembly.GetName().Name)}; the call throws DllNotFoundException", m);
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
         }
         if (em.IsInternalCall)
@@ -158,6 +158,11 @@ public sealed partial class IlCompiler
         }
         return null;
     }
+
+    /// <summary>The type a generic parameter's DeclaringType gives (as .NET's): its type definition, or its method's declaring type; null for other types.</summary>
+    static TypeDesc? GenericParameterOwner(TypeDesc t) => t is GenericParameterDesc gp
+        ? gp.AssociatedTypeOrMethod switch { TypeDesc owner => owner, MethodDesc m => m.OwningType, _ => null }
+        : null;
 
     WasmFunction Thrower(MethodDesc m, string ns, string type, string message)
     {
@@ -430,7 +435,7 @@ public sealed partial class IlCompiler
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
-            "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "AssemblyOf" => "assembly", "Meta" => "meta",
+            "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "ArrayDeclared" => "array_decl", "AssemblyOf" => "assembly", "Meta" => "meta",
             "Marshaling" => "marshal", "NullableInfo" => "nullable_info", "Variance" => "variance", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
             "DelegateArity" => "delegate_arity",
             _ => null,
@@ -462,6 +467,7 @@ public sealed partial class IlCompiler
             if (_typeTables.ContainsKey("generic_args")) foreach (var a in t.Instantiation) Add(a);
             if (_instances != null && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) Add(gi.GetTypeDefinition());
             if (_typeTables.ContainsKey("declaring") && t is MetadataType { ContainingType: { } ct }) Add(ct);
+            if (_typeTables.ContainsKey("declaring") && GenericParameterOwner(t) is { } gpo) Add(gpo);
             if (_typeTables.ContainsKey("array_of") && !all) foreach (var x in _types.ToList()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) Add(x);
         }
         _allTypesReflectable = all;
@@ -490,6 +496,8 @@ public sealed partial class IlCompiler
     static string NamespaceOf(TypeDesc t)
     {
         while (t is ParameterizedType p) t = p.ParameterType;
+        // (a generic parameter: its owner's, as .NET's)
+        if (GenericParameterOwner(t) is { } owner) t = owner;
         while (t is MetadataType { ContainingType: { } c }) t = c;
         return t is MetadataType m ? m.GetNamespace() : "";
     }
@@ -616,6 +624,17 @@ public sealed partial class IlCompiler
         _arrayOfCount = _typeIds.Count;
         return _arrayOf = r;
     }
+    /// <summary>The first single-dimension array type of each element type that has an id, constructed or not: the type the program names, a Type object and no more.</summary>
+    Dictionary<TypeDesc, TypeDesc> ArrayDeclaredTable()
+    {
+        if (_arrayDeclared != null && _arrayDeclaredCount == _typeIds.Count) return _arrayDeclared;
+        var r = new Dictionary<TypeDesc, TypeDesc>();
+        foreach (var k in _typeIds.Keys) if (k is ArrayType { IsSzArray: true } a) r.TryAdd(a.ElementType, k);
+        _arrayDeclaredCount = _typeIds.Count;
+        return _arrayDeclared = r;
+    }
+    Dictionary<TypeDesc, TypeDesc>? _arrayDeclared;
+    int _arrayDeclaredCount;
     Dictionary<TypeDesc, TypeDesc>? _arrayOf;
     int _arrayOfCount;
 
@@ -631,6 +650,7 @@ public sealed partial class IlCompiler
             return a;
         }
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
+        // (a generic parameter's DeclaringType: the generic type it belongs to, or the declaring type of its generic method)
         if (_typeNames != null)
         {
             var nb = new List<byte>();
@@ -696,9 +716,10 @@ public sealed partial class IlCompiler
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),
                 "interfaces" => t => (Ids(t.RuntimeInterfaces), 0),
                 "generic_args" => t => (Ids(Enumerable.Range(0, t.Instantiation.Length).Select(i => t.Instantiation[i])), 0),
-                "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType)),
+                "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType ?? GenericParameterOwner(t))),
                 "attrs" => t => (null, Attributes(t)),
                 "array_of" => t => (null, IdOr(ArrayOfTable().GetValueOrDefault(t))),
+                "array_decl" => t => (null, IdOr(ArrayDeclaredTable().GetValueOrDefault(t))),
                 "assembly" => t => (null, AssemblyIndexOf(t)),
                 "enum_info" => t => (t.IsEnum ? EnumInfo(t) : null, 0),
                 "meta" => t => (TypeRecord(t, final), 0),
@@ -732,7 +753,7 @@ public sealed partial class IlCompiler
                 case "cor": e.I32(0x10); e.Op(WOp.Return); break;
                 case "element": e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Op(WOp.Return); break;
                 case "flags2" or "attrs" or "rank" or "size" or "box_offset" or "flags": e.I32(0); e.Op(WOp.Return); break;
-                case "base" or "declaring" or "array_of": e.I32(-1); e.Op(WOp.Return); break;
+                case "base" or "declaring" or "array_of" or "array_decl": e.I32(-1); e.Op(WOp.Return); break;
                 default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
             }
             e.End();

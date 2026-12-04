@@ -32,6 +32,15 @@ namespace Il2Wasm.IL.Lower;
 // StringBuilder, PreserveSig false) compiles to a NotSupportedException naming it, with a build warning; a library
 // whose WASM build cannot be loaded (it needs an import nothing provides) is DllNotFoundException, as .NET's is when
 // dlopen fails; an entry point the library does not export is EntryPointNotFoundException; both with a warning.
+//
+// Host imports from packages: a P/Invoke marked [WasmImportLinkage] (System.Runtime.InteropServices, as NativeAOT-LLVM
+// reads it) is an import of the module's host, module the DllImport's library name, field the entry point, with the
+// same marshalling and no library linked. A package that declares such imports may carry their JavaScript beside its
+// assemblies (or under runtimes/browser-wasm/native/): `<module>.imports.mjs`, whose default export takes { memory,
+// exports } (exports: a function giving the instance's exports once it exists) and returns the module's functions.
+// The compiler copies the file of each module the program imports next to the output and lists them in the custom
+// section `il2wasm.hostimports` (one line per module: module, file); hosts load them (host/natives.mjs). A host that
+// wants a module to have less gives other functions for the same imports (SPEC 9).
 public sealed partial class IlCompiler
 {
     /// <summary>A native library's WASM build, as the compiler reads it.</summary>
@@ -61,6 +70,8 @@ public sealed partial class IlCompiler
             foreach (var sub in new[] { d, System.IO.Path.Combine(d, "runtimes", "browser-wasm", "native"), System.IO.Path.Combine(d, "runtimes", "wasi-wasm", "native") })
             {
                 if (!Directory.Exists(sub)) continue;
+                foreach (var f in Directory.GetFiles(sub, "*.imports.mjs").OrderBy(x => x, StringComparer.Ordinal))
+                    _hostGlue.TryAdd(System.IO.Path.GetFileName(f)[..^".imports.mjs".Length], f);
                 foreach (var f in Directory.GetFiles(sub, "*.wasm").OrderBy(x => x, StringComparer.Ordinal))
                 {
                     var lib = ReadLibrary(f);
@@ -73,15 +84,32 @@ public sealed partial class IlCompiler
         }
     }
 
-    void CarryOverLibraries(IlCompiler next) => next.FindNativeLibraries(_libraryDirs);
+    /// <summary>The libraries any round linked (the set is shared by the rounds: the first compiler copies what the last used).</summary>
+    HashSet<string> _linkedLibraries = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Host-import modules' JavaScript (`<module>.imports.mjs`) found beside the program's assemblies.</summary>
+    readonly Dictionary<string, string> _hostGlue = new(StringComparer.Ordinal);
+    /// <summary>The host-import modules any round imported (shared by the rounds, as the linked libraries are).</summary>
+    SortedSet<string> _hostModules = new(StringComparer.Ordinal);
+
+    void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next._hostModules = _hostModules; next.FindNativeLibraries(_libraryDirs); }
 
     /// <summary>Copies the WASM builds of the libraries the module links next to it, where the host looks.</summary>
+    /// <summary>The files a host needs beside the module: the native libraries' WASM builds any round linked and the
+    /// JavaScript of the host-import modules the program uses.</summary>
+    public IEnumerable<string> FilesBesideModule()
+    {
+        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path))) yield return lib.Path;
+        foreach (var mod in _hostModules) if (_hostGlue.TryGetValue(mod, out var glue)) yield return glue;
+    }
+
+    /// <summary>Copies FilesBesideModule into the module's directory.</summary>
     public void CopyNativeLibraries(string dir)
     {
-        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used))
+        foreach (var f in FilesBesideModule())
         {
-            var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(lib.Path));
-            if (!string.Equals(System.IO.Path.GetFullPath(lib.Path), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(lib.Path, to, true);
+            var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(f));
+            if (!string.Equals(System.IO.Path.GetFullPath(f), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
         }
     }
 
@@ -102,28 +130,29 @@ public sealed partial class IlCompiler
     /// marshals back; or what .NET throws when the library cannot be loaded or has no such entry point.</summary>
     WasmFunction? LinkedNativeFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
     {
+        if (em.HasCustomAttribute("System.Runtime.InteropServices", "WasmImportLinkageAttribute")) return HostImportFunction(m, em, md, entry);
         var lib = LinkedLibrary(md.Module);
         if (lib == null) return null;
         if (lib.Unresolved.Count > 0)
         {
-            Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): its WASM build {System.IO.Path.GetFileName(lib.Path)} needs {string.Join(", ", lib.Unresolved.Take(5))}, which nothing provides; the call throws DllNotFoundException");
+            Warn(DiagnosticIds.LibraryUnresolvedImports, $"P/Invoke into '{md.Module}' ({entry}): its WASM build {System.IO.Path.GetFileName(lib.Path)} needs {string.Join(", ", lib.Unresolved.Take(5))}, which nothing provides; the call throws DllNotFoundException", m);
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
         }
         if (!lib.Functions.TryGetValue(entry, out var nativeType))
         {
-            Warnings.Add($"P/Invoke into '{md.Module}' ({entry}, {m}): its WASM build exports no '{entry}'; the call throws EntryPointNotFoundException");
+            Warn(DiagnosticIds.EntryPointMissing, $"P/Invoke into '{md.Module}' ({entry}): its WASM build exports no '{entry}'; the call throws EntryPointNotFoundException", m);
             return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
         }
         var plan = PlanMarshalling(m, em, md.Flags);
         if (plan.Unsupported != null)
         {
-            Warnings.Add($"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException");
+            Warn(DiagnosticIds.MarshallingUnsupported, $"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException", m);
             return Thrower(m, "System", "NotSupportedException", $"il2wasm does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
         }
         var wanted = new FuncType((plan.Return.Kind == MK.StructIndirect ? [ValType.I32] : Array.Empty<ValType>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
         if (!wanted.Equals(nativeType))
         {
-            Warnings.Add($"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException");
+            Warn(DiagnosticIds.EntryPointSignature, $"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException", m);
             return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}' with the signature the declaration marshals to.");
         }
         ReserveLibrary(lib);
@@ -131,10 +160,28 @@ public sealed partial class IlCompiler
         return EmitNativeStub(m, plan, import, md.Flags.SetLastError);
     }
 
+    /// <summary>A [WasmImportLinkage] P/Invoke: an import of the host's module `md.Module`, marshalled as a linked
+    /// library's call is.</summary>
+    WasmFunction HostImportFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
+    {
+        var plan = PlanMarshalling(m, em, md.Flags);
+        if (plan.Unsupported != null)
+        {
+            Warn(DiagnosticIds.MarshallingUnsupported, $"P/Invoke {m}: il2wasm does not marshal {plan.Unsupported} yet; the call throws NotSupportedException", m);
+            return Thrower(m, "System", "NotSupportedException", $"il2wasm does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
+        }
+        var wanted = new FuncType((plan.Return.Kind == MK.StructIndirect ? [ValType.I32] : Array.Empty<ValType>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
+        _hostModules.Add(md.Module);
+        _nativeSection = true;
+        var import = Module.AddImport(md.Module, entry, $"host {md.Module}.{entry}", wanted);
+        return EmitNativeStub(m, plan, import, md.Flags.SetLastError);
+    }
+
     void ReserveLibrary(WasmLibrary lib)
     {
         if (lib.Used) return;
         lib.Used = true;
+        _linkedLibraries.Add(lib.Path);
         int align = Math.Max(16, 1 << Math.Min(lib.MemoryAlign, 12));
         int size = (lib.MemorySize + 15) / 16 * 16 + NativeStackSize;
         lib.Base = NamedStatic("native." + lib.Name, size, align);
@@ -147,6 +194,11 @@ public sealed partial class IlCompiler
     void AddNativeLibrarySection()
     {
         if (!_nativeSection) return;
+        var glue = new StringBuilder();
+        foreach (var mod in _hostModules)
+            if (_hostGlue.TryGetValue(mod, out var file)) glue.Append(mod).Append('\t').Append(System.IO.Path.GetFileName(file)).Append('\n');
+        if (glue.Length > 0) Module.CustomSections.Add(new CustomSection("il2wasm.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
+        if (!_wasmLibraries.Values.Any(l => l.Used)) return;
         var sb = new StringBuilder();
         foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Name, StringComparer.Ordinal))
         {
@@ -409,6 +461,10 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the library's WASM
 
+    /// <summary>What the host gives a library from the module itself (module "il2wasm"): the module's allocator, so
+    /// a library's malloc is the one heap (the module owns the memory's growth; native/libc/ is the C side).</summary>
+    static readonly HashSet<string> s_providedHost = ["alloc", "free"];
+
     static readonly HashSet<string> s_providedEnv = ["memory", "__memory_base", "__table_base", "__stack_pointer", "__indirect_function_table"];
 
     /// <summary>A side module's dylink.0 memory info, functions and imports; null when the file is not a side module.</summary>
@@ -474,7 +530,7 @@ public sealed partial class IlCompiler
                             case 3: pos += 2; break;
                             case 4: pos++; U(); break;
                         }
-                        bool ok = module == "env" && s_providedEnv.Contains(field) || module is "GOT.mem" or "GOT.func";
+                        bool ok = module == "env" && s_providedEnv.Contains(field) || module is "GOT.mem" or "GOT.func" || module == "il2wasm" && s_providedHost.Contains(field);
                         if (module is "GOT.mem" or "GOT.func") gotImports.Add(field);
                         if (!ok) lib.Unresolved.Add(module + "." + field);
                     }

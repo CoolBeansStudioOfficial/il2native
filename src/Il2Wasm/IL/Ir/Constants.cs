@@ -23,7 +23,7 @@ public static class Constants
     /// Boundary/GenTable.cs). Set by IlCompiler.Compile.</summary>
     public static bool Generations;
     /// <summary>IL2WASM_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
-    public static readonly bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1";
+    public static bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1"; // (the tests leak check turns it on for the programs it compiles)
 
     public static long? OfIntrinsic(MethodDesc m)
     {

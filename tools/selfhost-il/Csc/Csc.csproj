@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The C# compiler of the self-hosted toolchain (SPEC 10): Roslyn from its NuGet package (Microsoft.CodeAnalysis.CSharp)
-       behind a small command line that turns C# files into a DLL and its portable PDB. il2wasm-il compiles this
+       behind a small command line that turns C# files into a DLL and its portable PDB. il2wasm compiles this
        project's IL to WebAssembly; the module's DLL must equal the .NET build's byte for byte (tools/selfhost-il.mjs). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

@@ -113,7 +113,7 @@ public sealed partial class IlCompiler
             _dynIsInst = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "IsInstance"));
             _ = ExactTidFn; _ = CanonInfoTable;
             _ = RunCctorFn; _ = ProgramStaticsFn;
-            FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupOn"));
+            FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "StaticBase")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "EnsureStatics")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "LookupOn"));
             // (__Canon has an id: the arguments of a template name it)
             TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType);
             // (the array of __Canon: the template of every array type made at run time)
@@ -449,8 +449,22 @@ public sealed partial class IlCompiler
     /// type implements the canonical form of the slot's owner (IEnumerable&lt;__Canon&gt;), so the slot's dispatch has the template as a case, with the canonical slot's implementation.</summary>
     IEnumerable<(TypeDesc Template, MethodDesc Slot, TypeDesc[]? MethodArgs)> TemplateDispatch(MethodDesc slot)
     {
-        if (!CanonActive || _canonTemplateList.Count == 0 || slot.IsGenericMethodDefinition || slot.OwningType is not InstantiatedType owner || owner.IsCanonicalSubtype(CanonicalFormKind.Any)
+        if (!CanonActive || _canonTemplateList.Count == 0 || slot.IsGenericMethodDefinition || slot.OwningType is not InstantiatedType owner
             || owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) yield break;
+        if (owner.IsCanonicalSubtype(CanonicalFormKind.Any))
+        {
+            // (a slot of a canonical interface or base (ICollection<__Canon>.Count), called by shared code: its receiver may be an object of an exact type the program makes (a Person[], a
+            // List<Person>), whose interface (ICollection<Person>) has the canonical form of the slot's owner: that type's implementation of the exact slot is a case of the stub)
+            if (slot.HasInstantiation) yield break;
+            foreach (var x in _constructedOrder.ToList())
+            {
+                if (x.IsCanonicalSubtype(CanonicalFormKind.Any) || x.IsInterface) continue;
+                foreach (var b in ExactSupertypesOf(x))
+                    if (b is InstantiatedType bi && bi != owner && bi.GetTypeDefinition() == owner.GetTypeDefinition() && bi.ConvertToCanonForm(CanonicalFormKind.Specific) == owner)
+                        yield return (x, _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), bi), null);
+            }
+            yield break;
+        }
         if (owner.ConvertToCanonForm(CanonicalFormKind.Specific) is not InstantiatedType canonOwner || canonOwner == owner) yield break;
         var canonSlot = _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), canonOwner);
         TypeDesc[]? margs = null;
@@ -462,6 +476,12 @@ public sealed partial class IlCompiler
             canonSlot = _ctx.GetInstantiatedMethod(canonSlot, new Instantiation(margs.Select(_ => (TypeDesc)_ctx.CanonType).ToArray()));
         }
         foreach (var t in _canonTemplateList.ToList()) if (t.CanCastTo(canonOwner)) yield return (t, canonSlot, margs);
+    }
+
+    static IEnumerable<TypeDesc> ExactSupertypesOf(TypeDesc x)
+    {
+        foreach (var i in x.RuntimeInterfaces) yield return i;
+        for (var b = x.BaseType; b != null; b = b.BaseType) yield return b;
     }
 
     /// <summary>Sets the context global to the record of a generic method's instantiation over these reference types (up to three), as a call site of shared code does.</summary>

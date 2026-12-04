@@ -1,5 +1,5 @@
 #!/bin/bash
-# NetWasm's suite compiled by il2wasm-il, for the homelab (bash tools/homelab.sh <branch> bash tools/netwasm-il.sh <label> [suite options]):
+# NetWasm's suite compiled by il2wasm, for the homelab (bash tools/homelab.sh <branch> bash tools/netwasm-il.sh <label> [suite options]):
 # the cases, the oracle's records and NetWasm's checkout come from the homelab's shared cache, copied once into a cache of
 # this script's own (NWCACHE, default /c/Users/Levi/hl/nw-cache: about 0.5 GB), so a run here neither reads nor writes the
 # shared results. Every case is compiled and run again (--force), shipped mode (MODES=checked,shipped for both). The heap is
@@ -22,9 +22,9 @@ export DOTNET_GCHeapHardLimit=0x200000000
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PWD/tools/watchdog.ps1")" -Tag "$B" -Log "$(cygpath -w "$OUT/watchdog-$B.log")" &
 WD=$!
 trap 'kill $WD 2>/dev/null' EXIT
-dotnet build src/Il2Wasm.IL.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
+dotnet build src/Il2Wasm.Cli -c Release -v q -nologo 2>&1 | grep -E " error " | head -3
 node tools/build-corelib.mjs > /dev/null 2>&1
-export IL2WASM_COMPILE="{root}/src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.exe {dll} -o {out} --framework {root}/artifacts/framework {checked} {stress}"
+export IL2WASM_COMPILE="{root}/src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.exe {dll} -o {out} --framework {root}/artifacts/framework {checked} {stress}"
 rm -f "$NWCACHE/$W/results.json"
 node tools/netwasm-suite.mjs run --cache "$NWCACHE" --checkout "$NWCACHE/checkout-d0cecda45cc8" --modes "${MODES:-shipped}" --par 4 --timeout 600 --force "$@"
 node tools/netwasm-suite.mjs report --cache "$NWCACHE" --checkout "$NWCACHE/checkout-d0cecda45cc8" --modes "${MODES:-shipped}" 2>&1 | tail -25

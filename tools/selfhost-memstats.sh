@@ -7,11 +7,11 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 export DOTNET_GCHeapHardLimit=0x300000000 IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
 OUT=tests/out/ms
 mkdir -p $OUT
-for p in src/Il2Wasm.IL.Cli tools/selfhost-il/Csc; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
+for p in src/Il2Wasm.Cli tools/selfhost-il/Csc; do dotnet build -c Release $p -v q -nologo 2>&1 | grep -E " error |Elapsed"; done
 node tools/build-corelib.mjs 2>&1 | tail -2
 DN=${DOTNET_ROOT:-/c/Program Files/dotnet}
 REF=$(cygpath -m "$(ls -d "$DN/packs/Microsoft.NETCore.App.Ref/"*/ref/net11.0 | tail -1)")
-IL=src/Il2Wasm.IL.Cli/bin/Release/net11.0/il2wasm-il.dll
+IL=src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll
 [ -f $OUT/f69.dll ] || dotnet tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll tests/Il2Wasm.IL.Tests/FrameworkPrograms/f69_weak_idiom.cs -r "$REF" -out $OUT/f69.dll
 if [ ! -f $OUT/self-ms${MS:-1}.wasm ] || [ -n "$REBUILD" ]; then
   echo "== build the self-hosted compiler, MEMSTATS=1 $(date +%T)"

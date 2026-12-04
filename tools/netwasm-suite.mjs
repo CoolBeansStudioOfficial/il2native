@@ -314,7 +314,9 @@ ${todo.map((c) => `    <CaseProject Include="cases/${c.dir}/case.csproj" />`).jo
 
 // (line endings compare as LF on both sides, as the IL tests' harness does: the oracle's .NET runs on Windows, whose Environment.NewLine is CRLF, and the target, wasm, is LF)
 const lf = (t) => t.replaceAll('\r\n', '\n');
-const observed = (r) => lf(r.timedOut ? `${r.stdout}timeout\n` : `${r.stdout}exit ${r.code}\n`);
+// (IL2WASM_MEMSTATS=1 at the compile: the module prints its heap report at exit, "memstats " lines, which are no part of what it prints)
+const noHeapLines = (t) => process.env.IL2WASM_MEMSTATS === '1' ? t.split('\n').filter((l) => !l.startsWith('memstats ')).join('\n') : t;
+const observed = (r) => lf(r.timedOut ? `${noHeapLines(r.stdout)}timeout\n` : `${noHeapLines(r.stdout)}exit ${r.code}\n`);
 
 async function oracle(cases) {
   const built = readJson(join(work, 'build.json'), {});
@@ -388,12 +390,32 @@ async function runIl2wasm(cases) {
     if (c.tags.includes('machine-state')) for (let k = 0; k < repeat; k++) rs.push(await runOnce());
     else rs = await Promise.all(Array.from({ length: repeat }, runOnce));
     const outs = rs.map(observed);
+    // (IL2WASM_MEMSTATS=1 at the compile: the module's heap report at exit, kept: the objects still live and their types, a leak audit)
+    const heap = process.env.IL2WASM_MEMSTATS === '1' ? memstatsOf(rs[0].stdout + '\n' + rs[0].stderr) : null;
     const expectedLf = lf(o.expected);
     const bad = outs.findIndex((x) => x !== expectedLf);
     const status = bad < 0 ? 'pass' : rs[bad].timedOut ? 'timeout' : 'fail';
-    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
+    results[key] = { status, compiler: compileCmd, hash: o.hash, compileMs: compile.ms, ms: rs.map((r) => r.ms), oracleStable: o.stable, ...(heap ? { heap } : {}), ...(bad >= 0 ? { diff: diff(expectedLf, outs[bad]), stderr: rs[bad].stderr.slice(-2000) } : {}) };
   });
   writeJson(join(work, 'results.json'), results);
+}
+
+/** The heap report a module built with IL2WASM_MEMSTATS=1 prints at exit: the objects live then, as a count and per type. */
+function memstatsOf(stderr) {
+  const all = (stderr ?? '').split(/\r?\n/);
+  const lines = all.filter((l) => l.startsWith('memstats now '));
+  const m = /objects (\d+)/.exec(lines.find((l) => /^memstats now objects /.test(l)) ?? '');
+  const small = /small-live (\d+) KB \(objects (\d+) KB\)/.exec(lines[0] ?? '');
+  const types = lines.filter((l) => l.startsWith('memstats now type ')).map((l) => l.slice('memstats now type '.length));
+  // (the mark pass: the objects the statics reach and those they do not, the latter by type)
+  const reach = all.find((l) => l.startsWith('memstats reach: ')) ?? '';
+  const rm = /reachable from the statics (\d+), not reachable (\d+).*threads still running (\d+)/.exec(reach);
+  const unreachable = {};
+  for (const l of all) {
+    const u = /^memstats unreachable type (.*) count (-?\d+)$/.exec(l);
+    if (u) unreachable[u[1]] = (unreachable[u[1]] ?? 0) + 1;
+  }
+  return { objects: m ? +m[1] : null, smallLiveKB: small ? +small[1] : null, reachable: rm ? +rm[1] : null, unreachableCount: rm ? +rm[2] : null, threadsRunning: rm ? +rm[3] : null, unreachable, types };
 }
 
 function diff(expected, actual) {

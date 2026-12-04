@@ -85,6 +85,7 @@ namespace System.Reflection
                 case RuntimeConstructorInfo c: return (Il2Wasm.Runtime.Meta.I((int)c.mhandle - 1, 5), Il2Wasm.Runtime.Meta.I((int)c.mhandle - 1, 6));
                 case RuntimeFieldInfo f: return (Il2Wasm.Runtime.Meta.I((int)f.FieldHandle.Value, 5), Il2Wasm.Runtime.Meta.I((int)f.FieldHandle.Value, 6));
                 case RuntimePropertyInfo p: return (Il2Wasm.Runtime.Meta.I((int)p.prop, 6), Il2Wasm.Runtime.Meta.I((int)p.prop, 7));
+                case RuntimeParameterInfo pi: return (pi.attrCount, pi.attrList);
                 case RuntimeAssembly asm:
                     {
                         // the assembly table: count, the names, then (attribute count, list) per assembly
@@ -361,8 +362,10 @@ namespace System.Reflection
             for (int i = 0; i < n; i++)
             {
                 int rec = Il2Wasm.Runtime.Meta.AttributeRecord(Il2Wasm.Runtime.Meta.I(a, 2 * i + 1));
+                // (a parameter's attribute with no record: not listed, as before parameters had attribute lists)
+                if (rec == 0 && obj is RuntimeParameterInfo) { Array.Resize(ref list, list.Length - 1); continue; }
                 if (rec == 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("the data of an attribute with no record");
-                list[i] = new Il2WasmCustomAttributeData(rec);
+                list[list.Length - (n - i)] = new Il2WasmCustomAttributeData(rec);
             }
             return list;
         }

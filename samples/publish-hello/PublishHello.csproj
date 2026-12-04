@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- `dotnet publish -p:Il2WasmPublish=true` makes bin/Release/net11.0/publish/PublishHello.wasm (build/Il2Wasm.targets) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <Import Project="../../build/Il2Wasm.targets" />
+</Project>

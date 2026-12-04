@@ -1,0 +1,7 @@
+add 42
+copy sum 55
+dup len 12
+grow 126516
+big 18432
+calloc 1
+after 15 1048576

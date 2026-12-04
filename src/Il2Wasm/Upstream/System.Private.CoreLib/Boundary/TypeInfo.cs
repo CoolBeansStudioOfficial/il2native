@@ -55,6 +55,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int DelegateArity(int id);
         /// <summary>The id of the type's one-dimensional array type, -1 when the program has none.</summary>
         [Intrinsic] public static extern int ArrayOf(int id);
+        /// <summary>The id of an array type of the element the program names (typeof, a type's record) whether or not it makes arrays of it, -1: none (a type that is only metadata: no object of it is made).</summary>
+        [Intrinsic] public static extern int ArrayDeclared(int id);
         /// <summary>The type's reflection record (Meta), 0 when reflection does not reach it.</summary>
         [Intrinsic] public static extern int Meta(int id);
         /// <summary>The type's marshalling record (IlCompiler.MarshalRecord: its fields for the native layout), 0 when no

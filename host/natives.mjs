@@ -14,6 +14,15 @@ export function nativeLibraries(module) {
   });
 }
 
+// The module's exports, once it is instantiated (bindNatives): a library's malloc and free are the module's heap's
+// (the library imports il2wasm.alloc and il2wasm.free; the module exports il2wasm_native_alloc and il2wasm_native_free).
+let moduleExports = null;
+export function bindNatives(exports) { moduleExports = exports; }
+const heap = {
+  alloc: (n) => moduleExports.il2wasm_native_alloc(n),
+  free: (p) => moduleExports.il2wasm_native_free(p),
+};
+
 /** Instantiates each library the module links on memory (read(file) gives its bytes, as the module's directory
  * holds them); returns { [library name]: its exports } for the module's import object. */
 export function linkNatives(module, memory, read, { worker = false } = {}) {
@@ -41,7 +50,7 @@ export function linkNatives(module, memory, read, { worker = false } = {}) {
       if (imp.module === 'GOT.mem') gotMem[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
       else if (imp.module === 'GOT.func') gotFunc[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
     }
-    const instance = new WebAssembly.Instance(libModule, { env, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
+    const instance = new WebAssembly.Instance(libModule, { env, il2wasm: heap, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
     const x = instance.exports;
     for (const [name, g] of Object.entries(gotMem)) g.value = lib.base + (x[name] instanceof WebAssembly.Global ? x[name].value : 0);
     for (const [name, g] of Object.entries(gotFunc)) { const at = table.grow(1); table.set(at, x[name]); g.value = at; }
@@ -51,6 +60,28 @@ export function linkNatives(module, memory, read, { worker = false } = {}) {
       x._initialize?.();
     }
     linked[lib.name] = x;
+  }
+  return linked;
+}
+
+// Host imports a package declares ([WasmImportLinkage] P/Invokes, src/Il2Wasm/IL/Lower/NativeLibraries.cs): the
+// module's `il2wasm.hostimports` section lists, per import module, the JavaScript file the package carried
+// (`<module>.imports.mjs`, copied next to the module). Its default export takes { memory, exports } (exports() gives
+// the instance's exports once it exists) and returns that import module's functions.
+
+/** The host-import modules a module names: [{ module, file }]. */
+export function hostImportFiles(module) {
+  const sections = WebAssembly.Module.customSections(module, 'il2wasm.hostimports');
+  if (!sections.length) return [];
+  return new TextDecoder().decode(sections[0]).split('\n').filter((l) => l).map((l) => { const [name, file] = l.split('\t'); return { module: name, file }; });
+}
+
+/** Loads each host-import module's JavaScript (url(file) gives the URL to import) and returns { [module]: functions }. */
+export async function loadHostImports(module, memory, url) {
+  const linked = {};
+  for (const { module: name, file } of hostImportFiles(module)) {
+    const glue = await import(url(file));
+    linked[name] = glue.default({ memory, exports: () => moduleExports });
   }
   return linked;
 }

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A package that gives C# code something of its host (tools/host-imports-check.mjs): [WasmImportLinkage]
+       P/Invokes into the import module "page", the JavaScript that implements them (page.imports.mjs, beside the
+       assembly), and an export the host calls back. -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- a custom section the package supplies (src/Il2Wasm/IL/Lower/Sections.cs) -->
+    <EmbeddedResource Include="demo.section.txt" LogicalName="il2wasm.section:demo.section" />
+    <None Include="page.imports.mjs" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="lib/$(TargetFramework)" />
+  </ItemGroup>
+</Project>

@@ -159,9 +159,11 @@ namespace System.Threading
         {
             StartHelper? startHelper = _startHelper;
             Debug.Assert(startHelper != null);
-            _startHelper = null;
 
+            // (the field keeps the helper while it runs and lets it go after, where .NET clears it first: a running
+            // thread's locals are WASM locals, which the tests' heap report cannot see, and the thread is reachable)
             startHelper.Run();
+            _startHelper = null;
         }
 
         internal static void ThrowThreadStartException(Exception ex) => throw new ThreadStartException(ex);

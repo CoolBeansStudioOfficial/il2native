@@ -55,6 +55,8 @@ public sealed partial class IlCompiler
     int AssemblyIndexOf(TypeDesc t)
     {
         while (t is ParameterizedType p) t = p.ParameterType;
+        // (a generic parameter: its owner's, as .NET's)
+        if (GenericParameterOwner(t) is { } owner) t = owner;
         return t.GetTypeDefinition() is EcmaType et ? AssemblyIndex((EcmaModule)et.Module) : 0;
     }
 
@@ -110,6 +112,10 @@ public sealed partial class IlCompiler
         // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
         if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays)
             elements = elements.Concat(_types.Concat(_stubs.Keys.Select(m => m.OwningType)).ToList().OfType<MetadataType>().Where(IsCollectionInterfaceInstance).Select(x => x.Instantiation[0]));
+        // (and the array types the program names (typeof(Place[])): a Type the program gets from elsewhere can be their element, and an array of it is made by reflection like .NET's; those of
+        // reference types, which need no code of their own beyond the array type's: a value-type element keeps the clear exception)
+        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays && !s_noDeclaredArrays)
+            elements = elements.Concat(_types.ToList().OfType<ArrayType>().Where(a => a.IsSzArray && !a.ElementType.IsValueType && !a.ElementType.IsPointer).Select(a => a.ElementType));
         foreach (var t in elements.ToList())
         {
             if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
@@ -123,7 +129,9 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    static readonly bool s_noDelegateLists = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
+    /// <summary>IL2WASM_NO_DECLARED_ARRAYS=1: the array types a program only names are not made constructed for a Type flow the analysis cannot name.</summary>
+    static readonly bool s_noDeclaredArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_DECLARED_ARRAYS") == "1";
+    static readonly bool s_noDelegateLists =Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LISTS") == "1";
     static bool IsCollectionInterfaceInstance(MetadataType t) => t is { IsInterface: true, HasInstantiation: true, IsGenericDefinition: false } && t.Instantiation.Length == 1
         && t.GetTypeDefinition() is MetadataType d && d.GetNamespace() == "System.Collections.Generic"
         && d.GetName() is "IEnumerable`1" or "ICollection`1" or "IList`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1";
@@ -179,7 +187,7 @@ public sealed partial class IlCompiler
             foreach (var h in md.GetTypeDefinition(et.Handle).GetCustomAttributes())
             {
                 var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warnings.Add($"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
+                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warn(DiagnosticIds.AttributeNotKept, $"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
                 var at = ctor.OwningType;
                 bool wanted = anyType || KeptWhole(t);
                 wanted |= Il2Wasm.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
@@ -265,7 +273,7 @@ public sealed partial class IlCompiler
         {
             // (the library's decoder does not read an enum nested in a generic class: the blob is read from the constructor's signature)
             try { v = AttributeBlob.Decode(m, ca, ctor); }
-            catch (Exception ex2) when (ex2 is BadImageFormatException or TypeSystemException) { Warnings.Add($"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({ex2.GetType().Name}): not kept"); return null; }
+            catch (Exception ex2) when (ex2 is BadImageFormatException or TypeSystemException) { Warn(DiagnosticIds.AttributeNotKept, $"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({ex2.GetType().Name}): not kept"); return null; }
         }
         var t = (DefType)ctor.OwningType;
         var f = Module.AddFunction($"attribute {t} of {m.Assembly.GetName().Name}", ThunkType);
@@ -273,7 +281,7 @@ public sealed partial class IlCompiler
         var e = new Emitter(f);
         int o = e.AddLocal(ValType.I32);
         bool ok = true;
-        _attributeTemps.Clear();
+        _attributeTemps.Clear(); _attributeTempsAll.Clear();
         Constructed(t);
         Reflectable(t);
         // (GetCustomAttributes makes an array of the attribute's type, and reads AttributeUsage of it)
@@ -281,6 +289,9 @@ public sealed partial class IlCompiler
         if (_ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false) is { } au) Constructed(au.MakeArrayType());
         CctorCheckForCall(e, ctor);
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
+        // (an exception out of the constructor or a setter lets the attribute go, and the values made for the call)
+        var caught = e.Block(ValType.I32);
+        e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(o);
         for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value, v.FixedArguments[i].Type);
         if (ok) { e.Call(FunctionFor(ctor)); ReleaseAttributeTemps(e); }
@@ -322,11 +333,20 @@ public sealed partial class IlCompiler
         }
         if (!ok)
         {
-            Warnings.Add($"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
+            Warn(DiagnosticIds.AttributeNotKept, $"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
             f.Body.Clear(); f.Locals.Clear(); new Emitter(f).I32(0);
             return null;
         }
         e.Get(o);
+        e.Op(WOp.Return);
+        e.End();
+        e.Op(WOp.Unreachable);
+        e.End();
+        int thrown = e.AddLocal(ValType.I32);
+        e.Set(thrown);
+        e.Get(o); e.Call(Rt.Release);
+        foreach (var l in _attributeTempsAll) { e.Get(l); e.If(); e.Get(l); e.Call(Rt.Release); e.End(); }
+        e.Get(thrown); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
         _attributeValues[f] = (ctor, v);
         return f;
     }
@@ -419,9 +439,12 @@ public sealed partial class IlCompiler
 
     void ReleaseAttributeTemps(Emitter e)
     {
-        foreach (var l in _attributeTemps) { e.Get(l); e.Call(Rt.Release); }
+        // (each let go and cleared: the factory's handler lets go what is still held when a call throws)
+        foreach (var l in _attributeTemps) { e.Get(l); e.Call(Rt.Release); e.I32(0); e.Set(l); _attributeTempsAll.Add(l); }
         _attributeTemps.Clear();
     }
+
+    readonly List<int> _attributeTempsAll = [];
 
     /// <summary>The assembly table ([count, full name..., (attribute count, list)...]; a list is (type id, factory
     /// + 1) pairs) and the manifest resources ([count, (assembly, name, offset, length, packed length)...]).</summary>
@@ -461,7 +484,7 @@ public sealed partial class IlCompiler
             {
                 var r = md.GetManifestResource(h);
                 var name = md.GetString(r.Name);
-                if (!r.Implementation.IsNil || name.StartsWith("ILLink.", StringComparison.Ordinal)) continue;
+                if (!r.Implementation.IsNil || name.StartsWith("ILLink.", StringComparison.Ordinal) || name.StartsWith(SectionResourcePrefix, StringComparison.Ordinal)) continue;
                 var dir = m.PEReader.PEHeaders.CorHeader!.ResourcesDirectory;
                 var block = m.PEReader.GetSectionData(dir.RelativeVirtualAddress);
                 var reader = block.GetReader((int)r.Offset, block.Length - (int)r.Offset);
