@@ -1809,12 +1809,12 @@ namespace Il2Wasm.Runtime
         // the table does not look like addresses to the mark pass: a thread still running holds objects there, and they are roots.
         const int MsThreadMax = 512;
         static int s_msThr, s_msThrN;
-        public static void MsNoteThread(int stack, int tls)
+        public static void MsNoteThread(int stack, int tls, int thread)
         {
             if (!MemStatsOn()) return;
             RuntimeLock();
-            if (s_msThr == 0) s_msThr = Alloc(MsThreadMax * 8);
-            if (s_msThrN < MsThreadMax) { Mem.StoreI32(s_msThr + s_msThrN * 8, ~stack); Mem.StoreI32(s_msThr + s_msThrN * 8 + 4, ~tls); s_msThrN++; }
+            if (s_msThr == 0) s_msThr = Alloc(MsThreadMax * 12);
+            if (s_msThrN < MsThreadMax) { Mem.StoreI32(s_msThr + s_msThrN * 12, ~stack); Mem.StoreI32(s_msThr + s_msThrN * 12 + 4, ~tls); Mem.StoreI32(s_msThr + s_msThrN * 12 + 8, ~thread); s_msThrN++; }
             RuntimeUnlock();
         }
 
@@ -1864,10 +1864,13 @@ namespace Il2Wasm.Runtime
             // the threads still running: their thread statics' blocks and their stacks (the frames of a worker blocked in a wait)
             for (int i = 0; i < s_msThrN; i++)
             {
-                int stack = ~Mem.LoadI32(s_msThr + i * 8), tls = ~Mem.LoadI32(s_msThr + i * 8 + 4);
+                int stack = ~Mem.LoadI32(s_msThr + i * 12), tls = ~Mem.LoadI32(s_msThr + i * 12 + 4);
                 bool again = false;
-                for (int j = 0; j < i; j++) if (~Mem.LoadI32(s_msThr + j * 8 + 4) == tls) again = true;
+                // (a block reused by a later thread: that thread's entry is the one that counts)
+                for (int j = i + 1; j < s_msThrN; j++) if (~Mem.LoadI32(s_msThr + j * 12 + 4) == tls) again = true;
                 if (again || Threads.TlsFinished(tls)) continue;
+                // (its Thread object: the worker's reference SpawnCore takes, which a worker the host has not started yet holds nowhere else)
+                MsMark(~Mem.LoadI32(s_msThr + i * 12 + 8));
                 int tlsEnd = tls + TlsSize() + 16;
                 for (int a = tls; a + 4 <= tlsEnd; a += 4) MsMark(Mem.LoadI32(a));
                 for (int a = stack; a + 4 <= stack + Threads.StackSize; a += 4) MsMark(Mem.LoadI32(a));
@@ -7322,7 +7325,7 @@ namespace Il2Wasm.Runtime
             // (a module built for an engine without threads: as .NET says there)
             if (Rt.NoThreads()) throw new System.PlatformNotSupportedException("Threads are not supported on this platform.");
             TakeBlocks(out int stack, out int tls);
-            Rt.MsNoteThread(stack, tls); // (a build with the heap report: the roots of a thread that is still running at the end)
+            Rt.MsNoteThread(stack, tls, Rt.AddressOf(t)); // (a build with the heap report: the roots of a thread that is still running at the end)
             // (the groups' locks: before the first thread that may take one starts)
             if (Rt.ThreadMode()) Rt.InitGroupLocks();
             t._stack = stack;
