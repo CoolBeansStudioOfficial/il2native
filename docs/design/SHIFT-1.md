@@ -210,6 +210,20 @@ Bodies already refer to `WasmFunction`, `WasmGlobal` and `IAddress` objects; the
 literal indices, which lowering obtains through `ISymbols`. The codec writes every reference by its symbol key and
 reads it back through an `ISymbols`:
 
+What a lowered function holds that is not self-contained (Wasm/Ir.cs `Instr`, `WasmFunction`), and how the codec
+writes it:
+
+| In the body | Today | Written as |
+|---|---|---|
+| `Instr.Ref is WasmFunction` (call, ref.func, return_call) | object | its `SymbolKey` (the method, the slot, or the generated part's key); runtime functions (`rt.*`) by name |
+| `Instr.Ref is WasmGlobal`, `WasmTag` | object | name (globals and tags are module-wide and named) |
+| `Instr.Ref is IAddress` | `LateAddr` closures over compiler lists (`_literalOffsets[i]`, static blocks), `FixedAddress` | the literal's text; the static block's (owner type, block); a fixed address as is |
+| `Instr.Ref is TypeIdRef` (`Emitter.Tid`) | provisional id (`IlCompiler.TypeId`, remapped at encode) | the `TypeDesc` |
+| `Instr.Ref is int[]` (br_table), `TryTableInfo` (catch clauses with a `WasmTag`), `FuncType` | values | values (tags by name) |
+| `Instr.Pos` | index into the compiler's position list | (file, line), re-interned on read |
+| `Instr.Inl` | index into `WasmModule.InlineScopes` | the scope's content (inlined method chain), re-interned on read |
+| `WasmFunction` fields | `Name`, `FrameName`, `Family`, `RefFamily`, `ProgramCode`, `LendsLines`, `FrameSlots`, `NoFramePromotion`, `InlineHint`, `NoInline`, locals | values |
+
 ```csharp
 public static class LoweredCodec
 {
