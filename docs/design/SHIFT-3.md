@@ -203,8 +203,14 @@ public interface IThreadFacts
     HandoffOp HandoffAt(MethodDesc m, Node site);           // None, Take, Put, MoveTake (2.3)
     Node? TakeClear(MethodDesc m, Node take);               // the clearing store lowering drops
     bool CountWithoutLoop(MethodDesc m, Node v);            // 2.4.2: never a part, member or group-local type
-    bool MonitorLocal(MethodDesc m, Node lockArg);          // 2.4.1: lock elision
+    bool MonitorLocal(MethodDesc m, Node lockArg);          // 2.4.1: lock elision (rule below)
+    IdSet? TokensOf(MethodDesc m, Node v);                  // the node's site tokens (null: Top); for monitor's rule
+    ThreadClass OfToken(int token);
 }
+// Lock elision's rule (agreed with impl-3-monitor): a Monitor site is elided only if every token of its argument is
+// Local AND every Monitor site (Enter, Exit, TryEnter, IsEntered, Wait, Pulse, inlined or not) whose argument holds
+// any of those tokens holds only Local tokens; otherwise an elided Enter could meet a table-based Exit. Count
+// decisions may skip immortal tokens (SiteTokens.IsImmortalToken: literals, count -1); slot-sharing decisions may not.
 public enum HandoffOp : byte { None, Take, Put, MoveTake }
 
 // Memory/Handoff.cs (piece handoff): the proof's input from the ownership side (shift 2 implements it later).
@@ -245,6 +251,11 @@ public interface IOwnershipFacts
    `FunctionLowering.EmitTakeLoad(addr)` (piece `counts`, FunctionLowering.Threads.cs: the exchange) and emits nothing
    for the `InitAfterTake` store. A move store into a handoff key calls `EmitPutStore(addr, value) -> old`.
 4. Verify.cs check 10 holds unchanged for both kinds.
+
+**Freeze (DECISION, coord/shift-3-handoff 22:16, for shift 1's parallel lowering):** `ThreadEscape.Freeze()`
+(piece `handoff`) computes the closures, classes, handoff keys, worker statics and empty-array statics; shift 2's
+`ProgramSolution.Freeze()` calls it after OwnerFacts. Nothing in ThreadEscape is filled during lowering afterwards;
+`NoteGroupLocal` (a report for the tests) is a ConcurrentDictionary. Serial bytes unchanged.
 
 IR shapes: none new. A take is an existing `LdElem`/`LdFld` node plus the following `StElem`/`StFld` of null; lowering
 asks `HandoffAt` and `TakeClear`. A put is the existing store node. Monitor elision is an `[Intrinsic] bool
@@ -307,6 +318,13 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 - Tests: t615–t629: immortal objects shared by many threads (counts never reach zero), loop-free counts on strings and
   arrays raced by 4 threads (the heap check), place-lock contention with a preempted holder (8 threads on the place of
   one static), takes and puts once `handoff` lands.
+- Also (lead DECISION, coord/lead 21:39): a module that runs no thread declares unshared memory. Set
+  `WasmModule.MemoryShared = false` from Lower/Threads.cs for `IL2WASM_NO_THREADS` and for the build without threads
+  (a program that reaches no `Threads.SpawnCore`); WasmModule.cs is not edited (the property is public). Confirm no
+  `memory.atomic.wait32`/`notify` or other atomic instruction is reachable in such a build (a wait traps on unshared
+  memory: check `EventLoop.Wait32` and the verifier's no-atomics rule, MEMORY-IR 8.1). Test (in t615–t629): a
+  `--no-threads` module and a program without threads declare unshared memory and run. Hosts (web-bindings) read the
+  flag; until this lands they behave as today.
 - Depends on: `IThreadFacts` (stubbed: `HandoffAt == None`, `CountWithoutLoop` from Groups' facts directly).
 - Done when: no `rt.retain_plain` call is left in a threaded build's hot loop; shared4's worst frame within spin4's
   plus 1 ms with `monitor` merged.
