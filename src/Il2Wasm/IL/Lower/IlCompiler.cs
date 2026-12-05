@@ -155,7 +155,7 @@ public sealed partial class IlCompiler
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
         // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
-        if (s_dataflow && _round == 0) DataflowProbe(entry);
+        if (s_dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -215,19 +215,6 @@ public sealed partial class IlCompiler
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
 
     static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
-
-    /// <summary>The prototype's probe (docs/design/SHIFT-6.md 4.1): a compiler of its own, whose imports read no facts, reached by
-    /// the dataflow engine from the entry and the exports.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void DataflowProbe(MethodDesc? entry)
-    {
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
-        CarryOver(x);
-        var roots = new List<MethodDesc>();
-        if (entry != null) roots.Add(entry);
-        foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) roots.Add(m);
-        Il2Wasm.IL.Reach.Dataflow.MethodSource.Probe(x, roots);
-    }
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
     const int ExtraRounds = 4;
@@ -665,6 +652,7 @@ public sealed partial class IlCompiler
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
         if (_functions.TryGetValue(m, out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "function");
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
         // delegate's Invoke)
@@ -741,6 +729,7 @@ public sealed partial class IlCompiler
     {
         if (v.Kind == Il2Wasm.IL.Memory.VariantKind.Entry) return FunctionFor(m);
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "variant");
         // (only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import,
         // a P/Invoke, an internal call, the counted allocator)
         var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
@@ -938,6 +927,7 @@ public sealed partial class IlCompiler
     {
         TypeId(t);
         Needs.Type(t, _compiling);
+        Require(new Il2Wasm.IL.Reach.Dataflow.ConstructedNode(t), "constructed");
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
@@ -956,6 +946,7 @@ public sealed partial class IlCompiler
     internal WasmFunction DispatchFor(MethodDesc slot)
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
         // override of the method's definition on the receiver's type, instantiated as called: NativeAOT's resolution)
         f = Module.AddFunction("dispatch " + slot, Sig(slot));

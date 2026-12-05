@@ -64,6 +64,8 @@ public sealed partial class IlCompiler : IReachHost
         // (the worklist: an intrinsic is expanded where it is called, its own body is never lowered)
         if (_wl != null && ((IReachHost)this).LoweredInline(m)) return null;
         var u = _wl != null ? _wl.ImportRecording(m) : ImportMethod(m);
+        // (the dataflow engine's host: what the IR's shape makes lowering ask for, Dependencies.cs)
+        if (_shapeNeeds != null && u.Body != null) _shapeNeeds[m] = ShapeNeeds(u.Body);
         if (s_reimport) u.Body = null;
         return u;
     }
