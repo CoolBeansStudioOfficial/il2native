@@ -6,7 +6,12 @@ namespace Il2Wasm.Runtime
     /// <summary>What the compiler knows of an array at run time (from its type id), for Array's runtime half.</summary>
     internal static unsafe class Il2WasmArrays
     {
+        /// <summary>The array's layout code (Lower/MdArrays.cs ArrayLayoutCode): 1 for a vector (T[]), 2 rank + 1 for any other array.</summary>
         [Intrinsic] internal static extern int RankOf(Array a);
+        /// <summary>The array's rank (a T[*] is 1, not a vector).</summary>
+        internal static int Rank(Array a) { int code = RankOf(a); return code == 1 ? 1 : code >> 1; }
+        /// <summary>Whether the array is a vector (T[]): no lengths, lower bounds or exact id word before its elements.</summary>
+        internal static bool IsVector(Array a) => RankOf(a) == 1;
         [Intrinsic] internal static extern int ElementSize(Array a);
         [Intrinsic] internal static extern bool HasCountedElements(Array a);
         /// <summary>Copies elements of arrays of one element type, counting references (overlap allowed).</summary>
@@ -24,11 +29,31 @@ namespace Il2Wasm.Runtime
             return true;
         }
 
-        /// <summary>The address of element 0.</summary>
+        /// <summary>The address of element 0: 16 in a vector, (20 + 8 rank) rounded up to 8 in any other array (lengths, lower bounds
+        /// and the exact id before it), which is (16 + 4 code) rounded up to 8 for both.</summary>
         internal static int Data(Array a)
         {
-            int rank = RankOf(a);
-            return Rt.AddressOf(a) + (rank == 1 ? 16 : (16 + 4 * rank + 7) / 8 * 8);
+            int code = RankOf(a);
+            return Rt.AddressOf(a) + (code == 1 ? 16 : (16 + 4 * code + 7) / 8 * 8);
+        }
+
+        /// <summary>A dimension's length; IndexOutOfRangeException for a dimension the array does not have (.NET's GetLength).</summary>
+        internal static int LengthOf(Array a, int dimension)
+        {
+            int code = RankOf(a);
+            if (code == 1) { if (dimension != 0) NoDimension(); return a.Length; }
+            if ((uint)dimension >= (uint)(code >> 1)) NoDimension();
+            return Mem.LoadI32(Rt.AddressOf(a) + 16 + 4 * dimension);
+        }
+
+        /// <summary>A dimension's lower bound (0 in a vector); IndexOutOfRangeException for a dimension the array does not have.</summary>
+        internal static int LowerBoundOf(Array a, int dimension)
+        {
+            int code = RankOf(a);
+            if (code == 1) { if (dimension != 0) NoDimension(); return 0; }
+            int rank = code >> 1;
+            if ((uint)dimension >= (uint)rank) NoDimension();
+            return Mem.LoadI32(Rt.AddressOf(a) + 16 + 4 * rank + 4 * dimension);
         }
 
         /// <summary>CoreCLR's error for an element Array.Copy cannot store (its cast helper's message, both types by their exact names).</summary>
@@ -41,6 +66,12 @@ namespace Il2Wasm.Runtime
         /// <summary>ArgumentOutOfRangeException.ThrowIfLessThan's error for an index below an array's lower bound (one helper for both indices).</summary>
         internal static void BelowBound(int value, int lowerBound, string name)
             => throw new ArgumentOutOfRangeException(name, value, SR.Format(SR.ArgumentOutOfRange_Generic_MustBeGreaterOrEqual, name, value, lowerBound));
+
+        static void NoDimension() => throw new IndexOutOfRangeException(SR.IndexOutOfRange_ArrayRankIndex);
+
+        /// <summary>CoreCLR's TypeLoadException for an array type of a rank above 32 (the element's name with the rank's commas).</summary>
+        internal static Exception RankTooLarge(Type element, int rank)
+            => new TypeLoadException(SR.Format(SR.ClassLoad_RankTooLarge, element.FullName + "[" + new string(',', rank - 1) + "]", element.Assembly.FullName));
 
         /// <summary>A primitive's element kind (CorElementType), an enum's its underlying type's; 0 for other types.</summary>
         internal static int PrimitiveKind(int id)

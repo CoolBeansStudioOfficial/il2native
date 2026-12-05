@@ -1,6 +1,8 @@
-// Arrays of made element types (shift 4 piece C, docs/design/SHIFT-4.md 2.3): the array section of DynTypes, moved here so the universal-generics
-// piece and this one own disjoint files. A made array type is an interned record (definition ArrayDef, the element id); its objects use the program's
-// template array's header id, and their exact id is the word after the elements. docs/SPEC.md 6.6.
+// Arrays of made element types and of any rank (shift 4 piece C, docs/design/SHIFT-4.md 2.3): the array section of DynTypes, moved here so the
+// universal-generics piece and this one own disjoint files. A made array type is an interned record (definition ArrayDef for a vector, MdDef(rank) for
+// any other array, then the element id); its objects use the program's template array's header id. A made vector's exact id is the word after its
+// elements; any other array has its exact id in its own header (Lower/MdArrays.cs: lengths, lower bounds, the exact id, then the elements), whether
+// the program made its type or not. docs/SPEC.md 6.6.
 using System;
 using System.Runtime.CompilerServices;
 
@@ -11,8 +13,113 @@ namespace Il2Wasm.Runtime
         // ---- arrays of made instances (and of reference types the program makes no arrays of): the template is the program's array of __Canon; an object's exact array type is
         // a word after its elements (16 + 4 * length), so the header id, dispatch, destroy and the element copies are the template's
 
-        /// <summary>The reserved definition of an array record.</summary>
+        /// <summary>The reserved definition of a vector's record (T[]); an array of rank r that is not a vector (T[*], T[,], ...) has MdDef(r).</summary>
         const int ArrayDef = -2;
+
+        /// <summary>The largest rank .NET allows.</summary>
+        const int MaxRank = 32;
+
+        static int MdDef(int rank) => ArrayDef - rank;
+
+        /// <summary>Whether a record's definition is an array's.</summary>
+        static bool IsArrayDef(int def) => def <= ArrayDef;
+
+        /// <summary>The rank of an array record's definition: 0 for a vector.</summary>
+        static int RankOfDef(int def) => ArrayDef - def;
+
+        /// <summary>The offset of element 0 in an array of the rank that is not a vector (Lower/MdArrays.cs MdDataOffset).</summary>
+        public static int MdDataOffset(int rank) => (20 + 8 * rank + 7) / 8 * 8;
+
+        /// <summary>The id of the array type of an element and rank (rank 0: the vector T[]; 1: T[*]; ...): the program's own, or a made one over
+        /// the program's array of __Canon of that rank (a reference element). -1: none.</summary>
+        public static int ArrayForRank(int elem, int rank)
+        {
+            if (rank == 0) return ArrayFor(elem);
+            if (elem < 0 || rank > MaxRank) return -1;
+            if (!IsDynamic(elem)) { int own = ProgramMdArray(elem, rank); if (own >= 0) return own; }
+            if (!Rt.CanonOn()) return -1;
+            if (ArrayTemplateFor(MdDef(rank), elem) < 0) return -1;
+            return Intern(MdDef(rank), new[] { elem }, true);
+        }
+
+        /// <summary>The program's constructed array type of the element and rank that is not a vector (-1: the program makes none; a type it only names
+        /// cannot be an object's header).</summary>
+        static int ProgramMdArray(int elem, int rank)
+        {
+            int t = TypeInfo.MdArrays(), n = Mem.LoadI32(t);
+            for (int i = 0; i < n; i++)
+            {
+                int p = t + 4 + 12 * i;
+                if (Mem.LoadI32(p) == elem && Mem.LoadI32(p + 4) == rank) return Mem.LoadI32(p + 8);
+            }
+            return -1;
+        }
+
+        static int[]? s_mdTemplates;
+
+        /// <summary>The program's array of __Canon of the rank (not a vector): the template of the made arrays of that rank (-1: the program made none).</summary>
+        static int CanonMdArray(int rank)
+        {
+            var t = s_mdTemplates ??= new int[MaxRank + 1];
+            if (t[rank] == 0) t[rank] = ProgramMdArray(CanonId, rank) + 2;
+            return t[rank] - 2;
+        }
+
+        /// <summary>The program's array type every array of this definition and element shares: for a vector, ArrayTemplateFor(elem); for any
+        /// other array of a reference element, the program's array of __Canon of the rank (-1: none).</summary>
+        static int ArrayTemplateFor(int def, int elem)
+        {
+            if (def == ArrayDef) return ArrayTemplateFor(elem);
+            if (IsDynamic(elem) ? (TypeInfo.Flags(Forward(elem)) & 1) != 0 : (TypeInfo.Flags(elem) & 1) != 0 || (TypeInfo.Flags2(elem) & 32) != 0) return -1;
+            return CanonMdArray(RankOfDef(def));
+        }
+
+        /// <summary>A new array of an array type that is not a vector (the program's or a made one) with the lengths and lower bounds (null: all 0),
+        /// its exact id in its header. The lengths are not negative (the caller's checks, .NET's).</summary>
+        public static int NewMdArray(int arrayId, int rank, int* lengths, int* lowerBounds)
+        {
+            int el = TypeInfo.ElementId(arrayId);
+            int es = (TypeInfo.Flags(IsDynamic(el) ? Forward(el) : el) & 1) != 0 ? TypeInfo.Size(el) : 4;
+            long total = 1;
+            for (int d = 0; d < rank; d++)
+            {
+                if (lowerBounds != null && (long)lowerBounds[d] + lengths[d] > 0x80000000L) throw new ArgumentOutOfRangeException(null, SR.ArgumentOutOfRange_ArrayLBAndLength);
+                total *= (uint)lengths[d];
+                if (total > 0x7FFFFFFFL) ThrowHelpers.OutOfMemory();
+            }
+            // (one more word after the elements when the header is a template's (an array of __Canon), as the template's destroy frees)
+            int header = HeaderId(arrayId);
+            int a = Rt.AllocArrayWithHeader((int)total, es, header, MdDataOffset(rank) + (header != arrayId ? 4 : 0));
+            for (int d = 0; d < rank; d++)
+            {
+                Mem.StoreI32(a + 16 + 4 * d, lengths[d]);
+                Mem.StoreI32(a + 16 + 4 * rank + 4 * d, lowerBounds == null ? 0 : lowerBounds[d]);
+            }
+            Mem.StoreI32(a + 16 + 8 * rank, arrayId);
+            return a;
+        }
+
+        /// <summary>The name of an array of the element's name: T[], T[*], T[,], ...</summary>
+        static string ArraySuffix(int rank) => rank == 0 ? "[]" : rank == 1 ? "[*]" : "[" + new string(',', rank - 1) + "]";
+
+        /// <summary>DynTypes.Entry's answers for a made array type (the compiler's kind numbers).</summary>
+        static int ArrayEntry(int kind, int id, int r)
+        {
+            int elem = Mem.LoadI32(r + RFixed), rank = RankOfDef(Mem.LoadI32(r + RDef));
+            switch (kind)
+            {
+                case 0: return NameOf(r, TypeInfo.FullName(elem) + ArraySuffix(rank));
+                case 6: return NameOf(r + 0, TypeInfo.Name(elem) + ArraySuffix(rank), 1);
+                case 7: return elem;
+                case 8: return Rt.AddressOf(TypeInfo.Namespace(elem));
+                case 9: return Intern(ArrayDef, new[] { id }, true);
+                case 2: return ArrayInterfaces(r);
+                case 1: return TypeInfo.BaseId(Forward(id));
+                case 3: return Blob(new int[0]);
+                case 4: return 0;
+                default: return TypeInfo.Flags2(Forward(id));
+            }
+        }
 
         /// <summary>The program's array of __Canon: the template every made array type shares.</summary>
         public static int CanonArrayId => TypeInfo.ArrayOf(CanonId);
@@ -71,13 +178,22 @@ namespace Il2Wasm.Runtime
             if (!TypeInfo.IsAssignable(elem, ExactTypeId(Rt.Borrow<object>(val)))) throw new ArrayTypeMismatchException();
         }
 
-        /// <summary>A copy of a made array (its elements counted).</summary>
+        /// <summary>A copy of a made array (its elements counted), of its rank, lengths and lower bounds.</summary>
         public static int CloneArray(object source)
         {
             int exact = ExactTypeId(source);
             int len = ((Array)source).Length;
-            int copy = NewDynArray(len, exact);
-            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Borrow<Array>(copy), 0, len, ElementSizeOf(exact));
+            int rank = RankOfDef(Mem.LoadI32(Rec(exact) + RDef));
+            int es = ElementSizeOf(exact), copy;
+            if (rank == 0) copy = NewDynArray(len, exact);
+            else
+            {
+                // (an array that is not a vector: a block of the source's size (its header is a template's: the word its destroy frees
+                // after the elements), then its lengths, lower bounds and exact id word as they are)
+                copy = Rt.AllocArrayWithHeader(len, es, Forward(exact), MdDataOffset(rank) + 4);
+                Mem.Copy(copy + 16, Rt.AddressOf(source) + 16, 8 * rank + 4);
+            }
+            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Borrow<Array>(copy), 0, len, es);
             return copy;
         }
 

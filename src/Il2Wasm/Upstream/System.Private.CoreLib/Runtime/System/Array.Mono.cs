@@ -51,7 +51,7 @@ namespace System
 
         public int Rank
         {
-            get => Il2Wasm.Runtime.Il2WasmArrays.RankOf(this);
+            get => Il2Wasm.Runtime.Il2WasmArrays.Rank(this);
         }
 
         public static unsafe void Clear(Array array)
@@ -303,12 +303,21 @@ namespace System
 
         private static unsafe void InternalCreate(ref Array? result, IntPtr elementType, int rank, int* lengths, int* lowerBounds)
         {
-            // il2wasm: one-dimensional arrays of a type the program makes arrays of (TypeInfo.ArrayOf)
+            // il2wasm: a vector (rank 1, lower bound 0, as CoreCLR makes it) or an array of any rank and lower bounds, of a type the program makes or
+            // a made one (Boundary/DynArrays.cs)
             int e = (int)elementType;
-            int at = rank == 1 && (lowerBounds == null || lowerBounds[0] == 0) ? Il2Wasm.Runtime.DynTypes.ArrayFor(e) : -1;
-            if (at < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
-            int size = (Il2Wasm.Runtime.TypeInfo.Flags(e) & 1) != 0 ? Il2Wasm.Runtime.TypeInfo.Size(e) : 4;
-            result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.IsDynamic(at) ? Il2Wasm.Runtime.DynTypes.NewDynArray(lengths[0], at) : Il2Wasm.Runtime.Rt.AllocArray(lengths[0], size, at));
+            if (rank == 1 && (lowerBounds == null || lowerBounds[0] == 0))
+            {
+                int at = Il2Wasm.Runtime.DynTypes.ArrayFor(e);
+                if (at < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
+                int size = (Il2Wasm.Runtime.TypeInfo.Flags(e) & 1) != 0 ? Il2Wasm.Runtime.TypeInfo.Size(e) : 4;
+                result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.IsDynamic(at) ? Il2Wasm.Runtime.DynTypes.NewDynArray(lengths[0], at) : Il2Wasm.Runtime.Rt.AllocArray(lengths[0], size, at));
+                return;
+            }
+            if (rank > 32) throw Il2Wasm.Runtime.Il2WasmArrays.RankTooLarge(RuntimeType.FromId(e), rank);
+            int mt = Il2Wasm.Runtime.DynTypes.ArrayForRank(e, rank);
+            if (mt < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
+            result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.NewMdArray(mt, rank, lengths, lowerBounds));
         }
 
         private static unsafe Array InternalCreateFromArrayType(Type arrayType, int rank, int* pLengths, int* pLowerBounds)
@@ -409,8 +418,8 @@ namespace System
         [Intrinsic] // when dimension is `0` constant
         public int GetLowerBound(int dimension)
         {
-            // il2wasm: what GetLowerBoundInternal answers, without a handle to a local copy of `this`
-            return GetLowerBoundInternal(default, dimension);
+            // il2wasm: from the array's own lower bounds (Lower/MdArrays.cs), without a handle to a local copy of `this`
+            return Il2Wasm.Runtime.Il2WasmArrays.LowerBoundOf(this, dimension);
         }
 
         [Intrinsic]
@@ -500,11 +509,11 @@ namespace System
 
         private static int GetLengthOf(Array a, int dimension)
         {
-            return Il2Wasm.Runtime.Il2WasmArrays.RankOf(a) == 1 ? a.Length : Il2Wasm.Runtime.Mem.LoadI32(Il2Wasm.Runtime.Rt.AddressOf(a) + 16 + 4 * dimension);
+            return Il2Wasm.Runtime.Il2WasmArrays.LengthOf(a, dimension);
         }
 
         private static int GetLowerBoundInternal(ObjectHandleOnStack arr, int dimension)
-        => 0;
+            => Il2Wasm.Runtime.Il2WasmArrays.LowerBoundOf(Il2Wasm.Runtime.Il2WasmArrays.Handle<Array>(arr), dimension);
 
         // CAUTION! No bounds checking!
         private static unsafe void GetGenericValue_icall<T>(ObjectHandleOnStack self, int pos, out T value)
