@@ -1,5 +1,5 @@
 // il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to]
-//             [-define:A;B] [-nullable:enable|disable|warnings|annotations] [-langversion:<v>] [-unsafe[+|-]]
+//             [-define:A;B] [-nullable:enable|disable|warnings|annotations] [-langversion:<v>] [-unsafe[+|-]] [-nowarn:1701;1702]
 //
 // Roslyn's C# compiler as the self-hosted toolchain runs it: the files are parsed (C# preview), bound against the
 // references (a directory gives every *.dll in it), and emitted deterministically (the portable PDB next to the DLL).
@@ -18,6 +18,7 @@ var defines = new List<string>();
 var nullable = NullableContextOptions.Enable;
 var langVersion = LanguageVersion.Preview;
 bool unsafeCode = true;
+var nowarn = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -42,6 +43,7 @@ for (int i = 0; i < args.Length; i++)
         case var l when l.StartsWith("-langversion:"):
             if (!LanguageVersionFacts.TryParse(l["-langversion:".Length..], out langVersion)) { Console.Error.WriteLine($"il2wasm-csc: unknown language version {l}"); return 2; }
             break;
+        case var w when w.StartsWith("-nowarn:"): nowarn.AddRange(w["-nowarn:".Length..].Split([';', ','], StringSplitOptions.RemoveEmptyEntries).Select(n => n.StartsWith("CS") ? n : "CS" + n.PadLeft(4, '0'))); break;
         case "-unsafe": case "-unsafe+": unsafeCode = true; break;
         case "-unsafe-": unsafeCode = false; break;
         default:
@@ -52,7 +54,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (files.Count == 0 || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to] [-define:A;B] [-nullable:<context>] [-langversion:<v>] [-unsafe[+|-]]");
+    Console.Error.WriteLine("usage: il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to] [-define:A;B] [-nullable:<context>] [-langversion:<v>] [-unsafe[+|-]] [-nowarn:<codes>]");
     return 2;
 }
 var parse = new CSharpParseOptions(langVersion, preprocessorSymbols: defines);
@@ -65,6 +67,7 @@ foreach (var r in refs)
     else references.Add(MetadataReference.CreateFromFile(r));
 }
 var options = new CSharpCompilationOptions(kind, optimizationLevel: OptimizationLevel.Release, deterministic: true, concurrentBuild: false, allowUnsafe: unsafeCode, nullableContextOptions: nullable);
+if (nowarn.Count > 0) options = options.WithSpecificDiagnosticOptions(nowarn.Distinct().Select(n => new KeyValuePair<string, ReportDiagnostic>(n, ReportDiagnostic.Suppress)));
 if (pathMap.Count > 0) options = options.WithSourceReferenceResolver(new SourceFileResolver(ImmutableArray<string>.Empty, null, pathMap.ToImmutableArray()));
 var compilation = CSharpCompilation.Create(Path.GetFileNameWithoutExtension(output), trees, references, options);
 var pdb = Path.ChangeExtension(output, ".pdb");

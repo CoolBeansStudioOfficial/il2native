@@ -64,7 +64,7 @@ if (!process.argv.includes('--offline')) {
   const sample = join(root, 'samples', 'selfhost-project');
   const tmp = mkdtempSync(join(tmpdir(), 'nuget-check-'));
   try {
-    for (const f of ['selfhost-project.csproj', 'Program.cs', 'Services.cs']) fs.copyFileSync(join(sample, f), join(tmp, f));
+    for (const f of ['selfhost-project.csproj', 'Program.cs']) fs.copyFileSync(join(sample, f), join(tmp, f));
     const v = (p) => p.replaceAll('\\', '/');
     const io = {
       exists: async (p) => fs.existsSync(p), readFile: async (p) => new Uint8Array(fs.readFileSync(p)),
@@ -75,9 +75,10 @@ if (!process.argv.includes('--offline')) {
     const plan = await planBuild(v(join(tmp, 'selfhost-project.csproj')), { io, packagesRoot: v(join(tmp, 'packages')) });
     eq('lock file', readFileSync(join(tmp, 'packages.lock.json'), 'utf8'), readFileSync(join(sample, 'packages.lock.json'), 'utf8'));
     eq('packages', plan.packages.map((p) => `${p.id} ${p.version}${p.direct ? '' : ' (transitive)'}`),
-      ['Markdig 0.37.0', 'Microsoft.Extensions.DependencyInjection 8.0.0 (transitive)', 'Microsoft.Extensions.Logging 8.0.0']);
-    eq('runtime assemblies', plan.runtimeFiles.map((f) => f.name), ['Markdig.dll', 'Microsoft.Extensions.DependencyInjection.dll', 'Microsoft.Extensions.Logging.dll']);
-    eq('references', plan.references.length, 4);
+      ['ColorCode.Core 2.0.15 (transitive)', 'ColorCode.HTML 2.0.15 (transitive)', 'Markdig 0.41.3 (transitive)', 'Markdown.ColorCode 3.0.1']);
+    eq('runtime assemblies', plan.runtimeFiles.map((f) => f.from.split('/').slice(-3).join('/')),
+      ['lib/netstandard2.0/ColorCode.Core.dll', 'lib/netstandard2.0/ColorCode.HTML.dll', 'lib/net9.0/Markdig.dll', 'lib/net9.0/Markdown.ColorCode.dll']);
+    eq('references', plan.references.length, 5);
     // a second restore takes the lock file's versions and finds the packages in place
     const again = await planBuild(v(join(tmp, 'selfhost-project.csproj')), { io, packagesRoot: v(join(tmp, 'packages')), feed: 'http://invalid.invalid/index.json' });
     eq('restore from the lock and the packages folder', again.packages.map((p) => p.contentHash), plan.packages.map((p) => p.contentHash));

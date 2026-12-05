@@ -1,18 +1,10 @@
 using Markdig;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
+using Markdig.Syntax;
+using Markdown.ColorCode;
 
-// A small program over packages: Markdig renders Markdown, dependency injection wires the services, logging logs.
-var services = new ServiceCollection();
-services.AddSingleton<IClock, FixedClock>();
-services.AddTransient<Renderer>();
-services.AddLogging(b => b.AddProvider(new LineLoggerProvider()).SetMinimumLevel(LogLevel.Debug));
-using var provider = services.BuildServiceProvider();
-
-var log = provider.GetRequiredService<ILogger<Renderer>>();
-log.LogInformation("rendering {Count} lines", 13);
-var renderer = provider.GetRequiredService<Renderer>();
-Console.Write(renderer.Render("""
+// A small program over packages: Markdig renders Markdown, ColorCode highlights its code blocks.
+var pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().UseColorCode().Build();
+var page = """
     # Proof 4
 
     Built **without** a .NET install:
@@ -25,9 +17,26 @@ Console.Write(renderer.Render("""
     |------|------|
     | C#   | `csc.wasm` |
     | IL   | `il2wasm.wasm` |
-    """));
-Console.WriteLine($"same renderer: {ReferenceEquals(renderer, provider.GetRequiredService<Renderer>())}");
-Console.WriteLine($"same clock: {ReferenceEquals(provider.GetRequiredService<IClock>(), provider.GetRequiredService<IClock>())}");
-var words = Words.Count("the quick brown fox jumps over the lazy dog the end");
-Console.WriteLine(string.Join(", ", words.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal).Take(3).Select(p => $"{p.Key}={p.Value}")));
-log.LogDebug("done at {Time:HH:mm}", provider.GetRequiredService<IClock>().Now);
+
+    ```csharp
+    record Point(int X, int Y);
+    var p = new Point(3, 4); // a record
+    ```
+    """;
+Console.Write(Markdig.Markdown.ToHtml(page, pipeline));
+
+var document = Markdig.Markdown.Parse(page, pipeline);
+var headings = document.Descendants<HeadingBlock>().Select(h => h.Inline?.FirstChild?.ToString()).ToList();
+Console.WriteLine($"headings: {string.Join(", ", headings)}");
+Console.WriteLine(Words.Top("the quick brown fox jumps over the lazy dog the end", 3));
+
+static class Words
+{
+    public static string Top(string text, int n)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var w in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            counts[w] = counts.TryGetValue(w, out var c) ? c + 1 : 1;
+        return string.Join(", ", counts.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal).Take(n).Select(p => $"{p.Key}={p.Value}"));
+    }
+}

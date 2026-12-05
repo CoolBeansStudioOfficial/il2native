@@ -1,5 +1,3 @@
-[Information] Renderer: rendering 13 lines
-<!-- 2026-12-05 12:00 -->
 <h1 id="proof-4">Proof 4</h1>
 <p>Built <strong>without</strong> a .NET install:</p>
 <ul>
@@ -25,7 +23,8 @@
 </tr>
 </tbody>
 </table>
-same renderer: False
-same clock: True
+<div style="color:#DADADA;background-color:#1E1E1E;"><pre>
+record Point(<span style="color:#569CD6;">int</span> X, <span style="color:#569CD6;">int</span> Y);
+<span style="color:#569CD6;">var</span> p = <span style="color:#569CD6;">new</span> Point(<span style="color:#B5CEA8;">3</span>, <span style="color:#B5CEA8;">4</span>); <span style="color:#57A64A;">// a record</span>
+</pre></div>headings: Proof 4
 the=3, brown=1, dog=1
-[Debug] Renderer: done at 12:00

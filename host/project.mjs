@@ -5,7 +5,7 @@
 // gives it files and fetch (`io`, as host/nuget.mjs takes it, plus list(dir) -> relative file paths).
 //
 // Read from the .csproj (Sdk="Microsoft.NET.Sdk"): OutputType, TargetFramework (net5.0 or later), AssemblyName,
-// RootNamespace, Nullable, ImplicitUsings, LangVersion, AllowUnsafeBlocks, DefineConstants, InvariantGlobalization,
+// RootNamespace, Nullable, ImplicitUsings, LangVersion, AllowUnsafeBlocks, DefineConstants, NoWarn (CS codes), InvariantGlobalization,
 // Version, Company, Product, Title, Configuration; PackageReference (Include, Version as an attribute or element),
 // Using (Include, Alias, Static), Compile Remove. Sources are **/*.cs outside bin/ and obj/, as the SDK globs them.
 // Not read: Directory.Build.props/targets, imports, conditions, ProjectReference, other SDKs (Web, Razor), MSBuild
@@ -191,7 +191,8 @@ export async function planBuild(projectFile, opts) {
   const sources = [...own, ...generated];
   const cscArgs = (outDll) => [...sources, '-r', ...references.flatMap((r, i) => (i ? ['-r', r] : [r])), '-out', outDll,
     '-target', outputKind, `-define:${defines.join(';')}`, `-nullable:${nullable}`, `-langversion:${langversion}`,
-    p.AllowUnsafeBlocks === 'true' ? '-unsafe+' : '-unsafe-', '-pathmap', `${dir}/=/_/`];
+    p.AllowUnsafeBlocks === 'true' ? '-unsafe+' : '-unsafe-', `-nowarn:${['1701', '1702', ...(p.NoWarn ?? '').split(/[;,]/).map((x) => x.trim().replace(/^CS/i, '')).filter((x) => /^\d+$/.test(x))].join(';')}`,
+    '-pathmap', `${dir}/=/_/`];
   return {
     name, tfm, configuration, outputKind, dir, obj, binDir, dll, sources, references, runtimeFiles, packages: graph, cscArgs,
     runtimeConfig: runtimeConfig(project, tfm, opts.frameworkVersion ?? refPackVersion),
