@@ -115,7 +115,7 @@ In the rounds the same reads go to the round before's facts, and the module is b
 **What the engine requires of a rule.** Each rule replaces a call `c` with a helper `h` while a guard `G` holds. `G` reads
 cells, so the import under `G` depends on `h`, and under not-`G` on `c`. The engine accepts one loss from a rule
 (design-lead-6's ruling, SHIFT-6.md 2.2): an import processed again may lose a helper that its previous processing
-declared as a **replacement** (`Lower/ConsoleIdiom.cs` `FactGuarded`: the per-import list the source reads and declares
+declared as a **replacement** (`Reach/Dataflow/Cells.cs` `FactGuarded`: the per-import list the rules fill and the source declares
 with `IDepSink.Replacement`), and only when it read a cell that changed. That loss is sound for the same reason as a call
 folded to its callee's value: the helper's contributions stay in the cells and only weaken them, and `Result.IsLive` drops
 the helper. It terminates and keeps a unique result only if **every guard is monotone**:

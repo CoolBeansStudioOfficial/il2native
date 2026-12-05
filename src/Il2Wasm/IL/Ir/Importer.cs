@@ -1477,11 +1477,11 @@ public sealed partial class Importer
             DropFolded(Pop());
             for (int i = 0; i < argc; i++) if (nulled[i]) holes[i] = Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
             if (typed.Any(t => t != null) && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
-            // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Lower/ConsoleIdiom.cs FactGuarded)
+            // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Reach/Dataflow FactGuarded)
             if (byFacts)
             {
-                Il2Wasm.IL.Lower.FactGuarded.Introduced(concat);
-                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) Il2Wasm.IL.Lower.FactGuarded.Introduced(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
+                Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(concat);
+                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
             }
             // (each typed hole once, in argument order: FormatHole.Of<T>, the value's ToString() or null)
             for (int i = 0; i < argc; i++)

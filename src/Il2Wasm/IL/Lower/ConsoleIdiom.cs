@@ -62,7 +62,7 @@ public static class ConsoleIdiom
         if (calls == null) return;
         var helper = Helper(body.Method.Context);
         if (helper == null || !Proven(body.Method.Context, view)) return;
-        FactGuarded.Introduced(helper);
+        FactGuarded.Add(helper);
         foreach (var n in calls)
         {
             n.X = helper;
@@ -95,7 +95,7 @@ public static class ConsoleIdiom
             var (name, argc) = DecoderWorkhorse((MethodDesc)n.X!)!.Value;
             var h = helper.GetMethods().FirstOrDefault(x => x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1);
             if (h == null) return;
-            FactGuarded.Introduced(h);
+            FactGuarded.Add(h);
             n.X = h;
             n.Sub = (byte)CallKind.Direct;
             n.Ovf = false;
@@ -235,28 +235,4 @@ sealed class RoundFactsView(RoundFacts facts) : IFactView
         facts.EngineMode && RoundFacts.Current is { } v ? v.Ask(c, question) : question(Set(c));
 
     public bool IsMarked(DepNode n) => n is MethodNode { Method: var m } ? facts.Reached(m) : throw new NotSupportedException("idiom read " + n);
-}
-
-/// <summary>The helpers a fact-guarded rule put in place of a call in the import being made (docs/design/SHIFT-6.md 2.2, 6.4):
-/// the import depends on them only while the rule's facts hold, so when a fact it read descends the import made again may
-/// depend on them no more (the rule's one loss, as a call folded to its callee's value). The engine's source reads the list
-/// around an import (Begin, then End) and declares them so that the check knows the loss is the rule's; outside it nothing
-/// collects. Per thread: imports run on several threads at once.</summary>
-public static class FactGuarded
-{
-    [ThreadStatic] static HashSet<MethodDesc>? t_introduced;
-
-    /// <summary>Starts collecting for an import on this thread.</summary>
-    public static void Begin() => t_introduced = [];
-
-    /// <summary>Stops collecting: the helpers introduced since Begin (empty when none).</summary>
-    public static IReadOnlyCollection<MethodDesc> End()
-    {
-        var r = t_introduced ?? [];
-        t_introduced = null;
-        return r;
-    }
-
-    /// <summary>A rule put h in place of a call, under facts that may still descend.</summary>
-    public static void Introduced(MethodDesc h) => t_introduced?.Add(h);
 }
