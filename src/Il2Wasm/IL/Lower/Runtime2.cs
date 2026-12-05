@@ -1015,6 +1015,20 @@ public sealed partial class IlCompiler
             ge.Call(FunctionFor(m));
             return gf;
         }
+        // (an open instance delegate, which IL makes with newobj over a null target: the receiver is Invoke's first
+        // argument; a thunk drops the target and calls the method on the receiver, null-checked as a direct call is)
+        if (!virtualCall && IsOpenInstanceDelegate(m, delegateType))
+        {
+            if (_openThunks.TryGetValue(m, out var of)) return of;
+            var oin = Sig(m);
+            of = Module.AddFunction("open delegate thunk " + m, new FuncType([ValType.I32, .. oin.Params], oin.Results));
+            _openThunks[m] = of;
+            var oe = new Emitter(of);
+            oe.Get(1); oe.Call(Rt.NonNull);
+            for (int p = 2; p <= oin.Params.Length; p++) oe.Get(p);
+            oe.Call(FunctionFor(m));
+            return of;
+        }
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType) { if (virtualCall && m.IsVirtual && !m.IsFinal) { var ds = DispatchFor(m); _delegateVirtual.Add(ds); return ds; } return FunctionFor(m); }
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
@@ -1040,6 +1054,14 @@ public sealed partial class IlCompiler
         e.Call(FunctionFor(m));
         return f;
     }
+
+    readonly Dictionary<MethodDesc, WasmFunction> _openThunks = new();
+
+    /// <summary>A delegate over an instance method whose Invoke takes the receiver as its first parameter (an open
+    /// instance delegate: Delegate.CreateDelegate's, or IL's newobj with a null target).</summary>
+    internal static bool IsOpenInstanceDelegate(MethodDesc m, TypeDesc? delegateType) =>
+        !m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
+        && inv.Signature.Length == m.Signature.Length + 1;
 
     WasmFunction? _delegateNullThis;
     /// <summary>Throws what the CLR's delegate constructor throws for an instance method with a null target.</summary>

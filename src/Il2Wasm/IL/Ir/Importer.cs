@@ -1035,11 +1035,15 @@ public sealed partial class Importer
                 }
                 case ILOpcode.stelem: { var et = (TypeDesc)I._il.GetObject(rd.ReadILToken()); var val = Pop(); var idx = Pop(); var arr = Pop(); StElem(arr, idx, val, et, !et.IsValueType); return true; }
 
+                // ldfld, stfld and ldflda naming a static field (C# never emits them; IL generators such as Avalonia's XAML
+                // compiler do): the object is dropped unread, never null-checked, and the static is accessed (its type's
+                // .cctor first), as CoreCLR does
                 case ILOpcode.ldfld:
                 {
-                    var f = (FieldDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftok = rd.ReadILToken();
+                    var f = (FieldDesc)I._il.GetObject(ftok);
                     var o = Pop();
-                    if (f.IsStatic) { Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
+                    if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
                     if (o.Kind is not (VK.Ref or VK.Ptr or VK.Struct)) throw Invalid("ldfld of a " + o.Kind);
                     o = InPlace(o); // (a struct just loaded: its field read where it is, StructReads.cs)
                     Push(AddOfType(Opc.LdFld, f.FieldType, o).WithX(f));
@@ -1047,16 +1051,20 @@ public sealed partial class Importer
                 }
                 case ILOpcode.stfld:
                 {
-                    var f = (FieldDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftok = rd.ReadILToken();
+                    var f = (FieldDesc)I._il.GetObject(ftok);
                     var v = Pop(); var o = Pop();
+                    if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Add(Opc.StSFld, VK.Void, StackType.None, null, Coerce(v, f.FieldType)).WithX(f); return true; }
                     if (o.Kind != VK.Ref && o.Kind != VK.Ptr) throw Invalid("stfld on a " + o.Kind);
                     Add(Opc.StFld, VK.Void, StackType.None, null, o, Coerce(v, f.FieldType)).WithX(f);
                     return true;
                 }
                 case ILOpcode.ldflda:
                 {
-                    var f = (FieldDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftok = rd.ReadILToken();
+                    var f = (FieldDesc)I._il.GetObject(ftok);
                     var o = Pop();
+                    if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Push(Add(Opc.LdSFldA, VK.Ptr, StackType.ByRef, f.FieldType.MakeByRefType()).WithX(f)); return true; }
                     Push(Add(Opc.LdFldA, VK.Ptr, StackType.ByRef, f.FieldType.MakeByRefType(), o).WithX(f));
                     return true;
                 }
