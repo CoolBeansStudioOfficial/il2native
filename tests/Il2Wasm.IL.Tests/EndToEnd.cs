@@ -230,6 +230,9 @@ static class EndToEnd
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
+                // ("// decoder idiom: on|off": the UTF-8 decoder idiom, the same)
+                if (!Il2Wasm.IL.Lower.ConsoleIdiom.DecoderOff && lines.FirstOrDefault(l => l.StartsWith("// decoder idiom: ")) is { } dl && dl[18..].Trim().Split(' ')[0] is var dwant and ("on" or "off"))
+                    c.Eq($"{name}: the UTF-8 decoder idiom is {dwant}", Il2Wasm.IL.Lower.ConsoleIdiom.DecoderApplied ? "on" : "off", dwant);
                 actual = Run(wasm, name);
                 LeakCheck(c, name);
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
