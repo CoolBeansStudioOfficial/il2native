@@ -124,11 +124,19 @@ namespace System
 
             ArgumentOutOfRangeException.ThrowIfNegative(length);
 
-            if (sourceIndex < 0)
-                throw new ArgumentOutOfRangeException(nameof(sourceIndex), SR.ArgumentOutOfRange_NeedNonNegNum);
-
-            if (destinationIndex < 0)
-                throw new ArgumentOutOfRangeException(nameof(destinationIndex), SR.ArgumentOutOfRange_NeedNonNegNum);
+            // il2wasm: the positions from the lower bounds and the lengths checked before any copy, the fast one included (CoreCLR's CopyImpl)
+            int srcLB = sourceArray.GetLowerBound(0);
+            if (sourceIndex < srcLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(sourceIndex, srcLB, nameof(sourceIndex));
+            ArgumentOutOfRangeException.ThrowIfNegative(sourceIndex - srcLB, nameof(sourceIndex));
+            int source_pos = sourceIndex - srcLB;
+            int dstLB = destinationArray.GetLowerBound(0);
+            if (destinationIndex < dstLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(destinationIndex, dstLB, nameof(destinationIndex));
+            ArgumentOutOfRangeException.ThrowIfNegative(destinationIndex - dstLB, nameof(destinationIndex));
+            int dest_pos = destinationIndex - dstLB;
+            if (source_pos > sourceArray.Length - length)
+                throw new ArgumentException(SR.Arg_LongerThanSrcArray, nameof(sourceArray));
+            if (dest_pos > destinationArray.Length - length)
+                throw new ArgumentException(SR.Arg_LongerThanDestArray, nameof(destinationArray));
 
             // (Array.ConstrainedCopy: a copy that can fail is refused before anything is copied, as the CLR does: two
             // reference arrays whose source elements are not assignable to the destination's element type)
@@ -140,10 +148,10 @@ namespace System
             }
 
             // il2wasm: the arrays themselves, not handles to local copies (a count taken and let go for each)
-            if (FastCopy(sourceArray, sourceIndex, destinationArray, destinationIndex, length))
+            if (FastCopy(sourceArray, source_pos, destinationArray, dest_pos, length))
                 return;
 
-            CopySlow(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable);
+            CopySlow(sourceArray, source_pos, destinationArray, dest_pos, length, reliable);
         }
 
         // il2wasm: the copies FastCopy does not do, by element type id (Il2WasmArrays.GetBoxed/SetBoxed): references
@@ -196,23 +204,9 @@ namespace System
             }
         }
 
-        private static void CopySlow(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable)
+        // il2wasm: positions from 0 (CopyImpl has checked them against the lower bounds and lengths)
+        private static void CopySlow(Array sourceArray, int source_pos, Array destinationArray, int dest_pos, int length, bool reliable)
         {
-            int source_pos = sourceIndex - sourceArray.GetLowerBound(0);
-            int dest_pos = destinationIndex - destinationArray.GetLowerBound(0);
-
-            if (source_pos < 0)
-                throw new ArgumentOutOfRangeException(nameof(sourceIndex), SR.ArgumentOutOfRange_ArrayLB);
-
-            if (dest_pos < 0)
-                throw new ArgumentOutOfRangeException(nameof(destinationIndex), SR.ArgumentOutOfRange_ArrayLB);
-
-            // re-ordered to avoid possible integer overflow
-            if (source_pos > sourceArray.Length - length)
-                throw new ArgumentException(SR.Arg_LongerThanSrcArray, nameof(sourceArray));
-
-            if (dest_pos > destinationArray.Length - length)
-                throw new ArgumentException(SR.Arg_LongerThanDestArray, nameof(destinationArray));
 
             int se = Il2Wasm.Runtime.TypeInfo.ElementId(Il2Wasm.Runtime.Rt.TypeId(sourceArray));
             int de = Il2Wasm.Runtime.TypeInfo.ElementId(Il2Wasm.Runtime.Rt.TypeId(destinationArray));
@@ -243,7 +237,7 @@ namespace System
                 int i = forward ? k : length - 1 - k;
                 object? v = Il2Wasm.Runtime.Il2WasmArrays.GetBoxed(sourceArray, source_pos + i);
                 if (dv ? v == null : v != null && !Il2Wasm.Runtime.TypeInfo.IsAssignable(de, Il2Wasm.Runtime.Rt.TypeId(v)))
-                    throw new InvalidCastException(SR.InvalidCast_DownCastArrayElement);
+                    throw v == null ? new InvalidCastException(SR.InvalidCast_DownCastArrayElement) : Il2Wasm.Runtime.Il2WasmArrays.ElementCast(v, de);
                 Il2Wasm.Runtime.Il2WasmArrays.SetBoxed(destinationArray, dest_pos + i, v);
             }
         }
@@ -494,7 +488,7 @@ namespace System
                     if (v != 0 && !Il2Wasm.Runtime.Rt.ElementFits(de, Il2Wasm.Runtime.Mem.LoadI32(v + 4)))
                     {
                         Il2Wasm.Runtime.Il2WasmArrays.CopyElements(src, source_idx, dst, dest_idx, i, size);
-                        throw new InvalidCastException(SR.InvalidCast_DownCastArrayElement);
+                        throw Il2Wasm.Runtime.Il2WasmArrays.ElementCast(Il2Wasm.Runtime.Rt.Borrow<object>(v), de);
                     }
                 }
             }
