@@ -43,33 +43,85 @@ public sealed partial class IlCompiler
         // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs. A program assembly that
         // refers to it starts the build with it on; any other way it comes to be reached (a library, a delegate, reflection) is seen by
         // the solve and the program is compiled again with it on)
-        if (!_keepGenerations) Ir.Constants.Generations = AsksGeneration();
+        // (the same for AppDomain.FirstChanceException's handlers, Ir.Constants.FirstChance, and the frames' methods,
+        // Ir.Constants.Frames: a program that refers to them starts with them on, any other way they are reached compiles it again)
+        if (!_keepGenerations)
+        {
+            Ir.Constants.Generations = AsksGeneration();
+            Ir.Constants.FirstChance = RefersTo(("System", "AppDomain", "add_FirstChanceException"));
+            Ir.Constants.Frames = RefersTo(FrameAskers);
+        }
         if (!_keepGenerations) { s_canonKnown = false; s_fatSigs = null; s_rdOwners = null; s_staticOwners = null; } // (a restart keeps what the compilation found)
         try
         {
-            try { return CompileCore(entry); }
-            catch (GenerationsSeen) when (!_keepGenerations && !Ir.Constants.Generations)
+            // (a restart can find another feature left out: compiled again with that one on too)
+            for (bool restart = false; ; restart = true)
             {
-                if (s_traceThreads) Console.Error.WriteLine("generations: GC.GetGeneration reached, compiled again with the allocator recording births");
-                Ir.Constants.Generations = true;
-                var again = NewRestart(false);
-                var bytes = again.Compile(entry);
-                Diagnostics.AddRange(again.Diagnostics);
-                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
-                return bytes;
+                try
+                {
+                    if (!restart) return CompileCore(entry);
+                    var again = NewRestart(false);
+                    var bytes = again.Compile(entry);
+                    Diagnostics.AddRange(again.Diagnostics);
+                    FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
+                    return bytes;
+                }
+                catch (GenerationsSeen seen) when (!_keepGenerations)
+                {
+                    if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached, compiled again with it on");
+                    switch (seen.Message)
+                    {
+                        case Seen.Generations: Ir.Constants.Generations = true; break;
+                        case Seen.FirstChance: Ir.Constants.FirstChance = true; break;
+                        case Seen.Frames: Ir.Constants.Frames = true; break;
+                    }
+                }
             }
         }
-        finally { if (!_keepGenerations) Ir.Constants.Generations = false; }
+        finally { if (!_keepGenerations) { Ir.Constants.Generations = false; Ir.Constants.FirstChance = false; Ir.Constants.Frames = false; } }
     }
 
-    /// <summary>Thrown out of a round's solve when GC.GetGeneration is reached and the build does not record births.</summary>
-    sealed class GenerationsSeen : Exception { }
+    /// <summary>Thrown out of a round's solve when a feature the build left out is reached (GC.GetGeneration and the births,
+    /// AppDomain.FirstChanceException's handlers, the frames' methods); its message names the feature (Seen).</summary>
+    sealed class GenerationsSeen(string feature) : Exception(feature) { }
+    static class Seen { public const string Generations = "GC.GetGeneration", FirstChance = "AppDomain.FirstChanceException", Frames = "a frame's method"; }
     bool _keepGenerations;
 
-    /// <summary>After a round's solve: a build that does not record the objects' births stops when GC.GetGeneration is reached.</summary>
+    /// <summary>After a round's solve: a build that does not record the objects' births stops when GC.GetGeneration is reached;
+    /// one without first-chance handlers when AppContext.add_FirstChanceException is; one without the frames' methods when
+    /// Meta.FrameMethod is. A restart's compiler keeps the flags it is given and a flag only turns on, so the restarts end.</summary>
     void CheckGenerationsSeen()
     {
-        if (Solution != null && !Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen();
+        if (Solution == null) return;
+        if (!Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen(Seen.Generations);
+        if (!Ir.Constants.FirstChance && Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new GenerationsSeen(Seen.FirstChance);
+        if (!Ir.Constants.Frames && Solution.Reaches("Il2Wasm.Runtime", "Meta", "FrameMethod")) throw new GenerationsSeen(Seen.Frames);
+    }
+
+    /// <summary>The members whose use asks a stack frame for its method (Meta.FrameMethod).</summary>
+    static readonly (string Ns, string Type, string Name)[] FrameAskers =
+    [
+        ("System.Diagnostics", "StackFrame", "GetMethod"), ("System", "Exception", "get_TargetSite"), ("System", "Exception", "get_Source"),
+        ("System.Reflection", "MethodBase", "GetCurrentMethod"),
+    ];
+
+    /// <summary>Whether a program assembly (not the core library) refers to one of these members.</summary>
+    bool RefersTo(params (string Ns, string Type, string Name)[] members)
+    {
+        foreach (var m in _ctx.Modules)
+        {
+            if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
+            var md = em.MetadataReader;
+            foreach (var h in md.MemberReferences)
+            {
+                var mr = md.GetMemberReference(h);
+                if (mr.Parent.Kind != System.Reflection.Metadata.HandleKind.TypeReference) continue;
+                var tr = md.GetTypeReference((System.Reflection.Metadata.TypeReferenceHandle)mr.Parent);
+                foreach (var (ns, type, name) in members)
+                    if (md.StringComparer.Equals(mr.Name, name) && md.StringComparer.Equals(tr.Name, type) && md.StringComparer.Equals(tr.Namespace, ns)) return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
