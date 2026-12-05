@@ -53,20 +53,20 @@ Static share by category (bench linq module, 7,516 count sites left): Unwind 28%
 
 Each plan build with one switch off, the same naive baseline (executed / static):
 
-| Switch off | dictionary | strings |
-|---|---|---|
-| none (main) | 86.7% / 52.0% | 92.1% / 51.4% |
-| `IL2WASM_NO_SPEC_BORROWS` | **41.5% / 40.4%** | **81.0% / 40.3%** |
-| `IL2WASM_NO_HANDOVER` | 86.7% / 52.7% | 93.0% / 52.6% |
-| `IL2WASM_NO_BORROW_RETURN` | 86.7% / 51.9% | 92.1% / 51.3% |
-| `IL2WASM_NO_IR_INLINE` | 88.0% / 54.6% | 92.1% / 54.3% |
-| `IL2WASM_NO_INIT_STORES` | 86.7% / 50.5% | (running) |
-| `IL2WASM_NO_FRAME_OBJECTS` | 86.7% / 52.0% | (running) |
+| Switch off | dictionary | strings | list_sort | linq |
+|---|---|---|---|---|
+| none (main) | 86.7% / 52.0% | 92.1% / 51.4% | 88.2% / 51.5% | 90.1% / 50.9% |
+| `IL2WASM_NO_SPEC_BORROWS` | **41.5% / 40.4%** | **81.0% / 40.3%** | **83.0% / 40.7%** | **55.8% / 32.5%** |
+| `IL2WASM_NO_HANDOVER` | 86.7% / 52.7% | 93.0% / 52.6% | 87.8% / 52.0% | 90.1% / 52.2% |
+| `IL2WASM_NO_BORROW_RETURN` | 86.7% / 51.9% | 92.1% / 51.3% | 88.2% / 51.3% | 90.1% / 50.9% |
+| `IL2WASM_NO_IR_INLINE` | 88.0% / 54.6% | 92.1% / 54.3% | 88.2% / 54.8% | 90.2% / 58.5% |
+| `IL2WASM_NO_INIT_STORES` | 86.7% / 50.5% | 92.1% / 49.8% | 88.2% / 50.0% | 90.1% / 48.8% |
+| `IL2WASM_NO_FRAME_OBJECTS` | 86.7% / 52.0% | 92.1% / 51.4% | 88.2% / 51.5% | 90.1% / 50.9% |
 
 Readings:
 
-1. **The call convention (Lend parameters) gives about 40 points and speculative borrows the rest.** Every other proof
-   is worth under one point on these kernels; hand-over and inlining even cost static share (their KeepAlive retains
+1. **The call convention (Lend parameters) gives about 40 points (static) and speculative borrows the rest (5 to 45 points executed, 11 to 18 static).** Every other proof
+   is worth under two points on these kernels (init stores 1.5–2 static); hand-over and inlining even cost static share (their KeepAlive retains
    and the inliner's copies of count sites).
 2. **What is left is not one thing a local proof misses; it is the same missing fact seen from five sides:**
    - *Flips* (FlipField/Elem/Var): proof 1 decides "may this write hit my path" by the key's **type** alone. A store to
@@ -171,6 +171,21 @@ Shared at:
    **every key written by a method that was a late import in an earlier round** (late imports are outside the
    solution; their seeds are known from the previous round, `ProgramFacts`).
 
+Three refinements, found by the prototype (2.8), keep the boundary from being needlessly coarse:
+
+- **Owning in-degree only.** Uniqueness counts in-edges from Owning keys. A key is `Back` when every store
+  `x.U = y` into it stores the object whose Owning slot holds `x` (x is, or is then made, an element or field of y):
+  the generalization of the part pair, without its "one D field, fresh stores" conditions (frames tree:
+  `e.Parent = parent; parent.Children.Add(e)` and the reparent `moved.Parent = to; to.Children.Add(moved)`). A write
+  to a Back slot can never free an object on an owned path (the old target is still held by its own owner), so Back
+  stores do not make the target Shared. Whether a Back slot is counted or uses the part protocol stays Groups'
+  decision.
+- **Frozen values.** A value from a Persistent static, a preinitialized object, a literal or a static's immortal empty
+  array (`List<T>.s_emptyArray`) is never freed and holds nothing the program can free: storing it is no violation.
+- **Takes count as detached.** A take (2.4) is detached *for 2.3*: `next = n.Next; n.Next = prev` (the in-place
+  reversal) and `it.Next = s_world; s_world = it` (bigdrop) do not copy. So takes are computed by the core
+  (`BodyOwners.TakeOverwrite`), and piece 3 only plans them.
+
 Locals never matter: an extra count held by a local is not a heap slot. Uniqueness is about heap in-degree, never
 about counts, so a borrow or a flip changes nothing here.
 
@@ -229,6 +244,15 @@ no partial drop: MEMORY-IR 11). Back edges (parts) keep their protocol; Owners o
 
 Each replaced rule keeps its switch until its port is measured equal or better, then the switch is removed with the
 old code, in the same piece.
+
+### 2.8 Prototype result (design lead, `work/shift-2`, `IL2WASM_OWNERS_TRACE=1`)
+
+`UniqueProto` in `Memory/Owners.cs`: the per-key solve with interprocedural argument and result provenance, phis,
+casts, frame variables; no takes, back edges, frozen values or struct values yet. On the frames build it marks 76 of
+208 stored counted keys Unique (36.5%) in 55 ms; on linked_list 63 of 186. The reasons it gives for the keys that
+matter are exactly the three refinements above: `Entity.Children` and `Item.Data` are Unique; `Elem(Entity)` is
+Shared only by `Entity.Parent` (a back edge); `List<T>._items` only by `s_emptyArray` (a frozen value);
+`ListNode.Next` and `Item.Next` only by the reversal and the push-front (takes). Piece 1 starts from this code.
 
 ---
 
@@ -359,7 +383,9 @@ Range 584–599 stays with the design lead for regressions found while merging.
 
 ### 5.1 Piece 1: core
 
-Implements 2.1–2.4's facts and 3.1's API: `Prov` and `Path` per value, `ParamProv`, `ResultProv`, `ResultPath`,
+Starts from the prototype (2.8). Implements 2.1–2.4's facts and 3.1's API, including takes and the three
+refinements of 2.3 (back edges, frozen values, takes as detached), struct values with references (`Dictionary.Entry`),
+address stores placed through the type sets, and block copies (rule 3): `Prov` and `Path` per value, `ParamProv`, `ResultProv`, `ResultPath`,
 `Writes`, `Takes`, `Unique(k)` with 2.3's boundary, `MayAlias` and `Conflicts`. Ports rc-elision's
 `Solver.HeldTypes` exact element sets and the raw primitive store width (7b81133, Summary/Solver parts) since they sit
 in its files. Adds `RcCategory.Take/Move`, `LoadKind.Take`, `StoreKind.InitAfterTake` (Facts.cs) in its first commit,
