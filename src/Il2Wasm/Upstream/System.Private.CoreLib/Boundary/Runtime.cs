@@ -3195,6 +3195,26 @@ namespace Il2Wasm.Runtime
             return false;
         }
 
+        /// <summary>OnChain through members that are not being destroyed: what a reference that turns into an up-reference
+        /// asks while a destruction is under way. A survivor adopted by a sibling whose own owner is dying (an array's
+        /// elements, the first one owned by the next through its Base, the array not yet past the next) has that dying
+        /// owner on its chain; an up-reference through it made the next hold the dying array, kept its owner word when
+        /// the array let it go (OwnerLetGo keeps a held owner), and the walk of the up-reference's end read the freed
+        /// array (test c588, a trap of the checked build; the shipped build read and wrote freed memory). Refused,
+        /// the reference stays a counted one.</summary>
+        static bool OnChainLive(int from, int target)
+        {
+            int v = from;
+            for (int k = 0; k <= ChainMax; k++)
+            {
+                if (v == target) return (PL(v, 24) & Dying) == 0;
+                if ((PL(v, 24) & Dying) != 0) return false;
+                v = PL(v, 20);
+                if (v == 0) return false;
+            }
+            return false;
+        }
+
         /// <summary>IL2WASM_NO_OWNED_CHAIN=1 (at compile time): a reference to a member on the storing object's chain is
         /// an up-reference whatever the links of the chain are (OnChainOwned).</summary>
         [Intrinsic] static extern bool NoOwnedChain();
@@ -3449,7 +3469,7 @@ namespace Il2Wasm.Runtime
         {
             // a counted reference of the member's own to a member on its chain: an up-reference from now on
             if (child == 0 || Mem.LoadI32(child) >= -1 || !ChainWalk()) return;
-            if (SlotBits(obj, i) != 1 || PL(child, 20) == obj || !OnChain(obj, child)) return;
+            if (SlotBits(obj, i) != 1 || PL(child, 20) == obj || !OnChainLive(obj, child)) return;
             if (PL(child, 4) + (-Mem.LoadI32(child) - 2) <= 1) return;
             PS(child, 4, PL(child, 4) - 1);
             SetSlotBits(obj, i, 2);
