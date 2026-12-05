@@ -56,6 +56,7 @@ async function play(wasm) {
   status('starting the engine');
   result.wasm = wasm;
   const sigs = await (await fetch('toolchain/signatures.json')).json();
+  const abi = await (await fetch('toolchain/godot-abi.json')).json();
   const module = await WebAssembly.compile(wasm);
   const limits = memoryLimits(wasm);
   let ended;
@@ -69,9 +70,9 @@ async function play(wasm) {
     failed: (e) => { result.error ??= String(e?.stack ?? e); },
     ended: () => ended(),
   };
-  const game = await attachGame(module, sigs, out, async (godot) => {
+  const game = await attachGame(module, sigs, abi, out, async () => {
     const memory = new WebAssembly.Memory({ initial: limits.initial, maximum: limits.maximum, shared: true });
-    const instance = await WebAssembly.instantiate(module, { env: { memory }, il2wasm: webImports(module, () => memory, out, {}), godot });
+    const instance = await WebAssembly.instantiate(module, { env: { memory }, il2wasm: webImports(module, () => memory, out, {}) });
     return { instance, memory };
   });
   const config = await (await fetch('godot/config.json')).json();

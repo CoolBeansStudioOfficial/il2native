@@ -525,8 +525,14 @@ public sealed partial class IlCompiler
                 if (!ResolveDispatch()) break;
             }
         _compiling = null;
+        // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
+        // function table, to call the function pointers the program hands it and to hand the program its own (stock
+        // GodotSharp's start takes the engine's functions as a table of function pointers), and the heap, for the
+        // data it hands the program by address.
+        bool embedded = main == null && HasExports(entry);
+        if (embedded) Module.TableExport = "__indirect_function_table";
         // (a native library shipped as WASM allocates from the module's heap: NativeLibraries.cs, Boundary/NativeHeap.cs)
-        if (_nativeSection)
+        if (_nativeSection || embedded)
         {
             var nm = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("NativeMemory"));
             var nalloc = nm.GetMethods().First(x => x.GetName() == "AlignedAlloc" && x.Signature.Length == 2);

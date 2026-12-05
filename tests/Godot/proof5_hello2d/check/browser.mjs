@@ -1,8 +1,9 @@
 // Proof 5's check (node tools/proof5.mjs check [options]): serves tests/out/proof5/site (node tools/proof5.mjs web
-// makes it), opens the page in a headless browser, and there: the game's sources are built by the self-hosted compiler,
-// the module is played in stock Godot's web export with the fixed input, and the engine-call log is compared with the
+// makes it), opens the page in a headless browser, and there: the game's module (the site's game.wasm, compiled from
+// the project by il2wasm; --build-in-page: the game's sources built by a self-hosted compiler, which the IL front end
+// does not have yet) is played in stock Godot's web export with the fixed input, and the engine-call log is compared with the
 // oracle's (stock Godot .NET on the desktop). Reports the build's time in the browser and the bytes downloaded.
-//   --module <game.wasm>   play a module built elsewhere (no build in the browser): the engine's part alone
+//   --module <game.wasm>   play another module in place of the site's game.wasm
 //   --build-only           build in the browser and stop (no engine)
 //   --game hello           build the site's console program (repro/Hello.cs) in place of the game, and stop
 //   --panic                the fixed input with the key that makes the script throw (oracle-calls-panic.txt)
@@ -13,7 +14,7 @@
 //   --processors <n>       the cores the compiler is told it has (default: the page's choice, one)
 //   --times                the compiler's phase times in the page's output (tests/out/proof5/browser-output.txt)
 // The browser: IL2WASM_BROWSER, else Chrome or Edge where they are installed.
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, cpSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, cpSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -25,6 +26,7 @@ import { serve } from '../../../../host/web/server.mjs';
 function browserPath() {
   const candidates = [process.env.IL2WASM_BROWSER, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/opt/pw-browsers/chromium/chrome-linux64/chrome', ...(existsSync('/opt/pw-browsers') ? readdirSync('/opt/pw-browsers').filter((d) => /^chromium-\d+$/.test(d)).map((d) => `/opt/pw-browsers/${d}/chrome-linux64/chrome`) : []),
     '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
   const found = candidates.find((p) => p && existsSync(p));
   if (!found) throw new Error('no browser: set IL2WASM_BROWSER to a Chrome or Edge executable');
@@ -63,17 +65,20 @@ export async function check(args) {
   // (the page's copies of host files are the tree's: a site made before an edit would test the old ones)
   for (const f of ['index.html', 'main.mjs']) cpSync(join(project, 'web', f), join(site, f));
   for (const f of ['oracle-calls.txt', 'oracle-calls-panic.txt']) cpSync(join(project, f), join(site, f)); // (the page compares with them too)
-  cpSync(join(root, 'host', 'godot-bridge.mjs'), join(site, 'host', 'godot-bridge.mjs'));
+  for (const f of ['godot-bridge.mjs', 'table.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
   for (const f of ['il2wasm-web.mjs', 'debuginfo.mjs', 'godot-web.mjs', 'module-worker.mjs', 'run-module.mjs', 'vfs.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
   // host/web/debuginfo.mjs is host/engine.mjs's reader of the debug sections: the two must not drift
   {
     const norm = (s) => s.replaceAll('\r\n', '\n');
     const engine = norm(readFileSync(join(root, 'host', 'engine.mjs'), 'utf8')), copy = norm(readFileSync(join(root, 'host', 'web', 'debuginfo.mjs'), 'utf8'));
-    const part = engine.slice(engine.indexOf('function readU32'), engine.indexOf('export function il2wasmImports'));
-    if (!copy.endsWith(part)) { console.error('check: host/web/debuginfo.mjs is not host/engine.mjs\'s debugInfo any more: copy it again'); return 1; }
+    // (debugInfo's part of engine.mjs: up to what follows it there, the ABI check, which the page has in il2wasm-web.mjs)
+    const ends = ['/** The ABI versions', 'export function il2wasmImports'].map((m) => engine.indexOf(m)).filter((i) => i >= 0);
+    const part = engine.slice(engine.indexOf('function readU32'), Math.min(...ends)).trimEnd() + '\n';
+    if (!copy.trimEnd().endsWith(part.trimEnd())) { console.error('check: host/web/debuginfo.mjs is not host/engine.mjs\'s debugInfo any more: copy it again'); return 1; }
   }
   const query = new URLSearchParams();
   if (opt.module) { cpSync(opt.module, join(site, 'prebuilt.wasm')); query.set('module', 'prebuilt.wasm'); }
+  else if (!opt.buildInPage && !opt.game) query.set('module', 'game.wasm');
   if (opt.buildOnly) query.set('build', 'only'); else query.set('drive', opt.panic ? 'panic' : '1');
   if (opt.processors) query.set('processors', opt.processors);
   if (opt.times) query.set('times', '1');
@@ -84,7 +89,8 @@ export async function check(args) {
   const server = await serve(site, 0);
   const profile = mkdtempSync(join(tmpdir(), 'il2wasm-proof5-'));
   const exe = browserPath();
-  const browser = spawn(exe, [...(opt.headed ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+  // (as root, in a container, Chrome starts only without its sandbox)
+  const browser = spawn(exe, [...(opt.headed ? [] : ['--headless=new']), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' });
   let failure = '';

@@ -1,6 +1,6 @@
 // The page's end of the bridge between an il2wasm module and stock Godot's web export (SPEC section 10, proof 5): the
-// backend of host/godot-bridge.mjs on the real engine. The module's `godot.*` imports reach the engine through the
-// callback the exported project's autoload hands over (host/web/godot/il2wasm_bridge.gd, by JavaScriptBridge); the
+// backend of host/godot-bridge.mjs on the real engine. The engine's functions the module is handed (stock GodotSharp's
+// NativeFuncs table, host/godot-bridge.mjs) reach the engine through the callback the exported project's autoload hands over (host/web/godot/il2wasm_bridge.gd, by JavaScriptBridge); the
 // engine's callbacks reach the module through window.il2wasmEngine. Everything is synchronous on the page's thread
 // (the export's build without threads), so a script's call of the engine returns its answer as under stock Godot.
 import { GodotBoundary, VARIANT } from '../godot-bridge.mjs';
@@ -44,16 +44,15 @@ export class WebEngineBackend {
   printError(text) { this.out.printError(text); }
 }
 
-/** Sets up window.il2wasmEngine for a module (instantiated, init run) before the engine starts. Returns
- * { bridge, backend, log }: log is the engine-call log's lines. makeInstance(godot imports) resolves with
- * { instance, memory }. */
-export async function attachGame(module, sigs, out, makeInstance) {
+/** Sets up window.il2wasmEngine for a module before the engine starts. Returns { bridge, backend, log }: log is the
+ * engine-call log's lines. makeInstance() resolves with { instance, memory }; abi is tools/GodotAbi's godot-abi.json. */
+export async function attachGame(module, sigs, abi, out, makeInstance) {
   const log = [];
   const backend = new WebEngineBackend(out);
-  const bridge = new GodotBoundary(module, sigs, backend, { log: (l) => log.push(l) });
-  const { instance, memory } = await makeInstance(bridge.imports());
-  bridge.attach(instance, memory);
+  const bridge = new GodotBoundary(module, sigs, backend, { log: (l) => log.push(l) }, abi);
+  const { instance, memory } = await makeInstance();
   instance.exports.init();
+  bridge.attach(instance, memory);
   const variantOf = (kind, a, b) => (kind === 'b' ? { type: VARIANT.BOOL, value: !!a } : kind === 'i' ? { type: VARIANT.INT, value: a }
     : kind === 'f' ? { type: VARIANT.FLOAT, value: a } : kind === 's' ? { type: VARIANT.STRING, value: String(a) } : { type: VARIANT.VECTOR2, value: [a, b] });
   const guard = (f) => (...a) => { try { return f(...a); } catch (e) { out.printError('il2wasm bridge: ' + (e?.stack ?? e)); out.failed?.(e); return 0; } };
@@ -64,6 +63,8 @@ export async function attachGame(module, sigs, out, makeInstance) {
     createInstance: guard((scriptPath, obj) => bridge.createInstance(scriptPath, obj)),
     setProperty: guard((obj, name, kind, a, b) => bridge.setProperty(obj, name, variantOf(kind, a, b))),
     hasScriptMethod: guard((obj, method) => bridge.hasMethod(obj, method)),
+    // the engine's frame (stock Godot calls the managed frame callback once a frame)
+    frame: guard(() => bridge.frame()),
     // the game quits: the module's shutdown, then the host is told (out.ended) with the log complete
     shutdown: guard(() => { bridge.shutdown(); bridge.logging = false; out.ended?.(); }),
     // (a callback's argument is a float: _process and _physics_process's delta)

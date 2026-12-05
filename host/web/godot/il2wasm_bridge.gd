@@ -6,7 +6,7 @@
 #     ("class", object)                                                 an object's native class
 #     ("singleton", name)                                               an engine singleton
 #   and the answer goes back through il2wasmEngine.ret(values...) (a callback's own result does not reach JavaScript);
-#   the engine calls the module: createInstance, setProperty, hasScriptMethod, callScriptMethod, shutdown of
+#   the engine calls the module: createInstance, setProperty, hasScriptMethod, callScriptMethod, frame, shutdown of
 #   il2wasmEngine (names no Object method has: the interface is an Object here).
 # Objects cross as numbers this script hands out (a JavaScript number cannot hold an instance id).
 # Value codes: b bool, i int, f float, s String, n StringName, p NodePath, o Object, 2 Vector2, I Vector2i, c Color,
@@ -32,6 +32,12 @@ func _init() -> void:
 	active = true
 	_callback = JavaScriptBridge.create_callback(_on_call)
 	_js.attach(_callback)
+
+
+# the engine's frame: stock Godot calls the managed frame callback once a frame (CSharpLanguage::frame)
+func _process(_delta: float) -> void:
+	if active:
+		_js.frame()
 
 
 # the tree is going (the game quits): the module's shutdown, while the engine still answers
