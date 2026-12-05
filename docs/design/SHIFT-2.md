@@ -276,6 +276,7 @@ public sealed class MethodOwners
 public sealed class OwnerFacts
 {
     public static OwnerFacts Of(ProgramSolution sol);                 // solved on first use; Top when switched off
+    public bool IsTop { get; }                                        // every answer the top: consumers keep their old rule
     public bool Unique(int key);
     public KeyEdge Edge(int key);
     public MethodOwners Method(MethodDesc m);                         // Top for a method outside the solution
@@ -300,6 +301,9 @@ public enum ConflictReason : byte { None, TypeAndPath, SharedStep, RootAlias, Wi
 
 `Facts.cs` gets two `RcCategory` values, `Take` and `Move` (for the counts a take or move still leaves, so their
 executed counts show in 9.1), and `StoreReason` (Groups.cs) gets `Owned`.
+
+The stub of this API (every answer Top, `IsTop` true) is on `work/shift-2` in `Memory/Owners.cs`, so pieces 2–4 build
+against it from the start; piece 1 replaces the bodies, never the signatures.
 
 ### 3.2 IR shapes
 
