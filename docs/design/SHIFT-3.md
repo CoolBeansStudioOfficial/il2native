@@ -231,6 +231,21 @@ public interface IOwnershipFacts
 //            (per-waiter futex; replaces Threads.WaitGeneration/WakeAll in Monitor; timers and joins keep theirs)
 ```
 
+**The take seam with shift 2 (agreed with design-lead-2, coord/lead 21:31; SHIFT-2.md 5.7, work/shift-2 b72123e6):**
+
+1. Shift 2 computes the take shape for every key, shared or not, and exposes it from the whole-program solve without a
+   PlanContext: `OwnerFacts.TakeOverwrite(MethodDesc m, Node load) -> Node?` and
+   `OwnerFacts.CallTakes(MethodDesc m, Node load) -> IEnumerable<(Node call, SlotRef slot)>` (the same memo as
+   `BodyOwners`'). `IOwnershipFacts.TakeAt` forwards to it; piece `handoff`'s interim detector in `Handoff.cs` has the
+   same signature and is deleted when shift 2 piece 1 lands.
+2. Shift 2's planner plans a take (`LoadKind.Take`, `StoreKind.InitAfterTake`) when the key is not Shared, or when
+   `IThreadFacts.HandoffAt(m, load) == HandoffOp.Take`. The planner asks `IThreadFacts` for sharing
+   (`KeyMayBeShared` becomes `ClassOf(key) == Shared`).
+3. Lowering: shift 2 piece 3 lowers takes on unshared keys as plain load and store; where `HandoffAt == Take` it calls
+   `FunctionLowering.EmitTakeLoad(addr)` (piece `counts`, FunctionLowering.Threads.cs: the exchange) and emits nothing
+   for the `InitAfterTake` store. A move store into a handoff key calls `EmitPutStore(addr, value) -> old`.
+4. Verify.cs check 10 holds unchanged for both kinds.
+
 IR shapes: none new. A take is an existing `LdElem`/`LdFld` node plus the following `StElem`/`StFld` of null; lowering
 asks `HandoffAt` and `TakeClear`. A put is the existing store node. Monitor elision is an `[Intrinsic] bool
 Rt.LocalLock(object o)` in `Monitor.Mono.cs`'s fast paths, folded per inlined site by lowering from `MonitorLocal`.
@@ -353,8 +368,8 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 
 APPROVED by the lead (coord/shift-3, 21:26): five pieces as written; takes come from shift 2's analysis (`TakeAt`,
 2.5); the racy-program argument as in 6; Runtime.cs's immortal readers are piece `counts`'s; the bar that matters is
-shared2 and shared4 below shared0 (shared1 at shared0 is a stretch, reported either way). The exact take seam with
-shift 2 is proposed in the `lead` thread (OwnerFacts.TakeOverwrite without a PlanContext; the planner plans a take on
+shared2 and shared4 below shared0 (shared1 at shared0 is a stretch, reported either way). The take seam with
+shift 2 is agreed (2.5) (OwnerFacts.TakeOverwrite without a PlanContext; the planner plans a take on
 a shared key when `HandoffAt == Take`; lowering calls `EmitTakeLoad`/`EmitPutStore` from piece `counts`).
 
 Prototypes on `work/shift-3` (container, lowest of 3 runs):
