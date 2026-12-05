@@ -349,7 +349,7 @@ No two pieces own the same file. "Tests" are IL test programs in the piece's ran
 
 | # | Piece (thread) | Owns | Depends on | Tests |
 |---|---|---|---|---|
-| 1 | **core** (`shift-2-core`) | `Memory/Owners.cs` (new), `Memory/OwnersDump.cs` (new), `Memory/Facts.cs`, `Memory/Summary.cs`, `Memory/Solver.cs`, `Memory/TypeSets.cs` | — | 550–557 |
+| 1 | **core** (`shift-2-core`) | `Memory/Owners.cs` (new), `Memory/OwnersDump.cs` (new), `Memory/Facts.cs`, `Memory/Summary.cs`, `Memory/Solver.cs` | — | 550–557 |
 | 2 | **borrows** (`shift-2-borrows`) | `Memory/Borrows.cs`, `Memory/RedundantLoads.cs`, `Memory/Idioms.cs` | 1's API (the stub on `work/shift-2` from day one) | 558–565 |
 | 3 | **moves** (`shift-2-moves`) | `Memory/Plan.cs`, `Memory/Signatures.cs`, `Memory/Canon.cs`, `Memory/InitStores.cs`, `Memory/Verify.cs`, `Lower/FunctionLowering.Plan.cs` | 1's API | 566–573 |
 | 4 | **acyclic** (`shift-2-acyclic`) | `Memory/Groups.cs`, `Memory/StoreKinds.cs`, `Lower/Groups.cs`, `Lower/Parts.cs` | 1's API | 574–583 (cycles: `c574`–`c583`) |
@@ -416,6 +416,16 @@ the generated destroy's null releases (bench tree's floor). Check: the tool's nu
 within run-to-run noise, twice in a row.
 
 ---
+
+### 5.6 The seam with shift 6 (lead DECISION 2026-12-05, point 6)
+
+Shift 6 replaces the rounds by one optimistic fixed point and runs the memory solver after it, on the marked set with
+the final facts; the helpers the plan picks become roots and the engine resumes. Shift 2 keeps that contract:
+`OwnerFacts` is solved by the memory solver from the marked set and final facts only, and adds no helper of its own
+(takes lower to plain loads and stores; `StoreReason.Owned` only removes arena helpers). Once shift 6's engine lands,
+2.3 rule 5 (late imports' keys Shared) becomes "every store of a marked node is seen", and a late request served with
+Bottom facts in a shipped compile makes every key it may write Shared. `Memory/TypeSets.cs` is not shift 2's: shift 6's
+`values` piece may move it into `Reach/Dataflow/TypeSets.cs`.
 
 ## 6. Risks
 
