@@ -35,6 +35,56 @@ public sealed partial class IlCompiler
     /// <summary>DynLayout.Info's blob (made when universal code first needs it; filled by FillUnivInfo).</summary>
     internal Blob UnivInfoTable => _univInfo ??= DataBlob(new byte[8], 4);
 
+    readonly WasmFunction?[] _univLocked = new WasmFunction?[3];
+
+    /// <summary>Threads.cs's rt.store_struct_locked / rt.store_struct_moved / rt.load_struct_locked over a descriptor: (dst, src, desc). A
+    /// store exchanges each reference under its place's lock (rt.store_ref; counted first unless kind 1 moves it in; the old one released)
+    /// and copies the bytes between them; a load copies the bytes, then reads each reference again under its lock, counted (rt.load_retain).
+    /// The descriptor's reference offsets are ascending.</summary>
+    internal WasmFunction UnivStructLockedFn(int kind)
+    {
+        if (_univLocked[kind] is { } have) return have;
+        var f = Module.AddFunction(kind == 2 ? "rt.univ_load_locked" : kind == 1 ? "rt.univ_store_moved" : "rt.univ_store_locked", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+        _univLocked[kind] = f;
+        var e = new Emitter(f);
+        int n = e.AddLocal(ValType.I32), i = e.AddLocal(ValType.I32), off = e.AddLocal(ValType.I32), at = e.AddLocal(ValType.I32);
+        e.Get(2); e.Load(WOp.I32Load, DescRefCount); e.Set(n);
+        void Copy(int from, int to)
+        {
+            // memcpy(dst + from, src + from, to - from) when to > from
+            e.Get(to); e.Get(from); e.Op(WOp.I32GtS);
+            e.If();
+            e.Get(0); e.Get(from); e.Op(WOp.I32Add); e.Get(1); e.Get(from); e.Op(WOp.I32Add); e.Get(to); e.Get(from); e.Op(WOp.I32Sub); e.Emit(WOp.MemoryCopy);
+            e.End();
+        }
+        if (kind == 2) { e.Get(0); e.Get(1); e.Get(2); e.Load(WOp.I32Load, 0); e.Emit(WOp.MemoryCopy); }
+        var done = e.Block(); var top = e.Loop();
+        e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(done);
+        e.Get(2); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, DescRefs); e.Set(off);
+        if (kind == 2)
+        {
+            e.Get(0); e.Get(off); e.Op(WOp.I32Add);
+            e.Get(1); e.Get(off); e.Op(WOp.I32Add); e.Call(LoadRetainFn);
+            e.Store(WOp.I32Store);
+        }
+        else
+        {
+            Copy(at, off);
+            e.Get(0); e.Get(off); e.Op(WOp.I32Add);
+            e.Get(1); e.Get(off); e.Op(WOp.I32Add); e.Load(WOp.I32Load); if (kind == 0) e.Call(Rt.Retain);
+            e.Call(StoreRefFn); e.Call(Rt.Release);
+            e.Get(off); e.I32(4); e.Op(WOp.I32Add); e.Set(at);
+        }
+        e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i);
+        e.Br(top);
+        e.End(); e.End();
+        if (kind != 2) { int size = e.AddLocal(ValType.I32); e.Get(2); e.Load(WOp.I32Load, 0); e.Set(size); Copy(at, size); }
+        return f;
+    }
+
+    /// <summary>Boundary/DynLayout.cs's descriptor words (ORefCount, ORefs).</summary>
+    const int DescRefCount = 20, DescRefs = 24;
+
     /// <summary>A universal template joins the program: its definition's field specs and the descriptors of the value types it may run over.</summary>
     internal void NoteUniversalTemplate(TypeDesc t)
     {
@@ -159,9 +209,17 @@ public sealed partial class IlCompiler
     internal bool TryUniversalDestroy(Emitter e, TypeDesc x)
     {
         if (!IlContext.IsUniversalTemplate(x) || x.IsValueType) return false;
+        // (the fields of its bases whose layout is the compiler's (below the hidden word): released as an exact type's are)
         for (var b = x.BaseType; b != null && !b.IsObject; b = b.BaseType)
-            if (!IlContext.HasUniversal(b) && ((DefType)b).GetFields().Any(f => !f.IsStatic))
-                throw new NotSupportedException($"{x}: a universal template over a base with fields of its own");
+        {
+            if (IlContext.HasUniversal(b)) continue;
+            foreach (var fd in b.GetFields())
+            {
+                if (fd.IsStatic) continue;
+                if (Kinds.Of(fd.FieldType) == VK.Ref) ReleaseField(e, () => e.Get(0), fd);
+                else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
+            }
+        }
         int ho = IlContext.HiddenIdOffset((DefType)x);
         e.Get(0); e.Get(0); e.Load(WOp.I32Load, ho); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "ReleaseFields")));
         e.Get(0); e.Get(0); e.Load(WOp.I32Load, ho); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "InstanceSize")));
@@ -174,6 +232,17 @@ public sealed partial class IlCompiler
         if (!IlContext.IsUniversalTemplate(x) || x.IsValueType) return false;
         int ho = IlContext.HiddenIdOffset((DefType)x);
         e.Get(tid); e.I32(finalId); e.Op(WOp.I32Eq); e.If();
+        // (the fields of its bases whose layout is the compiler's)
+        for (var b = x.BaseType; b != null && !b.IsObject; b = b.BaseType)
+        {
+            if (IlContext.HasUniversal(b)) continue;
+            foreach (var fd in b.GetFields())
+            {
+                if (fd.IsStatic || !Kinds.Counted(fd.FieldType)) continue;
+                if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(Rt.Retain); e.Op(WOp.Drop); }
+                else { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(fd.FieldType)); }
+            }
+        }
         e.Get(0); e.Get(0); e.Load(WOp.I32Load, ho); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "RetainFields")));
         e.Op(WOp.Return); e.End();
         return true;
@@ -213,6 +282,7 @@ public sealed partial class IlCompiler
             int under = t.IsNullable && _typeIds.ContainsKey(t.Instantiation[0]) ? Desc(t.Instantiation[0]) : -1;
             var refs = new List<int>();
             RefOffsets(dt, 0, refs);
+            refs.Sort();
             int at = w.Count;
             int flags = (t.IsNullable ? 4 : 0) | (t.IsEnum ? 8 : 0) | (refs.Count > 0 ? 2 : 0);
             w.Add(dt.InstanceFieldSize.AsInt); w.Add(Math.Max(1, dt.InstanceFieldAlignment.AsInt)); w.Add(flags);
@@ -278,9 +348,24 @@ sealed partial class FunctionLowering
     /// <summary>The descriptor of a universal type of this method on the stack (piece B's first slice: the template's one universal argument).</summary>
     void PushUnivDesc(TypeDesc t)
     {
+        // (a method UniversalTrap made unreachable past its entry: the rest compiles over a null descriptor)
+        if (_univTrapped) { E.I32(0); return; }
         if (_univDesc < 0) throw new NotSupportedException($"{_body.Method}: a universal value of {t} outside universal code");
         if (t != t.Context.UniversalCanonType) throw new NotSupportedException($"{_body.Method}: a universal value of {t} (only a type argument itself is lowered yet)");
         E.Get(_univDesc);
+    }
+
+    bool _univTrapped;
+
+    /// <summary>Universal code this lowering cannot make yet: the method throws PlatformNotSupportedException at entry (DynTypes.Unsupported,
+    /// as shared code's other unsupported operations do), the rest compiles but is never reached.</summary>
+    void UniversalTrap(string what)
+    {
+        _univTrapped = true;
+        _univDesc = E.AddLocal(ValType.I32); _univSize = E.AddLocal(ValType.I32);
+        E.I32Addr(C.StringLiteral(what));
+        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+        E.Op(WOp.Unreachable);
     }
 
     partial void UniversalSize(TypeDesc t, ref bool done) { PushUnivDesc(t); E.Op(WOp.Drop); E.Get(_univSize); done = true; }
@@ -293,12 +378,32 @@ sealed partial class FunctionLowering
         done = true;
     }
 
+    /// <summary>Threads (FunctionLowering.Threads.cs): a universal value stored into (kind 0, 1 moved) or read from (2) memory another thread may
+    /// use, dst and src on the stack: the descriptor's locked helper.</summary>
+    partial void UniversalLocked(TypeDesc t, int kind, ref bool done)
+    {
+        PushUnivDesc(t);
+        E.Call(C.UnivStructLockedFn(kind));
+        done = true;
+    }
+
     partial void UniversalFrame()
     {
         var owner = UniversalOwner;
-        if (owner == null) { if (_univSlots.Count > 0) throw new NotSupportedException($"{_body.Method}: universal values outside universal code"); return; }
+        if (owner == null)
+        {
+            if (_univSlots.Count > 0) UniversalTrap("universal values outside universal code");
+            return;
+        }
         var arity = Enumerable.Range(0, owner.Instantiation.Length).Count(i => owner.Instantiation[i] == owner.Context.UniversalCanonType);
-        if (arity != 1) throw new NotSupportedException($"{_body.Method}: a universal template of {arity} universal arguments");
+        if (arity != 1) { UniversalTrap("a universal template of several universal arguments"); return; }
+        // (a value whose type holds the argument inside another type (KeyValuePair<T,int>, T?) needs that type's made descriptor: not yet)
+        var u = owner.Context.UniversalCanonType;
+        if (_body.Blocks.Any(b => b.Phis.Concat(b.Code).Any(n => n.Type is { } nt && nt != u && Kinds.IsUniversal(nt))) || _body.Vars.Any(v => v.Type != u && Kinds.IsUniversal(v.Type)))
+        {
+            UniversalTrap("a value of a type made over a type argument");
+            return;
+        }
         int k = Enumerable.Range(0, owner.Instantiation.Length).First(i => owner.Instantiation[i] == owner.Context.UniversalCanonType);
         var def = owner.GetTypeDefinition();
         C.Reflectable(def);

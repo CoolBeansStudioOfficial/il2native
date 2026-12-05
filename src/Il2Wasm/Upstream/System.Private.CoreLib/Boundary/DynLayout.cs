@@ -339,6 +339,8 @@ namespace Il2Wasm.Runtime
         public static int Make(int size, int align, int flags, int typeId, int boxedId, int[] refOffsets, int underlying = 0)
         {
             int n = refOffsets.Length;
+            // (ascending: the threaded build's locked stores copy the bytes between the references)
+            for (int i = 1; i < n; i++) { int v = refOffsets[i], j = i - 1; while (j >= 0 && refOffsets[j] > v) { refOffsets[j + 1] = refOffsets[j]; j--; } refOffsets[j + 1] = v; }
             int d = Rt.Alloc(ORefs + 4 * n + 4);
             Mem.StoreI32(d + OSize, size);
             Mem.StoreI32(d + OAlign, align);

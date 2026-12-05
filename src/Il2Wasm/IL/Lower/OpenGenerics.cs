@@ -175,6 +175,9 @@ public sealed partial class IlCompiler
     /// interface with static abstract members (generic math, which universal code cannot call).</summary>
     static bool UniversalParametersOk(MetadataType def)
     {
+        // (one type parameter: universal lowering tells a universal value's parameter by its type, which the canonical form shares
+        // between parameters; several need the runtime-determined form per value, the next step)
+        if (def.Instantiation.Length != 1) return false;
         foreach (var p in def.Instantiation)
         {
             if (p is not GenericParameterDesc gp) continue;
