@@ -96,7 +96,7 @@ internal sealed class WebBindingJs : IWebBindingBackend
 
     sealed class Needs
     {
-        public bool Str, MStr, Handles, Ids, Big, Promise;
+        public bool Str, MStr, Handles, Ids, Big, Promise, Span;
         public readonly SortedDictionary<int, WebCallback> Callbacks = new();
         public readonly SortedDictionary<string, (WebType Inner, string Export)> Resolvers = new(StringComparer.Ordinal);
         public readonly List<(string Name, WebBinding B)> Bodies = [];
@@ -112,7 +112,7 @@ internal sealed class WebBindingJs : IWebBindingBackend
             case WT.Bool: return $"({v} !== 0)";
             case WT.String: n.Str = true; return $"str({v})";
             case WT.Handle: n.Handles = true; return $"obj({v})";
-            case WT.Span: return $"new {TypedArray(t.Letter)}(memory.buffer, {v}, {len})";
+            case WT.Span: n.Span = true; return $"s{v}";
             case WT.Delegate: n.Callbacks[t.Callback!.Index] = t.Callback; return $"fn({v}, mk{t.Callback.Index})";
             default: return v;
         }
@@ -178,10 +178,21 @@ internal sealed class WebBindingJs : IWebBindingBackend
                     }
             }
             fns.Append("    ").Append(Lit(b.Field)).Append(": (").Append(string.Join(", ", ps)).Append(") => {\n");
+            // (a span: a view of the module's memory, or a copy of it; a copy of a span the host may write goes back after the call)
+            var back = new List<string>();
+            for (int i = 0; i < b.Params.Length; i++)
+            {
+                var t = b.Params[i];
+                if (t.Kind != WT.Span) continue;
+                fns.Append($"      const sp{i} = span({TypedArray(t.Letter)}, p{i}, p{i}n);\n");
+                if (!t.IsReadOnly) back.Add($"back({TypedArray(t.Letter)}, p{i}, p{i}n, sp{i});");
+            }
             fns.Append("      try {\n");
             if (b.Result.Kind == WT.Void || b.Kind is WebKind.Setter or WebKind.StaticSetter) fns.Append("        ").Append(call).Append(";\n");
             else fns.Append("        const r = ").Append(call).Append(";\n        return ").Append(ToModule(b.Result, "r", b.Identity, n)).Append(";\n");
-            fns.Append("      } catch (e) { throw failure(e); }\n");
+            fns.Append("      } catch (e) { throw failure(e); }");
+            if (back.Count > 0) fns.Append(" finally { ").Append(string.Join(" ", back)).Append(" }");
+            fns.Append("\n");
             fns.Append("    },\n");
             foreach (var (k, v) in b.Uses.Where(u => u.Key.StartsWith("resolve:", StringComparison.Ordinal))) n.Resolvers[k["resolve:".Length..]] = (FindInner(b.Result, k["resolve:".Length..])!, v);
         }
@@ -236,6 +247,14 @@ internal sealed class WebBindingJs : IWebBindingBackend
             g.Append("    for (let i = 0; i < n; i++) u16[a + i] = s.charCodeAt(i);\n");
             g.Append("    return p;\n");
             g.Append("  };\n");
+        }
+        if (n.Span)
+        {
+            g.Append("  // a span of the module's memory: a view of it, or a copy when the memory is shared (most Web APIs refuse a view of\n");
+            g.Append("  // shared memory); a copy the host may have written goes back after the call (a span lives only for the call)\n");
+            g.Append("  const shared = typeof SharedArrayBuffer === 'function' && memory.buffer instanceof SharedArrayBuffer;\n");
+            g.Append("  const span = (T, p, n) => shared ? new T(memory.buffer, p, n).slice() : new T(memory.buffer, p, n);\n");
+            g.Append("  const back = (T, p, n, c) => { if (shared) new T(memory.buffer, p, n).set(c); };\n");
         }
         if (n.Big) g.Append("  const big = (v) => { const d = Number(v); return Number.isFinite(d) ? BigInt.asIntN(64, BigInt(Math.trunc(d))) : 0n; };\n");
         if (n.Handles)

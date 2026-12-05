@@ -73,7 +73,7 @@ refused: RangeError: nope
 `;
 // the members the probe calls, by import field (entry/kind/plan): exactly these are bound
 const fields = [
-  'Bytes.fill/M/[iiv', 'Bytes.kind/M/[ss', 'Bytes.sum/M/[Ai', 'Bytes.total/M/[dd',
+  'Bytes.fill/M/[iiv', 'Bytes.kind/M/{ss', 'Bytes.sum/M/{Ai', 'Bytes.total/M/[dd',
   'Calc.add/M/iii', 'Calc.apply/M/c1(ii)iiii', 'Calc.callThrowing/M/c5(i)ii', 'Calc.counter/G/i', 'Calc.counter/S/iv', 'Calc.half/M/ff',
   'Calc.makeChild/M/c4(s)hs', 'Calc.map/M/c2(s)sss', 'Calc.mix/M/iiiiufdd', 'Calc.mode/M/ii', 'Calc.not/M/bb', 'Calc.pick/M/c3(dj)bdjb',
   'Calc.twice/M/jj', 'Calc.ulongText/M/ks', 'Calc.unsigned/M/uu',

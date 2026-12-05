@@ -150,7 +150,7 @@ public sealed partial class IlCompiler
                 return new WebType(WT.Handle, t, 'h');
             case TypeFlags.ValueType when isParam && !inCallback && t is MetadataType { Name: var _ } st && st.GetNamespace() == "System" && st.GetName() is "Span`1" or "ReadOnlySpan`1"
                 && st.Module == _ctx.SystemModule && SpanElement(st.Instantiation[0]) is char se:
-                return new WebType(WT.Span, t, se);
+                return new WebType(WT.Span, t, se) { IsReadOnly = st.GetName() == "ReadOnlySpan`1" };
             case TypeFlags.Class when t.IsDelegate && isParam && !inCallback:
                 {
                     var cb = WebCallbackOf(t, out why);
@@ -500,12 +500,14 @@ internal enum WT { Void, I32, I64, F32, F64, Bool, String, Handle, Span, Delegat
 internal sealed record WebType(WT Kind, TypeDesc Type, char Letter)
 {
     public bool IsArray { get; init; }
+    /// <summary>A ReadOnlySpan: the host does not write it (a copy need not go back).</summary>
+    public bool IsReadOnly { get; init; }
     public WebType? Inner { get; init; }
     public WebCallback? Callback { get; init; }
 
     public string Code => Kind switch
     {
-        WT.Span => "[" + Letter,
+        WT.Span => (IsReadOnly ? "{" : "[") + Letter, // (a read-only span is its own binding: the host does not write it back)
         WT.Task => "t" + Inner!.Code,
         WT.Delegate => "c" + Callback!.Index + "(" + string.Concat(Callback.Params.Select(p => p.Code)) + ")" + Callback.Result.Code,
         _ => Letter.ToString(),
