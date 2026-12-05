@@ -20,7 +20,7 @@ export async function runOnPage(options) {
   const moduleUrl = new URL(options.module, location.href);
   const bytes = new Uint8Array(await (await fetch(moduleUrl)).arrayBuffer());
   const module = await WebAssembly.compile(bytes);
-  const memory = new WebAssembly.Memory({ ...memoryLimits(bytes), shared: true });
+  const memory = new WebAssembly.Memory(memoryLimits(bytes)); // (shared or not, as the module declares)
   let instance = null, ended = false, asyncMain = false, settle;
   const mainDone = new Promise((r) => { settle = r; });
   const fail = (code) => { ended = true; settle(code); };

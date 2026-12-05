@@ -27,13 +27,17 @@ export async function download(url) {
  * transferred, ms }], ms: { download, compile, start, init, run, total }, pages }.
  */
 export async function runModule(options) {
-  if (!globalThis.crossOriginIsolated) throw new Error('the page is not cross-origin isolated: shared memory needs the COOP and COEP headers');
   const t0 = performance.now();
   const [mod, ...packs] = await Promise.all([download(options.module), ...(options.packs ?? []).map(download)]);
   const t1 = performance.now();
   const module = await WebAssembly.compile(mod.bytes);
   const t2 = performance.now();
   const limits = memoryLimits(mod.bytes);
+  // (this host runs the module in workers that share its memory, and its network in an I/O worker that reads and writes
+  // that memory: it needs shared memory, and so a cross-origin isolated page. A module that declares unshared memory runs
+  // no thread: run it on the page's own thread, host/web/run-page.mjs)
+  if (!limits.shared) throw new Error('the module declares unshared memory (it runs no thread): run it on the page\'s thread with host/web/run-page.mjs');
+  if (!globalThis.crossOriginIsolated) throw new Error('the page is not cross-origin isolated: shared memory needs the COOP and COEP headers');
   const memory = new WebAssembly.Memory({ initial: limits.initial, maximum: limits.maximum, shared: true });
   const shared = sharePacks(packs.map((p) => openPack(p.bytes)), options.files ?? []);
   const pool = options.pool ?? 16, processors = options.processors ?? Math.max(1, Math.min(4, navigator.hardwareConcurrency ?? 1));

@@ -25,7 +25,8 @@ function checkAbi(module) {
   if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2wasm ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
 }
 
-/** The memory a module imports (env.memory: its least and greatest size in pages), read from its bytes. */
+/** The memory a module imports (env.memory: its least and greatest size in pages, and whether it is shared: the limits'
+ * flag 2, which a module with threads sets; a module that runs no thread may import unshared memory), read from its bytes. */
 export function memoryLimits(bytes) {
   const leb = (p) => { let r = 0, s = 0, x; do { x = bytes[p.i++]; r += (x & 0x7f) * 2 ** s; s += 7; } while (x & 0x80); return r; };
   const p = { i: 8 };
@@ -37,7 +38,7 @@ export function memoryLimits(bytes) {
         const mod = name(), field = name(), kind = bytes[p.i++];
         if (kind === 0) leb(p);
         else if (kind === 1) { p.i++; const f = leb(p); leb(p); if (f & 1) leb(p); }
-        else if (kind === 2) { const f = leb(p), min = leb(p), max = f & 1 ? leb(p) : 65536; if (mod === 'env' && field === 'memory') return { initial: min, maximum: max }; }
+        else if (kind === 2) { const f = leb(p), min = leb(p), max = f & 1 ? leb(p) : 65536; if (mod === 'env' && field === 'memory') return { initial: min, maximum: max, shared: (f & 2) !== 0 }; }
         else if (kind === 3) p.i += 2;
         else if (kind === 4) { p.i++; leb(p); }
       }
@@ -45,7 +46,7 @@ export function memoryLimits(bytes) {
     }
     p.i = end;
   }
-  return { initial: 256, maximum: 16384 };
+  return { initial: 256, maximum: 16384, shared: true };
 }
 
 /** out: { write(text), error(type, message, stack), mainCanBlock }; options: { args: [string], env: { name: value },

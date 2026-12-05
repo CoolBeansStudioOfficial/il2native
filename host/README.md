@@ -1,7 +1,11 @@
 # Hosts
 
-An il2wasm module imports its memory (`env.memory`, shared when it has threads) and the `il2wasm.*` functions
-(`engine.mjs` lists them). These are the hosts in this repository:
+An il2wasm module imports its memory (`env.memory`) and the `il2wasm.*` functions (`engine.mjs` lists them). The memory
+is shared when the module has threads; a module that runs no thread may declare unshared memory. Every host reads the
+flag from the module's own import (`web/il2wasm-web.mjs`'s `memoryLimits` gives `{ initial, maximum, shared }`) and makes
+the memory the module asks for, never `shared: true` by itself. Unshared memory needs no cross-origin isolated page (no
+COOP and COEP headers), and Web API bindings pass it to the browser without copies (docs/WEB-BINDINGS.md). The hosts in
+this repository:
 
 | Host | Files | What it gives a module |
 |---|---|---|
@@ -49,7 +53,11 @@ cookies, mixed content).
   takes the I/O worker's completions from its own loop and calls the module's export `il2wasm_host_complete` (`http.mjs`'s
   `hostDrivenCompletions`). On a page, `pageNet(getMemory, getExports)` from `web/il2wasm-web.mjs` gives the imports
   (`webImports` makes them itself for such a module, as `run-page.mjs` runs it; or pass them as `options.net`), which
-  run the fetches and sockets on the page itself and call that export from the page's loop. Once an async Main has ended, an operation still pending (a cancelled WebSocket receive, whose
+  run the fetches and sockets on the page itself and call that export from the page's loop. A module on unshared memory
+  has no I/O worker (it could not read the module's memory): `run.mjs --no-block` then runs the handlers on Node's own
+  thread as a page does (`io-core.mjs`'s `inlineNet`), and without `--no-block` its network imports throw (a module that
+  blocks the thread would never see its fetch settle). `web/run-module.mjs` runs only modules with shared memory. Once an
+  async Main has ended, an operation still pending (a cancelled WebSocket receive, whose
   promise the browser runtime leaves pending) and a timer still set (HttpClient's timeout) no longer keep `run.mjs`
   alive, as in .NET.
 

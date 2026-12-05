@@ -11,6 +11,7 @@
 import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { il2wasmImports, threadImports } from './engine.mjs';
 import { startIo, hostDrivenCompletions } from './http.mjs';
+import { inlineNet, usesNet } from './io-core.mjs';
 import { openSnapshot } from './snapshot.mjs';
 import { linkNatives, bindNatives, loadHostImports } from './natives.mjs';
 import { dirname, join } from 'node:path';
@@ -18,7 +19,7 @@ import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 const file = args[0];
-let entry = 'main', pages = 256, maxPages = 16384, userMax = false, noBlock = false;
+let entry = 'main', pages = 256, maxPages = 16384, userMax = false, noBlock = false, shared = true;
 globalThis.__il2wasmArgs = [file];
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--') { globalThis.__il2wasmArgs.push(...args.slice(i + 1)); break; }
@@ -32,7 +33,7 @@ const bytes = readFileSync(file);
 const tRead = performance.now();
 const module = new WebAssembly.Module(bytes);
 const tModule = performance.now();
-// the memory the module asks for (its import of env.memory: at least, at most), unless the command line says more
+// the memory the module asks for (its import of env.memory: at least, at most, shared or not), unless the command line says more
 {
   const leb = (p) => { let r = 0, s = 0, x; do { x = bytes[p.i++]; r += (x & 0x7f) * 2 ** s; s += 7; } while (x & 0x80); return r; };
   const p = { i: 8 };
@@ -46,7 +47,7 @@ const tModule = performance.now();
         else if (kind === 1) { p.i++; const f = leb(p); leb(p); if (f & 1) leb(p); }
         else if (kind === 2) {
           const f = leb(p), min = leb(p), max = f & 1 ? leb(p) : 65536;
-          if (mod === 'env' && field === 'memory') { pages = Math.max(pages, min); maxPages = Math.min(Math.max(maxPages, pages), max); if (!userMax) maxPages = max; }
+          if (mod === 'env' && field === 'memory') { shared = (f & 2) !== 0; pages = Math.max(pages, min); maxPages = Math.min(Math.max(maxPages, pages), max); if (!userMax) maxPages = max; }
         }
         else if (kind === 3) p.i += 2;
         else if (kind === 4) { p.i++; leb(p); }
@@ -59,7 +60,8 @@ const tModule = performance.now();
 // IL2WASM_SNAPSHOT=<file>: the module's state kept from one process to the next (host/snapshot.mjs)
 const snapshot = process.env.IL2WASM_SNAPSHOT ? openSnapshot(process.env.IL2WASM_SNAPSHOT, bytes, globalThis.__il2wasmArgs.slice(1)) : null;
 let threadsStarted = false, httpUsed = false;
-const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared: true });
+// (shared memory for a module with threads; a module that runs no thread may declare unshared memory, and gets it)
+const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared });
 let buf = '';
 const flush = () => { if (buf) { writeSync(1, buf); buf = ''; } };
 let threaded = process.env.IL2WASM_UNBUFFERED === "1"; // once a worker exists (or IL2WASM_UNBUFFERED=1), output is written through at once so it interleaves in order
@@ -100,8 +102,17 @@ for (const imp of WebAssembly.Module.imports(module)) {
 }
 // (a module with threads: a worker is made ready now, so its first thread starts at once)
 if (WebAssembly.Module.exports(module).some((x) => x.name === '__thread_entry')) imports.il2wasm.__prewarm();
-startIo(module, memory);
-if (noBlock) hostDrivenCompletions(imports.il2wasm, (op, result, length) => callExport('il2wasm_host_complete', op, result, length), () => ended, () => mainDone);
+// the network (host/io-core.mjs): on shared memory in the I/O worker, which reads and writes the module's memory itself (with
+// --no-block its completions come through the host's loop); a module on unshared memory runs the handlers on this thread,
+// as a page's main thread does (io-core.mjs's inlineNet; web/il2wasm-web.mjs's pageNet), which needs the host's loop
+// (--no-block): a module that blocks this thread could never see its fetch settle
+if (shared) {
+  startIo(module, memory);
+  if (noBlock) hostDrivenCompletions(imports.il2wasm, (op, result, length) => callExport('il2wasm_host_complete', op, result, length), () => ended, () => mainDone);
+} else if (usesNet(module)) {
+  if (noBlock) Object.assign(imports.il2wasm, inlineNet(() => memory, { deliver: (op, result, length) => callExport('il2wasm_host_complete', op, result, length), warn: (t) => process.stderr.write(t + '\n') }).imports);
+  else for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_') || k.startsWith('ws_') || k.startsWith('host_completion')) imports.il2wasm[k] = () => { throw new Error('il2wasm host: the network of a module on unshared memory needs the host\'s event loop: run it with --no-block'); };
+}
 if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_') || k.startsWith('ws_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
 const t0 = performance.now();
 instance = new WebAssembly.Instance(module, imports);
