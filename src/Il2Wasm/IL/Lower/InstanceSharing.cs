@@ -18,6 +18,7 @@ namespace Il2Wasm.IL.Lower;
 public sealed partial class IlCompiler
 {
     static readonly bool s_noShareInstances = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
+    static readonly bool s_valueFamilies = Environment.GetEnvironmentVariable("IL2WASM_SHARE_VALUE_FAMILIES") == "1";
 
     /// <summary>The generic definition a method's function is an instantiation of (a generic method, or a method of
     /// a generic type, at any nesting), with the variant's suffix: functions of one family may share one body
@@ -33,8 +34,16 @@ public sealed partial class IlCompiler
             if (t.HasInstantiation) generic = true;
             foreach (var a in t.Instantiation) allRef &= !a.IsValueType && !a.IsByRefLike && !a.IsPointer && !a.IsFunctionPointer;
         }
+        // (the family is the canonical form, as .NET shares code: reference arguments __Canon, value arguments exact.
+        // Select<A,int> and Select<B,int> are one family; IntroSort<int> keeps its own code, whose calls of its
+        // siblings stay direct, where the engine inlines them, and does not join IntroSort<string> to call its
+        // comparisons through the table. IL2WASM_SHARE_VALUE_FAMILIES=1: one family per definition.)
+        // An instance over value types only is its own canonical form, a family of one: none, so that it still
+        // shares with its likes by constants alone (SharedArrayPool<int>.Return and <char>'s), as before families.
         if (!generic) return;
-        f.Family = m.GetTypicalMethodDefinition().ToString() + suffix;
+        var canon = m.GetCanonMethodTarget(CanonicalFormKind.Specific);
+        if (!s_valueFamilies && canon == m) return;
+        f.Family = (s_valueFamilies ? m.GetTypicalMethodDefinition() : canon).ToString() + suffix;
         f.RefFamily = allRef;
     }
 }

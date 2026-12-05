@@ -76,6 +76,7 @@ public sealed partial class IlCompiler
     }
 
     WasmFunction? _destroyDone;
+    static readonly bool s_noDestroyCases = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_CASES") == "1";
     static readonly bool s_noDestroySwitch = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_SWITCH") == "1";
 
     /// <summary>A destruction that releases nothing and runs no finalizer (the weak handles' OnDestroy aside, as the
@@ -136,11 +137,11 @@ public sealed partial class IlCompiler
     /// <summary>The class of each case body (numbered in order of first appearance): bodies that emit the same
     /// instructions are one class. Each body is emitted once to be compared, then taken back out (with the locals it
     /// added); what it asks of the compiler on the way (the functions it calls) it asks again when emitted for real.
-    /// IL2WASM_NO_SHARE_INSTANCES=1: a class per case, as before.</summary>
+    /// IL2WASM_NO_SHARE_INSTANCES=1 or IL2WASM_NO_DESTROY_CASES=1: a class per case, as before.</summary>
     static int[] SameCases(Emitter e, List<Action> bodies, out int classes)
     {
         var cls = new int[bodies.Count];
-        if (s_noShareInstances) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
+        if (s_noShareInstances || s_noDestroyCases) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
         var fn = e.Fn;
         var seen = new Dictionary<long, List<(int cls, Instr[] body, ValType[] locals)>>();
         classes = 0;
