@@ -55,8 +55,7 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
    tests/Godot/*/README.md). Also open: MSBuild restore in the browser.
 5. **Finalizer thread identity (SPEC 4.4)** is implemented (Boundary/FinalizerThread.cs, docs/MEMORY-IR.md 6.9; tests
-   f660-f664, t660). Open: .NET 11 numbers its finalizer thread 1 and its main thread 2, where SPEC 4.4 says the
-   finalizer thread is 2 (il2wasm follows the spec); thread statics of shared canonical code are not exchanged; with
+   f660-f664, t660); ids as .NET 11's (finalizer 1, main 2; SPEC 4.4). Open: thread statics of shared canonical code are not exchanged; with
    threads, a finalizer that waits for a lock held by a thread waiting to run a finalizer waits for ever.
 
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
@@ -98,10 +97,10 @@ Other checks. The header of each tool says how to run it.
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
 Every suite runs on GitHub; the desk runs single programs only.
-- `ci.yml` (push to main and `work/**`, pull requests): the retired check, then the IL tests sharded over 12 runners
+- `ci.yml` (push to main, pull requests, by hand): the retired check, then the IL tests sharded over 12 runners
   (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
-  The account runs ~20 jobs at once (GitHub Free): a work/** push runs the shipped build only (9 jobs); main, pull
-  requests and `gh workflow run ci.yml --ref <branch>` (do it before merging) run both. Documentation-only pushes run nothing.
+  The account runs ~20 jobs at once (GitHub Free), so a work/** push runs nothing: agents run the suites in their cloud
+  containers and run `gh workflow run ci.yml --ref <branch>` once, before a merge. Documentation-only pushes run nothing.
 - `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
   win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
 - `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
