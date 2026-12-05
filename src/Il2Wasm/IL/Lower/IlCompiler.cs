@@ -202,6 +202,10 @@ public sealed partial class IlCompiler
         return one;
     }
 
+    /// <summary>Shift 4's instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls
+    /// compile to nothing): a function's generic family, so that ShareConstants can share instances' constants.</summary>
+    static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix);
+
     static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
 
     /// <summary>The prototype's probe (docs/design/SHIFT-6.md 4.1): a compiler of its own, whose imports read no facts, reached by
@@ -706,6 +710,7 @@ public sealed partial class IlCompiler
         }
         f = Module.AddFunction(m.ToString(), Sig(m));
         SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
+        SetFamilyHook(f, m, "");
         _functions[m] = f;
         LateRequest(m);
         _queue.Enqueue((m, f));
@@ -739,6 +744,7 @@ public sealed partial class IlCompiler
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
         SetFrame(f, m);
+        SetFamilyHook(f, m, v.Suffix);
         _variantFns[(m, v)] = f;
         _variantOf[f] = v;
         LateRequest(m);
