@@ -162,6 +162,22 @@ static, the arena link of a cycle-group member, an overflow/bounds fact): exactl
 bytes were unchanged (cmp). The prototype's hooks sat in `Lower/IlCompiler.cs`, now shift 6's file, and were removed
 again (next commit); the numbers are the deliverable.
 
+**Across programs (the persisted cache's premise).** `IL2WASM_IMPORT_DUMP=file` (Reach/ImportCache.cs, shift 1's file)
+writes each kept import's reads and answers as stable text at exit. hello and bench compared:
+
+| | hello | bench | in both | same reads and answers |
+|---|---|---|---|---|
+| imports kept | 1,573 | 3,190 | 1,555 | **1,461 (94% of the shared; 46% of bench's)** |
+
+So a cache persisted by hello serves 94% of the imports bench shares with it. The 94 misses differ in argument
+values (`a`, 146 reads: a constant or exact type only one program passes), slot implementations (`i`, 61), returns
+(`r`, 57). The `i` misses are avoidable: a read records the *whole* implementation set (`object.ToString()`'s 12
+vs 16 implementations) when the import only used a coarser fact (one implementation or several; whether a given
+one is in). **Piece 2 records the coarsest answer the import used** (an early cutoff, as Salsa and Roslyn's
+incremental generators do): `Implementations` read for devirtualization records "exactly one: X" or "more than one";
+read to test membership, "contains X: yes/no". The same applies to `Constructed`. This needs the reading call site to
+say what it asks, so it is one of the asks to shift 6 (an `IFactView` overload per question, recorded as asked).
+
 ## 4. Interfaces
 
 ### 4.1 Stable references (`src/Il2Wasm/IL/Cache/SymbolCodec.cs`, piece 1)
@@ -193,6 +209,20 @@ public ref struct CacheReader { /* inverse; CacheFormatException on a malformed 
 Bodies already refer to `WasmFunction`, `WasmGlobal` and `IAddress` objects; the raw numbers left are type ids and
 literal indices, which lowering obtains through `ISymbols`. The codec writes every reference by its symbol key and
 reads it back through an `ISymbols`:
+
+What a lowered function holds that is not self-contained (Wasm/Ir.cs `Instr`, `WasmFunction`), and how the codec
+writes it:
+
+| In the body | Today | Written as |
+|---|---|---|
+| `Instr.Ref is WasmFunction` (call, ref.func, return_call) | object | its `SymbolKey` (the method, the slot, or the generated part's key); runtime functions (`rt.*`) by name |
+| `Instr.Ref is WasmGlobal`, `WasmTag` | object | name (globals and tags are module-wide and named) |
+| `Instr.Ref is IAddress` | `LateAddr` closures over compiler lists (`_literalOffsets[i]`, static blocks), `FixedAddress` | the literal's text; the static block's (owner type, block); a fixed address as is |
+| `Instr.Ref is TypeIdRef` (`Emitter.Tid`) | provisional id (`IlCompiler.TypeId`, remapped at encode) | the `TypeDesc` |
+| `Instr.Ref is int[]` (br_table), `TryTableInfo` (catch clauses with a `WasmTag`), `FuncType` | values | values (tags by name) |
+| `Instr.Pos` | index into the compiler's position list | (file, line), re-interned on read |
+| `Instr.Inl` | index into `WasmModule.InlineScopes` | the scope's content (inlined method chain), re-interned on read |
+| `WasmFunction` fields | `Name`, `FrameName`, `Family`, `RefFamily`, `ProgramCode`, `LendsLines`, `FrameSlots`, `NoFramePromotion`, `InlineHint`, `NoInline`, locals | values |
 
 ```csharp
 public static class LoweredCodec
@@ -237,8 +267,10 @@ public sealed class ImportCache
 }
 ```
 
-Proposed to design-lead-6 in the lead thread (21:22); the DECISION text that comes back replaces this section if it
-differs. Serialization of `ImportFacts` and `MethodSummary` lives in shift 1's own files (`Cache/ImportCodec.cs`),
+Agreed: lead-thread DECISION 20261205-212605 (recorded in SHIFT-6.md 3.7). `Cell` is shift 6's
+`record struct Cell(char Kind, object Key, int Index = 0)` (`Reach/Dataflow/Cells.cs`), used as is. Answers for sets
+and type sets are sorted stable names; reads are ordered and include `PureCalls`' and preinit's reads during an
+import; on a hit the engine takes the returned reads as the import's reads. Serialization of `ImportFacts` and `MethodSummary` lives in shift 1's own files (`Cache/ImportCodec.cs`),
 with a test that fails when either type gains a field the codec does not write (reflection over the fields), so a
 change by shift 6 or shift 2 cannot silently drop an input.
 
@@ -262,6 +294,9 @@ Switches: `IL2WASM_CACHE=off|on|verify` (`off` until piece 4 shows every suite b
 ### 4.6 The import executor (`src/Il2Wasm/IL/Cache/ImportExecutor.cs`, piece 5)
 
 ```csharp
+// A batch is the engine's whole queue of MethodNodes at that point, never sized by the thread count; the engine applies
+// the results in node-id order, so range widening (order-dependent) and the module bytes do not depend on the executor
+// (DECISION 20261205-212605, amendment a).
 public interface IImportExecutor { void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne); }
 public sealed class ParallelImportExecutor(int workers) : IImportExecutor { /* chunks; exceptions in batch order */ }
 ```

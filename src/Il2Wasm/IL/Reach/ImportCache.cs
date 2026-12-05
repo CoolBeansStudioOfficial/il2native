@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Il2Wasm.IL.Ir;
 using Internal.TypeSystem;
 
@@ -22,6 +23,31 @@ public sealed class ImportCache
 
     readonly Dictionary<MethodDesc, Entry> _entries = new();
     public int Hits, Misses;
+
+    /// <summary>Shift 1 measurement (docs/design/SHIFT-1.md 3.5): IL2WASM_IMPORT_DUMP=file writes, at exit, each kept import's
+    /// method and its reads with their answers as stable text, one line per method, sorted; two programs' files compared say
+    /// how many imports a cache persisted from one would serve in the other.</summary>
+    static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2WASM_IMPORT_DUMP") is { Length: > 0 } d ? d : null;
+    static readonly List<ImportCache> s_all = [];
+
+    public ImportCache()
+    {
+        if (s_dump == null) return;
+        lock (s_all)
+        {
+            if (s_all.Count == 0) AppDomain.CurrentDomain.ProcessExit += (_, _) => Dump();
+            s_all.Add(this);
+        }
+    }
+
+    static void Dump()
+    {
+        var lines = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var c in s_all)
+            foreach (var (m, e) in c._entries)
+                lines[m.ToString()!] = string.Join("\u001f", e.Reads.Select(r => $"{r.Kind}|{r.Key}|{r.Index}|{r.Answer}"));
+        System.IO.File.WriteAllLines(s_dump!, lines.Select(kv => kv.Key + "\t" + kv.Value));
+    }
 
     internal void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary)
     {
