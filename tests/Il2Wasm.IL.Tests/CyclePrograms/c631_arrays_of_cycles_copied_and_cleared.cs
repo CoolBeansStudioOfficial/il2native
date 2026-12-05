@@ -1,4 +1,3 @@
-// PENDING: arrays of cycles copied, cleared and resized (Array.Copy, Clone, Resize): the old grids stay (grids 2..8 alive; .NET 1)
 // Ported from tests/Conformance/274_arrays_of_cycles_copied_and_cleared.cs (the old suite): the same program, entered at a plain Main.
 // Arrays of two and three dimensions and jagged arrays of a class that can be in a cycle, where the cells refer back
 // to the array's holder and to each other: copied (Array.Copy, Clone), cleared, resized, read through GetValue and

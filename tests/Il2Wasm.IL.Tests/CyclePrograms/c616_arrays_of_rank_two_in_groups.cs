@@ -1,4 +1,3 @@
-// PENDING: a group whose two- and three-dimensional array (held in a member's field) has cells referring back is not freed when let go (boards 1 cells 12 left; .NET 0)
 // Ported from tests/Conformance/246_arrays_of_rank_two_in_groups.cs (the old suite): the same program, entered at a plain Main.
 // An array of two (and three) dimensions of a class that can be on a cycle, held in a member's field: the group
 // goes when nothing refers to it, as under .NET (it stayed for good: the array was no member and its elements were
