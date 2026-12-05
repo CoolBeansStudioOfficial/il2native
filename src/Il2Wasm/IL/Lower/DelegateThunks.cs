@@ -23,7 +23,7 @@ namespace Il2Wasm.IL.Lower;
 // is the count of d's type's parameters, -1 when the program has no thunk for the type.
 //
 // The thunks are written for each delegate type the program makes (or, for the object-array form, names: every type
-// with a type id) whose Invoke has no by-ref, pointer or ref-like parameter. They are made in the lowering's fixpoint
+// with a type id) whose Invoke has no pointer or ref-like parameter (by-ref ones only in the object-array form, ThunkableDelegate). They are made in the lowering's fixpoint
 // (RequestDelegateThunks); the dispatch functions are written once the types are final (EmitDelegateSupport).
 public sealed partial class IlCompiler
 {
