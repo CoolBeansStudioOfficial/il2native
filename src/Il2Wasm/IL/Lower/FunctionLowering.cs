@@ -717,6 +717,9 @@ sealed partial class FunctionLowering
 
     /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
     partial void LowerUniversal(Node n, ref bool done);
+    /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
+    /// when it emitted the call itself.</summary>
+    partial void MdNew(Node n, ArrayType mat, int rank, ref bool done);
 
     void EmitOp(Node n)
     {
@@ -1668,7 +1671,10 @@ sealed partial class FunctionLowering
         {
             EntryOnly(n);
             PushCallArgs(n);
-            E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));
+            // (shift 4's hook, Lower/CanonicalArrays.cs: in shared code it pushes the lookup's exact array id and calls the canonical
+            // md constructor; without it, or in exact code, the exact constructor, byte for byte)
+            bool mdDone = false; MdNew(n, mat, ctor.Signature.Length, ref mdDone);
+            if (!mdDone) E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));
             Set(n);
             return;
         }
