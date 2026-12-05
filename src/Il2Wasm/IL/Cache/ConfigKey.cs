@@ -87,11 +87,24 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
 /// <summary>IL2WASM_CACHE: off (no store), on, or verify (every hit is recomputed and compared).</summary>
 public enum CacheMode : byte { Off, On, Verify }
 
-/// <summary>The cache's switches (docs/design/SHIFT-1.md 4.5): IL2WASM_CACHE=off|on|verify, IL2WASM_CACHE_DIR,
-/// IL2WASM_CACHE_STATS=1, IL2WASM_CACHE_CAP_MB (default 2048).</summary>
+/// <summary>Shift 1's per-compile switches (docs/design/SHIFT-1.md 4.5): IL2WASM_CACHE=off|on|verify, IL2WASM_CACHE_DIR,
+/// IL2WASM_CACHE_STATS=1, IL2WASM_CACHE_CAP_MB (default 2048), and IL2WASM_PARALLEL.</summary>
 public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long CapBytes)
 {
     public const long DefaultCap = 2048L << 20;
+
+    /// <summary>IL2WASM_PARALLEL, as the import executor's worker count (piece 5, Cache/ImportExecutor.cs): 0 serial
+    /// (also unset, until piece 4's runs), 1 one worker per core up to 16, n n workers. The executor for a compile is
+    /// ParallelImportExecutor.For(settings.Parallel).</summary>
+    public int Parallel { get; init; }
+
+    /// <summary>IL2WASM_PARALLEL's value as a worker count (the same rule as ParallelImportExecutor.Workers).</summary>
+    public static int ParallelWorkers(string? v) => v switch
+    {
+        null or "" or "0" => 0,
+        "1" => Math.Min(Environment.ProcessorCount, 16),
+        _ => int.TryParse(v, out int n) && n > 1 ? n : 0,
+    };
 
     /// <summary>The switches as they are now. Call once at the start of a compile and pass the value down (shift 1's
     /// RULE: never kept in a static, since piece 4's runner changes them between compiles in one process). Off until
@@ -106,7 +119,8 @@ public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long
         };
         long cap = long.TryParse(Environment.GetEnvironmentVariable("IL2WASM_CACHE_CAP_MB"), out var mb) && mb > 0 ? mb << 20 : DefaultCap;
         return new CacheSettings(mode, NullIfEmpty(Environment.GetEnvironmentVariable("IL2WASM_CACHE_DIR")),
-            Environment.GetEnvironmentVariable("IL2WASM_CACHE_STATS") == "1", cap);
+            Environment.GetEnvironmentVariable("IL2WASM_CACHE_STATS") == "1", cap)
+        { Parallel = ParallelWorkers(Environment.GetEnvironmentVariable("IL2WASM_PARALLEL")) };
     }
 
     /// <summary>Where the store lives: IL2WASM_CACHE_DIR; else il2wasm-cache beside the framework directory; else

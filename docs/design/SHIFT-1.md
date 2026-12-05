@@ -253,6 +253,16 @@ public readonly record struct SymbolKey(SymbolKind Kind, TypeDesc? Type, MethodD
 public sealed class SymbolLog : ISymbols { public SymbolLog(ISymbols inner, bool buffer); public void ApplyTo(ISymbols target); }
 ```
 
+**Inventory (impl-1-parallel, work/shift-1-parallel cc822c0, `docs/design/shift-1-parallel/lowering-inventory.md`):**
+lowering uses 90 compiler members: 62 make a symbol on first request (most are `*Fn` helpers ending in
+`FunctionFor(CoreMethod(..))` or `Module.AddFunction`), 10 are notes whose order reaches the module (type ids,
+constructed/reflectable order, records), 9 are memos written on read, plus direct `Module` writes (filter functions,
+table slots) and the shared `_compiling` field. So `ISymbols` is: the 8 methods above, `Generated(SymbolKey)` covering
+every `*Fn` helper by a `SymbolKind` (no method per helper), `TableSlot(WasmFunction)`, `FilterFunction(...)`,
+`InlineScope(...)`, and `void Note(NoteKind kind, object key)` for the 10 notes, all buffered and replayed in queue
+order; the current method is passed in, never read from `_compiling`; the 9 memos are computed before a wave starts.
+The exact shapes are agreed between impl-1-parallel, impl-1-lowered and shift 6's `needs` before `needs` routes them.
+
 Shift 6 adds `internal ISymbols Symbols` to IlCompiler (default: today's methods) and routes the listed calls through
 it; FunctionLowering's call sites (piece 5's files) call `C.Symbols`.
 
