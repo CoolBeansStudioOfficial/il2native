@@ -102,6 +102,8 @@ public sealed class Sccp
     readonly Dictionary<int, List<Node>> _varStores = new();
     static readonly bool s_noVarValues = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
 
+    static readonly bool s_noExactBox = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_BOX") == "1";
+
     Sccp(Body body, ISccpOracle oracle) { _body = body; _oracle = oracle; }
 
     public static Sccp Solve(Body body, ISccpOracle oracle)
@@ -219,6 +221,14 @@ public sealed class Sccp
                 // (a call whose value is a known object: the Type object of a type, a string)
                 else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
                     f.Objects[n.ILOffset] = obj;
+                // (a format call's arguments of an exact type, for the format lowering's typed holes)
+                else if (n.Op == Opc.Call && n.ILOffset >= 0 && n.X is MethodDesc fm && Importer.IsFormatCall(fm) && n.A.Length == fm.Signature.Length)
+                {
+                    var vals = new Val[n.A.Length - 1];
+                    bool any = false;
+                    for (int k = 1; k < n.A.Length; k++) { vals[k - 1] = s.Operand(n, k); any |= vals[k - 1].Type != null; }
+                    if (any) f.FormatArgs[n.ILOffset] = vals;
+                }
         }
         return f.IsEmpty ? null : f;
     }
@@ -313,7 +323,9 @@ public sealed class Sccp
             case Opc.Const: return n.Kind is VK.I32 or VK.Ptr ? Val.Of((int)n.I) : n.Kind == VK.I64 ? Val.Of(n.I) : Val.Bottom;
             case Opc.LdNull: return Val.Null;
             // (a box of a Nullable<T> without a value is null)
-            case Opc.Box: return n.X is TypeDesc bt && bt.IsNullable || n.Type is { IsNullable: true } ? Val.Bottom : Val.NonNull;
+            // (a box of a value type is an object of exactly that type; IL2WASM_NO_EXACT_BOX=1: only not null)
+            case Opc.Box: return n.X is TypeDesc bt && bt.IsNullable || n.Type is { IsNullable: true } ? Val.Bottom
+                : !s_noExactBox && n.X is TypeDesc { IsValueType: true } vt && !vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? Val.Exact(vt) : Val.NonNull;
             case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
             case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;

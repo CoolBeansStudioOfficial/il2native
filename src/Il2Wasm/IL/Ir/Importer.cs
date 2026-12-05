@@ -17,6 +17,21 @@ namespace Il2Wasm.IL.Ir;
 public sealed partial class Importer
 {
     static readonly bool s_noFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
+    /// <summary>IL2WASM_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments.</summary>
+    static readonly bool s_noTypedHoles = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPED_HOLES") == "1";
+    public static bool NoTypedHoles => s_noTypedHoles;
+    /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
+    public static bool ProgramTypedHole;
+
+    /// <summary>A call the format lowering may take: <c>string.Format(string, object[, object[, object]])</c>, or a library SR's
+    /// <c>SR.Format</c> of that shape whose resource keys are off for good (ResourceStrings.KeysOff).</summary>
+    public static bool IsFormatCall(MethodDesc m)
+    {
+        var sig = m.Signature;
+        if (!sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
+        for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
+        return m.OwningType is MetadataType ot && (ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Wasm.IL.Reach.ResourceStrings.KeysOff(et));
+    }
     static readonly bool s_noEmptyFinally = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_FINALLY") == "1";
 
     /// <summary>The method's exception regions, without the finally blocks that do nothing: `foreach` over a List's or a
@@ -1394,19 +1409,28 @@ public sealed partial class Importer
         bool LowerFormat(MethodDesc m)
         {
             var sig = m.Signature;
-            if (s_noFormatLowering || !sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
-            for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
-            if (m.OwningType is not MetadataType ot) return false;
-            if (!(ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Wasm.IL.Reach.ResourceStrings.KeysOff(et))) return false;
+            if (s_noFormatLowering || !IsFormatCall(m)) return false;
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
             var holes = new Node[argc];
+            // (a typed hole: the value type T whose ToString() the hole is, for an argument that is null or a boxed T)
+            var typed = new TypeDesc?[argc];
+            Il2Wasm.IL.Reach.Val[]? known = null;
+            I._facts?.FormatArgs.TryGetValue(_at, out known);
             for (int i = 0; i < argc; i++)
             {
                 var a = S[S.Count - argc + i];
-                if (!(a.Op == Opc.LdNull || a.Type is { IsString: true })) return false;
                 holes[i] = a;
+                if (a.Op == Opc.LdNull || a.Type is { IsString: true }) continue;
+                if (s_noTypedHoles) return false;
+                // (a box of T here, or the constant propagation's value of the argument: null or exactly a boxed T)
+                var t = a.Op == Opc.Box && a.X is TypeDesc bt ? bt
+                    : known != null && known[i] is { State: Il2Wasm.IL.Reach.Val.S.NonNull or Il2Wasm.IL.Reach.Val.S.Typed, Obj: null, Type: { } kt } ? kt : null;
+                if (t == null || !HoleIsToString(t)) return false;
+                typed[i] = t;
             }
+            var holeOf = ((MetadataType?)Ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "FormatHole"u8, throwIfNotFound: false))?.GetMethods().FirstOrDefault(x => x.GetName() == "Of");
+            if (holeOf == null && typed.Any(t => t != null)) return false;
             // the pieces: literal text, or an argument's index
             var pieces = new List<object>();
             var lit = new StringBuilder();
@@ -1436,12 +1460,28 @@ public sealed partial class Importer
             if (concat == null) return false;
             for (int i = 0; i < argc; i++) Pop();
             DropFolded(Pop());
+            if (typed.Any(t => t != null) && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
+            // (each typed hole once, in argument order: FormatHole.Of<T>, the value's ToString() or null)
+            for (int i = 0; i < argc; i++)
+                if (typed[i] is { } ht && pieces.Contains(i))
+                {
+                    Push(holes[i]);
+                    var inst = Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ht));
+                    Call(inst, false);
+                    holes[i] = Pop();
+                }
             foreach (var p in pieces)
                 Push(p is int idx ? holes[idx] : Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX((string)p));
             for (int i = pieces.Count; i < 8; i++) Push(Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object)));
             Call(concat, false);
             return true;
         }
+
+        /// <summary>A value type whose hole in a composite format (no provider, no alignment, no item format) writes what its
+        /// ToString() gives: the integer primitives and char, whose ISpanFormattable.TryFormat with an empty format and a
+        /// null provider writes the decimal digits with the current culture's negative sign (the char itself), as ToString().</summary>
+        static bool HoleIsToString(TypeDesc t) => t.Category is TypeFlags.SByte or TypeFlags.Byte or TypeFlags.Int16 or TypeFlags.UInt16
+            or TypeFlags.Int32 or TypeFlags.UInt32 or TypeFlags.Int64 or TypeFlags.UInt64 or TypeFlags.Char && t is MetadataType { IsEnum: false };
 
         void Call(MethodDesc m, bool virt)
         {

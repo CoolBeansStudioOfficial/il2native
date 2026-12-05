@@ -69,8 +69,65 @@ internal static partial class Interop
 
         internal static partial int SchedGetCpu() => -1;
 
-        /// <summary>No environment exists in the sandbox: every variable is unset.</summary>
-        internal static unsafe partial byte* GetEnv(string name) => null;
+        /// <summary>getenv over the host's environment block (Interop.Env.cs), as musl's does: the name as the marshaller
+        /// passes it (UTF-8, ended by its first zero char, a lone surrogate as U+FFFD), null when it is empty or holds '=',
+        /// else the value of the first entry "name=value", or null. Environment.GetEnvironmentVariable calls this until a
+        /// variable is set (upstream's Unix code), so reading one variable does not parse the whole block. The block is read
+        /// once and kept, as environ is.</summary>
+        internal static unsafe partial byte* GetEnv(string name)
+        {
+            byte* block = (byte*)s_envBlock;
+            if (block == null)
+            {
+                int n = Env.Block(null, 0);
+                byte* data = (byte*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)(n + 2));
+                if (n > 0) Env.Block(data, n);
+                data[n] = 0; data[n + 1] = 0;
+                block = (byte*)System.Threading.Interlocked.CompareExchange(ref s_envBlock, (nint)data, 0);
+                if (block == null) block = data;
+                else System.Runtime.InteropServices.NativeMemory.Free(data);
+            }
+            int len = name.IndexOf('\0');
+            if (len < 0) len = name.Length;
+            if (len == 0 || name.AsSpan(0, len).Contains('=')) return null;
+            // each entry ends with a zero byte; the block ends with an empty entry
+            for (byte* e = block; *e != 0; )
+            {
+                byte* v = MatchName(e, name, len);
+                if (v != null) return v;
+                while (*e != 0) e++;
+                e++;
+            }
+            return null;
+        }
+
+        static nint s_envBlock;
+
+        /// <summary>The value of entry e when its name is name[0..len] in UTF-8, else null.</summary>
+        static unsafe byte* MatchName(byte* e, string name, int len)
+        {
+            for (int i = 0; i < len; i++)
+            {
+                uint c = name[i];
+                if (char.IsHighSurrogate((char)c) && i + 1 < len && char.IsLowSurrogate(name[i + 1]))
+                {
+                    c = 0x10000 + ((c - 0xD800) << 10) + (name[i + 1] - 0xDC00u);
+                    i++;
+                }
+                else if (char.IsSurrogate((char)c)) c = 0xFFFD;
+                if (c < 0x80) { if (*e++ != c) return null; }
+                else if (c < 0x800)
+                {
+                    if (*e++ != (byte)(0xC0 | (c >> 6)) || *e++ != (byte)(0x80 | (c & 0x3F))) return null;
+                }
+                else if (c < 0x10000)
+                {
+                    if (*e++ != (byte)(0xE0 | (c >> 12)) || *e++ != (byte)(0x80 | ((c >> 6) & 0x3F)) || *e++ != (byte)(0x80 | (c & 0x3F))) return null;
+                }
+                else if (*e++ != (byte)(0xF0 | (c >> 18)) || *e++ != (byte)(0x80 | ((c >> 12) & 0x3F)) || *e++ != (byte)(0x80 | ((c >> 6) & 0x3F)) || *e++ != (byte)(0x80 | (c & 0x3F))) return null;
+            }
+            return *e == (byte)'=' ? e + 1 : null;
+        }
 
         // errno is the browser runtime's: Emscripten's numbers, System.Native's conversions, musl's messages
         // (Natives/Errno.g.cs); the last error the boundary sets is such a number, as the stock libraries'
