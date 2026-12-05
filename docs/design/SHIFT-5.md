@@ -70,6 +70,16 @@ At run time this is what keeps the rounds: a round object that stores a referenc
 round's objects are merged into one arena that is freed at exit. f69 (System.Xml.Linq reached) runs out of 4 GiB
 for that reason, while the .NET build's live heap falls at each round.
 
+### 1.3a The same with DebugInfo.cs's change (piece 0, the program edit; measured after approval)
+
+The input il2wasm built with DebugInfo.cs writing its JSON strings through `JsonEncodedText` (commit baba772), the same
+compiler: `reflection sets fields: False`; 93,603 bodies (99,277 before); graph 9,731 types; **58 cycle-capable
+components, the largest 6,620 types** (one of 10,660 before); closing hubs: unproven store 2,313, struct through an
+address 648, store through an address 238, dependent handle 14; fallback stores 32.4% (49.0% before); Persistent stores
+213 (0 before). The split check still fails: the 6,620-type component holds 18 type-system types and 228 work-side
+types. So the reflection serializer alone made every hub closing, and its removal (or piece 1's scope, which must reach
+the same result without the edit) is the first step; the edges (pieces 2 and 3) are still needed for the split.
+
 ### 1.4 How the numbers were obtained
 
 ```bash
