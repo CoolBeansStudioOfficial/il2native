@@ -139,7 +139,7 @@ public sealed class ImportCache
     static bool Same(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts)
     {
         foreach (var (kind, key, index, answer) in reads)
-            if (facts.Answer(kind, key, index) != answer) return false;
+            if (!ImportCodec.AnswerMatches(answer, facts.Answer(kind, key, index))) return false;
         return true;
     }
 

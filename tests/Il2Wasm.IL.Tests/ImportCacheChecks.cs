@@ -138,7 +138,7 @@ static class ImportCacheChecks
             codec.WriteReads(ref w2, reads2);
             codec.WriteResult(ref w2, facts2, summary2);
             same &= w2.Written.SequenceEqual(bytes);
-            string? diff = Deep.Diff(reads, reads2, "reads") ?? Deep.Diff(facts, facts2, "facts") ?? Deep.Diff(summary, summary2, "summary");
+            string? diff = ReadsDiff(reads, reads2) ?? Deep.Diff(facts, facts2, "facts") ?? Deep.Diff(summary, summary2, "summary");
             if (summary.Flow != null) flows++;
             if (same && diff == null) ok++;
             else firstBad ??= $"{m}: {diff ?? "bytes differ"}";
@@ -146,6 +146,20 @@ static class ImportCacheChecks
         c.Info($"{what}: {entries.Count} kept imports, {flows} with type flow, {unsupported} with no stable form");
         c.True($"511 {what}: every kept import reads back equal and encodes the same" + (firstBad != null ? ": " + firstBad : ""), firstBad == null && ok > 0);
         c.True($"511 {what}: (almost) every kept import has a stable form ({unsupported} of {entries.Count} not)", unsupported * 20 <= entries.Count);
+    }
+
+    /// <summary>The reads read back: the same kinds, keys and indices, and each answer the same text, or for a long one, the
+    /// hash it is stored as matching the original.</summary>
+    static string? ReadsDiff(List<(char Kind, object Key, int Index, string Answer)> a, List<(char Kind, object Key, int Index, string Answer)> b)
+    {
+        if (a.Count != b.Count) return $"reads: {a.Count} vs {b.Count}";
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i].Kind != b[i].Kind || !Equals(a[i].Key, b[i].Key) || a[i].Index != b[i].Index) return $"reads[{i}]: {a[i]} vs {b[i]}";
+            if (!ImportCodec.AnswerMatches(b[i].Answer, a[i].Answer)) return $"reads[{i}].Answer";
+            if (a[i].Answer.Length > ImportCodec.LongAnswer && ImportCodec.AnswerMatches(b[i].Answer, a[i].Answer + "x")) return $"reads[{i}]: a changed long answer still matches";
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ 512, 513, 514

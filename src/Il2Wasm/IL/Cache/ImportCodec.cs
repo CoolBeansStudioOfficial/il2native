@@ -23,7 +23,7 @@ namespace Il2Wasm.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 1;
+    public const byte Version = 2;
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;
@@ -70,9 +70,40 @@ internal sealed class ImportCodec
         w.Count(reads.Count);
         foreach (var (kind, key, index, answer) in reads)
         {
-            w.U32(kind); Obj(ref w, key); w.S32(index); w.String(answer);
+            w.U32(kind); Obj(ref w, key); w.S32(index);
+            if (answer.Length <= LongAnswer && !IsHashed(answer)) { w.Byte(AText); w.String(answer); }
+            else { w.Byte(AHash); w.Raw(HashBytes(answer)); }
         }
     }
+
+    /// <summary>An answer longer than this is stored as its hash (a slot's implementations or a class's constructed types as
+    /// text run to thousands of names, and an import reads several: as text they made a large program's entries 25 KB each).</summary>
+    public const int LongAnswer = 48;
+    const byte AText = 0, AHash = 1;
+    const char HashMark = '\u0001';
+
+    /// <summary>A long answer read back: a mark and the hash's 32 hex digits; <see cref="AnswerMatches"/> compares a fresh answer
+    /// with it by hashing the fresh one.</summary>
+    static bool IsHashed(string a) => a.Length == 33 && a[0] == HashMark;
+
+    static readonly ConditionalWeakTable<string, string> s_hashed = new();
+
+    /// <summary>The 128-bit hash of an answer as its stored form (remembered per string: the facts' long answers are made once
+    /// per round and shared by every import that reads them).</summary>
+    static string Hashed(string answer)
+    {
+        if (IsHashed(answer)) return answer;
+        if (s_hashed.TryGetValue(answer, out var h)) return h;
+        var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(answer));
+        h = HashMark + Convert.ToHexString(bytes, 0, 16);
+        return s_hashed.GetValue(answer, _ => h);
+    }
+
+    static byte[] HashBytes(string answer) => Convert.FromHexString(Hashed(answer).AsSpan(1));
+
+    /// <summary>Whether a fresh answer is the recorded one: equal text, or for a long answer stored as its hash, the same hash.</summary>
+    public static bool AnswerMatches(string recorded, string fresh) =>
+        IsHashed(recorded) ? fresh.Length > LongAnswer && Hashed(fresh) == recorded : recorded == fresh;
 
     public List<(char Kind, object Key, int Index, string Answer)> ReadReads(ref CacheReader r)
     {
@@ -83,7 +114,14 @@ internal sealed class ImportCodec
             uint k = r.U32();
             if (k > char.MaxValue) throw new CacheFormatException($"read kind {k}");
             var key = ReadObj(ref r) ?? throw new CacheFormatException("null read key");
-            l.Add(((char)k, key, r.S32(), r.StringNotNull()));
+            int index = r.S32();
+            string answer = r.Byte() switch
+            {
+                AText => r.StringNotNull(),
+                AHash => HashMark + Convert.ToHexString(r.Raw(16)),
+                var b => throw new CacheFormatException($"answer tag {b}"),
+            };
+            l.Add(((char)k, key, index, answer));
         }
         return l;
     }
