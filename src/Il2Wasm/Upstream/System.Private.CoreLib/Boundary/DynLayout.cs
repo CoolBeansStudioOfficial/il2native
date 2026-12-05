@@ -18,6 +18,211 @@ namespace Il2Wasm.Runtime
         public const int OSize = 0, OAlign = 4, OFlags = 8, OTypeId = 12, OBoxedId = 16, ORefCount = 20, ORefs = 24;
 
         public static int Size(int desc) => Mem.LoadI32(desc + OSize);
+        public static int Align(int desc) => Mem.LoadI32(desc + OAlign);
+        public static int TypeIdOf(int desc) => Mem.LoadI32(desc + OTypeId);
+
+        // ---- the compiler's table (Lower/UniversalAdapters.cs FillUnivInfo), reached only from universal code:
+        //   [0] __UniversalCanon's id, [4] descriptor count n, then n (type id, descriptor address) ascending by id,
+        //   then the universal definitions' count m, then m (definition id, fixed base, field count, field blob address, flags 1 value type),
+        //   a field blob being, per instance field in metadata order, its type as a spec expression (DynTypes' language) then its
+        //   field flags (1 the field is a reference whatever its type).
+        [System.Runtime.CompilerServices.Intrinsic] public static extern int Info();
+
+        static int s_lock, s_cache, s_cacheCap, s_cacheCount, s_universalId1;
+
+        /// <summary>Whether the id is __UniversalCanon's (found by name once: an argument of a universal template names it; kept plus one, 0: not yet).</summary>
+        public static bool IsUniversalCanon(int id)
+        {
+            if (s_universalId1 != 0) return id == s_universalId1 - 1;
+            if (id < 0 || DynTypes.IsDynamic(id) || TypeInfo.FullName(id) != "System.__UniversalCanon") return false;
+            s_universalId1 = id + 1;
+            return true;
+        }
+
+        static void Lock() { while (Atomic.CompareExchange32(ref s_lock, 0, 1) != 0) { } }
+        static void Unlock() { Atomic.Store32(ref s_lock, 0); }
+
+        /// <summary>The descriptor of a type that can be a universal argument or element: the compiler's for the program's value types
+        /// and primitives; one made here (once, immortal) for a reference type and for a value type made at run time.</summary>
+        public static int DescOf(int typeId)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 4), lo = 0, hi = n - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1, id = Mem.LoadI32(info + 8 + 8 * mid);
+                if (id == typeId) return Mem.LoadI32(info + 12 + 8 * mid);
+                if (id < typeId) lo = mid + 1; else hi = mid - 1;
+            }
+            Lock();
+            int known = CacheGet(typeId);
+            Unlock();
+            if (known != 0) return known;
+            int d;
+            if ((TypeInfo.Flags(typeId) & 1) == 0) d = Make(4, 4, FRef, typeId, typeId, new int[] { 0 });
+            else
+            {
+                // (a value type made at run time: its layout's descriptor)
+                var lay = LayoutOf(typeId);
+                if (lay == 0) throw new TypeLoadException("il2wasm: the layout of " + TypeInfo.FullName(typeId) + " is not known");
+                d = Mem.LoadI32(lay + LDesc);
+            }
+            Lock();
+            try
+            {
+                int prev = CacheGet(typeId);
+                if (prev != 0) return prev;
+                CachePut(typeId, d);
+                return d;
+            }
+            finally { Unlock(); }
+        }
+
+        static int CacheGet(int key)
+        {
+            if (s_cacheCap == 0) return 0;
+            int i = (int)((uint)key * 2654435769u % (uint)s_cacheCap);
+            for (; ; i = (i + 1) % s_cacheCap)
+            {
+                int k = Mem.LoadI32(s_cache + 8 * i);
+                if (k == key) return Mem.LoadI32(s_cache + 8 * i + 4);
+                if (k == -1) return 0;
+            }
+        }
+
+        static void CachePut(int key, int value)
+        {
+            if (2 * (s_cacheCount + 1) > s_cacheCap)
+            {
+                int old = s_cache, oldCap = s_cacheCap;
+                s_cacheCap = oldCap == 0 ? 32 : oldCap * 2;
+                s_cache = Rt.Alloc(8 * s_cacheCap);
+                Mem.Fill(s_cache, 0xff, 8 * s_cacheCap);
+                s_cacheCount = 0;
+                for (int j = 0; j < oldCap; j++) if (Mem.LoadI32(old + 8 * j) != -1) Insert(Mem.LoadI32(old + 8 * j), Mem.LoadI32(old + 8 * j + 4));
+            }
+            Insert(key, value);
+        }
+
+        static void Insert(int key, int value)
+        {
+            int i = (int)((uint)key * 2654435769u % (uint)s_cacheCap);
+            while (Mem.LoadI32(s_cache + 8 * i) != -1) i = (i + 1) % s_cacheCap;
+            Mem.StoreI32(s_cache + 8 * i, key); Mem.StoreI32(s_cache + 8 * i + 4, value);
+            s_cacheCount++;
+        }
+
+        // ---- made layouts (CoreRT TypeLoader's NativeLayoutFieldAlgorithm over the metadata auto layout, MIT): an instance made at
+        // run time of a universal definition has its fields laid out here, once; universal code reads every offset of its own type's
+        // fields from this record (a FieldOffset slot), and so do reflection and the destroy of a universal template.
+        //   [0] size (a class: the bytes of an object, header included; a value type: of a value), [4] alignment, [8] descriptor
+        //   (a value type's; a class's: the references of its fields, for its destroy), [12] field count k, [16..] k offsets,
+        //   then k field type ids.
+        public const int LSize = 0, LAlign = 4, LDesc = 8, LCount = 12, LOffsets = 16;
+
+        /// <summary>The definition's entry in the compiler's table (0: not a universal definition).</summary>
+        static int DefEntry(int def)
+        {
+            int info = Info(), n = Mem.LoadI32(info + 4);
+            int p = info + 8 + 8 * n, m = Mem.LoadI32(p);
+            p += 4;
+            for (int i = 0; i < m; i++, p += 20) if (Mem.LoadI32(p) == def) return p;
+            return 0;
+        }
+
+        /// <summary>The layout of a made instance (0: the id is not a made instance of a universal definition).</summary>
+        public static int LayoutOf(int exactId)
+        {
+            if (!DynTypes.IsDynamic(exactId)) return 0;
+            // (made once per instance, kept in the descriptor cache under the key -2 - id)
+            Lock();
+            int have = CacheGet(-2 - exactId);
+            Unlock();
+            if (have != 0) return have;
+            int def = DynTypes.DefinitionOf(exactId), e = DefEntry(def);
+            if (e == 0) return 0;
+            int[] args = DynTypes.ArgumentsOf(exactId);
+            int fixedBase = Mem.LoadI32(e + 4), k = Mem.LoadI32(e + 8), blob = Mem.LoadI32(e + 12);
+            bool value = (Mem.LoadI32(e + 16) & 1) != 0;
+            // (a class whose base is made too: its fields first, the base's layout as its own)
+            int start = fixedBase;
+            int baseId = value ? -1 : TypeInfo.BaseId(exactId);
+            int baseLay = baseId >= 0 ? LayoutOf(baseId) : 0;
+            if (baseLay != 0) start = Mem.LoadI32(baseLay + LSize);
+            var types = new int[k];
+            var forceRef = new bool[k];
+            int p = blob;
+            for (int i = 0; i < k; i++)
+            {
+                types[i] = DynTypes.EvalExpr(ref p, args);
+                forceRef[i] = (Mem.LoadI32(p) & 1) != 0;
+                p += 4;
+                if (types[i] < 0) throw new TypeLoadException("il2wasm: a field type of " + TypeInfo.FullName(exactId) + " cannot be made");
+            }
+            var offsets = new int[k];
+            int cursor = start, maxAlign = value ? 1 : 4;
+            // (references first, then by alignment class: 8, 4, 2, 1; declaration order within a class, as the auto layout keeps it)
+            for (int pass = 0; pass < 5; pass++)
+                for (int i = 0; i < k; i++)
+                {
+                    bool isRef = forceRef[i] || (TypeInfo.Flags(types[i]) & 1) == 0;
+                    int fd = isRef ? 0 : DescOf(types[i]);
+                    int size = isRef ? 4 : Size(fd), align = isRef ? 4 : Math.Max(1, Align(fd));
+                    int cls = isRef ? 0 : align >= 8 ? 1 : align == 4 ? 2 : align == 2 ? 3 : 4;
+                    if (cls != pass) continue;
+                    cursor = (cursor + align - 1) & -align;
+                    offsets[i] = cursor;
+                    cursor += size;
+                    if (align > maxAlign) maxAlign = align;
+                }
+            int total = value ? Math.Max(1, (cursor + maxAlign - 1) & -maxAlign) : (cursor + 3) & ~3;
+            // (the references of the value, the fields' own flattened, for the descriptor)
+            var refs = new System.Collections.Generic.List<int>();
+            if (baseLay != 0)
+            {
+                int bd = Mem.LoadI32(baseLay + LDesc), bn = Mem.LoadI32(bd + ORefCount);
+                for (int j = 0; j < bn; j++) refs.Add(Mem.LoadI32(bd + ORefs + 4 * j));
+            }
+            for (int i = 0; i < k; i++)
+            {
+                if (forceRef[i] || (TypeInfo.Flags(types[i]) & 1) == 0) { refs.Add(offsets[i]); continue; }
+                int fd = DescOf(types[i]), fn = Mem.LoadI32(fd + ORefCount);
+                for (int j = 0; j < fn; j++) refs.Add(offsets[i] + Mem.LoadI32(fd + ORefs + 4 * j));
+            }
+            int flags = value ? 0 : FRef;
+            int boxed = exactId;
+            int lay = Rt.Alloc(LOffsets + 8 * k);
+            Mem.StoreI32(lay + LSize, total); Mem.StoreI32(lay + LAlign, maxAlign); Mem.StoreI32(lay + LCount, k);
+            for (int i = 0; i < k; i++) { Mem.StoreI32(lay + LOffsets + 4 * i, offsets[i]); Mem.StoreI32(lay + LOffsets + 4 * k + 4 * i, types[i]); }
+            Mem.StoreI32(lay + LDesc, Make(value ? total : 4, value ? maxAlign : 4, flags, exactId, boxed, refs.ToArray()));
+            // (another thread may have made it meanwhile: the first one stays, both are equal)
+            Lock();
+            try
+            {
+                int prev = CacheGet(-2 - exactId);
+                if (prev != 0) return prev;
+                CachePut(-2 - exactId, lay);
+                return lay;
+            }
+            finally { Unlock(); }
+        }
+
+        /// <summary>The offset of an instance field (its index among the definition's instance fields) in a made instance.</summary>
+        public static int FieldOffset(int exactId, int field) => Mem.LoadI32(LayoutOf(exactId) + LOffsets + 4 * field);
+
+        /// <summary>The bytes an object of a made universal class takes (header and hidden word included).</summary>
+        public static int InstanceSize(int exactId) => Mem.LoadI32(LayoutOf(exactId) + LSize);
+
+        /// <summary>The destroy of an object of a universal template: the references of its fields released (the made type's layout says
+        /// where), as an exact type's destroy does by its static offsets.</summary>
+        public static void ReleaseFields(int obj, int exactId)
+        {
+            int lay = LayoutOf(exactId);
+            if (lay != 0) ReleaseRefs(obj, Mem.LoadI32(lay + LDesc));
+        }
+
+        /// <summary>A universal value zeroed (initobj, default(T)).</summary>
+        public static void Zero(int addr, int desc) => Mem.Fill(addr, 0, Size(desc));
+
         public static int Flags(int desc) => Mem.LoadI32(desc + OFlags);
 
         /// <summary>A descriptor made in raw memory (the compiler's table holds the program's; made value types get theirs here).</summary>

@@ -64,7 +64,8 @@ public sealed class IlContext : MetadataTypeSystemContext
     public override ModuleDesc ResolveAssembly(AssemblyNameInfo name, bool throwIfNotFound) =>
         Load(name.Name!, throwIfNotFound);
 
-    public override FieldLayoutAlgorithm GetLayoutAlgorithmForType(DefType type) => _layout;
+    public override FieldLayoutAlgorithm GetLayoutAlgorithmForType(DefType type) =>
+        type == UniversalCanonType ? UniversalCanonLayoutAlgorithm.Instance : _layout;
 
     // (a T[]'s interfaces: NativeAOT's CoreLib declares them on Array<T>; the IL CoreLib (Mono's) has no Array<T>, and
     // its arrays implement Array's interfaces and IEnumerable<T>, ICollection<T>, IList<T>, IReadOnlyList<T> and
@@ -111,7 +112,8 @@ public sealed class IlContext : MetadataTypeSystemContext
         bool any = false;
         foreach (var a in mt.Instantiation)
         {
-            if (a is CanonBaseType) any = true;
+            // (a universal form is not a __Canon template: IsUniversalTemplate)
+            if (a == a.Context.CanonType) any = true;
             else if (a.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
         }
         return any;
@@ -129,7 +131,35 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static int HiddenIdOffset(DefType t) => t.InstanceByteCountUnaligned.AsInt - 4;
 
     public override bool SupportsCanon => true;
-    public override bool SupportsUniversalCanon => false;
+    public override bool SupportsUniversalCanon => UniversalEnabled;
+
+    /// <summary>IL2WASM_NO_UNIVERSAL=1: none (a made instance over a value type the program compiles no code for is a
+    /// PlatformNotSupportedException, as before). Universal canonical code (docs/design/SHIFT-4.md 2.2): a definition reached by an
+    /// unfollowed MakeGenericType gets, besides its __Canon template, Cell&lt;__UniversalCanon&gt;, whose code serves every instance the program
+    /// does not compile, value-type arguments included; a value of universal type lives at an address, its size and references read
+    /// from a descriptor (Boundary/DynLayout.cs).</summary>
+    public static readonly bool UniversalEnabled = CanonEnabled && Environment.GetEnvironmentVariable("IL2WASM_NO_UNIVERSAL") != "1";
+
+    /// <summary>IL2WASM_UNIVERSAL_PROTO=1: universal templates are made (piece B's lowering is incomplete until its hooks in
+    /// FunctionLowering.cs and IlCompiler.cs land; without it no template is made and the module is byte-identical).</summary>
+    public static readonly bool UniversalActive = UniversalEnabled && Environment.GetEnvironmentVariable("IL2WASM_UNIVERSAL_PROTO") == "1";
+
+    /// <summary>A generic class instance with a __UniversalCanon argument (Cell&lt;__UniversalCanon&gt;, Dictionary&lt;__Canon,__UniversalCanon&gt;):
+    /// the code of every instance made at run time over arguments the program compiles no instance for.</summary>
+    public static bool IsUniversalTemplate(TypeDesc t)
+    {
+        if (!UniversalEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsInterface: false } mt) return false;
+        bool any = false;
+        foreach (var a in mt.Instantiation)
+        {
+            if (a == a.Context.UniversalCanonType) any = true;
+            else if (a is not CanonBaseType && a.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        }
+        return any;
+    }
+
+    /// <summary>The type holds __UniversalCanon anywhere in it (its layout, or a value of it, is known at run time only).</summary>
+    public static bool HasUniversal(TypeDesc t) => UniversalEnabled && t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
     /// <summary>The offset of an instance field in il2wasm's layout: from the object's address for a class (System.Object
     /// is laid out as the 12-byte header, so a class's fields follow it), from the start of the value for a struct.</summary>

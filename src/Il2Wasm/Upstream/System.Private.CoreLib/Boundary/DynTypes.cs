@@ -44,10 +44,16 @@ namespace Il2Wasm.Runtime
         static void Lock() { while (Atomic.CompareExchange32(ref s_lock, 0, 1) != 0) { } }
         static void Unlock() { Atomic.Store32(ref s_lock, 0); }
 
-        /// <summary>The template a canonical instance of the definition is made from (-1: the definition has none, as an interface).</summary>
         /// <summary>The template an instance of the definition over these arguments is made from: the canonical form whose concrete arguments are equal and whose __Canon
-        /// positions are reference types (-1: none).</summary>
+        /// positions are reference types; failing one, a universal form (docs/design/SHIFT-4.md 2.2), whose __UniversalCanon positions take any argument that is not
+        /// byref-like (-1: none).</summary>
         public static int TemplateFor(int def, int[] args)
+        {
+            int t = TemplateFor(def, args, false);
+            return t >= 0 ? t : TemplateFor(def, args, true);
+        }
+
+        static int TemplateFor(int def, int[] args, bool universal)
         {
             int info = Info(), n = Mem.LoadI32(info + 8), canon = CanonId;
             for (int i = 0; i < n; i++)
@@ -55,16 +61,37 @@ namespace Il2Wasm.Runtime
                 if (Mem.LoadI32(info + 12 + 32 * i) != def) continue;
                 int t = Mem.LoadI32(info + 16 + 32 * i), ga = TypeInfo.GenericArgs(t);
                 if (Mem.LoadI32(ga) != args.Length) continue;
-                bool fits = true;
+                bool fits = true, anyUniversal = false;
                 for (int k = 0; k < args.Length && fits; k++)
                 {
                     int ta = Mem.LoadI32(ga + 4 + 4 * k);
                     if (ta == canon) fits = (TypeInfo.Flags(args[k]) & 1) == 0 && (TypeInfo.Flags2(args[k]) & 32) == 0;
+                    else if (ta != args[k] && IsUniversalCanon(ta)) { anyUniversal = true; fits = universal && (TypeInfo.Flags2(args[k]) & 32) == 0; }
                     else fits = ta == args[k];
                 }
-                if (fits) return t;
+                if (fits && anyUniversal == universal) return t;
             }
             return -1;
+        }
+
+        /// <summary>Whether the id is __UniversalCanon's (Boundary/DynLayout.cs keeps it, so a program without universal code keeps DynTypes' statics).</summary>
+        public static bool IsUniversalCanon(int id) => DynLayout.IsUniversalCanon(id);
+
+        /// <summary>A made instance's arguments.</summary>
+        internal static int[] ArgumentsOf(int id) => ArgsOf(Rec(id));
+
+        /// <summary>A spec expression's id over the arguments (Boundary/DynLayout.cs's field types); p moves past it.</summary>
+        internal static int EvalExpr(ref int p, int[] args) => Eval(ref p, args);
+
+        /// <summary>Whether a made instance's code is a universal template's.</summary>
+        public static bool IsUniversalInstance(int id)
+        {
+            if (!IsDynamic(id)) return false;
+            int t = Mem.LoadI32(Rec(id) + RTemplate);
+            if (t < 0) return false;
+            int ga = TypeInfo.GenericArgs(t), n = Mem.LoadI32(ga);
+            for (int k = 0; k < n; k++) if (IsUniversalCanon(Mem.LoadI32(ga + 4 + 4 * k))) return true;
+            return false;
         }
 
         public static int TemplateOf(int def)
