@@ -43,7 +43,7 @@ public static class Plan
     internal static readonly ConditionalWeakTable<Body, HashSet<Node>> KnownKeeps = new();
 
     /// <summary>Counters for the report (all plans of the process).</summary>
-    public static int Keepers, MovedKeepers, MissedKeepers, Takes, Flips, Plans;
+    public static int Keepers, MovedKeepers, MissedKeepers, Takes, Flips, ArmFlips, Plans;
 
     /// <summary>IL2WASM_PLAN_STATS=1: the counters, and each method whose returned address keeps a base the protocol
     /// does not reach, on stderr when the process exits.</summary>
@@ -58,7 +58,7 @@ public static class Plan
         if (s_stats)
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
-                Console.Error.WriteLine($"plan: {Plans} plans, {Keepers} keepers held ({MovedKeepers} moved), {Takes} takes, {Moves.Found} slot takes ({Moves.Rewrites} windows made), {MissedKeepers} keeps not handed on, {Flips} flips, {InitStores.Found} init stores ({InitStores.Skipped} bodies past the budget), {FrameObjects.Found} frame objects, {Verify.Checked} verified");
+                Console.Error.WriteLine($"plan: {Plans} plans, {Keepers} keepers held ({MovedKeepers} moved), {Takes} takes, {Moves.Found} slot takes ({Moves.Rewrites} windows made), {MissedKeepers} keeps not handed on, {Flips} flips ({ArmFlips} arm counts), {InitStores.Found} init stores ({InitStores.Skipped} bodies past the budget), {FrameObjects.Found} frame objects, {Verify.Checked} verified");
                 foreach (var m in s_missed) Console.Error.WriteLine("plan: keep not handed on: " + m);
                 if (s_takeDump) foreach (var (k, c) in s_takeCallees.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal)) Console.Error.WriteLine($"plan: take after {k}: {c}");
             };
@@ -387,6 +387,7 @@ public static class Plan
             SlotTakes();
             Variants(info);
             Validate();
+            ArmCounts();
             InsertTakes();
             FindBases();
             Liveness();
@@ -505,6 +506,43 @@ public static class Plan
 
         void Flip(Node v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
 
+        static readonly bool s_noArmCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_ARM_COUNTS") == "1";
+
+        /// <summary>Shift 2's arm counts (SHIFT-2.md 2.4, a move counted as a copy): a borrowed phi with a null or literal
+        /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
+        /// inputs are counted on their edges and the null arm counts nothing, where the store counted every pass. The
+        /// phi's only use is the store, so no borrow is rooted in it.</summary>
+        void ArmCounts()
+        {
+            if (s_noArmCounts) return;
+            Dictionary<Node, int>? uses = null;
+            foreach (var b in _body.Blocks)
+                foreach (var v in b.Phis)
+                {
+                    if (!IsRef(v) || KindOf(v) != OwnKind.Guaranteed || _persistentPhis.Contains(v)) continue;
+                    if (!v.A.Any(x => IsRef(x) && IsTrivial(x)) || v.A.All(x => !IsRef(x) || IsTrivial(x))) continue;
+                    if (uses == null)
+                    {
+                        uses = [];
+                        foreach (var c in _body.Blocks)
+                            foreach (var n in c.Phis.Concat(c.Code))
+                                foreach (var x in n.A) uses[x] = uses.TryGetValue(x, out int k) ? k + 1 : 1;
+                    }
+                    if (!uses.TryGetValue(v, out int count) || count != 1 || !StoreOf(v)) continue;
+                    Flip(v);
+                    _armPhis.Add(v);
+                    ArmFlips++;
+                }
+
+            bool StoreOf(Node v)
+            {
+                foreach (var b in _body.Blocks)
+                    foreach (var n in b.Code)
+                        if (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem && n.A.Length > 0 && n.A[^1] == v && Consumes(n, n.A.Length - 1)) return true;
+                return false;
+            }
+        }
+
         // ---- takes (SHIFT-2.md 2.4, 3.2; Moves.cs)
 
         /// <summary>The planned takes: load to overwrite.</summary>
@@ -535,6 +573,8 @@ public static class Plan
 
         /// <summary>The phis made borrows of persistent statics (their inputs are such loads, getters or phis).</summary>
         readonly HashSet<Node> _persistentPhis = [];
+        /// <summary>The phis ArmCounts made Owned.</summary>
+        readonly HashSet<Node> _armPhis = [];
 
         /// <summary>A borrow whose object a persistent static holds: a load of one, a getter's borrowed return of one, or a
         /// phi over them (the persistent rule above).</summary>
@@ -872,6 +912,12 @@ public static class Plan
                 foreach (var phi in s.Phis)
                 {
                     var v = phi.A[pi];
+                    // (a null or a literal gives the phi a count it never needs: no retain on the edge, shift 2's arm
+                    // counts. IL2WASM_NO_ARM_COUNTS=1: retained as before)
+                    if (IsRef(v) && IsTrivial(v) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
+                    // (IL2WASM_TAKES_BREAK=1: an arm-counted phi's borrowed input is not counted either, so the store holds
+                    // a count nobody took: the negative tests' use after free)
+                    if (Moves.Break && IsRef(v) && _armPhis.Contains(phi) && KindOf(v) == OwnKind.Guaranteed) { _phiMoves.Add((phi, pi)); continue; }
                     if (!IsRef(v) || !Owned(v) || !Owned(phi)) continue;
                     if (!liveOn.Contains(v)) { _phiMoves.Add((phi, pi)); liveOn.Add(v); }
                 }

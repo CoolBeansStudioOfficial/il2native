@@ -2,8 +2,8 @@
 // pop read the element and clear its slot (`T item = array[size]; array[size] = default;`): the element's count moves
 // out of the array into the popped value, and the clearing store releases nothing. Each popped object is checked, kept
 // in another collection or dropped; the collections are drained, refilled and dropped.
-// IL2WASM_TAKES_BREAK=1: see f566 (the push-front there is the negative; here the takes must stay correct with the
-// window rule off as well, as no window here holds anything that throws).
+// IL2WASM_TAKES_BREAK=1: a take keeps the load's retain as well, so every popped object leaks (the live-object check
+// fails).
 using System;
 using System.Collections.Generic;
 
