@@ -1254,7 +1254,7 @@ public sealed partial class IlCompiler
     {
         switch (t)
         {
-            case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : "[" + new string(',', a.Rank - 1) + "]");
+            case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]");
             case PointerType p: return TypeName(p.ParameterType) + "*";
             case ByRefType r: return TypeName(r.ParameterType) + "&";
             case MetadataType m:
