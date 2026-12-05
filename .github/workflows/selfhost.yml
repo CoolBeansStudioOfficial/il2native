@@ -10,7 +10,7 @@ name: selfhost
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'tools/selfhost-*/**', 'tools/selfhost-*.mjs', 'host/**', '.github/workflows/selfhost.yml']
+    paths: ['src/**', 'tools/selfhost-*/**', 'tools/selfhost-*.mjs', 'tools/peak-rss.sh', 'host/**', '.github/workflows/selfhost.yml']
   workflow_dispatch:
 
 concurrency:
@@ -29,17 +29,15 @@ jobs:
       - name: il2wasm compiles itself
         timeout-minutes: 45
         env:
-          DOTNET_GCHeapHardLimit: '0x2C0000000'
+          DOTNET_GCHeapHardLimit: '0x320000000'
           IL2WASM_MEM_TRACE: '1'
           IL2WASM_GROUPS_TRACE: '1'
         run: |
           set +e
-          start=$(date +%s)
-          /usr/bin/time -v dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
-            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework 2> "$RUNNER_TEMP/selfbuild.txt"
+          bash tools/peak-rss.sh dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
+            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework > "$RUNNER_TEMP/selfbuild.txt" 2>&1
           code=$?
-          peak=$(grep 'Maximum resident' "$RUNNER_TEMP/selfbuild.txt" | awk '{print $NF}')
-          { echo "self-compile: exit $code, $(( $(date +%s) - start )) s, peak RSS $(( ${peak:-0} / 1024 )) MB, $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm" 2>/dev/null) bytes"
+          { echo "self-compile: exit $code, $(grep '^\[peak-rss\]' "$RUNNER_TEMP/selfbuild.txt"), $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm" 2>/dev/null) bytes"
             echo '```'; grep -E '^(groups|mem):' "$RUNNER_TEMP/selfbuild.txt" | head -40; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           exit $code
       - name: Emscripten SDK 3.1.56 (NativeAOT-LLVM links with it)
