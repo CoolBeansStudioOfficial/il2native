@@ -302,6 +302,28 @@ cutoff: fewer redone imports, fewer cache misses).
 The engine keeps, per (reader, cell), the derived answers it gave; when the cell changes it recomputes each and
 requeues the reader only if one differs. The full-set accessors stay for readers that use the set.
 
+**Several sources per node (ruled 2026-12-05 when needs and reflect started).** The engine calls *every* source whose
+`Handles(n)` is true, in the order the sources were given (MethodSource first), with one context: their dependencies,
+reads and contributions are one processing for the check. A source that needs a method's import (the IR and summary
+the fixed point made) does not import again; it registers an **import facet** on MethodSource:
+
+```csharp
+public interface IImportFacet            // Reach/Dataflow/Cells.cs (core); called on the import's thread, before the body is dropped
+{
+    void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink);
+}
+// MethodSource.Facets: IReadOnlyList<IImportFacet>, in a fixed order: needs (lowering's dependencies from the IR shape),
+// reflect (the method's Type flow), shift 4's instantiation dependencies.
+```
+
+Node kinds of a piece's own live in its own files (DepNode is open: reflect's `FlowNode`, `GenericDamNode`). Cell kind
+`'u'`: a method reached other than by a call an import saw (MethodSource contributes Bottom); readers such as reflect
+read it instead of hooking MethodSource. An instantiated generic virtual slot is a `GvmUseNode(definition, inst)`,
+not a `SlotUseNode` (core changes MethodSource; reflect's Generics.cs resolves it and adds each implementation to
+`Cell('i', slot)`). `IInstantiationSource` is declared in reflect's `Generics.cs` (as 3.5 writes it); shift 4 implements
+it and deletes its own declaration; the instance comes through `partial void MakeInstantiationSource(ref
+IInstantiationSource? source)` in IlCompiler.cs (needs adds it), null meaning no generic dictionaries declared.
+
 "Dynamic" dependencies (2.1) need no API of their own: a source reads a set cell (a slot's implementations, the types
 constructed under a base, the Type values at a place), and the engine processes it again when the set grows.
 
