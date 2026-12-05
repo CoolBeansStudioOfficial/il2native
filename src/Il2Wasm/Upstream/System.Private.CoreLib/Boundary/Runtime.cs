@@ -3241,7 +3241,7 @@ namespace Il2Wasm.Runtime
                 }
                 fl &= ~Held;
                 PS(v, 24, fl);
-                if ((fl & Owned) == 0) { HoldNote(w, v); PS(v, 20, 0); Adopt(v); }
+                if ((fl & Owned) == 0) { PS(v, 20, 0); Adopt(v); }
                 int n = PL(w, 4) - 1;
                 PS(w, 4, n);
                 ChkOwner(n >= 0, "UpdateHold: a hold given back below zero", w);
@@ -3459,64 +3459,8 @@ namespace Il2Wasm.Runtime
             }
             PS(val, 20, container);
             PS(val, 24, PL(val, 24) | Owned | MultOne);
-            // (before its references to members on its chain turn into up-references, which the number counted)
-            if (s_failedTops != 0) AdoptedUnderNote(val);
             // (only a counted reference in one of its own slots can become an up-reference)
             if ((PL(val, 28) & 0x55555555) != 0 && (PL(val, 24) & Elems) == 0) Reevaluate(val);
-        }
-
-        [Intrinsic] static int s_adQ, s_adN, s_adTop, s_adRoot, s_adCount, s_adOver;
-        const int AdoptWalkMax = 64;
-
-        /// <summary>The member (with what it owns) has just come under a top whose check at the drop failed by
-        /// references from outside what it owns (NoteOutside's number). Its references into that tree were outside ones
-        /// when they were counted (at the check, or by NoteOutside as they came), and are inside ones now: they come off
-        /// the number, and at zero the top is looked at again. Until 2026-12-05 nothing took them off: a value of a
-        /// ConditionalWeakTable adopted by its key after the check kept the key's whole dead structure for as long as
-        /// the group lived (test c584). What it owns is walked up to AdoptWalkMax members; past that, the top is simply
-        /// looked at again (QueueCheck), which is never wrong, only slower.</summary>
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        static void AdoptedUnderNote(int v)
-        {
-            if (s_trial != 0) return;
-            int t = Top(v);
-            if (t == 0 || t == v) return;
-            int o = PLM(t);
-            if ((o & 3) != 3) return;
-            if (s_adQ == 0) s_adQ = Alloc(4 * AdoptWalkMax);
-            int sa = s_visitArena, sm = s_visitMode, so = s_visitObj, se = s_visitElem;
-            s_adTop = t; s_adRoot = v; s_adCount = 0; s_adOver = 0; s_adN = 0;
-            Mem.StoreI32(s_adQ, v); s_adN = 1;
-            for (int i = 0; i < s_adN && s_adOver == 0; i++)
-            {
-                int m = Mem.LoadI32(s_adQ + 4 * i);
-                s_visitMode = 22; s_visitObj = m; s_visitElem = 0;
-                ArenaVisitObject(m);
-            }
-            s_visitArena = sa; s_visitMode = sm; s_visitObj = so; s_visitElem = se;
-            if (s_adOver != 0) { QueueCheck(t); return; }
-            if (s_adCount == 0) return;
-            int n = (o >> 2) - s_adCount;
-            if (n > 0) PSM(t, (n << 2) | 3);
-            else QueueCheck(t);
-        }
-
-        /// <summary>ArenaVisit's mode 22 (AdoptedUnderNote): a member of what the adopted member owns, pushed; a counted
-        /// reference into the top's tree, from outside what the adopted member owns, to one the check noted, counted.</summary>
-        static void AdoptVisit(int slot, int child)
-        {
-            int m = s_visitObj;
-            if (PL(child, 20) == m && (PL(child, 24) & Owned) != 0)
-            {
-                if (s_adN == AdoptWalkMax) { s_adOver = 1; return; }
-                Mem.StoreI32(s_adQ + 4 * s_adN, child); s_adN++;
-                return;
-            }
-            int ti = s_visitElem != 0 ? -1 : SlotIndex(m, slot);
-            int tb = ti >= 0 ? SlotBits(m, ti) : -1;
-            if (tb == 0 || tb == 2) return;
-            if (!OutsideMarked(PLM(child)) || !Under(child, s_adTop) || Under(child, s_adRoot)) return;
-            s_adCount++;
         }
 
         [Intrinsic] static int s_handFrom, s_handSum;
@@ -6040,7 +5984,6 @@ namespace Il2Wasm.Runtime
                 }
                 if (child == 0 || Mem.LoadI32(child) >= -1) return;
                 if (ThreadMode() && !GroupHeld(child)) return;
-                if (s_visitMode == 22) { AdoptVisit(slot, child); return; }
                 int cf = PL(child, 24);
                 if (s_visitMode == 13)
                 {
@@ -6163,18 +6106,6 @@ namespace Il2Wasm.Runtime
             if (NoDyingNote()) return;
             int t = NoteOutside(child, obj, -1);
             if (t != 0 && (PL(t, 24) & (Dying | Queued)) == 0) { KillPush(t); PS(t, 24, PL(t, 24) | Queued); }
-        }
-
-        /// <summary>A member that no longer owns-in (holder: not owned, so outside its old owner's tree) gave back the hold
-        /// it kept on its old owner w, a counted reference. Under a top whose check failed by references from outside
-        /// what it owns, the check counted that hold as one of them: it comes off the number, as DyingNote takes off a
-        /// dying member's references. Until 2026-12-05 nothing did: a ConditionalWeakTable's values, cut from their keys
-        /// when the table went and held by nothing else, kept the keys' dead structure until the group went (test c584).
-        /// A hold taken is not added (a number too small looks again early, which is never wrong).</summary>
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        static void HoldNote(int w, int holder)
-        {
-            if (s_failedTops != 0 && OutsideMarked(PLM(w))) DyingNote(w, holder);
         }
 
         /// <summary>The target is above the dying member on its chain, and every member between them is dying:
@@ -6644,7 +6575,6 @@ namespace Il2Wasm.Runtime
                 {
                     int w = PL(m, 20);
                     PS(m, 24, fl & ~Held);
-                    if ((fl & Owned) == 0) HoldNote(w, m);
                     int n = PL(w, 4) - 1;
                     PS(w, 4, n);
                     ChkOwner(n >= 0, "ArenaDestroyFrom: a hold given back below zero", w);
@@ -6723,7 +6653,6 @@ namespace Il2Wasm.Runtime
                     {
                         int w = PL(m, 20);
                         PS(m, 24, fl & ~Held);
-                        if ((fl & Owned) == 0) HoldNote(w, m);
                         int n = PL(w, 4) - 1;
                         PS(w, 4, n);
                         s_visitDead = dead;
