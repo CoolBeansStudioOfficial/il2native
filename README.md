@@ -24,12 +24,30 @@ second front end (docs/STATUS.md, "The retired compiler"; `tools/retired-check.m
 | `tests/Godot`, `tests/Conformance` | The Godot proofs; the old suite's programs, still to be ported into the IL tests (`tests/Conformance/README.md`). |
 | `tools` | The NetWasm suite (`netwasm-suite.mjs`), measurements against NativeAOT-LLVM (`bench.mjs`, `frames.mjs`), self-hosting (`selfhost-il.mjs`), determinism (`determinism.sh`). Each file's header says how to run it. |
 
-## Use
+## Quick start
+
+Needs .NET SDK 11, Node 24 and git (see Requirements). From a fresh clone:
 
 ```bash
 dotnet build il2wasm.sln -c Release
+```
+
+```bash
 node tools/build-corelib.mjs
 ```
+
+The second step fetches dotnet/runtime's sources (a sparse clone, once) and the browser-wasm runtime pack, and builds
+the framework into `artifacts/framework` (about a minute after the fetch). Then one test program, under .NET and
+il2wasm, outputs compared and the heap checked at exit:
+
+```bash
+tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests 01_
+```
+
+It ends with `2 passed, 0 failed`. If the SDK is not in the system location (for example installed by
+`dotnet-install.sh` into `~/.dotnet`), set `DOTNET_ROOT` to it first: the test runner and `il2wasm` are apphosts.
+
+## Use
 
 ```bash
 src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm path/to/project -o out/app.wasm
@@ -56,7 +74,7 @@ IL2WASM_IL_CHECKED=1 tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests
 ## Requirements
 
 .NET SDK 11, Node 24 (WASM exception handling with `exnref`, shared memory). The framework build fetches dotnet/runtime's
-sources at `v11.0.0` with `git` into `%LOCALAPPDATA%/il2wasm` (or `IL2WASM_CACHE`) and the browser-wasm runtime pack
+sources at `v11.0.0` with `git` into `%LOCALAPPDATA%/il2wasm` (`~/.local/share/il2wasm` on Linux; or `IL2WASM_CACHE`) and the browser-wasm runtime pack
 through NuGet. The measurements against NativeAOT need the Emscripten SDK (`EMSDK`).
 
 Licence: MIT (`LICENSE`); the projects whose sources are built in are listed in `THIRD-PARTY-NOTICES.md`.

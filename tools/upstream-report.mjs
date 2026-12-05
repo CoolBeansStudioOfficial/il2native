@@ -6,6 +6,9 @@
 //     il2wasm supplies against its own runtime: each file the same as upstream, changed (how many lines, and the
 //     comments marked il2wasm that say why), or il2wasm's own.
 // usage: node tools/upstream-report.mjs [runtime-root]   (default: %LOCALAPPDATA%/il2wasm/runtime-v11.0.0)
+// The runtime root must have src/mono/System.Private.CoreLib/src checked out: the framework build's cache is a sparse,
+// blobless clone without it (git -C <root> sparse-checkout add src/mono/System.Private.CoreLib/src fetches it), or use a
+// full clone: git clone --depth 1 --branch v11.0.0 https://github.com/dotnet/runtime.git <dir>
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const runtime = process.argv[2] ?? join(process.env.LOCALAPPDATA ?? '', 'il2wasm', 'runtime-v11.0.0');
-if (!existsSync(join(runtime, 'src', 'mono'))) { console.error('no dotnet/runtime sources at ' + runtime); process.exit(2); }
+if (!existsSync(join(runtime, 'src', 'mono', 'System.Private.CoreLib', 'src', 'System'))) { console.error('no dotnet/runtime sources at ' + runtime); process.exit(2); }
 const upstream = join(root, 'src', 'Il2Wasm', 'Upstream');
 const lf = (s) => s.replace(/\r\n/g, '\n');
 const out = [];

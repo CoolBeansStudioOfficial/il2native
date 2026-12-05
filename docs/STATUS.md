@@ -46,7 +46,8 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    - ImageSharp's WebP output: check it against 64-bit .NET.
    - Cases that need native libraries.
 
-   `node tools/netwasm-triage.mjs` sorts the failures of the last run.
+   `node tools/netwasm-triage.mjs <results.json>` sorts the failures of a run (the suite's work directory, or the
+   netwasm workflow's artifacts).
 2. **Port the rest of tests/Conformance** into the IL tests. 208 of 233 programs are not ported yet (see
    tests/Conformance/README.md).
 3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
@@ -69,7 +70,9 @@ The build cost is a known gap: the self-hosted compiler takes minutes and up to 
 ## Build and check
 
 Requirements: .NET SDK 11, Node 24, and git. Measuring against NativeAOT needs the Emscripten SDK (`EMSDK`). The
-framework build fetches dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` (or `IL2WASM_CACHE`).
+framework build fetches dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` (`~/.local/share/il2wasm` on Linux;
+or `IL2WASM_CACHE`). With a .NET SDK installed outside the system location, set `DOTNET_ROOT` for the test runner and
+the command line, which are apphosts.
 
 ```bash
 dotnet build il2wasm.sln -c Release
@@ -86,7 +89,7 @@ $T                               # everything except cycles and threads (also: a
 $T cycles                        # cycle groups (by name only)
 $T threads                       # threads (by name only; or one program: t023)
 IL2WASM_IL_CHECKED=1 $T          # checked build: freed memory poisoned, counts verified
-bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles, each under a memory cap
+bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles (memory cap on Windows)
 ```
 
 Other checks. The header of each tool says how to run it.
@@ -98,7 +101,7 @@ Other checks. The header of each tool says how to run it.
 | `tools/selfhost-il.mjs` | The self-hosted compiler's output against the .NET build's, byte for byte (docs/SELFHOST-IL.md has the recipe). |
 | `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages). |
 | `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
-| `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
+| `tools/watch-run.mjs` | Runs a command under a time cap and, on Windows, a memory cap. gate-il.sh uses it. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
 Every suite runs on GitHub; the desk runs single programs only.
@@ -106,9 +109,9 @@ Every suite runs on GitHub; the desk runs single programs only.
   (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
   The account runs ~20 jobs at once (GitHub Free): a work/** push runs the shipped build only (9 jobs); main, pull
   requests and `gh workflow run ci.yml --ref <branch>` (do it before merging) run both. Documentation-only pushes run nothing.
-- `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
-  win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
-- `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
+- `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners (2 when
+  filtered) with the win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
+- `bench.yml` (push to main, or by hand on a branch, `-f runs=N`): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
   NativeAOT-LLVM, both sides on the same runner. Read the ratios: a runner's absolute times are not the desk's.
   The table goes to the step summary, the JSON to the artifacts.
 - `selfhost.yml` (push to main, or by hand): il2wasm compiles itself; the self-hosted module must compile the samples
