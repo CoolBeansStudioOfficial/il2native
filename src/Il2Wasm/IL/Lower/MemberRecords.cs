@@ -259,7 +259,7 @@ public sealed partial class IlCompiler
                 if (gi is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gm && IsFrameworkModule(gm) && gm.GetTypeDefinition() is MetadataType gd && defsAdded.Add(gd))
                 { anyTarget.Add(gd); if (!candidates.Contains(gd)) candidates.Add(gd); if (!_typeOfs.Contains(gd)) { Reflectable(gd); NoteTypeOf(gd); made = true; } }
         made |= EnumArrays(queries, anyTarget);
-        queries =queries.Where(q => q.Kind != QKind.Array).ToList();
+        queries = queries.Where(q => q.Kind != QKind.Array).ToList();
         any = made;
         foreach (var t in candidates)
         {
