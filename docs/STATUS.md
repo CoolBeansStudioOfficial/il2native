@@ -30,7 +30,7 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 | frames.mjs (same run) | mean frame 0.84x NativeAOT's (geometric mean), medians 1.21x; worst frames 0.16x to 0.83x of NativeAOT's (no spikes) |
 | frames-threads.mjs (same run) | threads scale 1.8x on 2 threads; pchurn/ptree at 4 and 8 threads spike (19 to 60 ms worst) on the 4-core runner, where arithmetic alone scales 2.85x/3.38x; the tree's replace part is 10x NativeAOT's |
 | Self-hosting | il2wasm compiles itself to a 13 MB module, and the self-hosted build's output matches the .NET build's byte for byte (docs/SELFHOST-IL.md) |
-| Determinism | the same module bytes on every run and machine (tools/determinism.sh; SPEC 7) |
+| Determinism | the same module bytes on every run and machine (tools/determinism.sh; SPEC 7). CI's `determinism` job compiles hello, hello42, bench and five test programs on Linux and Windows and requires the same framework and module bytes: identical since work/linux-ci (CoreLib had differed through Windows' CRLF checkouts). |
 
 ## Open
 
@@ -68,8 +68,11 @@ The build cost is a known gap: the self-hosted compiler takes minutes and up to 
 
 ## Build and check
 
-Requirements: .NET SDK 11, Node 24, and git. Measuring against NativeAOT needs the Emscripten SDK (`EMSDK`). The
-framework build fetches dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` (or `IL2WASM_CACHE`).
+Requirements: .NET SDK 11, Node 24, and git, on Windows or Linux (everything below runs on both; on Linux run the
+test runner as `Il2Wasm.IL.Tests` or `dotnet Il2Wasm.IL.Tests.dll`, with `DOTNET_ROOT` set if .NET is not installed
+system-wide). Measuring against NativeAOT needs the Emscripten SDK (`EMSDK`). The framework build fetches
+dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` on Windows, `~/.local/share/il2wasm` on Linux (or
+`IL2WASM_CACHE`). It reads every source with LF line endings, so a CRLF checkout builds the same bytes.
 
 ```bash
 dotnet build il2wasm.sln -c Release
@@ -97,13 +100,16 @@ Other checks. The header of each tool says how to run it.
 | `tools/bench.mjs`, `tools/frames.mjs`, `tools/frames-threads.mjs` | Speed, memory and size against NativeAOT-LLVM's WebAssembly build, in the same engine. Compare against the wasm build, never the native exe. |
 | `tools/selfhost-il.mjs` | The self-hosted compiler's output against the .NET build's, byte for byte (docs/SELFHOST-IL.md has the recipe). |
 | `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages). |
-| `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
+| `tools/determinism.sh` | The framework and module hashes. Run it twice on each machine and compare; CI compares Linux with Windows. |
 | `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
 Every suite runs on GitHub; the desk runs single programs only.
 - `ci.yml` (push to main and `work/**`, pull requests): the retired check, then the IL tests sharded over 12 runners
-  (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
+  (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs, all on
+  ubuntu-latest; and `determinism`, which builds the same programs on Linux and Windows and compares the hashes (the
+  step summary has the table, the artifacts the modules). Linux jobs set up in 55-90 s against Windows' 90-145 s, and
+  the shards ran about 10% faster (2232 s against 2475 s over five shards, with ±30% noise per shard either way).
   The account runs ~20 jobs at once (GitHub Free): a work/** push runs the shipped build only (9 jobs); main, pull
   requests and `gh workflow run ci.yml --ref <branch>` (do it before merging) run both. Documentation-only pushes run nothing.
 - `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
@@ -113,7 +119,7 @@ Every suite runs on GitHub; the desk runs single programs only.
   The table goes to the step summary, the JSON to the artifacts.
 - `selfhost.yml` (push to main, or by hand): il2wasm compiles itself; the self-hosted module must compile the samples
   (tools/selfhost-il/Samples) to the .NET build's bytes.
-- `probe.yml` (by hand): a few test programs by prefix, `-f programs="f223 t035" [-f checked=true] [-f repeat=20]
+- `probe.yml` (by hand, on Linux; `-f os=windows-latest` for Windows): a few test programs by prefix, `-f programs="f223 t035" [-f checked=true] [-f repeat=20]
   [-f env="KEY=VALUE"]`, without a local build.
 - `netwasm-oracle.yml` (by hand) records the NetWasm oracle under linux-x64.
 

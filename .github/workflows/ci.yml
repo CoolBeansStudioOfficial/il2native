@@ -93,6 +93,8 @@ jobs:
       - name: Linux and Windows give the same bytes
         shell: bash
         run: |
-          # (the first line names the machine and the commit; every other line is a hash)
-          { echo '| Linux | Windows |'; echo '|---|---|'; paste -d'|' <(tail -n +2 det-Linux/det-Linux.txt) <(tail -n +2 det-Windows/det-Windows.txt) | sed 's/^/| /; s/$/ |/'; } >> "$GITHUB_STEP_SUMMARY"
-          diff <(tail -n +2 det-Linux/det-Linux.txt) <(tail -n +2 det-Windows/det-Windows.txt) && echo "byte-identical on Linux and Windows"
+          # (the first line names the machine and the commit; every other line is a hash. CRs dropped: Windows' tools may write CRLF)
+          tail -n +2 det-Linux/det-Linux.txt | tr -d '\r' > linux.txt
+          tail -n +2 det-Windows/det-Windows.txt | tr -d '\r' > windows.txt
+          { echo '| Linux | Windows |'; echo '|---|---|'; paste -d'|' linux.txt windows.txt | sed 's/^/| /; s/$/ |/'; } >> "$GITHUB_STEP_SUMMARY"
+          diff linux.txt windows.txt && echo "byte-identical on Linux and Windows"
