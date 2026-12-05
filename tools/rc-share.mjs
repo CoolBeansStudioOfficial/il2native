@@ -167,6 +167,13 @@ function categories(a) {
   return Object.fromEntries([...m].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]));
 }
 
+/// The module's object count call sites left, by category (what the static share has not removed).
+function staticCategories(a) {
+  const m = new Map();
+  for (const x of a.sites) if (x && (x.kind === 'retain' || x.kind === 'release')) m.set(x.category, (m.get(x.category) ?? 0) + 1);
+  return Object.fromEntries([...m].sort((x, y) => y[1] - x[1]));
+}
+
 async function measure(k) {
   const p = programOf(k);
   const naiveRun = run(k, p, null, true);
@@ -181,7 +188,7 @@ async function measure(k) {
       executed: s.share, avoidable: s.avoidable, static: s.staticShare, staticProgram: s.staticShareWithoutRuntime,
       ops: s.plan, naiveOps: s.naive, frees: s.planFrees, naiveFrees: s.naiveFrees,
       sites: s.planSites, naiveSites: s.naiveSites, programSites: s.planProgramSites, naiveProgramSites: s.naiveProgramSites,
-      check: results[i].check, checkMatches: results[i].check === nr.check, categories: categories(pa),
+      check: results[i].check, checkMatches: results[i].check === nr.check, categories: categories(pa), staticCategories: staticCategories(pa),
     };
   });
   log(`measured ${k.suite} ${k.name}`);
@@ -216,7 +223,18 @@ function tables(results, base) {
     lines.push(`|---|${configs.map(() => '---').join('|')}|`);
     for (const e of results) lines.push(`| ${e.suite} ${e.name} | ${configs.map((c) => { const x = e.configs[c.name]; return `${pc(x.executed)} / ${pc(x.static)}${x.checkMatches ? '' : ' (checksum differs)'}`; }).join(' | ')} |`);
   }
-  // (the static share by category of the plan's module, the largest bench kernel's: what sites are left)
+  // (the count sites left in each plan module, by category: one line per module, frames' scenes share one)
+  lines.push('');
+  lines.push('Count call sites left in the plan module, by category:');
+  lines.push('');
+  const seen = new Set();
+  for (const e of results) {
+    const id = e.suite === 'frames' ? 'frames' : `bench ${e.name}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const c = e.configs.plan;
+    lines.push(`- ${id} (${fmtN(c.sites)} sites): ${Object.entries(c.staticCategories).slice(0, 9).map(([k, v]) => `${k} ${(100 * v / c.sites).toFixed(1)}%`).join(', ')}`);
+  }
   return lines.join('\n');
 }
 
