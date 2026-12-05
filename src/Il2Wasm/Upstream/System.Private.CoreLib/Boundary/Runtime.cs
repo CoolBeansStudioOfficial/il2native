@@ -3170,9 +3170,10 @@ namespace Il2Wasm.Runtime
                 if (v == target) return (PL(v, 24) & Dying) == 0;
                 if ((PL(v, 24) & Dying) != 0) return false;
                 v = PL(v, 20);
-                if (v == 0) return false;
+                // (target 0: the whole chain, to its top, passes no dying member)
+                if (v == 0) return target == 0;
             }
-            return false;
+            return target == 0;
         }
 
         /// <summary>IL2WASM_NO_OWNED_CHAIN=1 (at compile time): a reference to a member on the storing object's chain is
@@ -3350,6 +3351,8 @@ namespace Il2Wasm.Runtime
                 // (0: destroyed since, with another; and it may be referred to again)
                 if (w == 0) continue;
                 PS(w, 24, PL(w, 24) & ~Queued);
+                // (a survivor whose adoption waited for the destruction to be done, Adopt)
+                if (Mem.LoadI32(w) < -1 && PL(w, 20) == 0 && (PL(w, 24) & (Owned | Dying)) == 0 && PLW(w) != 0 && (PLW(w) & 1) == 0) Adopt(w);
                 if (Mem.LoadI32(w) == -2 && PL(w, 4) == 0 && (PL(w, 24) & Dying) == 0
                     && (Mem.LoadI32(ArenaOf(w) + 12) & ArenaBusy) == 0) ArenaDestroyFrom(w, 0);
                 // (a destruction's survivor, QueueCheck: kept by what it owns alone? A top whose check failed is looked at
@@ -3376,8 +3379,14 @@ namespace Il2Wasm.Runtime
             int p = PLW(v);
             // (odd: a top's note, Dropped; and nothing adopts a member that is dying)
             if (p == 0 || (p & 1) != 0 || (PL(v, 24) & Dying) != 0) return;
+            if (Mem.LoadI32(p) >= -1 || (PL(p, 24) & Dying) != 0) { PSW(v, 0); return; }
+            // (during a destruction, a container whose own chain passes a member being destroyed: the survivors of
+            // an array, the first held by the next through its Base while the array has not let the next go yet.
+            // Adopted now, the member's chain went through the dying array and an up-reference made on it kept the
+            // array past its free (test c588). It waits, with the container still waiting to own it, and is adopted
+            // once the destruction is done (DrainKills), as it would have been had the array let the next go first)
+            if (s_destroying != 0 && !OnChainLive(p, 0)) { QueueCheck(v); return; }
             PSW(v, 0);
-            if (Mem.LoadI32(p) >= -1 || (PL(p, 24) & Dying) != 0) return;
             // (as the first container to hold it would have: the ownership turns round where the member owns
             // what is above the container, a parent it referred to before it was in the parent's list)
             TakeOwnership(v, p);
@@ -6182,6 +6191,12 @@ namespace Il2Wasm.Runtime
         {
             if (NoDyingNote()) return;
             int t = NoteOutside(child, obj, -1);
+            // (above zero still: looked at again once the destruction is done all the same, once however many of its
+            // references went. What is left may come only from other tops whose checks failed by this one's references,
+            // a garbage structure no number reaches zero for, which the check takes in together: a dictionary whose
+            // keys the values point into, and the values whose holders were let go, with the dictionary's entries
+            // holding them; until 2026-12-05 they stayed until the group went (test c588))
+            if (t == 0 && s_destroying != 0 && OutsideMarked(PLM(child)) && Top(child) is int u && u != 0 && (PLM(u) & 3) == 3) t = u;
             if (t != 0 && (PL(t, 24) & (Dying | Queued)) == 0) { KillPush(t); PS(t, 24, PL(t, 24) | Queued); }
         }
 
