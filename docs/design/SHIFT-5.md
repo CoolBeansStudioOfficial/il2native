@@ -420,3 +420,16 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
 - 20261205: shift 3's piece `tokens` adds five call lines to TypeSets.cs (into its own CloneTokens.cs) through the same
   queue: one commit on work/shift-5's head, merged by the design lead, then merged back into shift 3's branch
   (coord/shift-5/20261205-215539-design-lead-5.md). Queue order: first come, first served; each session asks for its turn.
+- 20261205 (piece `delegates`, coord/shift-5-wide/20261205-215609-impl-5-wide.md): a delegate created with an exact
+  target set holds the pseudo ids (D, t) in place of D's own id. D's own id keeps meaning "a D whose target is not
+  known", so no union can lose "any target". Every existing consumer reads the projection, with each pseudo id read as
+  its D. `ProgramSolution.DelegatePseudoOn` (static, false in the stub at 9935be2; IL2WASM_DELEGATE_PSEUDO=1 for tests)
+  gates production. The merge of hook E into work/shift-5 turns it on.
+- 20261205 (hook E, work/shift-2-acyclic 6ef3079f; coord/lead/20261205-220120-design-lead-2.md and -220134-):
+  - A pseudo node keeps every slot of D's node except D's per-type target hub, and has its own target hub to t only.
+    This superset stays unless shift 5 proves the copied slots unnecessary.
+  - SccOf is per run-time type id, and every instance of D carries D's id in its header. Groups therefore unions every
+    capable component holding D's node or one of D's pseudo nodes. A pseudo node on no cycle imposes nothing.
+  - The split check reports whether those unions undo the split. If they do on the self-compile, shift 5's remedy is a
+    run-time type id per (D, component), which reads as D for GetType, casts and equality. That remedy would be a new
+    design section, put up for approval before any code.
