@@ -203,8 +203,8 @@ namespace Il2Wasm.Runtime
                     for (int k = 0; k < args.Length && same; k++) same = Mem.LoadI32(r + RFixed + 4 * k) == args[k];
                     if (same) return Base + i;
                 }
-                int template = def == ArrayDef ? ArrayTemplateFor(args[0]) : TemplateFor(def, args);
-                if (def == ArrayDef && template < 0) return -1;
+                int template = IsArrayDef(def) ? ArrayTemplateFor(def, args[0]) : TemplateFor(def, args);
+                if (IsArrayDef(def) && template < 0) return -1;
                 if (template < 0 && SpecOf(def) == 0 && (TypeInfo.Flags(def) & 8) == 0 && !metadataOnly) return -1;
                 for (int k = 0; k < args.Length; k++) if (args[k] < 0) return -1;
                 if (!create) return -1;
@@ -769,14 +769,13 @@ namespace Il2Wasm.Runtime
         {
             if (!IsDynamic(id)) return 0;
             int r = Rec(id), def = Mem.LoadI32(r + RDef);
+            if (IsArrayDef(def)) return ArrayEntry(kind, id, r);
             switch (kind)
             {
-                case 0 when def == ArrayDef: return NameOf(r, TypeInfo.FullName(Mem.LoadI32(r + RFixed)) + "[]");
-                case 6: return def == ArrayDef ? NameOf(r + 0, TypeInfo.Name(Mem.LoadI32(r + RFixed)) + "[]", 1) : Rt.AddressOf(TypeInfo.Name(Forward(id)));
-                case 7: return def == ArrayDef ? Mem.LoadI32(r + RFixed) : TypeInfo.ElementId(Forward(id));
-                case 8: return def == ArrayDef ? Rt.AddressOf(TypeInfo.Namespace(Mem.LoadI32(r + RFixed))) : Rt.AddressOf(TypeInfo.Namespace(Forward(id)));
+                case 6: return Rt.AddressOf(TypeInfo.Name(Forward(id)));
+                case 7: return TypeInfo.ElementId(Forward(id));
+                case 8: return Rt.AddressOf(TypeInfo.Namespace(Forward(id)));
                 case 9: return IsDynamic(id) ? Intern(ArrayDef, new[] { id }, true) : -1;
-                case 2 when def == ArrayDef: return ArrayInterfaces(r);
                 case 0:
                 {
                     int name = Mem.LoadI32(r + RName);
@@ -790,7 +789,6 @@ namespace Il2Wasm.Runtime
                     Mem.StoreI32(r + RName, addr);
                     return addr;
                 }
-                case 1 when def == ArrayDef: return TypeInfo.BaseId(Forward(id));
                 case 1:
                 {
                     int b = Mem.LoadI32(r + RBase);
@@ -827,14 +825,14 @@ namespace Il2Wasm.Runtime
                     Mem.StoreI32(r + RIfaces, b);
                     return b;
                 }
-                case 3: return def == ArrayDef ? Blob(new int[0]) : Blob(ArgsOf(r));
+                case 3: return Blob(ArgsOf(r));
                 case 4:
                 {
                     int spec = SpecOf(def);
                     return spec == 0 ? 0 : Mem.LoadI32(spec + 8);
                 }
                 default: // flags2: an instance (not the definition), whatever the definition says
-                    return def == ArrayDef ? TypeInfo.Flags2(Forward(id)) : (TypeInfo.Flags2(Forward(id)) & ~64) | 4;
+                    return (TypeInfo.Flags2(Forward(id)) & ~64) | 4;
             }
         }
     }
