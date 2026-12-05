@@ -219,8 +219,10 @@ on any path. Then:
   of it that is **not** its last use is still a single heap reference: the slot becomes its owner and later uses
   borrow from the slot's path (no retain at the store, no release at the last use);
 - **take**: a load `x = c.k` followed on every path by an overwrite of the same slot (same container value, same index
-  value, or the same static) with no read of the slot in between and no call that may read or free it (`Writes`/
-  `ReleaseEffects`), turns the load into a take: `x` holds the slot's count, the overwrite releases nothing.
+  value, or the same static) with **no operation in between that can throw, is a call, or reads the slot's key**
+  (amended 2026-12-05 from impl-2-moves' finding: a throw inside the window would unwind a moved count while the slot
+  still points at the object), turns the load into a take. Piece 3 may make a window throw-free by re-loading the slot
+  just before the overwrite and sinking a fresh container's store there (conditions in 5.8): `x` holds the slot's count, the overwrite releases nothing.
   Bigdrop's `it.Next = s_world; s_world = it`, Stack.Pop and Queue.Dequeue (`x = a[i]; a[i] = default`), ArrayPool's
   rent; a callee's `Takes` summary makes a call do the same (`list.RemoveAt(list.Count - 1)` after reading the last
   element, when the indices are the same SSA value);
@@ -531,6 +533,14 @@ frozen values).
   entry with D's slots and its own target hub to t only; a slot holding a pseudo-type id points at it) is added once
   shift 5's stub for `DelegatePseudoTypes`/`DelegateOfPseudo` is on a commit, which the design lead copies into
   `work/shift-2` as with 0030977.
+
+- **moves (2026-12-05 22:10):** the re-load-and-sink rewrite (Memory/Moves.cs) is allowed when the container F is
+  fresh and not escaped, F.g is not read between the store's old and new place, F is not live into a handler covering
+  the window, and the rewrite is idempotent under Canon. Moves.cs's local take detector lives only while
+  `OwnerFacts.IsTop`; the core's TakeOverwrite takes over its window rule. Remaining list_sort (comparer through a
+  delegate) and dictionary (`_entries` held for a returned ref) counts are shift 5's and shift 3's.
+- **acyclic, hook E (22:01, confirmed by design-lead-5):** every capable component holding D's node or a (D, t) pseudo
+  node is unioned before numbering; c717 (work/shift-5-wide) is its regression test.
 
 ## 6. Risks
 
