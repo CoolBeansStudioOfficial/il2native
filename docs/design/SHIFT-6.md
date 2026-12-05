@@ -363,7 +363,18 @@ public interface IImportExecutor { void Run(IReadOnlyList<MethodNode> batch, Act
 - `needs`: lowering reads facts only through `Result` (an `IFactView`), and `IlCompiler` gets one `ISymbols` field
   (interface in shift 1's `Cache/Symbols.cs`; default: today's FunctionFor/DispatchFor/TypeId/Constructed/StringLiteral/
   static-address methods) through which lowering's requests are routed.
-- `values`: thread-safety changes in PureCalls' memo, Sccp and ImportFacts that shift 1 piece 5 asks for in `shift-6`.
+- **Batch order is the engine's only order** (shift 1's audit, accepted 2026-12-05): the queue is taken whole as a
+  batch; each node runs its source with a buffering context (reads answered from the cells as they stand at the
+  batch's start and logged; sink calls recorded, not applied); then, serially, every batch node's reads are registered
+  (ascending id) and every node's sink calls replayed (ascending id). Node ids are interned only in the replay. The
+  serial executor gives the same graph as the parallel one. Nothing implementing `IFactView` may write on read
+  (today's RoundFacts memos `_implsText`, `_thisTypes`, `_liveImplArrays`, `_verified` and its one `Log` field go:
+  `core`).
+- Thread safety of import, from shift 1 piece 5's audit (work/shift-1-parallel c9a6003): `values` applies the PureCalls
+  patch (`docs/design/shift-1-parallel/purecalls-threads.patch` there: memo and bodies concurrent, first writer wins;
+  evaluation state per thread; counters interlocked); `needs` makes `IReachHost.LoweredInline`'s `_inline` map in
+  `Lower/Phases.cs` concurrent; `idioms` makes `Reach/Substitutions.cs`' loading atomic (the table filled before it is
+  published). Sccp.cs and ImportFacts need nothing.
 
 ### 3.6 Switches
 
