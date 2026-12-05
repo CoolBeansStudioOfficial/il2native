@@ -307,6 +307,13 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 - Tests: t615–t629: immortal objects shared by many threads (counts never reach zero), loop-free counts on strings and
   arrays raced by 4 threads (the heap check), place-lock contention with a preempted holder (8 threads on the place of
   one static), takes and puts once `handoff` lands.
+- Also (lead DECISION, coord/lead 21:39): a module that runs no thread declares unshared memory. Set
+  `WasmModule.MemoryShared = false` from Lower/Threads.cs for `IL2WASM_NO_THREADS` and for the build without threads
+  (a program that reaches no `Threads.SpawnCore`); WasmModule.cs is not edited (the property is public). Confirm no
+  `memory.atomic.wait32`/`notify` or other atomic instruction is reachable in such a build (a wait traps on unshared
+  memory: check `EventLoop.Wait32` and the verifier's no-atomics rule, MEMORY-IR 8.1). Test (in t615–t629): a
+  `--no-threads` module and a program without threads declare unshared memory and run. Hosts (web-bindings) read the
+  flag; until this lands they behave as today.
 - Depends on: `IThreadFacts` (stubbed: `HandoffAt == None`, `CountWithoutLoop` from Groups' facts directly).
 - Done when: no `rt.retain_plain` call is left in a threaded build's hot loop; shared4's worst frame within spin4's
   plus 1 ms with `monitor` merged.
