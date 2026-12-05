@@ -29,6 +29,12 @@ Scripts and raw outputs: `tools/rc-share.mjs` (piece 5) will make this one comma
 
 ### 1.2 Numbers (main, defd846)
 
+**Main's reference table is now piece 5's** (`node tools/rc-share.mjs`, work/shift-2-measure 99c1772, posted in
+`shift-2-measure` 2026-12-05 21:35, identical on two runs): the same executed and avoidable shares as below (frames
+strings 85.3%; frames avoidable 91.5 / 83.5 / 86.1 / 95.4 / 74.4), static shares 0.3–1.6 points different because
+"without runtime+generated" also drops the struct helpers' own sites and each frames scene is built alone. Pieces report
+against that table (`--baseline`). The table below is the design lead's first measurement, kept for the record.
+
 | Kernel | Executed share | Avoidable share | Static share (all / without runtime+generated) | What is left (executed, by category) |
 |---|---|---|---|---|
 | bench dictionary | 86.7% | 86.7% | 52.0% / 63.5% | Generic 60% (a cast's result), Unwind 26%, FlipField 13% |
@@ -56,7 +62,7 @@ Every piece reports against these, measured by piece 5's `tools/rc-share.mjs` ag
 - **avoidable executed share ≥ 97% on every bench kernel and frames scene** (bigdrop and collections included; main:
   70.0% to 99.9%);
 - **static share without runtime and generated code: 75–85%** (main: 58.6% to 63.9%), reported beside the executed one;
-- **frames tree: 0 Fallback store sites** (main: 2, the `Entity` component in the arena);
+- **frames tree: 0 Fallback store sites**, a check (piece 4 measured it already met on main through the part list, 5.8);
 - **frames mean and worst frame times no worse than main on any scene**, and `tools/bench-ab.mjs` no slower on any
   benchmark (AGENTS.md section 2);
 - compile time within 5% of main on the bench and the self-build (3.4).
@@ -395,7 +401,7 @@ No two pieces own the same file. "Tests" are IL test programs in the piece's ran
 | 1 | **core** (`shift-2-core`) | `Memory/Owners.cs` (new), `Memory/OwnersDump.cs` (new), `Memory/Facts.cs`, `Memory/Summary.cs`, `Memory/Solver.cs` | — | 550–557 |
 | 2 | **borrows** (`shift-2-borrows`) | `Memory/Borrows.cs`, `Memory/RedundantLoads.cs`, `Memory/Idioms.cs` | 1's API (the stub on `work/shift-2` from day one) | 558–565 |
 | 3 | **moves** (`shift-2-moves`) | `Memory/Plan.cs`, `Memory/Signatures.cs`, `Memory/Canon.cs`, `Memory/InitStores.cs`, `Memory/Verify.cs`, `Lower/FunctionLowering.Plan.cs` | 1's API | 566–573 |
-| 4 | **acyclic** (`shift-2-acyclic`) | `Memory/Groups.cs`, `Memory/StoreKinds.cs`, `Lower/Groups.cs`, `Lower/Parts.cs` | 1's API | 574–583 (cycles: `c574`–`c583`) |
+| 4 | **acyclic** (`shift-2-acyclic`) | `Memory/Groups.cs`, `Memory/StoreKinds.cs`, `Memory/OwnedStores.cs` (new), `Lower/Groups.cs`, `Lower/Parts.cs` | 1's API | 574–583 (cycles: `c574`–`c583`) |
 | 5 | **measure** (`shift-2-measure`) | `tools/rc-share.mjs` (new), `tools/il-rcstats.mjs`, `Lower/RcStats.cs` | — | the tool's own check (below) |
 
 Range 584–599 stays with the design lead for regressions found while merging.
@@ -472,22 +478,55 @@ the final facts; the helpers the plan picks become roots and the engine resumes.
 Bottom facts in a shipped compile makes every key it may write Shared. `Memory/TypeSets.cs` is not shift 2's: shift 6's
 `values` piece may move it into `Reach/Dataflow/TypeSets.cs`.
 
-### 5.7 The seam with shift 3 (lead DECISION: one take analysis, owned by shift 2)
+### 5.7 The seam with shift 3 (lead DECISION: one take analysis, owned by shift 2; agreed with design-lead-3)
 
-Shift 2's core owns the take analysis; shift 3 consumes it through its `IOwnershipFacts` (SHIFT-3.md 2.5), which
-`OwnerFacts` implements once piece 1 lands (shift 3's interim detector in `Memory/Handoff.cs` is deleted then):
+1. The take shape (a load, then an overwrite of the same slot on every path, no read of the slot or call that may read
+   or free it in between) is computed by the core for **every key, shared or not**, from the whole-program solve,
+   without a plan: `OwnerFacts.TakeOverwrite(MethodDesc m, Node load)` and `OwnerFacts.CallTakes(MethodDesc m, Node load)`
+   (in the stub). `BodyOwners.TakeOverwrite` / `CallTakes` read the same memo. Shift 3's `IOwnershipFacts.TakeAt(m, load)`
+   forwards to `OwnerFacts.TakeOverwrite(m, load)`; its interim detector in `Memory/Handoff.cs` is deleted when piece 1
+   lands.
+2. Piece 3 plans a take (`LoadKind.Take`, `StoreKind.InitAfterTake`) when the key is not shared, **or** when shift 3's
+   `IThreadFacts.HandoffAt(m, load) == HandoffOp.Take`. The planner does not decide sharing; it asks `IThreadFacts`
+   (today's `KeyMayBeShared` is `ClassOf(key) == Shared`). This replaces R3's "takes on a shared slot are not takes".
+3. Lowering: piece 3 lowers `LoadKind.Take`/`InitAfterTake` as a plain load and nothing for unshared keys; for a load
+   where `HandoffAt == Take` it calls `FunctionLowering.EmitTakeLoad(addr)` (shift 3's piece counts, in
+   `FunctionLowering.Threads.cs`), which emits the exchange, and the `InitAfterTake` store emits nothing. A move store
+   into a handoff key calls `EmitPutStore(addr, value)` → old.
+4. `Verify.cs` check 10 holds unchanged for both kinds.
 
-| `IOwnershipFacts` (shift 3) | answered by (shift 2) |
-|---|---|
-| `Node? TakeAt(MethodDesc m, Node load)`: the store that leaves the slot cleared or overwritten, null when not a take | `BodyOwners.TakeOverwrite(load)` (2.4); the shape only, whatever the slot's sharing |
-| `bool ConsumesParam(MethodDesc m, int index)` | `Signatures.Of(m).Params[index] == HandOver` |
-| `bool UniqueLastUse(MethodDesc m, Node call, int arg)` | the argument is at its last use and `BodyOwners.DetachedAt(arg, call)` |
-| `bool IsFreshResult(MethodDesc callee)` | `MethodOwners.ResultProv.IsDetached && MethodOwners.ResultIsolated` |
+The rest of `IOwnershipFacts`: `ConsumesParam` = `Signatures.Of(m).Params[index] == HandOver`; `UniqueLastUse` = the
+argument is at its last use and `BodyOwners.DetachedAt(arg, call)`; `IsFreshResult` =
+`MethodOwners.ResultProv.IsDetached && MethodOwners.ResultIsolated` (the result's reachable slots hold only fresh or
+frozen values).
 
-`MethodOwners` gains `bool ResultIsolated` (the result's reachable slots hold only fresh or frozen values: Groups'
-isolated value, computed by the core from 2.3's facts). A take on a slot another thread may reach is still reported:
-shift 3 lowers it as its atomic `rt.take_ref`; shift 2's planner (piece 3) uses only takes on slots no other thread
-reaches.
+### 5.8 Answers to implementers
+
+- **borrows, path length (2026-12-05):** `BorrowPath.MaxSteps` is 6 (capacity) and `BorrowPath.DefaultSteps` is 3
+  (today's limit) on `work/shift-2`; `Then(step, limit)` extends up to a limit. Every existing caller keeps three steps
+  (modules unchanged). Borrows asks for six through `Then(s, 6)` when `!OwnerFacts.IsTop` and `IL2WASM_NO_PATH_ALIAS`
+  is off. The `BorrowPath.DefaultSteps` uses in Borrows.cs (line ~509) and Signatures.cs (~482) were edited by the
+  design lead in the same commit: merge `work/shift-2` before touching those lines. Refining (old type test AND
+  `Conflicts`) is the right reading of 5.2.
+- **acyclic, target (2026-12-05):** the implementer measured `Entity` out of the arena on main through the part list
+  (`Entity::Children <- Entity::Parent: taken`, 0 sites in capable components). Piece 4's targets are now: (1) `Owned`
+  subsumes Fresh, FreshParameter, Construction and Iso with equal or better coverage on the suites' programs and the
+  bench (per-reason counts), old reasons removed; detached-root and depth rules with steps once the core answers;
+  (2) sites in capable components for the bench, the frames and the self-build modules reported before and after (the
+  self-build's are shift 5's input); (3) c230–c232 ported with speed-tree's FreshBelow fix (a correctness fix) as is.
+  The TypeSets.cs half of speed-tree is shift 5's file (lead DECISION) and not ported here. Piece 4 may add
+  `Memory/OwnedStores.cs` (a partial of GroupBuilder); new files of a piece are its own without listing. Target 1.2a's
+  "0 Fallback sites" stands as a check, not a goal. The "untagged 28%" of frames tree is to be attributed by piece 4
+  (part-list protocol or arena) with il-rcstats.
+
+- **shift 5's hooks (design-lead-5's QUESTION, 2026-12-05):** shift 5's stub files (`Memory/ReflectWrites.cs`,
+  `WideSets.cs`, `GroupSplit.cs` and its 6-line `TypeSets.cs` change, commit 0030977's `src/` part, unchanged) are on
+  `work/shift-2` so the hooks compile; they are shift 5's files. Hooks: **A** (acyclic, Groups.cs ~623: close only
+  field hubs with `S.ReflectionSettable(f)`, flag from `S.ReflectionSetsFields`), **C** (acyclic, `TargetsNode` and the
+  holder-hub branch ~470: `S.HoldsTyped(k)`, a wide set through `S.ExpandWide(w, declared)` where Top reads
+  `ConeNode(declared)`), **D** (acyclic, after the components ~2363: `GroupSplit.Check(S, facts)`, in the same commit as `GroupFacts.ClosingHubs` for impl-5-split: `List<(int Group, string Hub, string? Why, int Proven, int Stores)>`, filled in the capable-hub loop after the numbering), **B** (core,
+  Solver.cs ~707 and ~761: Persistent refuses only fields with `ReflectionSettable(f)`). Each is byte-identical until
+  shift 5's piece lands; each goes in its own commit naming the hook.
 
 ## 6. Risks
 
