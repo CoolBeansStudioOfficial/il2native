@@ -16,6 +16,10 @@ for il2wasm's features, as the IL trimmer fixes them), and the files under `Boun
 
 - replaced: `src/libraries/System.Net.Http/src/System/Net/Http/BrowserHttpHandler/BrowserHttpInterop.cs  # the browser runtime's JavaScript interop: the host's fetch, through imports (Boundary/BrowserHttpInterop.cs)`
 
+### System.Net.WebSockets.Client
+
+- replaced: `src/libraries/System.Net.WebSockets.Client/src/System/Net/WebSockets/BrowserWebSockets/BrowserInterop.cs  # the browser runtime's JavaScript interop: the host's WebSocket, through imports (Boundary/BrowserWebSocketInterop.cs)`
+
 ### System.Private.CoreLib
 
 - replaced: `src/libraries/System.Private.CoreLib/src/System/Threading/ThreadPool.Browser.Threads.cs  # il2wasm's workers have no JS event loop to yield to`

@@ -5,7 +5,8 @@
 // must not block (main_can_block 0), and a module with one thread (il2wasm --no-threads) is driven by this host's event loop:
 // Main returns and the program lives on; its timers are setTimeout, its pool's work a setTimeout 0 that calls il2wasm_work,
 // its host operations' completions calls of il2wasm_host_complete, and a package's JavaScript may call its exports at any
-// time. The program ends when nothing is left to run (no timer, no work, no host operation pending: Node's loop is empty),
+// time. The program ends when nothing is left to run (no timer, no work, no host operation pending: Node's loop is empty; once an
+// async Main has ended, a timer or host operation still pending no longer counts, as in .NET),
 // or at an unhandled exception; the end-of-run reports (IL2WASM_PRINT_LIVE, the heap check) are made then.
 import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { il2wasmImports, threadImports } from './engine.mjs';
@@ -65,15 +66,15 @@ let threaded = process.env.IL2WASM_UNBUFFERED === "1"; // once a worker exists (
 // (--no-block, set below: through at once too, as a package's JavaScript writes its own and calls the module from its own loop)
 // (the host's event loop, --no-block: the export calls it makes run one at a time from Node's loop, never inside a call into
 // the module; after an unhandled exception it makes none, as the process would have ended)
-let ended = false, mainPending = false, hostTimer = null, instance = null;
+let ended = false, mainPending = false, mainDone = false, hostTimer = null, instance = null;
 const callExport = (name, ...a) => { if (ended) return; try { instance.exports[name](...a); } finally { flush(); } };
 const out = {
   mainCanBlock: !noBlock, // (a Node process: its main thread may wait; --no-block: a page's may not)
   loop: noBlock ? {
-    scheduleTimer: (ms) => { if (hostTimer) clearTimeout(hostTimer); hostTimer = setTimeout(() => { hostTimer = null; callExport('il2wasm_timers'); }, ms); },
+    scheduleTimer: (ms) => { if (hostTimer) clearTimeout(hostTimer); hostTimer = setTimeout(() => { hostTimer = null; callExport('il2wasm_timers'); }, ms); if (mainDone) hostTimer.unref(); },
     scheduleWork: () => { setTimeout(() => callExport('il2wasm_work'), 0); },
     mainAsync: () => { mainPending = true; },
-    mainFinished: (code) => { mainPending = false; if (code !== 0 && process.exitCode === undefined) process.exitCode = code; },
+    mainFinished: (code) => { mainPending = false; mainDone = true; hostTimer?.unref(); /* (once the async Main has ended a timer does not keep the process alive, as in .NET: e.g. HttpClient's timeout, whose host timer stays set after its token source is disposed) */ if (code !== 0 && process.exitCode === undefined) process.exitCode = code; },
   } : undefined,
   write: (s) => { if (threaded) { writeSync(1, s); return; } buf += s; if (buf.length > 65536) flush(); },
   error: (type, message, stack) => {
@@ -100,8 +101,8 @@ for (const imp of WebAssembly.Module.imports(module)) {
 // (a module with threads: a worker is made ready now, so its first thread starts at once)
 if (WebAssembly.Module.exports(module).some((x) => x.name === '__thread_entry')) imports.il2wasm.__prewarm();
 startIo(module, memory);
-if (noBlock) hostDrivenCompletions(imports.il2wasm, (op, result, length) => callExport('il2wasm_host_complete', op, result, length), () => ended);
-if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
+if (noBlock) hostDrivenCompletions(imports.il2wasm, (op, result, length) => callExport('il2wasm_host_complete', op, result, length), () => ended, () => mainDone);
+if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_') || k.startsWith('ws_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
 const t0 = performance.now();
 instance = new WebAssembly.Instance(module, imports);
 // (the libraries' allocator is the module's, and a package's JavaScript calls the exports: host/natives.mjs; --no-block, once the

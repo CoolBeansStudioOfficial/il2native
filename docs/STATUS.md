@@ -76,6 +76,15 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    (`Rt.MsReach` in Boundary/Runtime.cs) should see, so a worker's statics are being skipped in some exit race. Not yet
    diagnosed; it can turn CI's `suites` job red on a run where nothing else is wrong.
 
+7. **The network in a build with one thread whose main thread may block.** HttpClient and ClientWebSocket work on every
+   host for a module with threads and for a module with one thread driven by the host's event loop (a page's own
+   thread, `host/run.mjs --no-block`): .NET's browser builds over the host's fetch and WebSocket (docs/CORELIB.md 5.1,
+   host/README.md "HTTP and WebSockets"; tests f240 to f243, f243 under `--no-block`; `tools/web-net-check.mjs` in a
+   headless browser runs threaded modules in the page's workers and one-thread modules on the page's own thread through
+   `run-page.mjs` and `pageNet`, against the Node host). A one-thread build run where the main thread may block (plain Node without
+   `--no-block`) has no completion path: the pump thread cannot start, so its first request throws
+   `PlatformNotSupportedException`. Serving it would mean polling the completions inside EventLoop.Wait32's pump.
+
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
@@ -113,6 +122,7 @@ Other checks. The header of each tool says how to run it.
 | `tools/page-check.mjs` | A module with one thread on a real Chromium page's main thread (`host/web/run-page.mjs`), through Playwright. |
 | `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
 | `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
+| `tools/net-test-server.mjs`, `tools/web-net-check.mjs` | The local HTTP and WebSocket server of the network tests (the IL test runner starts it for f240 to f243), and the browser host's network in a headless Chromium: modules' output against the Node host's (a one-thread module on the page's own thread against `--no-block`), and the page-thread imports. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
 Every suite runs on GitHub; the desk runs single programs only.

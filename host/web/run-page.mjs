@@ -2,8 +2,9 @@
 // runs: the page's event loop drives it (Boundary/EventLoop.cs; host/README.md, "A page's main thread"). Main (or an async Main,
 // to its first await) runs at once; the program then lives on, called from the page: its timers (setTimeout), its thread pool's
 // work (setTimeout 0), its host operations' completions, and its exports, which the page and the packages' JavaScript
-// (`<module>.imports.mjs`, loaded from beside the module) call when they like. There is no file system, no HTTP yet (a
-// parallel line of work adds the browser's fetch through il2wasm_host_complete) and no threads. The page must be
+// (`<module>.imports.mjs`, loaded from beside the module) call when they like. HttpClient and ClientWebSocket use the page's
+// fetch and WebSocket (il2wasm-web.mjs's pageNet: their completions through il2wasm_host_complete). There is no file
+// system and no threads. The page must be
 // cross-origin isolated (the module's memory is shared): host/web/server.mjs sends the headers.
 import { webImports, memoryLimits } from './il2wasm-web.mjs';
 import { nativeLibraries, linkNatives, bindNatives, loadHostImports } from '../natives.mjs';
