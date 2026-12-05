@@ -32,7 +32,7 @@ namespace Il2Wasm.IL.Tests;
 /// (`cache-one`), which needs nothing of the compiler but costs a process start each. IL2WASM_SHARD=i/n splits the
 /// programs as the suites do. The per-mode compile times (Roslyn excluded) are summed at the end: cold against off is
 /// the cost of recording and writing, warm against off the gain.</summary>
-static class CacheMode
+static class CacheRunner
 {
     record Mode(string Name, Dictionary<string, string?> Env, string? Dir);
     record Program(string Name, string Kind, string Source, bool Checked);
@@ -220,7 +220,7 @@ static class CacheMode
         File.Delete(outFile);
         var self = Environment.ProcessPath!;
         var psi = new ProcessStartInfo(self) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        if (Path.GetFileNameWithoutExtension(self) == "dotnet") psi.ArgumentList.Add(typeof(CacheMode).Assembly.Location);
+        if (Path.GetFileNameWithoutExtension(self) == "dotnet") psi.ArgumentList.Add(typeof(CacheRunner).Assembly.Location);
         foreach (var a in new[] { "cache-one", p.Name, outFile }) psi.ArgumentList.Add(a);
         foreach (var (k, v) in env) psi.Environment[k] = v;
         using var proc = Process.Start(psi)!;

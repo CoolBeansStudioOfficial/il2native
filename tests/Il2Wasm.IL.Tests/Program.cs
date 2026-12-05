@@ -30,8 +30,8 @@ if (args.Length == 4 && args[0] == "framework")
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);
     return 0;
 }
-// (one program compiled as the cache mode compiles it, the child of IL2WASM_CACHE_PROC=1: cache-one <name> out.wasm)
-if (args.Length == 3 && args[0] == "cache-one") return CacheMode.One(args[1], args[2]);
+// (one program compiled as the cache mode (CacheMode.cs) compiles it, the child of IL2WASM_CACHE_PROC=1: cache-one <name> out.wasm)
+if (args.Length == 3 && args[0] == "cache-one") return CacheRunner.One(args[1], args[2]);
 if (args.Length == 2 && args[0] == "preinit-scan")
 {
     // (every static constructor of the framework's CoreLib and libraries interpreted, no module made: the outcome of each)
@@ -66,7 +66,7 @@ try
     if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);
     if (RuntimePrograms.Wants(filter) && Checks.FirstShard) RuntimePrograms.Run(c, filter);
     // (only by name: "cache [prefix]", every program compiled in each cache mode and the modules compared, CacheMode.cs)
-    if (filter == "cache") CacheMode.Run(c, args.Length > 1 ? args[1] : "");
+    if (filter == "cache") CacheRunner.Run(c, args.Length > 1 ? args[1] : "");
 }
 finally { try { Directory.Delete(Build.Dir, true); } catch { } }
 Console.WriteLine($"{c.Passed} passed, {c.Failed} failed");
