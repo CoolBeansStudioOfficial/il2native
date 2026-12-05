@@ -203,7 +203,10 @@ The adapter count is bounded by (slots reached × universal templates implementi
 - **Made arrays without canonical code (ruled 2026-12-05):** the made-type machinery (DynTypes records, Entry tables,
   `rt.exact_tid` in `Rt.TypeId`) is also on when the flow cannot follow the element of a reached array creator
   (`Array.CreateInstance*`, `MakeArrayType*`): `MadeTypesActive = CanonActive || that fact`. Canonical templates are
-  still made only by the OpenDefs rule; hello and bench stay byte-identical.
+  still made only by the OpenDefs rule; the machinery adds no byte to hello or bench. (Ruled 2026-12-05: piece C's
+  .NET-behaviour fixes in code hello and bench already reach, array assignability, GetLowerBound/GetLength/Rank
+  errors, the exact name in InvalidCast, the Array.Copy bounds check, are accepted ungated: hello +788 B, bench about
+  +2.2 KB on piece C's measurement. Known wrong behaviour is not kept to save bytes.)
 - **Rank above one.** `Array.CreateInstance(t, a, b)`, `MakeArrayType(2)` and `new T[n, m]` in shared code make an
   md-array record (definition `ArrayDef`, element id, rank) with the program's md-array layout (bounds and lengths
   after the header) and the exact id after the elements. Element access in shared code: `rt.md_addr(arr, i, j, ...,
