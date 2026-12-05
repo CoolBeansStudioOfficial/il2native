@@ -43,6 +43,8 @@ cannot place (Slot(T), such as a span over an array). Field and static reads nev
 | `SpanHelpers.ClearWithoutReferences` | `IntrinsicSignatures` (`IntrinsicWrites.NoReferences`) | Writes no key that a borrow, a persistent static or a type set reads. Its callers (Array.Clear, Span<T>.Clear, Buffer) reach it only when `RuntimeHelpers.IsReferenceOrContainsReferences<T>()` is false (lowering answers it with `Kinds.Counted`) or `ObjectHasReferences` says the array holds none. So the memory it zeroes holds no counted reference. `IL2WASM_NO_CLEAR_NO_REFS=1` treats it as Wild. |
 | `Array.Clear(Array)`, `Array.Clear(Array, int, int)`, `Il2WasmArrays.ClearCounted` | `Solver.ClearsElements` | On the runs that return, each writes only the elements of the array it is given: zeros over them, after releasing their old values (Array.Mono.cs, Boundary/Arrays.cs). |
 
+Tests: tests/Il2Wasm.IL.Tests/SolverChecks.cs covers the raw-store and clear contracts.
+
 ## The handoff proof's boundary (Memory/Handoff.cs, shift 3)
 
 The handoff proof (docs/design/SHIFT-3.md 2.3) decides which slots are handoff slots and which objects are Sendable: at
@@ -88,5 +90,3 @@ another thread is Shared, as before shift 3.
 
 Tests: t600–t609 (tests/Il2Wasm.IL.Tests/ThreadPrograms). t605 covers the weak-handle case: a job handed over a queue
 while its maker's weak handle is read back by the taker stays Shared.
-
-Tests: tests/Il2Wasm.IL.Tests/SolverChecks.cs covers the raw-store and clear contracts.
