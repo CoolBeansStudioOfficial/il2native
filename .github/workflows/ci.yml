@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@v4
       # cs2wasm (the C#-source compiler) is retired for good: fail if any of it comes back (docs/STATUS.md)
       - run: node tools/retired-check.mjs
+      # the self-hosted toolchain's NuGet client: a live restore from nuget.org equals NuGet's lock file (docs/SELFHOST-PROJECT.md)
+      - run: node tools/nuget-check.mjs
   tests:
     needs: retired
     runs-on: windows-latest

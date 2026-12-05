@@ -1,0 +1,31 @@
+[Information] Renderer: rendering 13 lines
+<!-- 2026-12-05 12:00 -->
+<h1 id="proof-4">Proof 4</h1>
+<p>Built <strong>without</strong> a .NET install:</p>
+<ul>
+<li>restored from <em>nuget.org</em></li>
+<li>compiled by Roslyn as WebAssembly</li>
+<li>compiled by il2wasm as WebAssembly</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>step</th>
+<th>tool</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C#</td>
+<td><code>csc.wasm</code></td>
+</tr>
+<tr>
+<td>IL</td>
+<td><code>il2wasm.wasm</code></td>
+</tr>
+</tbody>
+</table>
+same renderer: False
+same clock: True
+the=3, brown=1, dog=1
+[Debug] Renderer: done at 12:00

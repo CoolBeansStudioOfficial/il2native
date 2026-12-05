@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Proof 4's sample (SPEC 10, 13; docs/SELFHOST-PROJECT.md): a project with NuGet packages, restored and built to a
+       module by host/build.mjs with no .NET install (Roslyn and il2wasm as WebAssembly), the same bytes as the build
+       by their .NET builds (tools/selfhost-project.mjs). Markdig has no dependencies on net8.0 and later;
+       Microsoft.Extensions.Logging brings Microsoft.Extensions.DependencyInjection (restored) and the Abstractions and
+       Options packages, which .NET 11's framework provides (pruned, as the SDK does). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Markdig" Version="0.37.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.0" />
+  </ItemGroup>
+</Project>
