@@ -135,9 +135,23 @@ public sealed class ThreadEscape : IThreadFacts
         if (!_sol.Threaded || s_nothing) return false;
         if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
         if (All) return true;
-        if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids) return AnyShared(ids, v.Type);
-        return MayShare(_sol.ExactTypes(m, v), v.Type);
+        if (v.Op == Opc.LdNull) return false;
+        if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids && !ids.IsEmpty)
+        {
+            bool r = AnyShared(ids, v.Type);
+            if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: {(r ? "shared" : "local")} by tokens " + string.Join(", ", ids.Items.ToArray().Select(TokName)));
+            return r;
+        }
+        if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: by types");
+        return MayShare(NodeTypes(m, v), Declared(v.Type));
     }
+    /// <summary>The exact types of a node for the type-level answer. An empty set (no token, no type) for a reference that code computes
+    /// says the solve saw no value reach it: a method only reflection or a dispatch the solve cannot follow calls (t649: Ask&lt;T&gt;.Query on
+    /// instances MakeGenericType made, over a probe four threads capture). That is no evidence the value is local: the declared
+    /// type's cone answers (null).</summary>
+    IEnumerable<TypeDesc>? NodeTypes(MethodDesc m, Node v) => _sol.ExactTypes(m, v) is { } ex && ex.Any() ? ex : null;
+
+    static readonly string? s_nodeWhy = Environment.GetEnvironmentVariable("IL2WASM_THREADS_NODE_WHY") is { Length: > 0 } nw ? nw : null;
 
     /// <summary>For a trace: the shared tokens of a node's set.</summary>
     public string DescribeShared(MethodDesc m, Node v)
@@ -148,8 +162,13 @@ public sealed class ThreadEscape : IThreadFacts
         return ids.Count + " tokens, shared: " + string.Join("; ", ids.Items.ToArray().Where(i => _sharedTokens.Contains(i)).Take(6).Select(i => _sol.TokenName(i)));
     }
 
+    /// <summary>The declared type a node's objects are filtered by: none for a type of shared canonical code (__Canon, List&lt;__Canon&gt;), whose
+    /// objects are of any instance's type, which casts to no canonical form (t649: a C5 under Ask&lt;__Canon&gt;.Query's `o is T`).</summary>
+    static TypeDesc? Declared(TypeDesc? t) => t != null && t.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) ? null : t;
+
     bool AnyShared(IdSet ids, TypeDesc? declared)
     {
+        declared = Declared(declared);
         foreach (int i in ids.Items) if (_sharedTokens!.Contains(i) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
         return false;
     }
@@ -478,7 +497,7 @@ public sealed class ThreadEscape : IThreadFacts
             if (known && c <= cur) return false;
             cls[t] = c;
             if (!known && !saidString && s_trace && !_sol.IsSiteToken(t) && _sol.TokenType(t).IsString) { saidString = true; Trace("the unknown string is shared by " + cause); }
-            if (s_trace && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") is { Length: > 0 } sw && _sol.TokenName(t).Contains(sw)) Trace("token " + _sol.TokenName(t) + " is " + (c == ThreadClass.Shared ? "shared" : "sendable") + " by " + cause);
+            if (s_trace && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") is { Length: > 0 } sw && TokName(t).Contains(sw)) Trace("token " + TokName(t) + " is " + (c == ThreadClass.Shared ? "shared" : "sendable") + " by " + cause);
             work.Enqueue(t);
             return true;
         }
@@ -614,6 +633,8 @@ public sealed class ThreadEscape : IThreadFacts
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, ThreadClass> _fieldClass = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, bool), ThreadClass> _elemClass = new();
 
+    string TokName(int t) => _sol.TokenName(t) is var n && n != "?" ? n : (_sol.IsSiteToken(t) ? "" : "unknown ") + _sol.TokenType(t) + " at site #" + t;
+
     ThreadClass ClassOfToken(int t) => _sharedTokens == null || !_sharedTokens.Contains(t) ? ThreadClass.Local : _sendable != null && _sendable.Contains(t) ? ThreadClass.Sendable : ThreadClass.Shared;
 
     /// <summary>The class of one token (for the handoff proof and the tests).</summary>
@@ -621,6 +642,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     ThreadClass JoinOf(IdSet ids, TypeDesc? declared)
     {
+        declared = Declared(declared);
         var c = ThreadClass.Local;
         foreach (int i in ids.Items)
         {
@@ -636,7 +658,7 @@ public sealed class ThreadEscape : IThreadFacts
         if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
         if (s_expLocalIn != null && m.ToString()!.Contains(s_expLocalIn)) return ThreadClass.Local;
         if (All) return ThreadClass.Shared;
-        if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids) return JoinOf(ids, v.Type);
+        if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { IsEmpty: false } ids) return JoinOf(ids, v.Type);
         return MayShareNode(m, v) ? ThreadClass.Shared : ThreadClass.Local;
     }
 
