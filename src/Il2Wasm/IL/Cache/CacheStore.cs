@@ -15,9 +15,10 @@ public enum QueryKind : byte { Import = 1, Lowered = 3 }
 /// <summary>What a store did in one compile (IL2WASM_CACHE_STATS=1 prints it).</summary>
 public sealed class CacheStats
 {
-    public long Hits, Misses, Puts, Duplicates, BytesRead, BytesWritten, SegmentsLoaded, SegmentsIgnored, SegmentsWritten, SegmentsDropped;
+    /// <summary>Uncacheable: computations a codec refused (CacheUnsupportedException), counted by the caller.</summary>
+    public long Hits, Misses, Puts, Duplicates, Uncacheable, BytesRead, BytesWritten, SegmentsLoaded, SegmentsIgnored, SegmentsWritten, SegmentsDropped;
     public override string ToString() =>
-        $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there); read {BytesRead} bytes from {SegmentsLoaded} segments ({SegmentsIgnored} ignored), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
+        $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there), {Uncacheable} uncacheable; read {BytesRead} bytes from {SegmentsLoaded} segments ({SegmentsIgnored} ignored), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
 }
 
 /// <summary>The persistent store (docs/design/SHIFT-1.md 3.3, 4.5): byte keys to byte values, per query kind and tier.
@@ -98,6 +99,8 @@ public sealed class CacheStore : IDisposable
     }
 
     public CacheMode Mode => _settings.Mode;
+    /// <summary>The switches this store was opened with (the compile's, taken once at its start).</summary>
+    public CacheSettings Settings => _settings;
     public CacheStats Stats { get; } = new();
 
     string TierDir(Tier t) => Path.Combine(_configDir, (t == Tier.Framework ? "fw-" : "prog-") + _config.TierHash(t));

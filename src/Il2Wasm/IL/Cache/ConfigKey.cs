@@ -93,7 +93,9 @@ public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long
 {
     public const long DefaultCap = 2048L << 20;
 
-    /// <summary>Off until piece 4 shows every suite byte-identical (then the default becomes on).</summary>
+    /// <summary>The switches as they are now. Call once at the start of a compile and pass the value down (shift 1's
+    /// RULE: never kept in a static, since piece 4's runner changes them between compiles in one process). Off until
+    /// piece 4 shows every suite byte-identical (then the default becomes on).</summary>
     public static CacheSettings FromEnvironment()
     {
         var mode = Environment.GetEnvironmentVariable("IL2WASM_CACHE") switch

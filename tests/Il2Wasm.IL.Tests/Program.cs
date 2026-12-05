@@ -55,6 +55,7 @@ try
         if (c.Wants("sigs")) SignatureChecks.Run(c);
         if (c.Wants("groups")) GroupChecks.Run(c);
         if (c.Wants("importcache") && Checks.FirstShard) ImportCacheChecks.Run(c);
+        if (c.Wants("cachechecks")) CacheChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
