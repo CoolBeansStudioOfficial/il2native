@@ -142,9 +142,11 @@ A `Task` or `Task<T>` result: the glue gives the promise an id and returns it; t
 for it (`WebBinding.Track`). When the promise settles, the glue calls `il2wasm_web_resolve<n>(id, value)` (one per
 result type) or `il2wasm_web_reject(id, exception)`, and the task completes there: its synchronous continuations run in
 that export. A program's `await` needs the page's event loop to give control back to the browser between the call and
-the settlement: that is the event loop work (branch `work/web-eventloop`); this binding only connects the promise to the
-task. Until the loop is there, a program that blocks on such a task in `Main` waits forever, as a .NET program that waits
-for what never comes hangs.
+the settlement: that is the event loop work (branch `work/web-eventloop`: `host/run.mjs --no-block`, where a package's
+JavaScript may call the module's exports from the host's loop at any time, which is what the settle exports are). This
+binding only connects the promise to the task. Under `host/run.mjs` as it is on main, Main returns, the host's loop runs
+the promise's callbacks, and the settled task's continuations run (WebBindingProbe's `Later`). A program that blocks on
+such a task in `Main` waits forever, as a .NET program that waits for what never comes hangs.
 
 ## 3. Lifetimes
 

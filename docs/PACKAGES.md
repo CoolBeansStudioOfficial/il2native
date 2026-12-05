@@ -104,3 +104,6 @@ the program uses next to the module and lists them in the `il2wasm.hostimports` 
 which are roots. Nothing about it is special to one package: a web framework, an engine package and a test use the
 same path, and a host that wants a module to have less supplies other functions. Check: `node tools/host-imports-check.mjs`
 (tests/Packages/HostImportProbe, shipped and checked).
+
+A Web API package (generated from WebIDL) marks its P/Invokes `[WebMember]` instead and carries no JavaScript: the
+compiler's binding backend writes the glue for the members the program reaches (docs/WEB-BINDINGS.md).
