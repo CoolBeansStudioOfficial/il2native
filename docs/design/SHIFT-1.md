@@ -62,9 +62,28 @@ Per phase, summed over the rounds (ms):
 
 ### 1.4 The self-build
 
-<!-- filled from the measurement run; see the STATUS message in shift-1 for the raw log -->
-Run in progress at the time of the first push; the table is completed in the next commit. Seen so far: round 0's reach
-takes 24.5 s and 1.4 GB, then the threaded restart, round 0 again 21.3 s to 2.0 GB, signatures 3.3 s at 2.3 GB.
+`il2wasm il2wasm.dll -o self.wasm --max-pages 65536`, heap cap 12 GB (`DOTNET_GCHeapHardLimit=0x300000000`), alone
+in the 4-core, 15 GB container. **It did not finish: stopped after 75.8 min** (81 min CPU), during round 1's solve.
+
+| phase | time | private bytes after | heap after |
+|---|---|---|---|
+| r0 reach (unthreaded) | 24.5 s | 1.4 GB | 1.0 GB |
+| threaded restart: r0 reach again | 21.3 s | 2.0 GB | 1.6 GB |
+| r0 type sets, groups, released, signatures | 19.6 s | 2.3 GB | 1.8 GB |
+| **r0 lower** | **2,734 s (45.6 min)** | **11.3 GB** | **11.0 GB** |
+| r1 reach | 357 s (r0's: 21 s) | 11.5 GB | 10.8 GB |
+| stopped in r1's solve | at 2,801 + 357 s | 12.4 GB RSS | |
+
+What it says:
+- Round 0's lowering alone grows the heap by 9 GB, and with the heap near the 12 GB cap every later phase runs 10–17×
+  slower (r1's reach: 357 s against r0's 21 s): the garbage collector, not the work, sets the pace from there on.
+  (SELFHOST-IL.md's 393–503 s for the whole build is from the owner's 24-core desk with more memory; this container
+  cannot reproduce it.) The lowering was single-threaded (the main thread at 100%, GC threads mostly idle) until the
+  heap neared the cap.
+- The rounds multiply this: rounds 1–7 would each repeat reach, solve and lowering under the same pressure.
+- So for the self-build the order of causes is: memory held across a round (shift 5's round state, shift 6's single
+  lowering), then the repeated rounds (shift 6), then serial lowering (shift 1 piece 5), then the framework's share of
+  import and lowering (shift 1 pieces 2–3). NativeAOT-LLVM: 80 s / 8.7 GB for the same project.
 
 ## 2. Why not "compile CoreLib to an object file once"
 
