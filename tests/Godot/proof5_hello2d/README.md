@@ -40,10 +40,12 @@ Requirements: .NET SDK 11, Node 24, `dotnet build il2wasm.sln -c Release` and `n
 |---|---|
 | stock editor and template | editor zip SHA-512 equal to the release's; `web_nothreads_release.zip` 10,245,903 bytes, CRC-32 equal to the archive's; the page's engine reports `v4.7.2.stable.official.ed1daf0bf` (`index.wasm` 39,514,754 bytes) |
 | oracle on Linux | `oracle-calls.txt` (1,667 lines) and `oracle-calls-panic.txt` (1,669) byte for byte the committed ones, which were recorded on Windows |
-| the game's module | 24,435,379 bytes, compiled in 5 min 15 s to 6 min 20 s (4 cores) |
+| the game's module | 24,435,379 to 24,435,382 bytes (the SDK writes the git commit into the game assembly's version: a commit between builds changes it), compiled in 5 min 15 s to 6 min 3 s (4 cores) |
 | `stub`, `stub --panic` | pass: 1,667 and 1,669 lines equal (1,666 and 1,667 engine calls); 0.65 s for the 170 frames |
 | `check`, `check --panic` (stock web template, headless Chromium) | pass: 1,667 and 1,669 lines equal; 1,673 round trips to the engine |
-| the scripts' time per frame (`check`, 169 frames) | mean 0.88 ms, median 0.71, p99 4.74, worst 6.67 (frame 0); the module and the bridge's JavaScript alone (less the engine's answers): mean 0.43, median 0.37, worst 3.35 ms |
+| the scripts' time per frame (`check`, 169 frames, two runs) | mean 0.77 to 0.88 ms, median 0.64 to 0.71, p99 2.7 to 4.7, worst 6.4 to 6.7 (frame 0); the module and the bridge's JavaScript alone (less the engine's answers): mean 0.39 to 0.43, median 0.34 to 0.37, worst 3.0 to 3.4 ms |
+| the same, `check --panic` | mean 1.33 ms, median 0.77, p99 5.9, **worst 74.7 ms**: the frame whose script throws (the exception's stack trace, with file and line, is made then) |
+| `node tools/proof5.mjs ci --oracle` | all seven steps pass (fetch, oracle equal to the committed logs, web, stub, stub --panic, check, check --panic) |
 
 ## How the module meets the engine
 
@@ -112,6 +114,8 @@ build machine (panic log only).
   compare with; the frame times above are il2wasm's alone, and most of a frame's script time is the bridge (each engine
   call crosses JavaScript and GDScript, far from SPEC 7.6's 3 to 5 ns). A fair comparison would put both builds behind
   the same bridge, or both in one engine build with a native call path.
+- **A frame spike when a script throws**: 74.7 ms for the frame of the panic key (building the stack trace text the
+  engine's error report gets). Not looked into: how much is the first read of the module's debug sections.
 - **Error output differs from .NET's** (not in the compared log, which has the engine calls and prints): in the panic
   run the module's stack trace gives `List.get_Item` the caller's file and line (`Character.cs:line 78`, .NET: no file),
   has no file and line for GodotSharp's frames (.NET reads GodotSharp.pdb), and `GD.PushError`'s caller comes out as
