@@ -250,7 +250,10 @@ public sealed partial class IlCompiler
             Vlq(0);
         }
         var json = new StringBuilder("{\"version\":3,\"sources\":[");
-        for (int i = 0; i < _files.Count; i++) { if (i > 0) json.Append(','); json.Append(System.Text.Json.JsonSerializer.Serialize(_files[i].Replace('\\', '/'))); }
+        // (a JSON string as JsonSerializer.Serialize(string) writes it, the same default encoder, without the reflection-based
+        // serializer: in the self-hosted compiler that serializer's member queries on types it cannot follow kept every
+        // member of every constructed type, Roslyn's through the plugin API included, docs/SELFHOST-IL.md)
+        for (int i = 0; i < _files.Count; i++) { if (i > 0) json.Append(','); json.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(_files[i].Replace('\\', '/')).Value).Append('"'); }
         json.Append("],\"names\":[],\"mappings\":\"").Append(sb).Append("\"}");
         return json.ToString();
     }
