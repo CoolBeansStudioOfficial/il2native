@@ -1,70 +1,245 @@
 #nullable enable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using Il2Wasm.IL.Memory;
 using Internal.TypeSystem;
 
-// The prototype's dependency source over today's method summaries (docs/design/SHIFT-6.md 4.1): a method's import gives
-// its calls (those in blocks the import's constant propagation found executable), the slots it calls, the types it makes
-// and the static constructors it may start; a slot's implementations are conditional on the types constructed. No
-// whole-program facts yet: the import reads none (piece core adds the cells, piece needs lowering's own dependencies).
+// The dependency source over today's imports and method summaries (docs/design/SHIFT-6.md 2.2, 2.3, 4.1): the program
+// reached from its roots by the engine, with the facts as cells in the same fixed point.
+// - MethodNode: the method's import (IL, SCCP, the import with its decisions) reads the facts through RoundFacts in its
+//   EngineMode, which reads the engine's cells through the node's view: each read recorded, so that the import is made
+//   again when what it read descends. Its dependencies are the calls whose blocks are executable under what it read, the
+//   slots it calls, the types it makes and the static constructors it may start; its contributions are what
+//   ProgramFacts.Merge records in a round: each call's arguments, each field store, each static written, its return, the
+//   types Unsafe.As reinterprets, and Bottom for the arguments of what it reaches other than by a call it saw.
+// - ConstructedNode: the type is added to the constructed set ('x' all) and to the set under each of its bases and
+//   interfaces ('c'); its finalizer.
+// - SlotUseNode: the slot's implementations over the constructed types (dynamic: read from the constructed set, and found
+//   again as it grows); each is added to the slot's set ('i'), and its arguments are unknown (a dispatch).
+// - InitNode: the static constructor, unless the compiler runs it at compile time (Lower/Preinit): then the objects it
+//   leaves are constructed and their stores are field contributions; it is reached after all when a reference static it
+//   sets is written by reached code (a read of 'w').
+// - RootNode: the entry, the exports, the plugins' and the state exports, string (the runtime's own allocation).
+// The idioms are off inside the engine (ProgramFacts.NoIdioms) until piece idioms makes them monotone; lowering is still
+// fed by the rounds (piece needs makes the switch). il2wasm's code.
 namespace Il2Wasm.IL.Reach.Dataflow;
 
-public sealed class MethodSource(IReachHost host) : IDependencySource
+/// <summary>What the method source needs of the compiler beyond IReachHost (Lower/IlCompiler's part in this file).</summary>
+public interface IDataflowHost : IReachHost
 {
-    static readonly Cell AllConstructed = new('c', "all");
-    public int Imports;
+    ProgramFacts ProgramFacts { get; }
+    /// <summary>The compile-time run of a type's static constructor: the statics it leaves (null: it cannot run at compile time).</summary>
+    PreinitStatics? Preinit(MetadataType t);
+    /// <summary>The methods code outside the program calls: the entry, the exports, the plugins' and the state exports.</summary>
+    IEnumerable<MethodDesc> Roots(MethodDesc? entry);
+}
+
+/// <summary>A static constructor run at compile time: each static's value as a fact (null: not one), whether a reference
+/// static is set (a later store makes the constructor run after all), and the objects it leaves with their field stores.</summary>
+public sealed record PreinitStatics(
+    IReadOnlyList<(FieldDesc Field, bool Counted)> Statics,
+    IReadOnlyList<TypeDesc> Objects,
+    IReadOnlyList<(FieldDesc Field, Val Value)> Stores);
+
+public sealed class MethodSource : IDependencySource, ISummarySource
+{
+    internal static readonly Cell AllConstructed = new('x', "all");
+    readonly IDataflowHost _host;
+    readonly RoundFacts _view;
+    readonly ConcurrentDictionary<MethodDesc, MethodSummary> _summaries = new();
+    readonly IReadOnlyList<MethodDesc> _roots;
+    public int Imports, Hits;
+
+    public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
+    {
+        _host = host;
+        _roots = roots;
+        var p = host.ProgramFacts;
+        // (the engine's view of the facts: every read a cell of the engine, through the node being processed)
+        _view = new RoundFacts([], new(), [], new(), new()) { Optimistic = true, EngineMode = true, PreinitValue = p.PreinitStatic };
+        p.Previous = _view;
+        p.OnChange = null;
+        p.NoIdioms = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_IDIOMS") != "1";
+    }
 
     public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or SlotUseNode or InitNode or RootNode;
 
+    public MethodSummary? Summary(MethodDesc m) => _summaries.TryGetValue(m, out var s) ? s : null;
+
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
-        switch (n)
+        var before = RoundFacts.Current;
+        RoundFacts.Current = facts;
+        try
         {
-            case MethodNode { Method: var m }:
+            switch (n)
             {
-                Imports++;
-                if (host.Import(m)?.Summary is not { } s) return;
-                foreach (var c in s.Calls)
-                    // (a call target counts once its block is executable under what the import saw; function pointers always)
-                    if (!s.CallTargets.Contains(c) || s.Direct.Contains(c) || s.FunctionPointers.Contains(c)) sink.Static(new MethodNode(c), "call");
-                foreach (var slot in s.Slots) sink.Static(new SlotUseNode(slot), "callvirt");
-                foreach (var t in s.Constructs) sink.Static(new ConstructedNode(t), "new");
-                foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
-                break;
+                case MethodNode { Method: var m }: Method(m, sink); break;
+                case ConstructedNode { Type: var t }: Constructed(t, sink); break;
+                case SlotUseNode { Slot: var slot }: Slot(slot, facts, sink); break;
+                case InitNode { Type: var t }: Init(t, sink); break;
+                case RootNode:
+                    foreach (var m in _roots) { sink.Static(new MethodNode(m), "root"); Unknown(m, sink); }
+                    sink.Static(new ConstructedNode(StringType), "the runtime's strings");
+                    break;
             }
-            case ConstructedNode { Type: var t }:
-                sink.Add(AllConstructed, t);
-                foreach (var m in host.TypeEdges(t)) sink.Static(new MethodNode(m), "type edge");
-                break;
-            case SlotUseNode { Slot: var slot }:
-                // (the implementations over the types constructed so far; processed again as the set grows)
-                foreach (TypeDesc t in facts.Set(AllConstructed))
-                    if (host.Resolve(t, slot) is { } impl) sink.Static(new MethodNode(impl), "implementation on " + t);
-                break;
-            case InitNode { Type: var it }:
-                if (it.GetStaticConstructor() is { } cctor) sink.Static(new MethodNode(cctor), "cctor");
-                break;
+        }
+        finally { RoundFacts.Current = before; }
+    }
+
+    TypeDesc StringType => (_roots.FirstOrDefault()?.Context ?? throw new InvalidOperationException("dataflow: no roots")).GetWellKnownType(WellKnownType.String);
+
+    /// <summary>A method reached other than by a call the import saw (a root, a dispatch, a function pointer, a finalizer):
+    /// its arguments are not known.</summary>
+    static void Unknown(MethodDesc m, IDepSink sink)
+    {
+        int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
+        for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
+    }
+
+    void Method(MethodDesc m, IDepSink sink)
+    {
+        // (an intrinsic is expanded where it is called; its own body is never lowered: as the worklist)
+        if (_host.LoweredInline(m)) return;
+        System.Threading.Interlocked.Increment(ref Imports);
+        if (_host.Import(m) is not { Summary: { } s } u) return;
+        u.Body = null;
+        _summaries[m] = s;
+        foreach (var c in s.Calls)
+        {
+            // (a call's edge counts once its block is executable under what the import read; function pointers always)
+            if (s.CallTargets.Contains(c) && !s.Direct.Contains(c) && !s.FunctionPointers.Contains(c)) continue;
+            sink.Static(new MethodNode(c), "call");
+            if (!s.Direct.Contains(c)) Unknown(c, sink);
+        }
+        foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
+        foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
+        foreach (var f in s.StaticsWritten) sink.Static(new InitNode(f.OwningType), "static written");
+        foreach (var t in s.Constructs) sink.Static(new ConstructedNode(t), "new");
+        foreach (var slot in s.Slots) sink.Static(new SlotUseNode(slot), "callvirt");
+        // (once a mark can be set, every destroy calls ObjectMarks.OnDestroy and a finalizable one OnFinalize: Solver.MarksReached)
+        if (m.GetName() == "SetAt" && m.OwningType is MetadataType om && om.GetName() == "ObjectMarks" && om.GetNamespace() == "Il2Wasm.Runtime")
+            foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.Static(new MethodNode(x), "object marks"); Unknown(x, sink); }
+
+        // (the facts: what ProgramFacts.Merge records, as contributions to the cells)
+        foreach (var (c, args) in s.ArgMeets)
+            for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
+        foreach (var (f, v, address) in s.FieldStores) sink.Contribute(new Cell('f', f), address ? Val.Bottom : v);
+        foreach (var f in s.StaticsWritten)
+        {
+            sink.Contribute(new Cell('w', f), Val.Bottom);
+            sink.Contribute(new Cell('w', f.GetTypicalFieldDefinition()), Val.Bottom);
+        }
+        foreach (var fm in s.FunctionPointers) Unknown(fm, sink);
+        foreach (var t in s.Aliased) sink.Add(RoundFacts.AliasedCell, t);
+        sink.Contribute(new Cell('r', m), s.Return ?? Val.Bottom);
+        sink.Contribute(new Cell('h', m), Val.Bottom);
+    }
+
+    void Constructed(TypeDesc t, IDepSink sink)
+    {
+        sink.Add(AllConstructed, t);
+        for (TypeDesc? b = t; b != null; b = b.BaseType) sink.Add(new Cell('c', b), t);
+        foreach (var i in t.RuntimeInterfaces) sink.Add(new Cell('c', i), t);
+        foreach (var m in _host.TypeEdges(t)) { sink.Static(new MethodNode(m), "type edge"); Unknown(m, sink); }
+    }
+
+    // (a slot's implementations found so far and how far into the constructed list it looked: the list only grows, so the
+    // next processing looks at the new types only, and declares the ones before again)
+    readonly Dictionary<MethodDesc, (int UpTo, List<(TypeDesc Type, MethodDesc Impl)> Impls)> _slots = new();
+    readonly List<TypeDesc> _constructed = [];
+    Il2Wasm.IL.Lower.DispatchIndex? _index;
+
+    void Slot(MethodDesc slot, IFactView facts, IDepSink sink)
+    {
+        var all = facts.Set(AllConstructed);
+        if (_constructed.Count < all.Count) foreach (TypeDesc t in all.Skip(_constructed.Count)) _constructed.Add(t);
+        int n = all.Count;
+        if (!_slots.TryGetValue(slot, out var st)) st = (0, []);
+        if (st.UpTo < n)
+        {
+            _index ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
+            foreach (int i in _index.Candidates(_constructed, slot.OwningType, st.UpTo, n))
+                if (_host.Resolve(_constructed[i], slot) is { } impl) st.Impls.Add((_constructed[i], impl));
+            st = (n, st.Impls);
+            _slots[slot] = st;
+        }
+        foreach (var (t, impl) in st.Impls)
+        {
+            sink.Static(new MethodNode(impl), "implementation on " + t);
+            sink.Add(new Cell('i', slot), impl);
+            Unknown(impl, sink);
         }
     }
 
-    /// <summary>IL2WASM_DATAFLOW=1 (prototype): the program reached by the engine from the given roots, beside today's
-    /// rounds, which still make the module. Prints what it marked and how long it took.</summary>
-    public static void Probe(IReachHost host, IEnumerable<MethodDesc> roots)
+    void Init(TypeDesc t, IDepSink sink)
+    {
+        if (t is not MetadataType { HasStaticConstructor: true } mt || mt.GetStaticConstructor() is not { } cctor) return;
+        if (_host.Preinit(mt) is { } pre)
+        {
+            // (the objects it leaves and their stores are there whether or not it runs at compile time in the end: declared
+            // always, so the dependencies only grow when a store below makes it run after all)
+            foreach (var o in pre.Objects) sink.Static(new ConstructedNode(o), "preinitialized by " + mt);
+            foreach (var (f, v) in pre.Stores) sink.Contribute(new Cell('f', f), v);
+            // (a reference static it sets that reached code also writes: it runs at run time after all)
+            bool written = false;
+            foreach (var (f, counted) in pre.Statics) if (counted && _view.Written(f)) { written = true; break; }
+            if (!written) return;
+        }
+        sink.Static(new MethodNode(cctor), "cctor");
+        Unknown(cctor, sink);
+    }
+
+    /// <summary>The non-fact configuration an import depends on, as text (EngineOptions.ImportConfig, SHIFT-6.md 3.7): every
+    /// IL2WASM_ switch that is not an output or a trace, the threads and checked builds, and each plugin's path and content
+    /// hash.</summary>
+    public static string ImportConfig(bool threads, bool isChecked, IEnumerable<string> pluginPaths)
+    {
+        var parts = new List<string> { "threads=" + threads, "checked=" + isChecked };
+        foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+        {
+            var k = (string)e.Key;
+            if (!k.StartsWith("IL2WASM_", StringComparison.Ordinal) || k.EndsWith("_FILE", StringComparison.Ordinal) || k.EndsWith("_GRAPH", StringComparison.Ordinal)
+                || k.EndsWith("_TRACE", StringComparison.Ordinal) || k.EndsWith("_DUMP", StringComparison.Ordinal) || k.EndsWith("_REACH", StringComparison.Ordinal)
+                || k is "IL2WASM_NAMES" or "IL2WASM_SHARD" or "IL2WASM_IL_CHECKED") continue;
+            parts.Add(k + "=" + e.Value);
+        }
+        foreach (var p in pluginPaths)
+        {
+            string hash = System.IO.File.Exists(p) ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(p))) : "missing";
+            parts.Add("plugin " + p + " " + hash);
+        }
+        parts.Sort(StringComparer.Ordinal);
+        return string.Join("\n", parts);
+    }
+
+    /// <summary>IL2WASM_DATAFLOW=1: the program reached by the engine from the compiler's roots, beside today's rounds, which
+    /// still make the module (piece needs switches lowering over). Prints what it marked and how long it took;
+    /// IL2WASM_DATAFLOW_GRAPH=file writes the graph.</summary>
+    public static Result Probe(IReachHost host, IEnumerable<MethodDesc> roots)
     {
         var sw = Stopwatch.StartNew();
-        var src = new MethodSource(host);
-        var e = new Engine([src]);
-        foreach (var m in roots) e.Root(new MethodNode(m), "root");
+        var h = (IDataflowHost)host;
+        var rootList = h.Roots(roots.FirstOrDefault()).Concat(roots).Distinct().ToList();
+        // (the import cache, across the imports the engine makes again: its key is the reads' answers, SHIFT-6.md 3.7)
+        if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
+        var src = new MethodSource(h, rootList);
+        var o = new EngineOptions { ImportConfig = h is Il2Wasm.IL.Lower.IlCompiler c ? c.DataflowImportConfig() : "" };
+        var e = new Engine([src], o);
+        e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         var methods = r.NodesOf<MethodNode>().Count();
-        Console.Error.WriteLine($"dataflow: {methods} methods, {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots marked; {src.Imports} imports, {e.Processed} processed, {e.Redone} redone; {sw.ElapsedMilliseconds} ms");
+        var liveMethods = r.LiveNodes.OfType<MethodNode>().Count();
+        var cache = h.ProgramFacts.Cache;
+        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots, {r.NodesOf<InitNode>().Count()} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(e.Violations > 0 ? $", {e.Violations} check violations" : "")}; {sw.ElapsedMilliseconds} ms");
         if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g)
         {
             using var w = new System.IO.StreamWriter(g);
             r.WriteGraph(w);
         }
+        return r;
     }
 }
