@@ -7,6 +7,7 @@ using Il2Wasm.IL.Memory;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
 using WOp = Il2Wasm.Wasm.Op;
 
 namespace Il2Wasm.IL.Lower;
@@ -177,6 +178,16 @@ sealed partial class FunctionLowering
     /// unwound; a handler's entry starts from everything its try's blocks may hold; a finally's end flows to its
     /// leave targets. A dead end (a call that never returns) still holds what it holds: the walk never forgets a
     /// count that no operation consumed.</summary>
+    /// <summary>A call the compiler may expand in place (IlCompiler.TryIntrinsic: an Il2Wasm.Runtime intrinsic, an
+    /// upstream one, RuntimeType's activation): a superset, read before anything is emitted.</summary>
+    static bool ExpandsInline(Node n)
+    {
+        if (n.Op != Opc.Call || n.X is not MethodDesc m) return false;
+        if (m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")) return true;
+        if (IlCompiler.IsUpstreamIntrinsic(m)) return true;
+        return m.OwningType is MetadataType t && t.GetName() == "RuntimeType" && t.GetNamespace() == "System";
+    }
+
     partial void FindUnwindFree()
     {
         if (s_noUnwindElide || _own.Own.IsEmpty) return;
@@ -200,8 +211,16 @@ sealed partial class FunctionLowering
                 foreach (var n in b.Code)
                 {
                     bool call = n.Op is Opc.Call or Opc.NewObj or Opc.CallI;
+                    // (a call clears what it is handed before it is made, so a throw out of the callee is the callee's;
+                    // an intrinsic's expansion clears it after, so a throw inside it, Interlocked.Exchange on a null
+                    // location, still finds the operand the caller's)
+                    bool after = call && ExpandsInline(n);
+                    if (after && MayThrow(n)) foreach (var v in cur) thrown.Add(v);
                     if (call) for (int i = 0; i < n.A.Length; i++) if (ArgMoves(n, i)) cur.Remove(n.A[i]);
-                    if (MayThrow(n)) foreach (var v in cur) thrown.Add(v);
+                    if (!after && MayThrow(n)) foreach (var v in cur) thrown.Add(v);
+                    // (a newobj's object is the caller's while its constructor runs: a constructor that throws leaves it
+                    // to the caller's unwinding)
+                    if (n.Op == Opc.NewObj && cand.Contains(n) && MayThrow(n)) thrown.Add(n);
                     if (n.Op == Opc.Release && n.A.Length > 0) cur.Remove(n.A[0]);
                     for (int i = 0; i < n.A.Length && i < 32; i++) if ((n.Moves & (1u << i)) != 0) cur.Remove(n.A[i]);
                     if (cand.Contains(n)) { cur.Add(n); ever.Add(n); }

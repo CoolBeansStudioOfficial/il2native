@@ -470,6 +470,10 @@ public static class Plan
                         // (and a cast, castclass or isinst: the same object or null, 2.1's forwarding operations)
                         if (!(IsForwardingAs(v) || !s_noCastForward && v.Op is Opc.CastClass or Opc.IsInst && v.Kind == VK.Ref && v.A.Length == 1 && v.A[0].Kind == VK.Ref) || !_kind.ContainsKey(v)) continue;
                         if (v.Op is Opc.CastClass or Opc.IsInst && KindOf(v) == OwnKind.Guaranteed) continue;
+                        // (not a cast of a handler's value, `catch (Exception) when (...)`: the exception in flight's count
+                        // is the runtime's, and a filter that throws re-enters the dispatch while the borrow is out (r04's
+                        // ThrowingFilter, checked: a retain of a freed object). Handlers are cold; counted as before)
+                        if (v.Op is Opc.CastClass or Opc.IsInst && v.A[0].Op == Opc.CatchVal) continue;
                         var a = v.A[0];
                         var k = KindOf(a);
                         if (k == OwnKind.Trivial) { _kind[v] = OwnKind.Trivial; _path.Remove(v); }
