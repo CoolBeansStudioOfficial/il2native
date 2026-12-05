@@ -212,7 +212,7 @@ sealed partial class FunctionLowering
     bool StoreStructLocked(int dst, Node v, TypeDesc t, bool moved, Node site)
     {
         if (!LockedRefs || !Kinds.Counted(t) || site.Op == Opc.VarSt || !OldReleased(site) || !SlotShared(site)) return false;
-        E.Get(dst); Get(v); E.Call(C.StructStoreLockedFn(t, moved));
+        E.Get(dst); Get(v); { bool done = false; UniversalLocked(t, moved ? 1 : 0, ref done); if (!done) E.Call(C.StructStoreLockedFn(t, moved)); }
         if (moved) Clear(v);
         return true;
     }
@@ -223,9 +223,15 @@ sealed partial class FunctionLowering
     {
         if (!LockedRefs || !Kinds.Counted(t) || !LoadRetains(n) || !SlotShared(n)) return false;
         Rc(n, LoadCategory(n));
-        Get(n); E.Get(src); E.Call(C.StructLoadLockedFn(t));
+        Get(n); E.Get(src); { bool done = false; UniversalLocked(t, 2, ref done); if (!done) E.Call(C.StructLoadLockedFn(t)); }
         return true;
     }
+
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 23:18 item 6): the locked copy of a struct of a universal type, whose
+    /// size is its run-time descriptor's (the per-type helpers above copy only __UniversalCanon's compile-time bytes). The
+    /// destination and the source are on the stack; kind 0 a store, 1 a moved store, 2 a load. Sets done when it emitted the
+    /// copy; piece B's implementation tests the type itself (Kinds.IsUniversal). Without piece B's file it compiles away.</summary>
+    partial void UniversalLocked(TypeDesc t, int kind, ref bool done);
 
     /// <summary>A store into a slot a cycle can close through, in the threaded build (Lower/Groups.cs's StoreLinked):
     /// the link, the exchange and the unlink are one step, the store's region, with the container's group locked and
