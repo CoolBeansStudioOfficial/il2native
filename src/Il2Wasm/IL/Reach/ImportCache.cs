@@ -193,7 +193,7 @@ public sealed class ImportCache
 
     /// <summary>The store's side of the cache for one compile: opened at the first import that consults it, with the
     /// configuration read then (the compile's switches are set before its first round imports).</summary>
-    sealed class PersistedImports : IDisposable
+    internal sealed class PersistedImports : IDisposable
     {
         /// <summary>Entries kept per method and tier (distinct answer sets: a method a few programs import differently).</summary>
         public const int Variants = 8;
@@ -227,13 +227,17 @@ public sealed class ImportCache
             Verify = settings.Mode == CacheMode.Verify; Stats = settings.Stats;
         }
 
+        /// <summary>The configuration key of the store opened last (ImportCacheChecks).</summary>
+        internal static ConfigKey? LastConfig;
+
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
         public static PersistedImports? Open(CacheSettings settings, Il2Wasm.IL.Types.IlContext ctx)
         {
             try
             {
                 var (key, isFramework, programTags, fwDir) = Config(ctx);
-                var store = CacheStore.Open(settings.Dir ?? CacheSettings.DefaultDir(fwDir), key, settings);
+                var store = CacheStore.OpenDefault(fwDir, key, settings);
+                LastConfig = key;
                 return store == null ? null : new PersistedImports(store, ctx, isFramework, programTags, settings);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -294,11 +298,14 @@ public sealed class ImportCache
 
         // ---- keys and entries
 
-        byte[] KeyOf(MethodDesc m, int slot)
+        byte[] KeyOf(MethodDesc m, int slot) => KeyFor(_symbols, m, slot);
+
+        /// <summary>The store key of a method's entry number <paramref name="slot"/> (ImportCacheChecks writes damaged entries under it).</summary>
+        internal static byte[] KeyFor(SymbolCodec symbols, MethodDesc m, int slot)
         {
             var w = new CacheWriter(64);
             w.Byte(KeyPrefix);
-            _symbols.Write(ref w, m);
+            symbols.Write(ref w, m);
             w.Count(slot);
             return w.ToArray();
         }

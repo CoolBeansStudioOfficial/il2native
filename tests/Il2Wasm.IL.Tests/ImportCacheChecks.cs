@@ -180,40 +180,24 @@ static class ImportCacheChecks
         c.True($"513 verify mode finds {a}'s entries equal to fresh imports of {b} ({vc.StoreVerified})", vc.StoreVerified > 0 && bVerify.AsSpan().SequenceEqual(bOff));
     }
 
-    /// <summary>Every stored import entry damaged inside a well-formed segment (its checksum recomputed): each one must be a miss.</summary>
+    /// <summary>Damaged entries written through the store under every key the compile's imports have (both tiers, the first
+    /// slots): a wrong format version, a truncated entry, and reads that do not decode. Each one must be a miss.</summary>
     static void Damaged(Checks c, string p, string dir)
     {
-        var (off, _) = Compile("off", dir, p);
-        Compile("on", dir, p);
-        int damaged = 0;
-        foreach (var seg in Directory.GetFiles(dir, "*.seg", SearchOption.AllDirectories)) damaged += DamageValues(seg);
+        var (off, oc) = Compile("off", dir, p);
+        var methods = oc.Entries().Select(e => e.Method).ToList();
+        Compile("on", dir + "-probe", p);   // (opens a store: its configuration key is this compile's)
+        var config = ImportCache.PersistedImports.LastConfig;
+        if (config == null || methods.Count == 0) { c.True($"514 {p}: a store was opened and imports kept", false); return; }
+        var symbols = new SymbolCodec((Il2Wasm.IL.Types.IlContext)methods[0].Context);
+        byte[][] bad = [[0xEE, 1, 2, 3], [ImportCodec.Version], [ImportCodec.Version, 5, 9, 0xFF, 0xFF]];
+        int written = 0;
+        using (var store = CacheStore.Open(dir, config, new CacheSettings(Il2Wasm.IL.Cache.CacheMode.On, dir, false, CacheSettings.DefaultCap))!)
+            foreach (var m in methods)
+                foreach (var tier in new[] { Tier.Framework, Tier.Program })
+                    for (int slot = 0; slot < bad.Length; slot++) { store.Put(QueryKind.Import, tier, ImportCache.PersistedImports.KeyFor(symbols, m, slot), bad[slot]); written++; }
         var (warm, wc) = Compile("on", dir, p);
-        c.True($"514 {damaged} damaged entries: every one a miss ({wc.StoreHits} hits), the module the off one", damaged > 0 && wc.StoreHits == 0 && warm.AsSpan().SequenceEqual(off));
-    }
-
-    /// <summary>Changes the first byte of every record's value (the entry's format version) and fixes the segment's checksum:
-    /// a well-formed segment of entries the import codec must refuse.</summary>
-    static int DamageValues(string seg)
-    {
-        var b = File.ReadAllBytes(seg);
-        const int trailer = 4 + 8 + 8;
-        int end = b.Length - trailer;
-        uint count = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(end));
-        var r = new CacheReader(b.AsSpan(0, end));
-        r.Raw(8); r.Byte(); r.String();
-        var offsets = new List<int>();
-        for (uint i = 0; i < count; i++)
-        {
-            r.Byte();
-            r.Raw(r.Count());
-            int vlen = r.Count();
-            if (vlen > 0) offsets.Add(r.Position);
-            r.Raw(vlen);
-        }
-        foreach (var o in offsets) b[o] = 0xEE;
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(end + 4), Checksum.Of(b.AsSpan(0, end)));
-        File.WriteAllBytes(seg, b);
-        return offsets.Count;
+        c.True($"514 {written} damaged entries: every one a miss ({wc.StoreHits} hits), the module the off one", written > 0 && wc.StoreHits == 0 && warm.AsSpan().SequenceEqual(off));
     }
 
     /// <summary>Structural equality of what ImportCodec writes: type-system entities by identity, the IR nodes the type flow
