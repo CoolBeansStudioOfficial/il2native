@@ -1,7 +1,7 @@
 # Shift 4: generics, full shared code
 
-Design lead: `design-lead-4`. Branch `work/shift-4`, thread `shift-4`. Status: **design, waiting for approval**.
-Tests 650–699 (all prefixes). This file is the single source of truth for the shift; implementers ask in
+Design lead: `design-lead-4`. Branch `work/shift-4`, thread `shift-4`. Status: **APPROVED** by the lead 2026-12-05 (coord/shift-4/20261205-212230-lead.md), pieces A–D, both section 8
+decisions as recommended. Tests 650–699 (all prefixes). This file is the single source of truth for the shift; implementers ask in
 `shift-4-<piece>` and the answers land here.
 
 ## 1. The problem, measured
@@ -288,8 +288,9 @@ lowering from its type: a `VK.Struct` whose type contains `__UniversalCanon` by 
 belongs to piece B). Lowering reaches shift 4's code through one call per node kind that today goes to
 `CanonicalLookups.cs` (`RdTypeOf`, `PrepareRdLookups`): those two entry points keep their names and signatures, and
 piece B adds `bool TryLowerUniversal(Node n)` in its own `Lower/UniversalLowering.cs`, called from the one place in
-`FunctionLowering.cs` that switches on `n.Op`. That single call line is asked of shift 1's `parallel` owner in
-`shift-1`'s thread; until then B's branch carries it as a one-line commit the integrator resolves.
+`FunctionLowering.cs` that switches on `n.Op`. That single call line is written by shift 1's `parallel` owner (lead DECISION: a hook
+in another shift's file is written by that file's owner); asked in `shift-1`'s thread. Until it lands, B tests through
+a local, uncommitted line and never pushes a change to `FunctionLowering.cs`.
 
 Spec blob (`CanonInfo`): gains, per canonical owner, its dictionary layout (slot kind, spec expression, extra), so
 `DynDict.Of` builds made instances' dictionaries from the same expressions the compiler used.
@@ -352,11 +353,19 @@ container; `bench-ab` and `frames-ab` before and after; the determinism check (`
 The descriptor runtime (`DynLayout.Copy/Release/Box/Unbox` over `UnivDesc`) and a dictionary built from the existing
 spec expressions, behind `IL2WASM_UNIVERSAL_PROTO=1`, to check the interfaces of section 3 before implementers start.
 
-## 8. Decisions asked of the lead
+## 8. Decisions (approved 2026-12-05)
 
 1. Universal templates for every unconstrained definition the flow names (as `__Canon` templates), not only when a
    value-type `Type` object exists: recommended, because narrowing would throw where .NET succeeds.
-2. D's phase 2 (compile once) only after phase 1 is measured: recommended.
+2. D's phase 2 (compile once) only after phase 1 is measured: recommended. The plan fingerprint sits behind one
+   function (`InstanceSharing.Fingerprint`) so shift 2's per-argument summary can replace it locally.
+3. (lead) `IInstantiationSource` has one implementation, piece A's `Reach/Dataflow/Instantiation.cs`. Piece A's
+   **first milestone** is a version declaring exactly what `CanonicalLookups.cs`/`CanonicalSpecs.cs` ask today, pushed
+   early so shift 6 can run IL2WASM_DATAFLOW=1 over generic programs.
+4. (lead) Shift 6 adds `GenKind` Dictionary/UnivDescriptor/UnivAdapter, `OpenDefinition`/`OpenMethodDefinition` and
+   calls `IDispatchCases` from its dispatch writer (SHIFT-6.md section 3).
+5. (lead) Piece A must make shared code faster (an interpreted lookup per entry goes): report bench-ab and frames-ab
+   gains, not only "no slower".
 
 ## 9. Probes
 
