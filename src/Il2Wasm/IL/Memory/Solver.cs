@@ -693,7 +693,6 @@ public sealed partial class ProgramSolution
     }
 
     readonly Dictionary<FieldDesc, bool> _persistent = new();
-    bool? _reflectionSets;
 
     /// <summary>A static readonly field that, once set, holds its object for the program's life (MEMORY-IR 2.5's
     /// Persistent, for one static): only its type's static constructor stores it, at one store outside any loop; no code
@@ -711,8 +710,8 @@ public sealed partial class ProgramSolution
     bool ComputePersistent(FieldDesc f)
     {
         if (!f.IsStatic || !f.IsInitOnly || f.IsThreadStatic || Il2Wasm.IL.Reach.ProgramFacts.Off) return false;
-        _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
-        if (_reflectionSets == true) return false;
+        // (hook B, shift 5: only a field reflection can set; ReflectionSetsFields for every field until shift 5's piece lands)
+        if (ReflectionSettable(f)) return false;
         var key = MemKey.Static(f);
         var writers = new List<MethodDesc>();
         // (the methods that store the static, in method order: one pass over every summary for all statics, StoreIdx)
@@ -765,8 +764,8 @@ public sealed partial class ProgramSolution
         r = f.IsStatic && !f.IsThreadStatic && !Il2Wasm.IL.Reach.ProgramFacts.Off;
         if (r)
         {
-            _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
-            if (_reflectionSets == true) r = false;
+            // (hook B, shift 5: as in ComputePersistent)
+            if (ReflectionSettable(f)) r = false;
         }
         if (r)
         {
