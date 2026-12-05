@@ -772,7 +772,10 @@ vars (`Ir/FilterSlots.cs`); `Body.FiltersOnePass` (a filter that reads a struct 
 
 ### 7.4 Returned byrefs and spans
 
-A method that returns a byref or a span whose base only it holds hands that base to its caller as a hidden owned keeper:
+A method that returns a byref or a span whose base its caller does not hold hands that base to its caller as a hidden
+owned keeper. The caller holds only its arguments: a base the method made, or read from a field, an element, a static
+or a variable (`ref h.Arr[1]`, `ref s_arr[0]`, a span over a list's array), needs a keeper, since a write of that path in
+the caller (`h.Arr = ...`) would otherwise free the object while the address is in use. The keeper is:
 `Rt.ReturnKeepers.Hold` before the return, `Rt.ReturnKeepers.Take` after the call, an Owned base of the returned value,
 released at its last use, which is exact: .NET keeps the storage alive while the span is used (SPEC 6.5). Calls whose
 summaries say they return only what they were given (spans, `MemoryMarshal`, `Unsafe`) need no keeper: the returned

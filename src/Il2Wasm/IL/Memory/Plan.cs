@@ -234,7 +234,9 @@ public static class Plan
         // (and its body: some return's address may point into an object only it holds. Without it every caller takes
         // after every call of a function returning a span: 5,648 takes ran in a BigInteger and string program, and
         // none found a hold. An owned variant's parameters are the function's own: the clause above keeps those)
-        if (r && !s_noKeepBody && !Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned) && sol.BodyOf(m) is { } body)
+        // (the body also decides where the summary says no: an address into an object read from a field, an element, a
+        // static or a variable needs a keeper though nothing is made or called)
+        if (!s_noKeepBody && !Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned) && sol.BodyOf(m) is { } body)
             r = BodyMayKeep(sol, body, memo);
         return memo[m] = r;
     }
@@ -244,9 +246,9 @@ public static class Plan
 
     /// <summary>Some return of the body gives an address whose objects may include one only this function holds: a
     /// superset of the planner's KeepCase over Keep (an address's bases, a borrow's root), read off the import. An object
-    /// is held elsewhere when it is a parameter (lent; an owned variant is decided before), a static's, or a variable's;
-    /// a field or element load is followed to the object it is read from (its borrow's root may be that object);
-    /// anything made or returned by a call may be the function's alone; a variable's address, a pointer phi and an
+    /// is held by the caller only when it is a parameter (lent; an owned variant is decided before), or a cast of one;
+    /// one read from a field, an element, a static, a variable or an address may be replaced there while the returned
+    /// address is in use, and anything made or returned by a call may be the function's alone; a variable's address, a pointer phi and an
     /// address a call returns (with its keeper, when its target may keep) are followed.</summary>
     static bool BodyMayKeep(ProgramSolution sol, Body body, Dictionary<MethodDesc, bool> memo)
     {
@@ -260,9 +262,12 @@ public static class Plan
                 if (IsTrivial(x)) return false;
                 switch (x.Op)
                 {
-                    case Opc.Arg or Opc.LdSFld or Opc.VarLd: return false;
-                    case Opc.LdFld or Opc.LdElem or Opc.CastClass or Opc.IsInst: return x.A.Length > 0 && Keeps(x.A[0]);
-                    case Opc.LdInd: return x.A.Length > 0 && Keeps(x.A[0]);
+                    case Opc.Arg: return false;
+                    // (read from a field, an element, a static, a variable or an address: the caller does not hold it, and
+                    // a write there while the returned address is in use would free it: the planner's KeepCase and
+                    // BorrowedThroughPath give it a keeper)
+                    case Opc.LdSFld or Opc.VarLd or Opc.LdFld or Opc.LdElem or Opc.LdInd: return true;
+                    case Opc.CastClass or Opc.IsInst: return x.A.Length > 0 && Keeps(x.A[0]);
                     case Opc.Phi: return x.A.Any(Keeps);
                     case Opc.Call when IsForwardingAs(x) || x.X is MethodDesc um && um.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && x.A.Length == 1:
                         return Keeps(x.A[0]);
@@ -875,7 +880,7 @@ public static class Plan
                 // (the Owned values the operands keep through a borrow or an address: not moved at this operation)
                 var through = new HashSet<Node>();
                 foreach (var a in n.A) foreach (var k in Keep(a)) if (k != a && !Skip(k, n)) through.Add(k);
-                List<Node>? kept = null;
+                List<Node>? kept = null; bool holdOnly = false;
                 var seen = new HashSet<Node>();
                 for (int k = 0; k < n.A.Length; k++)
                 {
@@ -926,11 +931,21 @@ public static class Plan
                         if (!live.Contains(v))
                         {
                             if (n.Op == Opc.Ret && !IsRef(a) && KeepCase(v, a)) (kept ??= []).Add(v);
-                            else (n.IsTerminator ? before : after).Add(Count(Opc.Release, v, b, RcCategory.Generic));
+                            else
+                            {
+                                // (one the caller does not hold, read from a field, an element, a static or a variable: released
+                                // as before, after a hold of what the address points into)
+                                if (n.Op == Opc.Ret && !IsRef(a) && !(a.Kind == VK.Ptr && a.Type is not ByRefType) && !LentArg(v, new HashSet<Node>())) holdOnly = true;
+                                (n.IsTerminator ? before : after).Add(Count(Opc.Release, v, b, RcCategory.Generic));
+                            }
                         }
                         live.Add(v);
                     }
                 }
+                // (an address into an object borrowed through a path the caller does not hold, `ref h.Arr[1]` or `ref s_arr[0]`:
+                // the caller keeps only its arguments, and a write of the path there (h.Arr = ...) would free the object
+                // while the address is in use, so the object goes to the caller as a keeper too, with no count to move)
+                if (kept == null && n.Op == Opc.Ret && n.A.Length == 1 && !IsRef(n.A[0]) && (holdOnly || BorrowedThroughPath(n.A[0]))) kept = [];
                 if (kept != null) Keeper(n, kept, b, before);
                 if (conv != null) _args[n] = conv;
                 afters[i] = after;
@@ -999,6 +1014,40 @@ public static class Plan
         {
             if (Ownership.HeldElsewhere(v)) return true;
             if (v.Op == Opc.Phi && seen.Add(v)) return v.A.All(a => !IsRef(a) || IsTrivial(a) || HeldElsewhere(a, seen));
+            return false;
+        }
+
+        /// <summary>A lent parameter, or a cast of one: the caller's (anything else held elsewhere, read from a field, an
+        /// element, a static or a variable, may be replaced there while the returned address is in use, and .NET keeps the
+        /// object for the address: the return holds it for the caller, Keeper).</summary>
+        static bool LentArg(Node v, HashSet<Node> seen)
+        {
+            while (v.Op is Opc.CastClass or Opc.IsInst || IsForwardingAs(v)) v = v.A[0];
+            if (v.Op == Opc.Arg) return true;
+            if (v.Op == Opc.Phi && seen.Add(v)) return v.A.All(a => !IsRef(a) || IsTrivial(a) || LentArg(a, seen));
+            return false;
+        }
+
+        /// <summary>The returned address points into an object this function borrows through a path its caller does not
+        /// hold: a Guaranteed base whose path has a step, or whose root is a static or a variable (a lent parameter itself
+        /// is the caller's; an Owned base is KeepCase's).</summary>
+        bool BorrowedThroughPath(Node addr)
+        {
+            if (addr.Kind == VK.Ptr && addr.Type is not ByRefType) return false;
+            var seen = new HashSet<Node>();
+            var work = new Stack<Node>();
+            work.Push(addr);
+            while (work.Count > 0)
+            {
+                var x = work.Pop();
+                if (!seen.Add(x)) continue;
+                if (IsRef(x))
+                {
+                    if (KindOf(x) == OwnKind.Guaranteed && _path.TryGetValue(x, out var p) && !(p.Root == RootKind.Arg && p.Steps.Length == 0)) return true;
+                    continue;
+                }
+                if (_bases.TryGetValue(x, out var bs)) foreach (var y in bs) work.Push(y);
+            }
             return false;
         }
 
