@@ -103,6 +103,8 @@ Other checks. The header of each tool says how to run it.
 Every suite runs on GitHub; the desk runs single programs only.
 - `ci.yml` (push to main and `work/**`, pull requests): the retired check, then the IL tests sharded over 12 runners
   (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
+  The account runs ~20 jobs at once (GitHub Free): a work/** push runs the shipped build only (9 jobs); main, pull
+  requests and `gh workflow run ci.yml --ref <branch>` (do it before merging) run both. Documentation-only pushes run nothing.
 - `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
   win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
 - `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
