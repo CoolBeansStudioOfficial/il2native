@@ -155,7 +155,7 @@ public sealed partial class IlCompiler
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
         // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
-        if (s_dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
+        if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)

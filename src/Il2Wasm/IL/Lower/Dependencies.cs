@@ -62,6 +62,19 @@ sealed class LoweringDependencies(IDependencySource inner, ISummarySource summar
 
 public sealed partial class IlCompiler
 {
+    /// <summary>The program reached and its facts by the dataflow engine, lowered once (IL2WASM_DATAFLOW=1); false: the rounds.</summary>
+    public bool Dataflow = s_dataflow;
+    /// <summary>Lowering's check against the fixed point (IL2WASM_DATAFLOW_CHECK): "1" a miss fails the compile, "log" lists the
+    /// misses, null counts them.</summary>
+    public string? DataflowCheck = s_flowCheck;
+    /// <summary>After a Dataflow compile: the engine's resumes after the memory solve (2.5), and lowering's requests outside the
+    /// fixed point (all, and those asked by marked code or generated parts).</summary>
+    public int DataflowResumes { get; private set; }
+    public int DataflowMisses { get; private set; }
+    public int DataflowPrimaryMisses { get; private set; }
+    /// <summary>A test's switch (761): no lowering needs are declared, so the check must find the requests.</summary>
+    public bool DataflowNoNeeds;
+
     /// <summary>The fixed point lowering is checked against (IL2WASM_DATAFLOW=1); null: the rounds.</summary>
     Result? _flow;
     /// <summary>The requests lowering made for nodes the fixed point did not mark, each once, with its requester.</summary>
@@ -75,7 +88,12 @@ public sealed partial class IlCompiler
     {
         if (_flow == null || _flow.IsMarked(n) || !_flowMissed.Add(n)) return;
         // (primary: asked by marked code or by the generated parts; else it follows from a miss before it)
-        FlowMisses.Add((n, _compiling, _compiling != null ? what : what + " " + Asker(), _compiling == null || _flow.IsMarked(new MethodNode(_compiling))));
+        // (a dispatch's implementation is primary only when its slot is used and its type constructed in the fixed point: else the
+        // slot's use or the type's construction is the miss before it)
+        bool primary = _dispatchWhy.slot != null
+            ? _flow.IsMarked(new SlotUseNode(_dispatchWhy.slot)) && _flow.IsMarked(new ConstructedNode(_dispatchWhy.type))
+            : _compiling == null || _flow.IsMarked(new MethodNode(_compiling));
+        FlowMisses.Add((n, _compiling, _compiling != null ? what : what + " " + Asker(), primary));
     }
 
     /// <summary>For a request no method's lowering made: the compiler's methods that made it, innermost first.</summary>
@@ -96,6 +114,7 @@ public sealed partial class IlCompiler
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
     internal void LoweringNeeds(DepNode n, IFactView facts, ISummarySource summaries, IDepSink sink)
     {
+        if (DataflowNoNeeds && n is not RuntimeHelperNode) return;
         switch (n)
         {
             case RootNode:
@@ -146,7 +165,9 @@ public sealed partial class IlCompiler
                         if (d.OwningType.IsString && d.IsConstructor && ((Il2Wasm.IL.Memory.IReachHost)this).ConstructorTarget(d) is { } ctor && ctor != d) RuntimeHelper(sink, ctor, "string constructor");
                 // (a method the import's source does not import (an intrinsic, a P/Invoke, no IL) has no return fact: Bottom, not Top, or its
                 // callers read the optimistic end forever while lowering reads Bottom; TEMPORARY until core's MethodSource contributes it)
-                if (sum == null && !m.Signature.ReturnType.IsVoid) sink.Contribute(new Cell('r', m), Val.Bottom);
+                // (once given it stays given: a later visit that finds a summary must not raise the contribution, the engine's sources being monotone)
+                if (!m.Signature.ReturnType.IsVoid && (sum == null ? _bottomReturns.TryAdd(m, 0) || true : _bottomReturns.ContainsKey(m)))
+                    sink.Contribute(new Cell('r', m), Val.Bottom);
                 break;
             }
         }
@@ -168,6 +189,7 @@ public sealed partial class IlCompiler
     MethodDesc? _flowEntry;
     /// <summary>The engine's host: what each import's IR shape needs of lowering, recorded at import (Phases.cs).</summary>
     System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode, string)>>? _shapeNeeds;
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, byte> _bottomReturns = new();
 
     static void Unknown(MethodDesc m, IDepSink sink)
     {
@@ -253,15 +275,16 @@ public sealed partial class IlCompiler
         var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
+        x.DataflowNoNeeds = DataflowNoNeeds;
         x._flowEntry = entry;
         x._shapeNeeds = new();
         IDataflowHost h = x;
         var roots = h.Roots(entry).Distinct().ToList();
         if (ImportCache.On) x.Facts.Cache ??= Facts.Cache ?? new ImportCache();
         var src = new MethodSource(h, roots);
-        var o = new EngineOptions { ImportConfig = x.DataflowImportConfig() };
+        var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
-        if (o.Check) { o.CheckLog = true; o.CheckPrint = s_flowCheck == "log"; }
+        if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         var e = new Engine([new LoweringDependencies(src, src, x)], o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
@@ -310,6 +333,7 @@ public sealed partial class IlCompiler
                 c.WriteLinkSites();
                 c._solver?.CheckEncodable();
                 var bytes = c.Emit(c._main);
+                DataflowResumes = resume;
                 ReportMisses(c, entry);
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
@@ -326,18 +350,19 @@ public sealed partial class IlCompiler
 
     /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2WASM_DATAFLOW_CHECK=1, listed with
     /// =log; counted on stderr and in IL2WASM_DATAFLOW_REQUIRE_LOG (one line per compile).</summary>
-    static void ReportMisses(IlCompiler c, MethodDesc? entry)
+    void ReportMisses(IlCompiler c, MethodDesc? entry)
     {
         var all = c.FlowMisses;
         var misses = all.Where(m => m.Primary).ToList();
+        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count;
         if (s_requireLog != null)
             lock (s_requireLogLock)
                 System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
                     string.Join(" | ", misses.Select(m => m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Select(s => s.Replace('\t', ' ').Replace('\n', ' ')))]);
         if (all.Count == 0) return;
         var text = string.Join("\n", misses.Select(m => $"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}"));
-        if (s_flowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts; docs/design/SHIFT-6.md 2.4):\n{text}");
-        Console.Error.WriteLine($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark, {misses.Count} by marked code or generated parts{(s_flowCheck == "log" ? ":\n" + text : "")}");
+        if (DataflowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts; docs/design/SHIFT-6.md 2.4):\n{text}");
+        Console.Error.WriteLine($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark, {misses.Count} by marked code or generated parts{(DataflowCheck == "log" ? ":\n" + text : "")}");
     }
 
     static readonly object s_requireLogLock = new();

@@ -65,7 +65,13 @@ public sealed partial class IlCompiler : IReachHost
         if (_wl != null && ((IReachHost)this).LoweredInline(m)) return null;
         var u = _wl != null ? _wl.ImportRecording(m) : ImportMethod(m);
         // (the dataflow engine's host: what the IR's shape makes lowering ask for, Dependencies.cs)
-        if (_shapeNeeds != null && u.Body != null) _shapeNeeds[m] = ShapeNeeds(u.Body);
+        // (a union over every import of m: a later import's shape under weaker facts need not contain an earlier one's, and the
+        // engine's sources must be monotone)
+        if (_shapeNeeds != null && u.Body != null)
+        {
+            var add = ShapeNeeds(u.Body);
+            _shapeNeeds.AddOrUpdate(m, add, (_, old) => { var r = new List<(Il2Wasm.IL.Reach.Dataflow.DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
+        }
         if (s_reimport) u.Body = null;
         return u;
     }
