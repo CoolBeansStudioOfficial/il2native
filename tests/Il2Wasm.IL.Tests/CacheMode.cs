@@ -96,17 +96,18 @@ static class CacheMode
         c.Info($"{programs.Count} programs; cache directories under {s_root}{(proc ? "; one process per compile" : "")}; shared: {shared}");
         var total = modes.ToDictionary(m => m.Name, _ => 0L);
         int compared = 0, skipped = 0;
+        (string Name, string Dll)? warmDll = null;
         // (one untimed compile first, in the first mode, so the first program's first mode does not pay the compiler's JIT
         // for every mode's time; IL2WASM_CACHE_WARMUP=0 skips it)
         if (!proc && Environment.GetEnvironmentVariable("IL2WASM_CACHE_WARMUP") != "0" && programs.FirstOrDefault(p => p.Kind == "stub" || fw != null) is { } w)
-            try { var sw = Stopwatch.StartNew(); WithEnv(modes[0].Env, () => Compile(w, fw, Assembly(w, fw))); c.Info($"warm-up: {w.Name} in {sw.ElapsedMilliseconds} ms (untimed)"); }
+            try { var sw = Stopwatch.StartNew(); warmDll = (w.Name, Assembly(w, fw)); WithEnv(modes[0].Env, () => Compile(w, fw, warmDll.Value.Dll)); c.Info($"warm-up: {w.Name} in {sw.ElapsedMilliseconds} ms (untimed)"); }
             catch (Exception e) { c.Info($"warm-up: {w.Name} does not compile ({e.Message.Split('\n')[0]})"); }
         foreach (var p in programs)
         {
             if (p.Kind != "stub" && fw == null) { skipped++; continue; }
             var own = Path.Combine(s_root, "own", p.Name);
             string? dll;
-            try { dll = proc ? null : Assembly(p, fw); }
+            try { dll = proc ? null : warmDll?.Name == p.Name ? warmDll.Value.Dll : Assembly(p, fw); }
             catch (Exception e) { c.True($"{p.Name}: compiles with Roslyn ({e.Message.Split('\n')[0]})", false); continue; }
             byte[]? reference = null;
             var times = new List<string>();
@@ -116,12 +117,23 @@ static class CacheMode
                 if (m.Dir == "own-fresh") TryDelete(own);
                 var env = new Dictionary<string, string?>(m.Env);
                 if (m.Dir != null) env["IL2WASM_CACHE_DIR"] = m.Dir == "shared" ? shared : own;
+                // (the store's hits and misses, IL2WASM_CACHE_STATS=1: the compiler's lines that mention the cache, captured
+                // from its stderr and shown under the program)
+                bool stats = env.TryGetValue("IL2WASM_CACHE", out var cv) && cv is "on" or "verify" && Environment.GetEnvironmentVariable("IL2WASM_CACHE_STATS") != "0";
+                if (stats) env["IL2WASM_CACHE_STATS"] = "1";
+                var captured = new StringWriter();
+                var oldErr = Console.Error;
+                if (stats && !proc) Console.SetError(TextWriter.Synchronized(captured));
                 byte[]? bytes = null;
                 string? error = null;
                 var sw = Stopwatch.StartNew();
-                try { bytes = proc ? InChild(p, env) : WithEnv(env, () => Compile(p, fw, dll!)); }
+                try { bytes = proc ? InChild(p, env, captured) : WithEnv(env, () => Compile(p, fw, dll!)); }
                 catch (Exception e) { error = e.GetType().Name + ": " + e.Message.Split('\n')[0]; }
+                finally { if (stats && !proc) Console.SetError(oldErr); }
                 sw.Stop();
+                foreach (var line in captured.ToString().Split('\n'))
+                    if (line.Contains("cache", StringComparison.OrdinalIgnoreCase)) c.Info($"{p.Name} {m.Name}: {line.TrimEnd()}");
+                    else if (line.Trim().Length > 0) oldErr.WriteLine(line.TrimEnd());
                 total[m.Name] += sw.ElapsedMilliseconds;
                 times.Add($"{m.Name} {sw.ElapsedMilliseconds} ms");
                 if (Environment.GetEnvironmentVariable("IL2WASM_CACHE_KEEP") is { Length: > 0 } keep && bytes != null)
@@ -201,7 +213,7 @@ static class CacheMode
 
     /// <summary>IL2WASM_CACHE_PROC=1: the compile in a child process of this same runner (`cache-one`), with the mode's
     /// switches in its environment.</summary>
-    static byte[] InChild(Program p, Dictionary<string, string?> env)
+    static byte[] InChild(Program p, Dictionary<string, string?> env, TextWriter errors)
     {
         var outFile = Path.Combine(s_root, "proc", p.Name + ".wasm");
         Directory.CreateDirectory(Path.GetDirectoryName(outFile)!);
@@ -216,6 +228,7 @@ static class CacheMode
         proc.StandardOutput.ReadToEnd();
         proc.WaitForExit();
         var err = errTask.Result;
+        errors.Write(err);
         if (proc.ExitCode != 0 || !File.Exists(outFile)) throw new Exception($"cache-one exited with {proc.ExitCode}: {err.Split('\n').FirstOrDefault(l => l.Length > 0)}");
         return File.ReadAllBytes(outFile);
     }

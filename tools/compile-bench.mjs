@@ -15,8 +15,11 @@
 // Default builds: main=@origin/main head=   (this tree against main).
 //
 // options:
-//   --programs hello,bench,self   what is compiled (default hello,bench; self is the il2wasm CLI compiling itself, slow and
-//                                 several GB: SELFHOST-IL.md)
+//   --programs hello,bench,package,self   what is compiled (default hello,bench,package). package: the il2wasm CLI on
+//                                 tests/Packages/PackagesProbe (a console project with a NuGet package, built once by
+//                                 dotnet build); self: the il2wasm CLI compiling itself (SELFHOST-IL.md), slow and over
+//                                 10 GB, with a 12 GB heap cap unless --heap is given
+//   --env K=V                     a switch for every build (repeatable)
 //   --runs N                      timed runs per build and program (default 3)
 //   --json FILE                   the raw results (default tests/out/compile-bench/<UTC stamp>.json)
 //   --no-build                    this tree is not rebuilt first (a worktree is built only when it has no build yet)
@@ -24,7 +27,10 @@
 //                                 build compiles against the same framework, so only the compiler differs
 //   --self-input DLL              the assembly the self-build compiles (default: the first build's il2wasm.dll, so every
 //                                 build does the same work)
-//   --heap HEX                    DOTNET_GCHeapHardLimit for the compiles (default 0x300000000, as SHIFT-1.md section 1.1)
+//   --heap HEX                    DOTNET_GCHeapHardLimit for the compiles (default 0x300000000, as SHIFT-1.md section 1.1;
+//                                 0xC00000000 for self)
+//   --compare A.json B.json       no compiles: the medians of two earlier runs side by side, B against A, for every
+//                                 program and build name the two have in common (or the first build of each)
 //
 // Examples:
 //   node tools/compile-bench.mjs                                        # A/B of this tree against origin/main
@@ -61,23 +67,28 @@ mkdirSync(out, { recursive: true });
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); if (i < 0) return dflt; const v = argv[i + 1]; argv.splice(i, 2); return v; };
 const flag = (name) => { const i = argv.indexOf(name); if (i < 0) return false; argv.splice(i, 1); return true; };
-const programs = opt('--programs', 'hello,bench').split(',').filter(Boolean);
+const ci = argv.indexOf('--compare');
+if (ci >= 0) { compare(argv[ci + 1], argv[ci + 2]); process.exit(0); }
+const globalEnv = {};
+for (let i; (i = argv.indexOf('--env')) >= 0;) { const kv = argv[i + 1] ?? ''; const j = kv.indexOf('='); if (j <= 0) { console.error(`compile-bench: --env K=V: ${kv}`); process.exit(2); } globalEnv[kv.slice(0, j)] = kv.slice(j + 1); argv.splice(i, 2); }
+const programs = opt('--programs', 'hello,bench,package').split(',').filter(Boolean);
 const runs = +opt('--runs', '3');
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 const jsonPath = resolve(opt('--json', join(out, `${stamp}.json`)));
 const noBuild = flag('--no-build');
 const framework = resolve(opt('--framework', process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework')));
 let selfInput = opt('--self-input', null);
-const heap = opt('--heap', process.env.DOTNET_GCHeapHardLimit ?? '0x300000000');
+const heapGiven = opt('--heap', process.env.DOTNET_GCHeapHardLimit ?? null);
+const heapFor = (p) => heapGiven ?? (p === 'self' ? '0xC00000000' : '0x300000000');
 for (const a of argv) if (a.startsWith('--')) { console.error(`compile-bench: unknown option ${a}`); process.exit(2); }
-for (const p of programs) if (!['hello', 'bench', 'self'].includes(p)) { console.error(`compile-bench: unknown program ${p}`); process.exit(2); }
+for (const p of programs) if (!['hello', 'bench', 'package', 'self'].includes(p)) { console.error(`compile-bench: unknown program ${p}`); process.exit(2); }
 if (!existsSync(join(framework, 'System.Private.CoreLib.dll'))) { console.error(`compile-bench: no framework at ${framework} (node tools/build-corelib.mjs)`); process.exit(2); }
 
 const specs = argv.length ? argv : ['main=@origin/main', 'head='];
 const builds = specs.map((s) => {
   const k = s.indexOf('=');
   if (k <= 0) { console.error(`compile-bench: a build is name=[@ref][,SWITCH=value...][,+cold|+warm]: ${s}`); process.exit(2); }
-  const b = { name: s.slice(0, k), spec: s, ref: null, env: {}, cache: null };
+  const b = { name: s.slice(0, k), spec: s, ref: null, env: { ...globalEnv }, cache: null };
   for (const part of s.slice(k + 1).split(',').filter(Boolean)) {
     if (part.startsWith('@')) b.ref = part.slice(1);
     else if (part === '+cold' || part === '+warm') b.cache = part.slice(1);
@@ -126,12 +137,20 @@ if (programs.includes('bench')) {
   src.bench = join(out, 'bench.cs');
   writeFileSync(src.bench, readFileSync(join(root, 'tools', 'bench', 'Programs.cs'), 'utf8') + '\nstatic class IlMain { static void Main() => Bench.RunAll(); }\n');
 }
+let packageDll = null;
+if (programs.includes('package')) {
+  const proj = join(root, 'tests', 'Packages', 'PackagesProbe');
+  execFileSync('dotnet', ['build', proj, '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
+  packageDll = join(proj, 'bin', 'Release', 'net8.0', 'PackagesProbe.dll');
+  if (!existsSync(packageDll)) { console.error(`compile-bench: no ${packageDll}`); process.exit(2); }
+}
 if (programs.includes('self')) {
   selfInput = resolve(selfInput ?? cliDll(builds[0].tree));
   if (!existsSync(selfInput)) { console.error(`compile-bench: no ${selfInput}`); process.exit(2); }
 }
 const command = (b, p, wasm) => p === 'self'
   ? ['dotnet', [cliDll(b.tree), selfInput, '-o', wasm, '--max-pages', '65536', '--framework', framework]]
+  : p === 'package' ? ['dotnet', [cliDll(b.tree), packageDll, '-o', wasm, '--framework', framework]]
   : ['dotnet', [testsDll(b.tree), 'framework', framework, src[p], wasm]];
 
 // ---- one compile, measured
@@ -161,7 +180,7 @@ function compileOnce(b, p, env) {
     const wasm = join(out, `${p}-${b.name}.wasm`);
     rmSync(wasm, { force: true });
     const [cmd, args] = command(b, p, wasm);
-    const fullEnv = { ...process.env, IL2WASM_FRAMEWORK: framework, DOTNET_GCHeapHardLimit: heap, IL2WASM_IL_PHASES: '1', IL2WASM_IL_ROUNDS_TRACE: '1', ...env };
+    const fullEnv = { ...process.env, IL2WASM_FRAMEWORK: framework, DOTNET_GCHeapHardLimit: heapFor(p), IL2WASM_IL_PHASES: '1', IL2WASM_IL_ROUNDS_TRACE: '1', ...env };
     const t0 = process.hrtime.bigint();
     const child = python ? spawn(python, ['-c', wrapper, cmd, ...args], { env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'] })
       : spawn(cmd, args, { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -276,21 +295,21 @@ for (const b of builds) lines.push(`  ${b.name}: ${b.ref ? b.ref + ' ' : 'this t
 const summary = {};
 for (const p of programs) {
   lines.push('', `### ${p}`, '');
-  lines.push(`| build | wall s | compile s | cpu s | peak RSS MB | rounds | methods (trace) first → last | module B | sha |`);
-  lines.push(`|---|---|---|---|---|---|---|---|---|`);
+  lines.push(`| build | wall s | best | compile s | cpu s | peak RSS MB | rounds | methods (trace) first → last | module B | sha |`);
+  lines.push(`|---|---|---|---|---|---|---|---|---|---|`);
   const base = builds[0].name;
   summary[p] = {};
   for (const b of builds) {
     const rs = results[p][b.name].filter((x) => x.exit === 0);
     const all = results[p][b.name];
-    const m = { wall: median(rs.map((x) => x.wall)), compile: median(rs.map((x) => x.compile)), cpu: median(rs.map((x) => x.cpu)), rss: median(rs.map((x) => x.rssMB)) };
+    const m = { best: rs.length ? Math.min(...rs.map((x) => x.wall)) : null, wall: median(rs.map((x) => x.wall)), compile: median(rs.map((x) => x.compile)), cpu: median(rs.map((x) => x.cpu)), rss: median(rs.map((x) => x.rssMB)) };
     summary[p][b.name] = m;
     const bm = summary[p][base];
     const shas = [...new Set(rs.map((x) => x.sha))];
     const baseSha = results[p][base].find((x) => x.exit === 0)?.sha;
     const r0 = rs[0]?.rounds ?? [];
     const shaNote = shas.length > 1 ? `NOT DETERMINISTIC: ${shas.join(' ')}` : shas[0] ? shas[0] + (b.name !== base && baseSha && shas[0] !== baseSha ? ' (differs)' : b.name !== base ? ' (same)' : '') : '-';
-    lines.push(`| ${b.name}${all.length - rs.length ? ` (${all.length - rs.length} failed)` : ''} | ${f1(m.wall)}${spread(rs.map((x) => x.wall))}${b.name !== base ? ratio(m.wall, bm.wall) : ''} | ${f1(m.compile)}${b.name !== base ? ratio(m.compile, bm.compile) : ''} | ${f1(m.cpu)}${spread(rs.map((x) => x.cpu))}${b.name !== base ? ratio(m.cpu, bm.cpu) : ''} | ${m.rss == null ? '-' : Math.round(m.rss)}${b.name !== base ? ratio(m.rss, bm.rss) : ''} | ${rs[0]?.roundCount ?? '-'} | ${r0.length ? `${r0[0].methods} → ${r0[r0.length - 1].methods}` : '-'} | ${rs[0]?.size ?? '-'} | ${shaNote} |`);
+    lines.push(`| ${b.name}${all.length - rs.length ? ` (${all.length - rs.length} failed)` : ''} | ${f1(m.wall)}${spread(rs.map((x) => x.wall))}${b.name !== base ? ratio(m.wall, bm.wall) : ''} | ${f1(m.best)} | ${f1(m.compile)}${b.name !== base ? ratio(m.compile, bm.compile) : ''} | ${f1(m.cpu)}${spread(rs.map((x) => x.cpu))}${b.name !== base ? ratio(m.cpu, bm.cpu) : ''} | ${m.rss == null ? '-' : Math.round(m.rss)}${b.name !== base ? ratio(m.rss, bm.rss) : ''} | ${rs[0]?.roundCount ?? '-'} | ${r0.length ? `${r0[0].methods} → ${r0[r0.length - 1].methods}` : '-'} | ${rs[0]?.size ?? '-'} | ${shaNote} |`);
   }
   lines.push('', `per phase group, summed over the rounds: wall ms / cpu s / peak RSS MB during the group (median)`, '');
   const keys = ['reach', 'solve', 'lower', 'lower-final', 'late', 'encode', 'other'];
@@ -308,10 +327,26 @@ console.log(report);
 writeFileSync(jsonPath, JSON.stringify({
   stamp, machine: { cores: cpus().length, model: cpus()[0]?.model, memGB: +(totalmem() / 2 ** 30).toFixed(1), platform: platform(), node: process.version, dotnet: (() => { try { return execFileSync('dotnet', ['--version'], { encoding: 'utf8' }).trim(); } catch { return null; } })() },
   framework, frameworkHash: existsSync(join(framework, 'framework.txt')) ? createHash('sha256').update(readFileSync(join(framework, 'framework.txt'))).digest('hex').slice(0, 16) : null,
-  heap, runs, programs, selfInput,
+  heap: Object.fromEntries(programs.map((p) => [p, heapFor(p)])), env: globalEnv, runs, programs, selfInput, packageDll,
   builds: builds.map(({ name, spec, ref, commit, dirty, subject, env, cache }) => ({ name, spec, ref, commit, dirty, subject, env, cache })),
   summary, results, report,
 }, null, 1));
 console.error(`raw results: ${jsonPath}`);
 const failed = programs.some((p) => builds.some((b) => results[p][b.name].some((x) => x.exit !== 0)));
 process.exit(failed ? 1 : 0);
+
+// ---- --compare: two earlier JSON files side by side
+function compare(a, b) {
+  const A = JSON.parse(readFileSync(a, 'utf8')), B = JSON.parse(readFileSync(b, 'utf8'));
+  const r = (x, y) => (x == null || y == null || !y ? '-' : (x / y).toFixed(2) + 'x');
+  console.log(`B ${b} (${B.stamp}) against A ${a} (${A.stamp})`);
+  for (const p of Object.keys(B.summary)) {
+    if (!A.summary[p]) continue;
+    const common = Object.keys(B.summary[p]).filter((n) => A.summary[p][n]);
+    const pairs = common.length ? common.map((n) => [n, n]) : [[Object.keys(A.summary[p])[0], Object.keys(B.summary[p])[0]]];
+    for (const [na, nb] of pairs) {
+      const x = A.summary[p][na], y = B.summary[p][nb];
+      console.log(`${p.padEnd(8)} ${na === nb ? na : na + ' -> ' + nb}: wall ${x.wall?.toFixed(1)} -> ${y.wall?.toFixed(1)} s (${r(y.wall, x.wall)}), compile ${x.compile?.toFixed(1)} -> ${y.compile?.toFixed(1)} s (${r(y.compile, x.compile)}), cpu ${x.cpu?.toFixed(1)} -> ${y.cpu?.toFixed(1)} s (${r(y.cpu, x.cpu)}), peak ${x.rss} -> ${y.rss} MB (${r(y.rss, x.rss)})`);
+    }
+  }
+}
