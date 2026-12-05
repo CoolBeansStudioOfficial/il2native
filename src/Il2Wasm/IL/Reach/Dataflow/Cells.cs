@@ -12,7 +12,8 @@ namespace Il2Wasm.IL.Reach.Dataflow;
 /// 'f' an instance field's value, 'w' a static field written, 't' a place's value types (Key and Index as for the place:
 /// an argument, a return with Index -1, a field with Index -2), 'i' a slot's implementations, 'c' the types constructed
 /// under a base (and the types implementing an interface), 'y' the Type values of a place (Reach/TypeFlow.cs's FlowLoc),
-/// 'h' a method has a return fact (its import ran and returns a value), 'm' a node is marked (IsMarked), 'x' anything
+/// 'h' a method has a return fact (its import ran and returns a value), 'm' a node is marked (IsMarked), 'u' a method is
+/// reached other than by a call an import saw (Bottom: a virtual implementation, a function pointer, a root; Key a MethodDesc), 'x' anything
 /// else a source names ("aliased": the types Unsafe.As reinterprets; "all": every constructed type).</summary>
 public readonly record struct Cell(char Kind, object Key, int Index = 0)
 {
@@ -102,6 +103,29 @@ public interface IDepSink
     void ContributeTypes(Cell c, TypeSet t);
     /// <summary>A member added to a grow-only set cell.</summary>
     void Add(Cell c, object member);
+    /// <summary>The node needs target as a fact-guarded replacement (a helper put in place of a call while a guard on the
+    /// facts holds): Static, and the check accepts losing it once a cell the node read has changed (SHIFT-6.md 2.2, the
+    /// second allowed loss). The guard must be monotone: true at Top, never true again once false.</summary>
+    void Replacement(DepNode target, string reason) => Static(target, reason);
+}
+
+/// <summary>What another piece adds to a method's processing, from its import (SHIFT-6.md 3.1): called by MethodSource after
+/// the import, on the import's thread, before the body is dropped; its sink is the method node's.</summary>
+public interface IImportFacet
+{
+    void Imported(MethodDesc m, Il2Wasm.IL.Memory.ImportedMethod u, Il2Wasm.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink);
+}
+
+/// <summary>The helpers the fact-guarded rules of one import put in place of calls (SHIFT-6.md 2.2; the idioms fill it):
+/// per thread, collected only between Begin and End, so the rounds collect nothing. MethodSource declares each through
+/// IDepSink.Replacement.</summary>
+public static class FactGuarded
+{
+    [ThreadStatic] static HashSet<MethodDesc>? t_introduced;
+    public static void Begin() => t_introduced = [];
+    public static IReadOnlyCollection<MethodDesc> End() { var l = t_introduced ?? []; t_introduced = null; return l; }
+    /// <summary>A helper a fact-guarded rule put in place of a call (nothing outside Begin and End).</summary>
+    public static void Add(MethodDesc helper) => t_introduced?.Add(helper);
 }
 
 /// <summary>The dependencies of the node kinds a source handles. Static is called when the node is first marked and again
