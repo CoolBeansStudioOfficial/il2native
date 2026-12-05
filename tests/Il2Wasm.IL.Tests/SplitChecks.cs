@@ -15,6 +15,7 @@ static class SplitChecks
     // bodies that refer to each other and into the type system, owned by a compiler. EDGE is where a variant adds an edge back.)
     const string Source = """
         using System;
+        public delegate void Done();
         namespace TS
         {
             public class Context { public Module[] Modules = new Module[2]; public TypeRec Object; public object Tag; /*EDGE-FIELD*/ }
@@ -26,7 +27,7 @@ static class SplitChecks
         {
             public class Node { public Node Next; public Body Body; public TS.MethodRec Method; public TS.TypeRec Type; public object X; }
             public class Body { public Node[] Nodes = new Node[8]; public TS.MethodRec Method; public Compiler Owner; }
-            public class Compiler { public TS.Context Ctx; public Body Current; public Body[] Done = new Body[4]; }
+            public class Compiler { public TS.Context Ctx; public Body Current; public Body[] Done = new Body[4]; public void Finish() { Current = null; } }
         }
         public static class P
         {
@@ -118,6 +119,70 @@ static class SplitChecks
         c.Info(r2.Text.TrimEnd().Replace("\n", "\n   "));
         c.True("unsplit (object): the check fails", !r2.Split);
         c.True("unsplit (object): the chain from A to B goes through the object field TS.Context::Tag", r2.JoinKeys.Any(k => k.Contains("TS.Context::Tag")));
+
+        // (unsplit by a delegate: the context keeps a callback bound to the compiler; on the framework, whose delegates have their
+        // target slot, which the stub CoreLib's do not)
+        var callback = Source.Replace("/*EDGE-FIELD*/", "public Done OnDone;").Replace("/*EDGE-STORE*/", "c.OnDone = w.Finish;");
+        if (EndToEnd.FrameworkDir() is not { } fw0) { c.Info("no framework: the delegate variant is skipped"); Framework(c); return; }
+        var (sol3, g3) = SolveOnFramework(fw0, "split3", callback);
+        if (g3 == null) { c.True("unsplit (delegate): the groups were computed", false); return; }
+        var r3 = GroupSplit.Analyze(sol3!, g3, Sides);
+        c.Info(r3.Text.TrimEnd().Replace("\n", "\n   "));
+        c.True("unsplit (delegate): the check fails", !r3.Split);
+        c.True("unsplit (delegate): the shared component's delegate types are named", r3.Text.Contains("delegate types: ") && r3.Text.Contains("]Done"));
+        c.True("unsplit (delegate): the chain from A to B goes through the delegate field and the delegate's target", r3.JoinKeys.Any(k => k.Contains("TS.Context::OnDone")) && r3.JoinKeys.Any(k => k.StartsWith("delegate target of ") || k.Contains("_target")));
+
+        Framework(c);
+    }
+
+    /// <summary>The compiler-shaped programs of FrameworkPrograms (f740-f744; EndToEnd runs them against .NET): each names its sides in a
+    /// "// split: A names;B names" line, and is reached and solved on the framework (the IL CoreLib and the stock libraries, whose
+    /// collections, reflection and exceptions it uses) as the compiler's rounds do; the two sides must share no cycle-capable component.</summary>
+    static void Framework(Checks c)
+    {
+        var fw = EndToEnd.FrameworkDir();
+        if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs, or IL2WASM_FRAMEWORK): the framework programs are skipped"); return; }
+        foreach (var file in Directory.GetFiles(Build.Here("FrameworkPrograms"), "*.cs").OrderBy(f => f, StringComparer.Ordinal))
+        {
+            var src = File.ReadAllText(file);
+            if (src.Split('\n').FirstOrDefault(l => l.StartsWith("// split: ", StringComparison.Ordinal)) is not { } line) continue;
+            var name = Path.GetFileNameWithoutExtension(file);
+            var sides = line["// split: ".Length..].Trim();
+            var (sol, g) = SolveOnFramework(fw, name, src);
+            if (g == null) { c.True($"{name}: the groups were computed", false); continue; }
+            var r = GroupSplit.Analyze(sol!, g, sides);
+            c.Info($"{name}: " + r.Text.TrimEnd().Replace("\n", "\n   "));
+            if (src.Contains(".SetValue(", StringComparison.Ordinal)) c.True($"{name}: a reflection setter is reached (FieldInfo.SetValue)", sol!.ReflectionSetsFields);
+            c.True($"{name}: both sides are found (A {r.SideA} types, B {r.SideB})", r.SideA > 0 && r.SideB > 0);
+            c.True($"{name}: the type-system side and the work side share no cycle-capable component", r.Split);
+        }
+    }
+
+    /// <summary>A program reached and solved twice on the framework (the IL CoreLib and the stock libraries).</summary>
+    static (ProgramSolution? Sol, GroupFacts? G) SolveOnFramework(string fw, string name, string src)
+    {
+        var refs = Directory.GetFiles(fw, "*.dll");
+        var dll = Build.Compile(name, [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        var ctx = new IlContext();
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var mod = ctx.Load(name);
+        var comp = new IlCompiler(ctx);
+        if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+        return SolveTwice(comp, mod);
+    }
+
+    static (ProgramSolution? Sol, GroupFacts? G) SolveTwice(IlCompiler comp, Internal.TypeSystem.Ecma.EcmaModule mod)
+    {
+        ProgramSolution? sol = null;
+        for (int round = 0; round < 2; round++)
+        {
+            var solver = new Solver(comp);
+            solver.Root(mod.EntryPoint!);
+            solver.Reach();
+            sol = solver.Solve();
+        }
+        return (sol, sol == null ? null : Groups.Of(sol));
     }
 
     static (ProgramSolution? Sol, GroupFacts? G, Internal.TypeSystem.Ecma.EcmaModule Mod) Solve(string name, string source)
@@ -128,15 +193,7 @@ static class SplitChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load(name);
-        var comp = new IlCompiler(ctx);
-        ProgramSolution? sol = null;
-        for (int round = 0; round < 2; round++)
-        {
-            var solver = new Solver(comp);
-            solver.Root(mod.EntryPoint!);
-            solver.Reach();
-            sol = solver.Solve();
-        }
-        return (sol, sol == null ? null : Groups.Of(sol), mod);
+        var (sol, g) = SolveTwice(new IlCompiler(ctx), mod);
+        return (sol, g, mod);
     }
 }

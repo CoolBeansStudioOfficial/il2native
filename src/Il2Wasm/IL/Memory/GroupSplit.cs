@@ -17,12 +17,14 @@ namespace Il2Wasm.IL.Memory;
 /// <para>On failure it names, for each shared component: its size and the side types in it; the closing hubs (why the
 /// component is cycle-capable, from <see cref="GroupFacts"/>); the shortest chain of keys from side A to side B and back
 /// (each key with its set: exact, wide or Top, and why it is Top under IL2WASM_TYPESETS_TOPROOTS=1, and whether reflection can
-/// set it); and every key a side-A type holds whose set is Top or wide and admits a side-B type (the edges typed edges
-/// remove), with its cause. Reads only GroupFacts and the solved type sets, so it costs nothing when the switch is off, and it
+/// set it); the delegate types in it with their pseudo targets (hook E unions the components of a delegate type's nodes, which can
+/// undo the split); and every key a side-A type holds whose set is Top or wide and admits a side-B type (the edges typed edges
+/// remove), with its cause. A delegate pseudo-type id in a set is read as its delegate type. Reads only GroupFacts and the solved type sets, so it costs nothing when the switch is off, and it
 /// changes no fact: the module is the same with or without it.</para></summary>
 public static class GroupSplit
 {
     static readonly string? s_mode = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_SPLIT") is { Length: > 0 } m ? m : null;
+    static int s_solves;
 
     /// <summary>The type-system side and the work side of SHIFT-5.md 2.6.</summary>
     public const string DefaultSides =
@@ -39,7 +41,9 @@ public static class GroupSplit
         if (s_mode == null) return;
         string spec = Environment.GetEnvironmentVariable("IL2WASM_GROUPS_SPLIT_SIDES") is { Length: > 0 } e ? e : DefaultSides;
         var r = Analyze(s, g, spec);
-        Console.Error.Write(r.Text);
+        // (hook D runs at every solve with type sets, once per round: each report says which)
+        int n = System.Threading.Interlocked.Increment(ref s_solves);
+        Console.Error.Write($"groups-split: solve {n}\n" + r.Text);
         if (!r.Split && s_mode == "strict") Environment.Exit(3);
     }
 
@@ -89,6 +93,15 @@ public static class GroupSplit
                     sb.Append($"  #{c}: {closing.Count} closing hubs by why: {string.Join(", ", closing.GroupBy(h => WhyClass(h.Why)).OrderByDescending(x => x.Count()).ThenBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Key + " " + x.Count()))}\n");
                     foreach (var h in closing.OrderBy(h => h.Hub, StringComparer.Ordinal).Take(ListCap)) sb.Append($"    closing {h.Hub}: {h.Why} ({h.Proven}/{h.Stores} stores proven)\n");
                     if (closing.Count > ListCap) sb.Append($"    ... {closing.Count - ListCap} more\n");
+                }
+                // (the delegate types in it: hook E unions every capable component that holds a delegate type's node or one of its
+                // pseudo nodes, so a delegate whose targets are on both sides joins them; SHIFT-5.md 8)
+                var pseudo = s.DelegatePseudoTypes;
+                var delegates = members.Where(i => all[i].IsDelegate).ToList();
+                if (delegates.Count > 0)
+                {
+                    string Targets(int d) { var ts = pseudo.Where(p => p.Delegate == all[d]).Select(p => p.Target is { } t ? StableKey.Of(t) : "no target").OrderBy(x => x, StringComparer.Ordinal).ToList(); return ts.Count == 0 ? "" : $" (pseudo targets: {List(ts, 4)})"; }
+                    sb.Append($"  #{c}: {delegates.Count} delegate types: {List(delegates.Select(d => keys[d] + Targets(d)))}\n");
                 }
                 // (the edges that join the sides: the shortest chain of keys from A to B and from B to A inside the component)
                 foreach (var (from, to, dir) in new[] { (compsA[c], inB, "A -> B"), (compsB[c], inA, "B -> A") })
@@ -207,13 +220,25 @@ public static class GroupSplit
         {
             var cone = s.SplitCone(declared);
             int[] targets;
-            if (set.Exact is { } ex) { var cs = new HashSet<int>(cone); targets = ex.Items.ToArray().Where(cs.Contains).ToArray(); }
+            if (set.Exact is { } ex) { var cs = new HashSet<int>(cone); targets = ex.Items.ToArray().Select(Project).Where(cs.Contains).Distinct().ToArray(); }
             else if (set.Wide is { } w) targets = s.ExpandWide(w, declared).Items.ToArray();
             else targets = cone;
             return new Edge(from, label, k, f, set.Exact, set.Wide, targets);
         }
 
         static bool Counted(TypeDesc t) => !t.IsGenericParameter && !t.ContainsSignatureVariables(true) && Il2Wasm.IL.Ir.Kinds.Counted(t);
+
+        Dictionary<TypeDesc, int>? _index;
+
+        /// <summary>A set's id as a type of the graph: a delegate pseudo-type (D, target) is read as D (SHIFT-5.md 8: every instance
+        /// of D is in D's one component, hook E's union).</summary>
+        int Project(int id)
+        {
+            if (id < all.Length) return id;
+            if (s.DelegateOfPseudo(id) is not { } d) return -1;
+            if (_index == null) { _index = new(all.Length); for (int i = 0; i < all.Length; i++) _index.TryAdd(all[i], i); }
+            return _index.TryGetValue(d, out int di) ? di : -1;
+        }
 
         /// <summary>The shortest chain of edges from a type of `from` to a type of `to`, through types of the component only.</summary>
         public List<Edge>? Path(List<int> from, HashSet<int> to, HashSet<int> component)
