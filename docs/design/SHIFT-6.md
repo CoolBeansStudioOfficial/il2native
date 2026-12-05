@@ -163,7 +163,8 @@ order is deterministic (2.6).
 ### 2.4 What lowering needs, declared up front
 
 Every request lowering makes today without the IR showing it becomes a dependency declared by the node whose
-lowering makes it, computed from the same inputs lowering uses (the import, the type, the final facts). The
+lowering makes it, computed from the same inputs lowering uses (the import, the type, the final facts). A method's own calls are those of its **final** import (the body lowering emits) in the blocks that import's SCCP
+found executable; the first import (without facts) never decides what is skipped (ruled 2026-12-05, test 785). The
 inventory (from `NeedLog` callers and the 879 late imports of hello's worklist build):
 
 - generated parts: dispatch stubs and shared dispatch cases, destroy/retain/release/copy functions, delegate invoke
