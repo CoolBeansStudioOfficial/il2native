@@ -399,10 +399,11 @@ public readonly record struct TypeSet(IdSet Types, int Cone)
 public enum CountKind : byte { Elided, Plain, Atomic }
 
 /// <summary>A store's lowering (5.3).</summary>
-public enum StoreKind : byte { Plain, Init, Down, Fresh, Iso, PartAttach, PartDetach, UpStore, Link, LinkAt, Move, LastContainer }
+public enum StoreKind : byte { Plain, Init, Down, Fresh, Iso, PartAttach, PartDetach, UpStore, Link, LinkAt, Move, LastContainer, InitAfterTake }
 
-/// <summary>A counted load's kind (2.7, 6.5): a plain load, or rt.load_retain at a shared slot.</summary>
-public enum LoadKind : byte { Plain, LoadRetain }
+/// <summary>A counted load's kind (2.7, 6.5): a plain load, or rt.load_retain at a shared slot; Take: the load moves the
+/// slot's count into the value, the slot is overwritten before anything reads it (docs/design/SHIFT-2.md 2.4, 3.2).</summary>
+public enum LoadKind : byte { Plain, LoadRetain, Take }
 
 /// <summary>An Interlocked/Volatile/volatile. access's kind (6.6).</summary>
 public enum AccessKind : byte { Plain, Atomic }
@@ -442,7 +443,7 @@ public readonly record struct Variant(VariantKind Kind, uint Mask = 0)
 public enum RcCategory : byte
 {
     None, ArgKeepAlive, ArgAfterCall, HandOverRelease, OwnedConvention, FlipField, FlipElem, FlipStatic, FlipVar, Generic,
-    StoreOld, StoreRetain, Phi, Unwind, Result, Destroy, Group, Part, Runtime, Naive,
+    StoreOld, StoreRetain, Phi, Unwind, Result, Destroy, Group, Part, Runtime, Naive, Take, Move,
 }
 
 // ======================================================================================================== 2.8 per method
