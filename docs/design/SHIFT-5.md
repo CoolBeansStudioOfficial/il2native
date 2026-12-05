@@ -69,8 +69,21 @@ times .NET's time in total; its JavaScript glue does not pass the environment th
 
 Every phase is 9-21 times slower: no single algorithm causes the gap; it is the per-operation cost of il2wasm's own output
 (counts, arena links, dispatch, checks). "released" (freeing a round) is the worst ratio, which is what the split reduces;
-the rest belongs to the shifts that own code quality (shift 2's counts share, shift 1's compile time). A function-level
-profile (a self-hosted module with IL2WASM_NAMES=1 under `node --cpu-prof`) follows.
+the rest belongs to the shifts that own code quality (shift 2's counts share, shift 1's compile time). Function-level profile (a self-hosted module built with IL2WASM_NAMES=1, hello.cs under `node --cpu-prof`, 190.9 s):
+
+| Where | Share |
+|---|---|
+| the memory run time, all of it (rt.*, Il2Wasm.Runtime.Rt.*) | 83.2% |
+| of which the arena (rt.arena_visit 15.6%, rt.arena_is_slot 15.5%, arena_clear 2.7%, arena_free 2.6%, ArenaRetain/Release/Visit/Link...) | 46.3% |
+| of which counts (load_retain 9.5%, release 6.8%, retain 4.3%, store_ref, destroy) | 23.4% |
+| of which locks, regions and stripes (one processor) | 6.4% |
+| interface and virtual dispatch stubs (GetHashCode, Equals, MoveNext, Dispose) | 9.6% |
+| the compiler's own code | the rest, under 8% |
+
+So the time gap is the memory model's cost. Nearly half is the arena: the type system and the work side share one cycle
+group, so almost every work object is an arena member, every store into it asks arena_is_slot, and every release walks
+it (arena_visit). The split moves the work side out of the arena, so it is the main lever on time as well as on memory.
+The counts' 23% is shift 2's share, and the locks' 6.4% in a one-processor run is shift 3's.
 
 ### 1.3 Why the self-hosted compiler keeps every round: the groups of the self-compile
 
