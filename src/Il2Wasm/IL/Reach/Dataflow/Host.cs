@@ -80,6 +80,9 @@ public sealed partial class IlCompiler : IDataflowHost
         if (WantsState && TryCoreMethod("Il2Wasm.Runtime", "Rt", "HeapUsed") is { } used) yield return used;
     }
 
+    /// <summary>The engine run from the entry (and this compile's other roots) alone, without compiling: the dataflow checks'.</summary>
+    public Result DataflowRun(MethodDesc? entry, EngineOptions options) => MethodSource.Probe(this, entry == null ? [] : [entry], options: options);
+
     /// <summary>EngineOptions.ImportConfig for this compile (MethodSource.ImportConfig).</summary>
     internal string DataflowImportConfig() => MethodSource.ImportConfig(ThreadBuild, Checked, Plugins.Select(p => p.GetType().Assembly.Location));
 }

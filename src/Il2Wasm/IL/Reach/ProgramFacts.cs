@@ -15,6 +15,10 @@ namespace Il2Wasm.IL.Reach;
 /// import, as before, and one round). Each import also records this round's facts for the next.</summary>
 public sealed class ProgramFacts : ISccpOracle
 {
+    /// <summary>In the engine (RoundFacts.EngineMode): this thread's last first import and its constant propagation, so that
+    /// MethodSource finds the executable calls of a final body that is the first without solving it again.</summary>
+    [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
+    internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SCCP") == "1";
     public readonly Substitutions Substitutions = new();
     public readonly PureCalls Pure;
@@ -103,6 +107,7 @@ public sealed class ProgramFacts : ISccpOracle
         Sccp s;
         try { s = Sccp.Solve(body, this); }
         finally { if (log != null) Previous!.SetLog(null); }
+        if (Previous is { EngineMode: true }) t_firstSolve = (body, s);
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);

@@ -12,11 +12,11 @@ namespace Il2Wasm.IL.Tests;
 /// when the type is never constructed;</item>
 /// <item>a fact that keeps descending is widened, so the run ends;</item>
 /// <item>the check finds a source that is not monotone;</item>
-/// <item>the same graph gives the same nodes, ids and edges twice;</item>
+/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor (the IL CoreLib);</item>
 /// <item>(core) a batch's reads are registered before its sink calls are replayed, and the order its sources run in does
 /// not change the graph; a coarse read runs its reader again only when its answer changes; a resumed run equals a run with
 /// every root from the start; each node's reads are recorded with their answers; a node no longer depended on is not live;
-/// the check sees a narrowing type set.</item>
+/// the check sees a narrowing type set, and accepts losing a call only when the node read the callee's known return, or a fact-guarded replacement after a changed read; every source that handles a node runs for it.</item>
 /// </list></summary>
 static class DataflowChecks
 {
@@ -128,6 +128,28 @@ static class DataflowChecks
         try { e6.Run(); } catch (DataflowCheckException x) { err = x.Message; }
         c.True("754 the check finds a source that is not monotone", err != null && err.Contains("OnlyWhenConst"));
 
+        // (755: newobj string over a span: the import's newobj names string's .ctor, lowering calls string.Ctor (the
+        // constructor target); the final body's executable calls count it, so ReadOnlySpan<char>.ToString needs it. On the
+        // IL CoreLib, with the check.)
+        if (EndToEnd.FrameworkDir() is { } fw)
+        {
+            var refs = System.IO.Directory.GetFiles(fw, "*.dll");
+            var dll = Build.Compile("df755", ["class P { static int Main() { System.ReadOnlySpan<char> s = \"ab\"; return s.ToString().Length; } }"],
+                refs.Where(r => !System.IO.Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(System.IO.Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+            var ctx = new Il2Wasm.IL.Types.IlContext();
+            ctx.AddAssemblies(refs.Append(dll));
+            ctx.SetCoreLib();
+            var entry = ctx.Load("df755").EntryPoint!;
+            var r755 = new Il2Wasm.IL.Lower.IlCompiler(ctx).DataflowRun(entry, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false });
+            var toString = r755.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "ToString" && n.Method.OwningType.ToString()!.Contains("ReadOnlySpan"));
+            var ctor = r755.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Ctor" && n.Method.OwningType.IsString && n.Method.Signature.Length == 1 && n.Method.Signature[0].ToString()!.Contains("ReadOnlySpan"));
+            var gw = new System.IO.StringWriter();
+            r755.WriteGraph(gw);
+            bool edge = toString != null && ctor != null && gw.ToString().Split('\n').Any(l => l.StartsWith($"E\t{r755.IdOf(toString)}\t{r755.IdOf(ctor)}\t"));
+            c.True("755 ReadOnlySpan<char>.ToString needs string.Ctor (newobj string: the constructor target), and is monotone",
+                edge && !r755.NotMonotone.Any(v => v.Contains("ReadOnlySpan`1<char>.ToString")));
+        }
+
         // (the same graph twice: the same text)
         string Graph()
         {
@@ -237,11 +259,51 @@ static class DataflowChecks
             }
             return true;
         });
-        var e8 = new Engine([reads], new EngineOptions { Check = false });
+        // (the check accepts the fold: Folder read Callee's return and it is no longer Top; SHIFT-6.md 2.2, ruling C)
+        var e8 = new Engine([reads], Checked);
         e8.Root(K("Main"), "entry");
         var r8 = e8.Run();
         c.Eq("759 the reads of a node in order, with their answers", string.Join(" | ", r8.Reads(K("R")).Select(r => r.ToString())), "a R = 3 | m Main = 1 | t R = Top | i S = ");
         c.True("759 a node marked earlier and no longer depended on is not live (its contributions stay)", r8.IsMarked(K("Callee")) && !r8.IsLive(K("Callee")) && r8.IsLive(K("R")) && r8.Value(Ret("Callee")).ToString() == "1");
+        // (the same loss without the read of the callee's return stays an error: Dropper drops Callee when Callee's
+        // argument is known)
+        var dropper = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("Dropper"), "call"); s.Static(K("Setter"), "call"); break;
+                case "Setter": s.Contribute(Arg("Callee"), Val.Of(1)); break;
+                case "Dropper": if (f.Value(Arg("Callee")).State == Val.S.Top) s.Static(K("Callee"), "call"); break;
+            }
+            return true;
+        });
+        var e10 = new Engine([dropper], Checked);
+        e10.Root(K("Main"), "entry");
+        string? err10 = null;
+        try { e10.Run(); } catch (DataflowCheckException x) { err10 = x.Message; }
+        c.True("759 the check accepts a call folded on its callee's known return, and no other loss of a call", err10 != null && err10.Contains("Dropper") && r8.IsMarked(K("Callee")));
+        // (a fact-guarded replacement: Guarded calls the helper H while g is Top, the call C once g falls; the check accepts
+        // losing H, declared as a replacement, since a cell Guarded read changed. And every source that handles a node runs
+        // for it, in one processing: Extra adds to Guarded's.)
+        var guarded = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("Guarded"), "call"); s.Static(K("Weakener"), "call"); break;
+                case "Weakener": s.Contribute(Arg("g"), Val.Bottom); break;
+                case "Guarded":
+                    if (f.Value(Arg("g")).State == Val.S.Top) s.Replacement(K("H"), "idiom");
+                    else s.Static(K("C"), "call");
+                    break;
+            }
+            return true;
+        });
+        var extra = new Fn((k, f, s) => { if (k == "Guarded") s.Static(K("FromExtra"), "facet"); return true; });
+        var e11 = new Engine([guarded, extra], Checked);
+        e11.Root(K("Main"), "entry");
+        var r11 = e11.Run();
+        c.True("759 the check accepts losing a fact-guarded replacement once a cell the node read changed", r11.IsMarked(K("H")) && !r11.IsLive(K("H")) && r11.IsLive(K("C")) && e11.Violations == 0);
+        c.True("759 every source that handles a node runs for it", r11.IsLive(K("FromExtra")));
         var narrow = new Fn((k, f, s) =>
         {
             if (k == "Main") { s.Static(K("N"), "call"); s.Static(K("M"), "call"); }
