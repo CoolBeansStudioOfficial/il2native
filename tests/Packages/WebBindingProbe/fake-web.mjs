@@ -67,8 +67,11 @@ globalThis.Bytes = {
   total: (a) => (a instanceof Float64Array ? a.reduce((x, y) => x + y, 0) : -1),
   kind: (a) => `${a.constructor.name}:${a.length}:${Array.from(a).join(',')}`,
 };
-const later = (v) => new Promise((resolve) => setTimeout(() => resolve(v), 1));
+// (settled: false while the export that settles the promise runs; a microtask queued after the resolve, so after the
+// glue's reaction, sets it: a continuation that ran inside the settle export would see false)
+const later = (v) => new Promise((resolve) => setTimeout(() => { Timer.settled = false; resolve(v); Promise.resolve().then(() => { Timer.settled = true; }); }, 1));
 globalThis.Timer = {
+  settled: true,
   later: (v) => later(v + '!'),
   laterNumber: (v) => later(v * 10),
   laterElement: (tag) => later(new Element(tag)),

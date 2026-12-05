@@ -163,6 +163,10 @@ public static class Native
     [DllImport("web", EntryPoint = "Timer.refuse"), WasmImportLinkage, WebMember(WebMemberKind.StaticMethod)]
     public static extern Task<string> Refuse(string why);
 
+    // (true once the export that settled the last promise has returned: a microtask queued after the settle)
+    [DllImport("web", EntryPoint = "Timer.settled"), WasmImportLinkage, WebMember(WebMemberKind.StaticGetter)]
+    public static extern bool Settled();
+
     // ---- the escape hatch
     [DllImport("web", EntryPoint = "probe.add3"), WasmImportLinkage, JSBody("return a + b + c;")]
     public static extern int Add3(int a, int b, int c);

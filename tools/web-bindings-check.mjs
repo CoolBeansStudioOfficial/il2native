@@ -5,7 +5,10 @@
 // web defines. Also checked: the generated glue and the module's imports hold exactly the members the program
 // reaches (a member never called is in neither), the glue is listed in il2wasm.hostimports, an unbindable member is a
 // build warning at its call, an exception escaping a callback is reported as an export's, and two compiles give the
-// same module and glue bytes. (No .NET oracle: under .NET the library "web" does not exist.)
+// same module and glue bytes. Then the page variant (built with --no-threads, run as on a browser page's main thread:
+// host/run.mjs --no-block -- page): the promises, settled from the host's loop, and what awaits them goes on only after the
+// settle export has returned (RunContinuationsAsynchronously, as .NET's interop). (No .NET oracle: under .NET the library
+// "web" does not exist.)
 //   node tools/web-bindings-check.mjs
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -59,7 +62,10 @@ add3: 6
 tagOf: DIV:x
 other thread: InvalidOperationException True
 main returns
-later: hi!
+`;
+// the page variant: no thread, no callback that throws; the promises settle from the host's loop, and what awaits them
+// goes on after the settle export has returned
+const expectedPage = expected.replace('callThrowing: 0\n', '').replace('other thread: InvalidOperationException True\n', '') + `later: hi! after the settle: True
 laterNumber: 40
 laterElement: LI
 tick
@@ -77,12 +83,12 @@ const fields = [
   'Element.isSameNode/m/hhb', 'Element.removeEventListener/m/hsc0(h)vv', 'Element.setAttribute/m/hssv', 'Element.tagName/g/hs',
   'JSHandle.release/r/hv', 'Text.describe/M/ss', 'Text.length/M/si', 'Text.orNull/M/ss', 'Text.repeat/M/sis', 'Text.upper/M/ss',
   'Timer.laterElement/M/sth', 'Timer.laterNumber/M/iti', 'Timer.later/M/sts', 'Timer.refuse/M/sts', 'Timer.tick/M/tv',
-  'globalThis.document/G/h', 'probe.add3/js/iiii/', 'probe.tagOf/js/hss/',
+  'Timer.settled/G/b', 'globalThis.document/G/h', 'probe.add3/js/iiii/', 'probe.tagOf/js/hss/',
 ];
 let bad = 0;
 const fail = (what) => { console.error(what); bad++; };
-const compile = (out, checked) => {
-  const c = spawnSync(cli, [probe, '-o', out, ...(checked ? ['--checked'] : [])], { encoding: 'utf8' });
+const compile = (out, checked, page = false) => {
+  const c = spawnSync(cli, [probe, '-o', out, ...(checked ? ['--checked'] : []), ...(page ? ['--no-threads'] : [])], { encoding: 'utf8' });
   if (c.status !== 0) { console.error(c.stdout, c.stderr); process.exit(1); }
   return c.stderr;
 };
@@ -112,6 +118,20 @@ for (const checked of [false, true]) {
   const reported = /^Unhandled exception\. System\.InvalidOperationException: from the callback\n/.test(r.stderr.replace(/\r\n/g, '\n'));
   if (!reported) fail(`${mode}: the callback's exception was not reported:\n${r.stderr}`);
   const ok = r.status === 3 && got === expected && reported;
+  console.log(`${mode}: ${ok ? 'pass' : 'FAIL'}`);
+  if (!ok) { bad++; console.log(`exit ${r.status}\n${got}\n${r.stderr}`); }
+}
+// the page variant (a browser page's main thread, emulated: --no-threads, host/run.mjs --no-block): promises
+for (const checked of [false, true]) {
+  const mode = checked ? 'page-checked' : 'page';
+  const out = join(root, 'tests', 'out', 'web-bindings', mode, 'probe.wasm');
+  compile(out, checked, true);
+  const mod = new WebAssembly.Module(readFileSync(out));
+  const imported = WebAssembly.Module.imports(mod).filter((i) => i.module === 'web.glue').map((i) => i.name.replace(/\/[0-9a-f]{8}$/, '/')).sort();
+  if (JSON.stringify(imported) !== JSON.stringify([...fields].sort())) fail(`${mode}: the module's web.glue imports: ${imported.join(' ')}`);
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(join(probe, 'fake-web.mjs')).href, join(root, 'host', 'run.mjs'), out, '--no-block', '--', 'page'], { encoding: 'utf8' });
+  const got = r.stdout.replace(/\r\n/g, '\n');
+  const ok = r.status === 0 && got === expectedPage && r.stderr === '';
   console.log(`${mode}: ${ok ? 'pass' : 'FAIL'}`);
   if (!ok) { bad++; console.log(`exit ${r.status}\n${got}\n${r.stderr}`); }
 }

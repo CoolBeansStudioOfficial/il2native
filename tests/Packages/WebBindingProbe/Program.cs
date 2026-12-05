@@ -7,6 +7,9 @@ using System.Threading.Tasks;
 using Il2Wasm.Interop;
 using WebBindingLib;
 
+// (the page variant, `-- page`: built with --no-threads and run as on a browser page's main thread, host/run.mjs --no-block)
+bool page = args.Length > 0 && args[0] == "page";
+
 // kinds: static getter on the global scope, method, constructor, getter, setter
 var doc = new Document();
 Console.WriteLine("document: " + doc.TagName);
@@ -69,7 +72,8 @@ Console.WriteLine("apply: " + Native.Apply((a, b) => a * b + offset, 6, 7));
 Console.WriteLine("map: " + Native.Map(s => s + "/" + s.Length, "héllo") + " " + Native.Map(s => null, "x"));
 Console.WriteLine("pick: " + Native.Pick((x, y) => x > 1.5 && y == 1L << 33, 2.5, 1L << 33));
 Console.WriteLine("makeChild: " + Native.MakeChild(tag => Native.CreateElement(doc.Handle, tag)));
-Console.WriteLine("callThrowing: " + Native.CallThrowing(x => throw new InvalidOperationException("from the callback")));
+// (an exception that escapes a callback is unhandled, as an export's: on a page it ends the program, so only off the page)
+if (!page) Console.WriteLine("callThrowing: " + Native.CallThrowing(x => throw new InvalidOperationException("from the callback")));
 
 // identity: the same object is the same handle while one is held, without it a new handle each time
 var c1 = Native.FirstChildSame(div.Handle);
@@ -106,19 +110,24 @@ catch (NotSupportedException) { Console.WriteLine("not bindable: NotSupportedExc
 Console.WriteLine("add3: " + Native.Add3(1, 2, 3));
 Console.WriteLine("tagOf: " + Native.TagOf(div.Handle, "x"));
 
-// threads: a handle belongs to the thread that made it
-string? fromThread = null;
-var t = new Thread(() =>
+// threads: a handle belongs to the thread that made it (not on a page's main thread: it has one thread)
+if (!page)
 {
-    try { Native.GetTagName(div.Handle); fromThread = "no exception"; }
-    catch (InvalidOperationException e) { fromThread = "InvalidOperationException " + e.Message.Contains("belongs to thread"); }
-});
-t.Start();
-t.Join();
-Console.WriteLine("other thread: " + fromThread);
+    string? fromThread = null;
+    var t = new Thread(() =>
+    {
+        try { Native.GetTagName(div.Handle); fromThread = "no exception"; }
+        catch (InvalidOperationException e) { fromThread = "InvalidOperationException " + e.Message.Contains("belongs to thread"); }
+    });
+    t.Start();
+    t.Join();
+    Console.WriteLine("other thread: " + fromThread);
+}
 
-// promises: settled by the host after Main returns (the page's event loop gives control back in between)
-_ = Later();
+// promises (a page's main thread: the host's event loop settles them after Main returns, and what awaits a promise goes on
+// from the loop's next il2wasm_work, never inside the export that settled it, as .NET's interop completes a promise's task
+// with RunContinuationsAsynchronously)
+if (page) _ = Later();
 Console.WriteLine("main returns");
 GC.KeepAlive(made);
 GC.KeepAlive(div);
@@ -127,7 +136,7 @@ static void Drop(Element e) => e.Id = "dropped";
 
 static async Task Later()
 {
-    Console.WriteLine("later: " + await Native.Later("hi"));
+    Console.WriteLine("later: " + await Native.Later("hi") + " after the settle: " + Native.Settled());
     Console.WriteLine("laterNumber: " + await Native.LaterNumber(4));
     var e = new Element(await Native.LaterElement("li"));
     Console.WriteLine("laterElement: " + e.TagName);

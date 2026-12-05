@@ -20,15 +20,17 @@ namespace Il2Wasm.Runtime
             public abstract void Fail(Exception e);
         }
 
+        // (continuations run asynchronously, as .NET's JavaScript interop completes a promise's task: what awaits it goes
+        // on from the thread pool, on a page's main thread from the host's next il2wasm_work, never inside the settle export)
         sealed class PendingVoid : Pending
         {
-            public readonly TaskCompletionSource Source = new();
+            public readonly TaskCompletionSource Source = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public override void Fail(Exception e) => Source.SetException(e);
         }
 
         sealed class Pending<T> : Pending
         {
-            public readonly TaskCompletionSource<T> Source = new();
+            public readonly TaskCompletionSource<T> Source = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public override void Fail(Exception e) => Source.SetException(e);
         }
 
