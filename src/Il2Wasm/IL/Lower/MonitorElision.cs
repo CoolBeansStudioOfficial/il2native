@@ -1,0 +1,49 @@
+#nullable enable
+using System;
+using Il2Wasm.IL.Ir;
+using Il2Wasm.Wasm;
+using Internal.TypeSystem;
+using WOp = Il2Wasm.Wasm.Op;
+
+namespace Il2Wasm.IL.Lower;
+
+/// <summary>Lock elision for Monitor (docs/design/SHIFT-3.md 2.4.1). Monitor.Mono.cs asks <c>Rt.LocalLock(obj)</c> at every
+/// public entry (Enter, TryEnter, Exit, IsEntered, Wait, Pulse, PulseAll); lowering folds it per call site, after
+/// inlining, to whether the object is one only the calling thread ever reaches. Folded true, the call takes the thread's
+/// own table with plain loads and stores (no atomic instruction); false, the shared table.
+///
+/// Soundness needs more than "this site's argument is Local": the two tables must never both hold one object. An object
+/// whose token is Local may reach another Monitor site whose argument also holds a Shared token; that site takes the
+/// shared table, and an Exit there of a lock entered at an elided site would throw SynchronizationLockException. So a
+/// site is elided only when every token of its argument is Local and every Monitor site whose argument holds one of
+/// those tokens holds only Local tokens (a whole-program condition over the sites, not a per-site one).
+///
+/// Until piece handoff lands (IThreadFacts.MonitorLocal and the per-token classes) this answers false everywhere, and
+/// the elided path is unreachable code that the importer keeps but nothing runs.
+/// IL2WASM_EXPERIMENT_MONITOR_LOCAL=Name (a measurement and the elision's test, unsound in general): every site in a
+/// method whose name contains Name is elided.</summary>
+static class MonitorElision
+{
+    static readonly string? s_experiment = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_MONITOR_LOCAL") is { Length: > 0 } x ? x : null;
+
+    /// <summary>Whether the object a Monitor call in the method gets is local to the calling thread at every Monitor site
+    /// that may see it (the condition above).</summary>
+    public static bool IsLocal(MethodDesc m, Node arg, bool lateMethod)
+    {
+        if (!IlCompiler.ThreadBuild) return true; // (no other thread: never asked, the old monitor is compiled)
+        if (lateMethod) return false; // (a method the analysis did not see: everything is shared)
+        if (s_experiment != null && m.ToString()!.Contains(s_experiment)) return true;
+        // (IThreadFacts.MonitorLocal with the whole-program condition: piece handoff's classes)
+        return false;
+    }
+}
+
+sealed partial class FunctionLowering
+{
+    /// <summary>Rt.LocalLock(o) at this site: the object (pushed) dropped, the site's constant pushed.</summary>
+    internal void FoldLocalLock(Emitter e, Node n)
+    {
+        e.Op(WOp.Drop);
+        e.I32(MonitorElision.IsLocal(_body.Method, n.A[0], LateMethod) ? 1 : 0);
+    }
+}
