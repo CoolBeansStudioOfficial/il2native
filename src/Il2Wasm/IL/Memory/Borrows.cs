@@ -76,9 +76,18 @@ public static class Borrows
     /// <summary>IL2WASM_NO_RAW_BLOCK_EFFECTS=1: a byte block move (SpanHelpers.Memmove, memset) is Wild again, whatever it writes over.</summary>
     internal static readonly bool NoRawBlock = Env("IL2WASM_NO_RAW_BLOCK_EFFECTS");
     internal static readonly bool NoReturnMods = Env("IL2WASM_NO_RETURN_MODS");
+    /// <summary>IL2WASM_NO_REF_LOCAL_BORROWS=1: a reference read through a field's or an element's address is generic (counted), as before.</summary>
+    internal static readonly bool NoRefLocal = Env("IL2WASM_NO_REF_LOCAL_BORROWS");
+    /// <summary>IL2WASM_NO_RESULT_PATHS=1: a getter's borrowed result with steps is counted at the call, as before.</summary>
+    internal static readonly bool NoResultPaths = Env("IL2WASM_NO_RESULT_PATHS");
     internal static readonly bool BreakSpec = Env("IL2WASM_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2WASM_INIT_ONLY_BREAK");
     internal static readonly bool BreakSelfStores = Env("IL2WASM_SELF_STORES_BREAK");
+    /// <summary>IL2WASM_NO_PATH_ALIAS=1: proof 1 decides by key types alone (MEMORY-IR 4.6 as on main), paths of three steps; else, once
+    /// OwnerFacts is solved, a store or call the type test flags breaks a borrow only if OwnerFacts.Conflicts agrees (SHIFT-2.md 2.2).
+    /// IL2WASM_PATH_ALIAS_BREAK=1: the break twin, every store or call the alias test is asked about clears (the tests must fail).</summary>
+    internal static readonly bool NoPathAlias = Env("IL2WASM_NO_PATH_ALIAS");
+    internal static readonly bool BreakPathAlias = Env("IL2WASM_PATH_ALIAS_BREAK");
     /// <summary>IL2WASM_BORROW_STATS=1: the program's counts (loads, borrowed, flips by reason) on stderr at exit.</summary>
     public static readonly bool Stats = Env("IL2WASM_BORROW_STATS");
     internal static readonly bool Trace = Env("IL2WASM_BORROW_TRACE");
@@ -149,7 +158,7 @@ public static class Borrows
         var sb = new System.Text.StringBuilder();
         sb.Append($"borrows: {loads} counted loads (field {c[(int)Stat.LoadField]}, elem {c[(int)Stat.LoadElem]}, static {c[(int)Stat.LoadStatic]}, var {c[(int)Stat.LoadVar]}), ");
         sb.Append($"{kept} borrowed ({(loads == 0 ? 0 : 100.0 * kept / loads):F1}%), {c[(int)Stat.Generic]} generic (no path or past 3 steps), {c[(int)Stat.Flipped]} flipped; ");
-        sb.Append($"phis borrowed {c[(int)Stat.PhiBorrowed]}, casts {c[(int)Stat.CastBorrowed]}; init-only key uses {c[(int)Stat.InitOnlyUse]}; self-stores {c[(int)Stat.SelfStore]}; methods {c[(int)Stat.Methods]}\n");
+        sb.Append($"phis borrowed {c[(int)Stat.PhiBorrowed]}, casts {c[(int)Stat.CastBorrowed]}; init-only key uses {c[(int)Stat.InitOnlyUse]}; self-stores {c[(int)Stat.SelfStore]}; ref locals {c[(int)Stat.RefLocal]}, result paths {c[(int)Stat.ResultPath]}, path-alias saves {c[(int)Stat.PathAliasSaved]}; methods {c[(int)Stat.Methods]}\n");
         sb.Append("borrows: flips by first reason:");
         for (var s = Stat.FlipCallWild; s < Stat.Count; s++) if (c[(int)s] != 0) sb.Append(' ').Append(s.ToString()[4..]).Append('=').Append(c[(int)s]);
         return sb.ToString();
@@ -157,7 +166,7 @@ public static class Borrows
 
     internal enum Stat
     {
-        Methods, Loads, LoadField, LoadElem, LoadStatic, LoadVar, Borrowed, Generic, Flipped, PhiBorrowed, CastBorrowed, InitOnlyUse, SelfStore,
+        Methods, Loads, LoadField, LoadElem, LoadStatic, LoadVar, Borrowed, Generic, Flipped, PhiBorrowed, CastBorrowed, InitOnlyUse, SelfStore, RefLocal, ResultPath, PathAliasSaved,
         // flip reasons (first found)
         FlipCallWild, FlipCallKey, FlipIntrinsic, FlipStore, FlipWildStore, FlipVarWrite, FlipRelease, FlipCctor, FlipFilter, FlipRootDies, FlipThread, FlipParent,
         Count,
@@ -194,6 +203,10 @@ sealed class Group
     public readonly List<Group> Parents = [];
     /// <summary>The group's single origin load (LdFld/LdElem) and its base, for re-rooting when the parent flips.</summary>
     public Node? Origin;
+    /// <summary>The origin's base object (the load's operand; for a load through an address, the address's object).</summary>
+    public Node? OriginBase;
+    /// <summary>How many of the path's last steps the origin reads (a getter's result: its whole borrowed path).</summary>
+    public int OriginSteps = 1;
     public bool Rerootable = true;
     /// <summary>Val root: the node; Arg root: the Arg node.</summary>
     public Node? RootNode;
@@ -229,6 +242,10 @@ sealed class Analyzer
     readonly Ownership.Info? _info;
     readonly bool _decide;
     readonly ProgramBorrows _pb;
+    /// <summary>Shift 2's ownership facts (SHIFT-2.md 2.2); <see cref="_paths"/>: proof 1 asks them to clear a type-based conflict.</summary>
+    readonly OwnerFacts _owners;
+    readonly bool _paths;
+    BodyOwners? _bo;
     readonly Dictionary<Node, PInfo> _memo = new();
     readonly HashSet<Node> _inProgress = [];
     readonly List<Group> _groups = [];
@@ -243,6 +260,8 @@ sealed class Analyzer
     {
         _ctx = ctx; _body = ctx.Body; _info = info; _decide = decide && info != null;
         _pb = ProgramBorrows.Of(ctx.Solution);
+        _owners = OwnerFacts.Of(ctx.Solution);
+        _paths = !Borrows.NoPathAlias && (!_owners.IsTop || Borrows.BreakPathAlias);
         _intrinsics = ctx.Summary is { } s ? [.. s.Intrinsics] : [];
     }
 
@@ -401,7 +420,7 @@ sealed class Analyzer
                 var pkey = MemKey.Field(pf);
                 var ppath = new BorrowPath(RootKind.Arg, (int)pa.I, [new PathStep(_pb.Id(pkey), false)]);
                 var sg = NewGroup(n, ppath, [], null);
-                sg.Strict = true; sg.StrictKey = pkey; sg.Origin = n;
+                sg.Strict = true; sg.StrictKey = pkey; sg.Origin = n; sg.OriginBase = n.A[0];
                 return Member(sg);
             }
             case Opc.LdFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref:
@@ -410,9 +429,22 @@ sealed class Analyzer
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Kind == VK.Ref && n.A[0].Type is ArrayType { IsSzArray: true } at:
                 if (Borrows.NoElem) return RootOf(n);
                 return Step(n, n.A[0], MemKey.Elem(at.ElementType), true);
+            // (a load through the address of a field or an element, a `ref` local: `ref Entry e = ref entries[i]; ... e.key`: the slot a
+            // field or element load reads, SHIFT-2.md 2.1's ref-local forwarding. IL2WASM_NO_REF_LOCAL_BORROWS=1: generic, as before)
+            case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdFldA, X: FieldDesc { IsStatic: false } af } fa
+                && fa.A.Length == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
+                if (Borrows.NoField) return RootOf(n);
+                Borrows.Count(Borrows.Stat.RefLocal);
+                return Step(n, fa.A[0], MemKey.Field(af), false);
+            case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.A.Length >= 1 && ea.A[0].Kind == VK.Ref
+                && ea.A[0].Type is ArrayType { IsSzArray: true } eat && !eat.ElementType.IsValueType && !eat.ElementType.IsPointer:
+                if (Borrows.NoElem) return RootOf(n);
+                Borrows.Count(Borrows.Stat.RefLocal);
+                return Step(n, ea.A[0], MemKey.Elem(eat.ElementType), true);
             case Opc.Phi:
                 return Phi(n);
         }
+        if (CallResult(n) is { } cr) return cr;
         if (IsCast(n))
         {
             var b = Info(n.A[0]);
@@ -449,42 +481,82 @@ sealed class Analyzer
         return _isolated[slot] = ok;
     }
 
-    PInfo Step(Node n, Node baseNode, MemKey key, bool elem)
+    PInfo Step(Node n, Node baseNode, MemKey key, bool elem) => Steps(n, baseNode, [(key, elem)]);
+
+    /// <summary>A value read out of <paramref name="baseNode"/> through one or more field or element steps: a load (one step), a load
+    /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front,
+    /// SHIFT-2.md 2.1's ResultPath forwarding).</summary>
+    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
     {
         var b = Info(baseNode);
-        var step = new PathStep(_pb.Id(key), elem);
+        BorrowPath? Extend(BorrowPath? p)
+        {
+            foreach (var (k, e) in steps) { if (p == null) return null; p = Next(p, new PathStep(_pb.Id(k), e)); }
+            return p;
+        }
+        var keys = steps.Select(s => s.Key).ToList();
+        // (a single step is re-rooted at the base's Owned value when its parent flips; several are re-rooted with all of them)
         switch (b.Kind)
         {
             case PK.Self:
-                return new PInfo { Kind = PK.Self, Phi = b.Phi, SelfKeys = [.. b.SelfKeys!, key], Chain = [.. b.Chain!, n] };
+                return new PInfo { Kind = PK.Self, Phi = b.Phi, SelfKeys = [.. b.SelfKeys!, .. keys], Chain = [.. b.Chain!, n] };
             case PK.Member:
             {
                 var pg = b.G!.Find();
-                var p = pg.Path.Then(step);
+                var p = Extend(pg.Path);
                 if (p == null) return RootOf(n);
                 if (pg.Strict)
                 {
                     // (read out of a value that is itself held only for a pure stretch: so is this one)
                     var sg = NewGroup(n, p, [], pg);
-                    sg.Strict = true; sg.StrictKey = key; sg.Origin = n;
+                    sg.Strict = true; sg.StrictKey = keys[^1]; sg.Origin = n;
+                    if (keys.Count == 1) sg.OriginBase = baseNode; else sg.Rerootable = false;
                     return Member(sg);
                 }
-                var g = NewGroup(n, p, pg.Keys.Append(key), pg);
-                g.Origin = n;
+                var g = NewGroup(n, p, pg.Keys.Concat(keys), pg);
+                g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 if (pg.Path.Root == RootKind.Val) g.RootNode = pg.RootNode;
                 return Member(g);
             }
             case PK.Root:
             {
-                var p = b.Path!.Then(step)!;
-                var g = NewGroup(n, p, [key], null);
-                g.Origin = n;
+                var p = Extend(b.Path);
+                if (p == null) return RootOf(n);
+                var g = NewGroup(n, p, keys, null);
+                g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 g.RootNode = baseNode;
                 return Member(g);
             }
         }
         return RootOf(n);
     }
+
+    /// <summary>A direct call of a getter whose borrowed-return entry gives a path with steps from one of its parameters
+    /// (Signatures' ReturnBorrow: <c>get_Current => _current</c>, <c>list[i]</c>): its result is read out of the argument through
+    /// those steps, as a load chain would be (the plan keeps it borrowed only where it calls that entry, Plan.Call). A path from a
+    /// whole parameter or a persistent static is the plan's own (Plan.Kinds). IL2WASM_NO_RESULT_PATHS=1: counted, as before.</summary>
+    PInfo? CallResult(Node n)
+    {
+        if (Borrows.NoResultPaths || n.Op != Opc.Call || (CallKind)n.Sub != CallKind.Direct || n.X is not MethodDesc m || n.Kind != VK.Ref) return null;
+        var sol = _ctx.Solution;
+        if (!sol.Covers(m) || _intrinsics.Contains(m)) return null;
+        if (Signatures.Demand(sol, m).ReturnBorrow is not { Root: RootKind.Arg, Steps.Length: > 0 } rb) return null;
+        if (!Signatures.VariantsOf(sol, m).Contains(new Variant(VariantKind.BorrowReturn))) return null;
+        int k = -1;
+        for (int j = 0; j < n.A.Length; j++) if (Plan.ParamOf(n, j) == rb.Index) { k = j; break; }
+        if (k < 0 || n.A[k].Kind != VK.Ref) return null;
+        var steps = rb.Steps.Select(s => (sol.Keys[s.Key], s.Elem)).ToList();
+        if (steps.Any(s => s.Item1.Kind is not (KeyKind.Field or KeyKind.Elem))) return null;
+        var r = Steps(n, n.A[k], steps);
+        if (r.Kind == PK.Member) Borrows.Count(Borrows.Stat.ResultPath);
+        return r;
+    }
+
+    /// <summary>How many steps a path may have: six where the path alias test of SHIFT-2.md 2.2 decides proof 1 (the suffix test
+    /// compares them), else three (MEMORY-IR 4.6's type-based test, whose precision falls with every step).</summary>
+    int StepLimit => _paths ? 6 : 3;
+
+    BorrowPath? Next(BorrowPath p, PathStep s) => p.Steps.Length >= StepLimit ? null : p.Then(s);
 
     /// <summary>LocalBorrows on SSA: a phi whose inputs are null, one path (the external input), or values read out of
     /// the phi itself through at most three steps.</summary>
@@ -506,7 +578,7 @@ sealed class Analyzer
             switch (x.Kind)
             {
                 case PK.Trivial: break;
-                case PK.Self when x.Phi == p && x.SelfKeys!.Count <= BorrowPath.MaxSteps:
+                case PK.Self when x.Phi == p && x.SelfKeys!.Count <= StepLimit:
                     anySelf = true; selfKeys.AddRange(x.SelfKeys); chain.AddRange(x.Chain!);
                     break;
                 case PK.Member:
@@ -603,14 +675,15 @@ sealed class Analyzer
             if (!pa.Decided) Decide(pa);
             if (pa.Holds) continue;
             // the parent flipped: the child is read out of its Owned value (one origin), or flips too
-            if (g.Rerootable && g.Parents.Count == 1 && g.Origin != null && g.Path.Steps.Length > 0)
+            if (g.Rerootable && g.Parents.Count == 1 && g.OriginBase != null && g.Path.Steps.Length >= g.OriginSteps && (g.Strict || g.Keys.Count >= g.OriginSteps))
             {
-                var last = g.Path.Steps[^1];
-                var key = g.Strict ? g.StrictKey!.Value : g.Keys[^1];
+                int ns = g.Strict ? 1 : g.OriginSteps;
+                var last = g.Path.Steps[^ns..];
+                List<MemKey> rkeys = g.Strict ? [g.StrictKey!.Value] : g.Keys.GetRange(g.Keys.Count - ns, ns);
                 g.Strict = false;
-                g.Path = new BorrowPath(RootKind.Val, g.Origin.A[0].Id, [last]);
-                g.Keys.Clear(); g.Keys.Add(key);
-                g.RootNode = g.Origin.A[0];
+                g.Path = new BorrowPath(RootKind.Val, g.OriginBase.Id, last);
+                g.Keys.Clear(); g.Keys.AddRange(rkeys);
+                g.RootNode = g.OriginBase;
                 g.Parents.Clear();
                 break;
             }
@@ -723,7 +796,7 @@ sealed class Analyzer
     /// <summary>The node's own effect on the group's keys; true when it breaks the group (and the group failed).</summary>
     bool Effect(Group g, Node n, HashSet<Node> members, AliasSet alias, int varSlot)
     {
-        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null;
+        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null; Node? container = null;
         if (g.FieldVar >= 0 && (n.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld) && n.A.Any(a => a.Op == Opc.LocA && (int)a.I == g.FieldVar))
         {
             Fail(g, Borrows.Stat.FlipVarWrite, new BorrowEvidence(KeySet.Empty, false, false));
@@ -733,12 +806,14 @@ sealed class Analyzer
         {
             case Opc.StFld when n.X is FieldDesc f:
                 stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType;
+                if (!f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref) container = n.A[0];
                 if (n.A.Length > 0 && n.A[0].Kind != VK.Ref) extra = MethodSummary.Provenance(n.A[0]).ToList();
                 break;
             case Opc.StSFld when n.X is FieldDesc sf: stored = MemKey.Static(sf); value = n.A.ElementAtOrDefault(0); oldType = sf.FieldType; break;
             case Opc.StElem:
                 stored = n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? _body.Method.Context.GetWellKnownType(WellKnownType.Object));
                 value = n.A[2]; oldType = n.A[2].Type;
+                if (n.A[0].Type is ArrayType { IsSzArray: true } && n.A[0].Kind == VK.Ref) container = n.A[0];
                 break;
             case Opc.StInd: case Opc.InitObj:
             {
@@ -748,9 +823,15 @@ sealed class Analyzer
                 value = n.Op == Opc.StInd ? n.A.ElementAtOrDefault(1) : null; oldType = t;
                 switch (addr.Op)
                 {
-                    case Opc.LdFldA when addr.X is FieldDesc af: stored = af.IsStatic ? MemKey.Static(af) : MemKey.Field(af); break;
+                    case Opc.LdFldA when addr.X is FieldDesc af:
+                        stored = af.IsStatic ? MemKey.Static(af) : MemKey.Field(af);
+                        if (!af.IsStatic && addr.A.Length == 1 && addr.A[0].Kind == VK.Ref) container = addr.A[0];
+                        break;
                     case Opc.LdSFldA when addr.X is FieldDesc asf: stored = MemKey.Static(asf); break;
-                    case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType aat: stored = MemKey.Elem(aat.ElementType); break;
+                    case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType aat:
+                        stored = MemKey.Elem(aat.ElementType);
+                        if (aat.IsSzArray && addr.A[0].Kind == VK.Ref) container = addr.A[0];
+                        break;
                     case Opc.LocA: stored = MemKey.Var((int)addr.I); break;
                     default:
                         if (addr.Type is ByRefType br) stored = MemKey.Slot(br.ParameterType);
@@ -770,7 +851,8 @@ sealed class Analyzer
                 for (int mk = 0; mk < n.A.Length; mk++)
                     if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && ReleaseOf(g, alias, n.A[mk])) return true;
                 var (e, intrinsic) = CallEffect(n, members);
-                if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString(); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
+                if (alias.Hits(e) && CallClears(g, n, alias, intrinsic)) { Borrows.Count(Borrows.Stat.PathAliasSaved); e = KeySet.Empty; }
+                if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhy(wm) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
                 break;
             }
             case Opc.Release when n.A.Length > 0 && !members.Contains(n.A[0]) && Counted(n.A[0]):
@@ -789,6 +871,8 @@ sealed class Analyzer
         if (stored is not { } k) return false;
         bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value, members));
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
+        // (another object's slot of the same key, SHIFT-2.md 2.2: the suffix test of the container's path against the borrow's)
+        if (hit && !self && k.Kind != KeyKind.Var && container != null && StoreClears(g, container, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
         if (hit)
         {
             if (self) Borrows.Count(Borrows.Stat.SelfStore);
@@ -822,6 +906,71 @@ sealed class Analyzer
             if (IsCast(x) && x.A.Length > 0 && x.A[0] == value) continue;
             if (x.Op == Opc.Phi) return false;
             if (x.Op == value.Op && (x.Op == Opc.LdElem || x.X == value.X)) return false;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ the path alias test (SHIFT-2.md 2.2)
+
+    static AccessPath Access(BorrowPath p) => new(p.Root switch
+    {
+        RootKind.Arg => PathRoot.Arg, RootKind.Val => PathRoot.Val, RootKind.Static => PathRoot.Static, _ => PathRoot.Var,
+    }, p.Index, p.Steps);
+
+    /// <summary>Proof 1 may ask OwnerFacts about this group: its path names every slot its keys stand for. Not a loop's group (its
+    /// members sit one or more loop steps below the path), not a field of a frame struct (its own rule), not a strict one.</summary>
+    bool AskPaths(Group g) => _paths && !g.Loop && g.FieldVar < 0 && !g.Strict;
+
+    /// <summary>Where an object operand of a store or call is, as an access path of this body: the path of a group that is decided and
+    /// holds (it holds over the operand's whole live range, so at this use too), a parameter, else the value itself as a root (OwnerFacts
+    /// relates value roots by their provenance). Null for an operand that is not an object reference (the callee's root becomes Any).</summary>
+    AccessPath? Where(Node v)
+    {
+        if (v.Kind != VK.Ref) return null;
+        var i = Info(v);
+        if (i.Kind == PK.Member && i.G!.Find() is { Decided: true, Holds: true, Strict: false, Loop: false } vg) return Access(vg.Path);
+        if (i.Kind == PK.Root && i.Path != null) return Access(i.Path);
+        return new AccessPath(PathRoot.Val, v.Id, []);
+    }
+
+    bool StoreClears(Group g, Node container, MemKey k)
+    {
+        if (!AskPaths(g)) return false;
+        if (Borrows.BreakPathAlias) return true;
+        if (Where(container) is not { } c) return false;
+        _bo ??= _owners.Body(_ctx);
+        return !_owners.Conflicts(new SlotRef(c, _pb.Id(k)), Access(g.Path), _bo, out _);
+    }
+
+    /// <summary>A call the type test flags breaks the group only if one of its targets' Writes, with the call's operands put in for
+    /// the targets' parameters, conflicts with the path, or their release effects hit its keys (finalizers: writes with root Any).
+    /// Writes are closed over the callees and the static constructors they may start, as Mods is (SHIFT-2.md 2.1). An intrinsic,
+    /// an indirect call, a target outside the solution: the type test's answer.</summary>
+    bool CallClears(Group g, Node n, AliasSet alias, bool intrinsic)
+    {
+        if (!AskPaths(g) || intrinsic || n.Op == Opc.CallI || n.X is not MethodDesc) return false;
+        if (Borrows.BreakPathAlias) return true;
+        var typed = n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct ? _ctx.Solution.CallTargetsOf(_ctx.Method, n.Id) : null;
+        var targets = typed ?? _ctx.Solution.CallTargets(n);
+        if (targets.Count == 0) return false;
+        _bo ??= _owners.Body(_ctx);
+        var path = Access(g.Path);
+        AccessPath? ArgPath(int p)
+        {
+            if (n.Op == Opc.NewObj && p == 0) return new AccessPath(PathRoot.Val, n.Id, []);
+            for (int k = 0; k < n.A.Length; k++) if (Plan.ParamOf(n, k) == p) return Where(n.A[k]);
+            return null;
+        }
+        foreach (var t in targets)
+        {
+            if (!_ctx.Solution.Covers(t)) return false;
+            if (alias.Hits(_ctx.Solution.Facts(t).ReleaseEffects)) return false;
+            var mo = _owners.Method(t);
+            foreach (var w in mo.Writes)
+            {
+                if (w.Wild) return false;
+                if (_owners.Conflicts(new SlotRef(w.Container.Substitute(ArgPath), w.Key), path, _bo, out _)) return false;
+            }
         }
         return true;
     }
@@ -1127,6 +1276,32 @@ sealed class ProgramBorrows
             if (e.Wild) break;
         }
         return e;
+    }
+
+    internal static readonly bool WildWhyOn = Environment.GetEnvironmentVariable("IL2WASM_BORROW_WILD_WHY") == "1";
+
+    /// <summary>IL2WASM_BORROW_WILD_WHY=1: why a callee's effects are wild, the first chain of callees to a method that is wild
+    /// by itself (a diagnostic for SHIFT-2's Writes: these are the calls no alias test can see through).</summary>
+    internal string WildWhy(MethodDesc t)
+    {
+        var seen = new HashSet<MethodDesc>();
+        var chain = new List<string>();
+        string? Walk(MethodDesc m, int depth)
+        {
+            if (!seen.Add(m) || depth > 12) return null;
+            if (!_s.Covers(m)) return m + " (outside the solution)";
+            if (!_s.Facts(m).Mods.Wild) return null;
+            var su = _s.Summary(m)!;
+            if (su.WildStores) return m + " (a store through an unknown address)";
+            if (su.CallsUnknown) return m + " (a call it cannot see: calli, a delegate, an unresolved target)";
+            foreach (var im in su.Intrinsics)
+                if (!su.IntrinsicsByAddress.Contains(im) && ProgramSolution.IntrinsicEffects(_s, m, im).Wild) return m + " (the intrinsic " + im + ")";
+            var cs = su.Calls.Concat(su.SlotCalls.SelectMany(sc => (sc.NodeId >= 0 ? _s.CallTargetsOf(m, sc.NodeId) : null) ?? _s.Targets(sc.Slot)))
+                .Concat(su.Initializes.Select(x => x.GetStaticConstructor()).Where(x => x != null).Cast<MethodDesc>());
+            foreach (var c in cs) if (Walk(c, depth + 1) is { } r) return m + " -> " + r;
+            return m + " (wild through a cycle)";
+        }
+        return Walk(t, 0) ?? "not wild";
     }
 
     KeySet Of(MethodDesc t)
