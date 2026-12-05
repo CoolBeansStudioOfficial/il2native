@@ -1,13 +1,23 @@
 # Shift 5: the self-hosted compiler's memory and speed against NativeAOT
 
 Design lead: `design-lead-5`. Branch `work/shift-5`. Thread `shift-5`. Test range 700–749 (all prefixes).
-Status: **DESIGN READY**, waiting for the lead's review. This file is the single source of truth for the shift; the
+Status: **APPROVED** (lead, coord/shift-5/20261205-212831-lead.md); stubs on `work/shift-5` at 0030977. This file is the single source of truth for the shift; the
 implementers' questions are answered here.
 
 ## 1. The problem, measured
 
 Container: 4 cores, 15 GB, Linux, .NET SDK 11.0.100, Node 24.23, Emscripten 3.1.56. Every number below came from that
 container on 2026-12-05. The commands are in section 1.4.
+
+### 1.0 Targets (the shift's acceptance, from the lead's approval)
+
+- **SPEC proof 3:** the self-hosted compiler beats NativeAOT-LLVM's WebAssembly build of il2wasm on compile time and peak
+  memory for the same inputs, in the same Node. Today's NativeAOT-LLVM column (loaded machine, rerun unloaded): hello
+  7.72 s / 248 MB RSS, mix 23.40 s / 371 MB RSS. The self-hosted column is reported against it at every merge.
+- **The split check passes on the self-compile** (`IL2WASM_GROUPS_SPLIT=1`: the type-system side and the work side in
+  different components), reported **with and without** piece 0's DebugInfo.cs change, so the result is owed to the
+  general rules and not to editing the program being measured.
+- **f69's program compiles inside 4 GiB** with the self-hosted compiler.
 
 ### 1.1 The three builds of il2wasm
 
