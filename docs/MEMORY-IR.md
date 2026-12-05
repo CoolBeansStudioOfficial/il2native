@@ -680,6 +680,11 @@ Not implemented (2.4).
   `rt.store_ref`, under the place's lock, so a load sees the old value counted or the new one. A frame's own variables,
   thread statics and initializing stores stay plain. A field key whose containers cannot be shared has plain loads in every
   method, worker code included (`IL2WASM_NO_LOCKED_REFS=1`: plain in the threaded build too, a measurement).
+- **Array copies and clears** (`rt.array_copy`, `rt.array_clear`, `Rt.ClearRange`) of an array whose elements may be
+  shared (`ThreadEscape.MayShareElements`) go reference by reference through the places' locks: each source reference
+  read and counted with `rt.load_retain`, exchanged into the destination with `rt.store_ref` and the old one released; a
+  clear exchanges null. A copy that counted the source's references after a plain read raced with a store into the source
+  that released the old one (t480: `List.AddRange` of a shared array). Arrays of unshared elements keep the plain copy.
 - **Late functions.** A function lowering imports after the analysis is outside its call graph, so in a threaded build
   everything it does is treated as shared: static accesses, `Interlocked` targets, counts (`FunctionLowering.LateMethod`;
   `IL2WASM_NO_LATE_SHARED=1`). The runtime's own statics are always shared.
@@ -774,16 +779,47 @@ vars (`Ir/FilterSlots.cs`); `Body.FiltersOnePass` (a filter that reads a struct 
 
 ### 7.4 Returned byrefs and spans
 
-A method that returns a byref or a span whose base its caller does not hold hands that base to its caller as a hidden
-owned keeper. The caller holds only its arguments: a base the method made, or read from a field, an element, a static
-or a variable (`ref h.Arr[1]`, `ref s_arr[0]`, a span over a list's array), needs a keeper, since a write of that path in
-the caller (`h.Arr = ...`) would otherwise free the object while the address is in use. The keeper is:
+A method that returns a byref or a span whose base only it holds hands that base to its caller as a hidden owned
+keeper; so does one whose base it read from a replaceable place (below: `ref h.Arr[1]`, a span over a list's array),
+since a write of that place in the caller (`h.Arr = ...`) would otherwise free the object while the address is in use.
+The keeper is:
 `Rt.ReturnKeepers.Hold` before the return, `Rt.ReturnKeepers.Take` after the call, an Owned base of the returned value,
 released at its last use, which is exact: .NET keeps the storage alive while the span is used (SPEC 6.5). Calls whose
 summaries say they return only what they were given (spans, `MemoryMarshal`, `Unsafe`) need no keeper: the returned
-address's bases are parameter bases. `CollectionsMarshal.AsSpan` and `GetValueRefOrNullRef` get no special case. Where the
-protocol does not reach (a callee outside the solution), the naive keep stays, a leak, which the verifier knows
-(`Plan.KnownKeeps`). `IL2WASM_NO_RETURN_KEEP=1` turns the protocol off.
+address's bases are parameter bases. Where the protocol does not reach (a callee outside the solution), the naive keep
+stays, a leak, which the verifier knows (`Plan.KnownKeeps`). `IL2WASM_NO_RETURN_KEEP=1` turns the protocol off.
+
+- **Replaceable reads.** A returned address into an object the function read from a place its holder may write again
+  (`Plan.Replaceable`: a field that is not init-only, or an init-only one of an object read so itself; an element; a
+  byref's target; a static that is not Persistent) is held too. The caller keeps only the holder, and the holder may
+  replace the object while the address lives: `CollectionsMarshal.AsSpan(list)` points into `list._items`, which the
+  list's growth replaces and releases; `GetValueRefOrNullRef` into the dictionary's `_entries`. Under .NET the span keeps
+  the old array. `MethodSummary.ReturnsRead` records it from the body, for `MayKeep` once the body is gone. No library
+  method has a case of its own.
+- **Byref-like structs with several addresses** (a ref struct of two spans) hold one keeper per address field, nested
+  byref-like structs included, in field order (`Plan.TakeFields`, at most `MaxKeeperAddresses` = 4, the ring's size);
+  the caller takes them in the reverse order.
+- **Out parameters.** An address written into what an out parameter points to (a byref to a byref-like struct: `out
+  Span<T>`, `ref View`, a ref struct constructor's or method's `this`) outlives the call as a returned one does. When the
+  write is of a replaceable read, of an address from a call whose target may keep, or the parameter passed on to such a
+  parameter (`Plan.OutKeeps`, a least fixed point over `MethodSummary.OutWrites`), the function holds a keeper of each
+  address in each such parameter's pointee at every return, before the result's (which it then holds on every return).
+  The caller takes the result's, then the out parameters' in descending order; a take after a call given a local's
+  address is a base of that local from there on. Calli and a delegate's `Invoke` take for every out parameter of the
+  signature (a take matches nothing when nothing was held).
+- **Reloaded by the caller.** A hold costs a count per call, which a lookup (`FindValue`, `GetBucket`, `AsSpan`) can
+  not afford. Where every replaceable base of a function's returned addresses is one field chain from one parameter
+  (`this._entries`, at most three steps; `MethodSummary.ReturnReadPath`, through calls that return only what they were
+  given), nothing the function does may write a field of that chain (its `Facts.Mods` and `ReleaseEffects`), no other
+  thread may (`ThreadEscape.KeyMayBeShared`), and it is called only directly (not virtual, its address never taken),
+  the function holds nothing (`Plan.ReloadPath`). Each direct caller reads the chain again from the same argument right
+  after the call, and that read is a base of the returned address (`Ownership.ExtraBases`): borrowed where the caller's
+  own proofs allow, counted where its code may replace the object while the address lives. Since the chain was not
+  written during the call, the read is the object the address points into. The callee's own count of a read along the
+  chain is released at its return (the field still holds it). `IL2WASM_NO_RELOAD=1` turns it off (every such function
+  holds); `IL2WASM_RELOAD_TRACE=1` prints each decision.
+- The ring (`Rt.ReturnKeepers`) is each thread's own (`[ThreadStatic]`).
+- `IL2WASM_NO_REPLACEABLE_KEEP=1` turns off the replaceable and out-parameter keepers (the use after free comes back).
 
 ---
 

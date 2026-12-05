@@ -1,4 +1,3 @@
-// PENDING: a racing reader gets a destroyed Node (NullReferenceException in Good over the List<Node?> filled by AddRange(s_holder.Slots) while writers store into Slots; 2298 objects leaked): a memory-safety bug of unsynchronized reference reads (MEMORY-IR section 6)
 // Ported from tests/Conformance/081_racing_references.cs (the old suite): Threads that read references while others overwrite them, with no synchronization (section 4.5: racy code stays
 // memory-safe and gives some outcome .NET allows). An object is destroyed the moment its last reference goes, so a
 // reader must never be left holding one it has not counted: every value read here must still be the object it was.

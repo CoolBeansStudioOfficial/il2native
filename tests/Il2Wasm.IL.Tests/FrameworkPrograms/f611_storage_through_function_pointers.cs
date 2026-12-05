@@ -1,4 +1,3 @@
-// PENDING: a span or ref into a List/Dictionary's storage got from a call (CollectionsMarshal.AsSpan, GetValueRef*) does not keep the old array when the collection grows: it is freed (use after free through a function pointer: NullReferenceException in Sum, an Item left at exit)
 // Ported from tests/Conformance/241_storage_through_function_pointers.cs (the old suite): the same program, entered at a plain Main.
 // A span over a list's items or a `ref` to a dictionary's value that comes out of a call through a function
 // pointer (`delegate*<...>`), held while the collection grows, is cleared or is dropped: .NET keeps the old array

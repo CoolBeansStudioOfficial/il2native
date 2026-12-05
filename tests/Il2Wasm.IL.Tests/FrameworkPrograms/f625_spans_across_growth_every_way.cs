@@ -1,4 +1,3 @@
-// PENDING: a span or ref into a List/Dictionary's storage got from a call (CollectionsMarshal.AsSpan, GetValueRef*) does not keep the old array when the collection grows: it is freed (use after free passed on every way: garbage read from the freed array, strings left at exit)
 // Ported from tests/Conformance/268_spans_across_growth_every_way.cs (the old suite): the same program, entered at a plain Main.
 // A span or a `ref` into a collection's storage, passed on in every way the language has, then read and written
 // after the collection grew or was cleared: it still reads the old storage, as under .NET (the storage is kept

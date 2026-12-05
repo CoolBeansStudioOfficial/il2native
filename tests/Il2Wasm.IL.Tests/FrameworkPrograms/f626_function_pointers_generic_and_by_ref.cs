@@ -1,4 +1,3 @@
-// PENDING: a span or ref into a List/Dictionary's storage got from a call (CollectionsMarshal.AsSpan, GetValueRef*) does not keep the old array when the collection grows: it is freed (use after free (ElementAt by ref through a function pointer; the write into the old array leaks a Node and a string at exit)
 // Ported from tests/Conformance/269_function_pointers_generic_and_by_ref.cs (the old suite): the same program, entered at a plain Main.
 // Function pointers: to generic methods at several instantiations, with `ref`, `out` and `in` parameters and
 // `ref` returns, in fields, arrays, generic classes and structs, as arguments and results, compared and cast, to
