@@ -16,4 +16,9 @@ public sealed partial class ProgramSolution
 
     /// <summary>The delegate type of a pseudo-type id; null for an ordinary type id. Stub: always null.</summary>
     public TypeDesc? DelegateOfPseudo(int id) => null;
+
+    /// <summary>Whether delegate sets hold pseudo ids in place of D's own id (D's own id keeps meaning "a D whose target is
+    /// not known"). Off until hook E (Groups.cs reads the raw sets and projects pseudo ids to their nodes) merges; the commit
+    /// that merges hook E turns it on. IL2WASM_DELEGATE_PSEUDO=1 turns it on for tests. Stub: always off.</summary>
+    public static bool DelegatePseudoOn => false;
 }
