@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Internal.TypeSystem;
@@ -16,6 +17,10 @@ public sealed class IlContext : MetadataTypeSystemContext
 {
     readonly Dictionary<string, string> _paths = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, EcmaModule> _modules = new(StringComparer.OrdinalIgnoreCase);
+    // (the order AddAssemblies was given the names: Modules' order, whichever thread loaded a module first)
+    readonly Dictionary<string, int> _order = new(StringComparer.OrdinalIgnoreCase);
+    // (Load runs on the import batches' threads: one module per assembly, so type identity holds)
+    readonly object _loadLock = new();
     readonly MetadataFieldLayoutAlgorithm _layout = new Il2WasmFieldLayout();
     readonly MetadataRuntimeInterfacesAlgorithm _interfaces = new();
     readonly MetadataVirtualMethodAlgorithm _virtuals = new();
@@ -34,30 +39,45 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// <paramref name="coreLib"/> is the system module.</summary>
     public void AddAssemblies(IEnumerable<string> paths)
     {
-        foreach (var p in paths) _paths[Path.GetFileNameWithoutExtension(p)] = p;
+        lock (_loadLock)
+            foreach (var p in paths)
+            {
+                var name = Path.GetFileNameWithoutExtension(p);
+                _paths[name] = p;
+                _order.TryAdd(name, _order.Count);
+            }
     }
 
     public EcmaModule Load(string simpleName, bool throwIfNotFound = true)
     {
-        if (_modules.TryGetValue(simpleName, out var m)) return m;
-        if (!_paths.TryGetValue(simpleName, out var path))
+        lock (_loadLock)
         {
-            if (throwIfNotFound) throw new FileNotFoundException($"assembly '{simpleName}' is not among the inputs");
-            return null!;
+            if (_modules.TryGetValue(simpleName, out var m)) return m;
+            if (!_paths.TryGetValue(simpleName, out var path))
+            {
+                if (throwIfNotFound) throw new FileNotFoundException($"assembly '{simpleName}' is not among the inputs");
+                return null!;
+            }
+            var pe = new PEReader(File.OpenRead(path));
+            m = EcmaModule.Create(this, pe, containingAssembly: null);
+            _modules[simpleName] = m;
+            return m;
         }
-        var pe = new PEReader(File.OpenRead(path));
-        m = EcmaModule.Create(this, pe, containingAssembly: null);
-        _modules[simpleName] = m;
-        return m;
     }
 
     /// <summary>The files of every assembly made loadable (the plugins' generated sources compile against them).</summary>
-    public IEnumerable<string> AssemblyPaths => _paths.Values;
+    public IEnumerable<string> AssemblyPaths { get { lock (_loadLock) return _paths.Values.ToList(); } }
 
     /// <summary>The assemblies loaded so far.</summary>
-    public IEnumerable<EcmaModule> Modules => _modules.Values;
+    public IEnumerable<EcmaModule> Modules
+    {
+        get
+        {
+            lock (_loadLock) return _modules.OrderBy(kv => _order.TryGetValue(kv.Key, out int i) ? i : int.MaxValue).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => kv.Value).ToList();
+        }
+    }
     /// <summary>The file an assembly was loaded from (by its simple name), or null.</summary>
-    public string? PathOf(string simpleName) => _paths.TryGetValue(simpleName, out var p) ? p : null;
+    public string? PathOf(string simpleName) { lock (_loadLock) return _paths.TryGetValue(simpleName, out var p) ? p : null; }
 
     public void SetCoreLib(string simpleName = "System.Private.CoreLib") => SetSystemModule(Load(simpleName));
 
