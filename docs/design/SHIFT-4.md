@@ -365,7 +365,7 @@ when each listed commit is on main or merged together in `work/integrate`.
 | IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
 | B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | approved, patch to impl-1-parallel |
-| B item 6 (UniversalLocked) | Lower/FunctionLowering.Threads.cs (shift 3) | B | asked |
+| B item 6 (UniversalLocked; the IsUniversal guard lives in B's implementation) | Lower/FunctionLowering.Threads.cs (shift 3) | B | work/shift-3-counts b0da651 |
 | B item 11 (no frame object for universal) | Memory/Plan.cs (shift 2) | B | asked |
 | shift 6 prototype 6a32af3 | Reach/Dataflow/* (shift 6) | A | merged into work/shift-4-dict |
 
