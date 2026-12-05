@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Reach.Dataflow;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.TypeSystem;
@@ -261,9 +262,56 @@ public sealed partial class IlCompiler
         return true;
     }
 
+    // ---- IL2WASM_INST_CHECK=1: what Reach/Dataflow/Instantiation.cs declares for the shared code lowered is what lowering made
+    // (no dependency the engine would mark that lowering does not need: the size side of shift 6's scanner-vs-codegen check)
+
+    internal static readonly bool InstCheck = System.Environment.GetEnvironmentVariable("IL2WASM_INST_CHECK") == "1";
+    readonly List<(string From, DepNode Node, DepNode? Condition, string Reason)> _instDeclared = [];
+    internal int InstChecked;
+
+    sealed class ListSink(List<(string, DepNode, DepNode?, string)> into, string from) : IDepSink
+    {
+        public void Static(DepNode target, string reason) { lock (into) into.Add((from, target, null, reason)); }
+        public void Conditional(DepNode condition, DepNode target, string reason) { lock (into) into.Add((from, target, condition, reason)); }
+        public void Contribute(Cell c, Il2Wasm.IL.Reach.Val v) { }
+        public void ContributeTypes(Cell c, TypeSet t) { }
+        public void Add(Cell c, object member) { }
+    }
+
+    /// <summary>A shared method's body as lowering lowers it: what the source declares for it, checked when the ids are final.</summary>
+    internal void NoteInstDeclared(Body body)
+    {
+        new InstantiationSource(_ => body).Dependencies(body.Method, null!, new ListSink(_instDeclared, body.Method.ToString()!));
+        System.Threading.Interlocked.Increment(ref InstChecked);
+    }
+
+    bool Made(DepNode n) => n switch
+    {
+        RuntimeHelperNode h => _functions.ContainsKey(h.Helper),
+        MethodNode m => _functions.ContainsKey(m.Method),
+        ConstructedNode c => _constructed.Contains(c.Type),
+        GeneratedNode { Key: CanonSpec sp } => _specDefSet.Contains(sp.Definition),
+        GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc t } => _typeIds.ContainsKey(t) && _reflectable.Contains(t),
+        GeneratedNode { Kind: GenKind.Statics, Key: TypeDesc t } => _programThreadStatic.Contains(t),
+        _ => true,
+    };
+
+    void CheckInstDeclared()
+    {
+        if (!InstCheck) return;
+        var src = new InstantiationSource(_ => null);
+        var sink = new ListSink(_instDeclared, "parts");
+        foreach (var t in _constructed.ToList()) { var cn = new ConstructedNode(t); if (src.Handles(cn)) src.Dependencies(cn, null!, sink); }
+        foreach (var d in _specDefs.ToList()) src.Dependencies(InstantiationSource.Spec(d), null!, sink);
+        var bad = _instDeclared.Where(x => (x.Condition == null || Made(x.Condition)) && !Made(x.Node)).Select(x => $"{x.From}: {x.Node} ({x.Reason})").Distinct().ToList();
+        System.Console.Error.WriteLine($"inst-check: {InstChecked} shared bodies, {_instDeclared.Count} declared, {bad.Count} not made");
+        foreach (var b in bad.Take(40)) System.Console.Error.WriteLine("inst-check: declared but not made: " + b);
+    }
+
     /// <summary>The canonical blob and the spec blob, when the ids are final (EmitTypeTables).</summary>
     void FillCanonInfo(System.Func<TypeDesc, int> final, int count)
     {
+        CheckInstDeclared();
         foreach (var (blob, words, consts) in _rdPendingBlobs) blob.Bytes = [.. words.SelectMany(x => System.BitConverter.GetBytes(x < 0 && consts.TryGetValue(x, out var ct) ? final(ct) : x))];
         if (_canonInfo == null) return;
         var b = new List<byte>();
