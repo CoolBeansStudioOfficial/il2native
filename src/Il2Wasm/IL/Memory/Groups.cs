@@ -328,7 +328,7 @@ public sealed partial class ProgramSolution
             if (_setNodes.TryGetValue(s, out int n)) return n;
             n = NewNode();
             _setNodes[s] = n;
-            foreach (int t in s.Items) Edge(n, t);
+            foreach (int t in s.Items) if (IdNode(t) is int tn && tn >= 0) Edge(n, tn);
             return n;
         }
 
@@ -364,9 +364,68 @@ public sealed partial class ProgramSolution
             {
                 if (s_noDeclaredFilter) return SetNode(ids);
                 var cone = new HashSet<int>(ConeIds(declared));
-                return SetNode(S.Pool.Of(ids.Items.ToArray().Where(cone.Contains)));
+                return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x))));
             }
             return ConeNode(declared);
+        }
+
+        // ---- shift 5's hook E (docs/design/SHIFT-5.md 2.2a, Memory/DelegateSites.cs): a delegate value's set may hold
+        // pseudo-type ids (a delegate type D with one target type), after the constructed types' ids. Each gets a node of its
+        // own that has D's slots but its own target hub, whose edges go to that target type only; a set's pseudo id points
+        // at that node. With no pseudo-types (the stub) nothing changes.
+
+        readonly Dictionary<int, int> _pseudoNode = new();     // pseudo id -> its node
+        readonly Dictionary<int, int> _pseudoType = new();     // its node -> D's type index
+        Dictionary<TypeDesc, int>? _typeIndex;
+
+        int TypeIndex(TypeDesc t)
+        {
+            if (_typeIndex == null) { _typeIndex = new(); for (int i = 0; i < N; i++) _typeIndex.TryAdd(_all[i], i); }
+            return _typeIndex.TryGetValue(t, out int r) ? r : -1;
+        }
+
+        /// <summary>The node a set's id stands for: a type's own, a pseudo-type's (its delegate type's when the delegate
+        /// model has no node for it), -1 for none.</summary>
+        int IdNode(int id) => id < N ? id : _pseudoNode.TryGetValue(id, out int n) ? n : S.DelegateOfPseudo(id) is { } d ? TypeIndex(d) : -1;
+
+        /// <summary>A set's id is admitted by a declared type's cone (a pseudo-type id by its delegate type).</summary>
+        bool InCone(HashSet<int> cone, int id) => cone.Contains(id) || id >= N && S.DelegateOfPseudo(id) is { } d && cone.Contains(TypeIndex(d));
+
+        /// <summary>The pseudo-types' nodes, before the graph is built (so the sets' nodes can point at them).</summary>
+        void PseudoNodes()
+        {
+            if (!S.DelegateModelOn) return;
+            foreach (var (p, d, _) in S.DelegatePseudoTypes)
+            {
+                int di = TypeIndex(d);
+                if (di < 0 || _pseudoNode.ContainsKey(p)) continue;
+                int n = NewNode();
+                _pseudoNode[p] = n;
+                _pseudoType[n] = di;
+            }
+        }
+
+        /// <summary>Each pseudo-type's node gets its delegate type's slots, but its own target hub, to its target type only.</summary>
+        void FillPseudoNodes()
+        {
+            if (_pseudoNode.Count == 0) return;
+            foreach (var (p, d, t) in S.DelegatePseudoTypes)
+            {
+                if (!_pseudoNode.TryGetValue(p, out int n) || _adj[n].Count > 0) continue;
+                int di = _pseudoType[n];
+                FieldDesc? target = null;
+                foreach (int e in _adj[di].ToList())
+                {
+                    if (_hubOfNode[e] is { Kind: HubKind.Field, DelegateType: not null, Field: { } tf } dh && dh.DelegateType == d && tf.GetName() == "_target") { target = tf; continue; }
+                    Edge(n, e);
+                }
+                if (target == null) continue;
+                int ti = t == null ? -1 : TypeIndex(t);
+                var th = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(d) + " to " + (t == null ? "none" : StableKey.Of(t)), ti);
+                th.Field = target; th.Type = target.FieldType; th.DelegateType = d;
+                (_delegateFieldHubs.TryGetValue(target, out var l) ? l : _delegateFieldHubs[target] = []).Add(th);
+                Edge(n, th.Node);
+            }
         }
 
         /// <summary>A struct's references, as one pass-through node: its reference fields' targets, its struct fields'.</summary>
@@ -489,7 +548,7 @@ public sealed partial class ProgramSolution
                             IdSet? hs = S.HoldsIds(hk);
                             if (hs is { } hsv && S.HoldsIds(TypeSets_HolderKey(f, int.MaxValue)) is { } wild) hs = S.Pool.Join(hsv, wild); else hs = null;
                             int ht;
-                            if (hs is { } hsx) { var cone = new HashSet<int>(ConeIds(f.FieldType)); ht = SetNode(S.Pool.Of(hsx.Items.ToArray().Where(cone.Contains))); }
+                            if (hs is { } hsx) { var cone = new HashSet<int>(ConeIds(f.FieldType)); ht = SetNode(S.Pool.Of(hsx.Items.ToArray().Where(x => InCone(cone, x)))); }
                             else ht = ConeNode(f.FieldType);
                             var phub = NewHub(HubKind.Field, StableKey.Of(f) + "@" + StableKey.Of(t), ht);
                             phub.Field = f; phub.Type = f.FieldType; phub.DelegateType = t;
@@ -2075,7 +2134,7 @@ public sealed partial class ProgramSolution
             {
                 int x = work.Pop();
                 if (!seen.Add(x)) continue;
-                if (x < N) { r.Add(x); if (r.Count > limit) return null; continue; }
+                if (x < N || _pseudoType.TryGetValue(x, out int pt) && (x = pt) >= 0) { r.Add(x); if (r.Count > limit) return null; continue; }
                 if (_hubOfNode[x] != null) continue;
                 foreach (int y in _adj[x]) work.Push(y);
             }
@@ -2451,8 +2510,10 @@ public sealed partial class ProgramSolution
         {
             var facts = new GroupFacts(S);
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            PseudoNodes();
             BuildGraph();
             AddDependents();
+            FillPseudoNodes();
             // (measurement only, unsound: IL2WASM_GROUPS_CUT="hubname;hubname": the edges out of the hubs whose names contain these are dropped)
             if (Environment.GetEnvironmentVariable("IL2WASM_GROUPS_CUT") is { Length: > 0 } cut)
                 foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
@@ -2470,7 +2531,7 @@ public sealed partial class ProgramSolution
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
             var capableComps = Enumerable.Range(0, _members.Count).Where(c => _capable[c])
-                .Select(c => (c, types: _members[c].Where(m => m < N).OrderBy(m => m).ToList())).Where(x => x.types.Count > 0)
+                .Select(c => (c, types: _members[c].Select(m => m < N ? m : _pseudoType.GetValueOrDefault(m, -1)).Where(m => m >= 0).Distinct().OrderBy(m => m).ToList())).Where(x => x.types.Count > 0)
                 .OrderBy(x => x.types[0]).ToList();
             var number = new Dictionary<int, int>();
             foreach (var (c, types) in capableComps)
