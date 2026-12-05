@@ -356,6 +356,11 @@ static class CacheChecks
         var big = new byte[3 << 20]; new Random(5).NextBytes(big);
         using (var st = CacheStore.Open(root, Key(), On())!) { st.Put(QueryKind.Lowered, Tier.Program, B("big"), big); for (int i = 0; i < 5000; i++) st.Put(QueryKind.Import, Tier.Program, B("k" + i), B("v" + i)); }
         using (var st = CacheStore.Open(root, Key(), On())!)
+        {
+            bool small = Get(st, QueryKind.Import, Tier.Program, "k7") == "v7";
+            c.True("505 a store reads its keys, not its values: one small hit reads well under the 3 MB value", small && st.Stats.BytesRead < (1 << 20));
+        }
+        using (var st = CacheStore.Open(root, Key(), On())!)
             c.True("505 a 3 MB value and 5000 entries read back", st.TryGet(QueryKind.Lowered, Tier.Program, B("big"), out var v) && v.Span.SequenceEqual(big)
                 && Enumerable.Range(0, 5000).All(i => Get(st, QueryKind.Import, Tier.Program, "k" + i) == "v" + i));
     }
@@ -417,15 +422,20 @@ static class CacheChecks
 
     static void TornSegments(Checks c, string root)
     {
-        // four segments in one tier: one kept whole, one cut short, one with a byte changed, one with no trailer
-        string[] names = ["whole", "cut", "flipped", "trailerless"];
+        // five segments in one tier: one kept whole, one cut short, one with a byte of its index changed, one with no
+        // trailer, one with a byte of a value changed
+        string[] names = ["whole", "cut", "flipped", "trailerless", "valueflip"];
         foreach (var nm in names)
             using (var st = CacheStore.Open(root, Key(), On())!)
                 for (int i = 0; i < 100; i++) st.Put(QueryKind.Import, Tier.Framework, B($"{nm}-{i}"), B($"{nm} value {i}"));
-        var segs = Directory.GetFiles(root, "*.seg", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToArray();
-        c.Eq("507 one segment per compile", segs.Length, 4);
+        // (each segment by what it holds: names sort by time to the millisecond, so not necessarily in writing order)
+        var files = Directory.GetFiles(root, "*.seg", SearchOption.AllDirectories);
+        c.Eq("507 one segment per compile", files.Length, 5);
+        var segs = names.Select(nm => files.Single(f => File.ReadAllBytes(f).AsSpan().IndexOf(B(nm + " value 0")) >= 0)).ToArray();
         var cut = File.ReadAllBytes(segs[1]); File.WriteAllBytes(segs[1], cut[..(cut.Length * 2 / 3)]);
-        var flip = File.ReadAllBytes(segs[2]); flip[flip.Length / 2] ^= 0x10; File.WriteAllBytes(segs[2], flip);
+        // (the index is the segment's last part before the 28-byte trailer; the values follow the short header)
+        var flip = File.ReadAllBytes(segs[2]); flip[flip.Length - 28 - 40] ^= 0x10; File.WriteAllBytes(segs[2], flip);
+        var vflip = File.ReadAllBytes(segs[4]); int at = vflip.AsSpan().IndexOf("valueflip value 0"u8); vflip[at + 3] ^= 0x01; File.WriteAllBytes(segs[4], vflip);
         var tl = File.ReadAllBytes(segs[3]); File.WriteAllBytes(segs[3], tl[..^20]);
         File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(segs[0])!, "zz-garbage.seg"), B("not a segment at all"));
         File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(segs[0])!, "zz-empty.seg"), []);
@@ -433,7 +443,8 @@ static class CacheChecks
         {
             var hits = names.Select(nm => Enumerable.Range(0, 100).Count(i => Get(st, QueryKind.Import, Tier.Framework, $"{nm}-{i}") == $"{nm} value {i}")).ToArray();
             c.Info($"507 entries found per segment: {string.Join(", ", hits)}; {st.Stats.SegmentsLoaded} loaded, {st.Stats.SegmentsIgnored} ignored");
-            c.True("507 a torn or damaged segment is ignored whole, the whole one read", hits.SequenceEqual(new[] { 100, 0, 0, 0 }) && st.Stats.SegmentsLoaded == 1 && st.Stats.SegmentsIgnored == 5);
+            c.True("507 a torn segment, or one with a damaged index, is ignored whole; the whole one is read", hits[..4].SequenceEqual(new[] { 100, 0, 0, 0 }) && st.Stats.SegmentsLoaded == 2 && st.Stats.SegmentsIgnored == 5);
+            c.True("507 a damaged value is a miss, the segment's other values hit", hits[4] == 99 && st.Stats.DamagedValues == 1 && Get(st, QueryKind.Import, Tier.Framework, "valueflip-0") == null);
             // (what the torn ones held is computed again and stored anew)
             st.Put(QueryKind.Import, Tier.Framework, B("cut-0"), B("cut value 0"));
         }

@@ -16,27 +16,31 @@ public enum QueryKind : byte { Import = 1, Lowered = 3 }
 public sealed class CacheStats
 {
     /// <summary>Uncacheable: computations a codec refused (CacheUnsupportedException), counted by the caller.</summary>
-    public long Hits, Misses, Puts, Duplicates, Uncacheable, BytesRead, BytesWritten, SegmentsLoaded, SegmentsIgnored, SegmentsWritten, SegmentsDropped;
+    /// <summary>DamagedValues: values whose own checksum failed when read (each a miss).</summary>
+    public long Hits, Misses, Puts, Duplicates, Uncacheable, BytesRead, BytesWritten, SegmentsLoaded, SegmentsIgnored, SegmentsWritten, SegmentsDropped, DamagedValues;
     public override string ToString() =>
-        $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there), {Uncacheable} uncacheable; read {BytesRead} bytes from {SegmentsLoaded} segments ({SegmentsIgnored} ignored), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
+        $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there), {Uncacheable} uncacheable; read {BytesRead} bytes from {SegmentsLoaded} segments ({SegmentsIgnored} ignored, {DamagedValues} damaged values), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
 }
 
 /// <summary>The persistent store (docs/design/SHIFT-1.md 3.3, 4.5): byte keys to byte values, per query kind and tier.
 ///
 /// Layout: <c>&lt;root&gt;/&lt;ConfigKey.ConfigDirName&gt;/&lt;fw|prog&gt;-&lt;tier hash&gt;/*.seg</c>. A compile reads every
-/// segment of a tier's directory the first time it asks that tier (lazily), and at Dispose writes what it added as one
-/// new segment per tier: written to a temporary file and renamed, so concurrent compiles (test shards) never see a
-/// partial segment, and two compiles never write one file. A segment whose trailer or checksum is wrong (a crash in
-/// the middle of a write that a rename did not cover, a disk error) is ignored whole. When the store passes its cap,
-/// whole segments are deleted, oldest first.
+/// segment's key index of a tier's directory the first time it asks that tier (lazily); a value is read from its file
+/// only on a hit, and checked against its own checksum (a damaged value is a miss). At Dispose a compile writes what
+/// it added as one new segment per tier: written to a temporary file and renamed, so concurrent compiles (test shards)
+/// never see a partial segment, and two compiles never write one file. A segment whose header, trailer or index
+/// checksum is wrong (a crash in the middle of a write that a rename did not cover, a disk error) is ignored whole.
+/// When the store passes its cap, whole segments are deleted, oldest first. Memory: the keys of the tiers asked, not
+/// the values.
 ///
-/// Segment: "IL2WSEG1", tier, tier hash, then records (query kind, key, value: lengths in LEB128), then the trailer:
-/// record count (u32), checksum of everything before it (u64), "IL2WEND1".</summary>
+/// Segment: header ("IL2WSEG2", tier, tier hash), the values back to back, the index (per record: query kind, key,
+/// value offset, value length, value checksum), then the trailer: index offset (u64), record count (u32), checksum of
+/// the header and the index (u64), "IL2WEND2".</summary>
 public sealed class CacheStore : IDisposable
 {
-    static ReadOnlySpan<byte> HeadMagic => "IL2WSEG1"u8;
-    static ReadOnlySpan<byte> TailMagic => "IL2WEND1"u8;
-    const int TrailerSize = 4 + 8 + 8;
+    static ReadOnlySpan<byte> HeadMagic => "IL2WSEG2"u8;
+    static ReadOnlySpan<byte> TailMagic => "IL2WEND2"u8;
+    const int TrailerSize = 8 + 4 + 8 + 8;
 
     readonly string _root, _configDir;
     readonly ConfigKey _config;
@@ -47,9 +51,13 @@ public sealed class CacheStore : IDisposable
 
     sealed class TierData
     {
-        public readonly Dictionary<EntryKey, ReadOnlyMemory<byte>> Index = new();
+        public readonly Dictionary<EntryKey, Location> Index = new();
         public readonly List<(QueryKind Q, byte[] Key, byte[] Value)> Pending = [];
+        public readonly List<FileStream> Files = [];
     }
+
+    /// <summary>Where a value is: in this compile's memory (put now), or at an offset of a segment's file.</summary>
+    readonly record struct Location(byte[]? Value, FileStream? File, long Offset, int Length, ulong Sum);
 
     /// <summary>A query kind and key, compared by content.</summary>
     readonly struct EntryKey : IEquatable<EntryKey>
@@ -116,48 +124,62 @@ public sealed class CacheStore : IDisposable
             // and every writer of one key wrote the same bytes, since the value is a function of the key)
             foreach (var f in Directory.GetFiles(dir, "*.seg").OrderBy(f => f, StringComparer.Ordinal))
             {
-                byte[] bytes;
-                try { bytes = File.ReadAllBytes(f); }
+                FileStream fs;
+                try { fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.RandomAccess); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Stats.SegmentsIgnored++; continue; }   // (dropped by another compile's cap meanwhile)
-                if (!ReadSegment(bytes, t, _config.TierHash(t), d.Index)) { Stats.SegmentsIgnored++; continue; }
+                long read;
+                try { read = ReadIndex(fs, t, _config.TierHash(t), d.Index); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { read = -1; }
+                if (read < 0) { fs.Dispose(); Stats.SegmentsIgnored++; continue; }
+                d.Files.Add(fs);
                 Stats.SegmentsLoaded++;
-                Stats.BytesRead += bytes.Length;
+                Stats.BytesRead += read;
             }
         }
         return _tiers[(int)t] = d;
     }
 
-    /// <summary>Adds a segment's records to the index; false (and nothing added) if it is torn or not this tier's.</summary>
-    static bool ReadSegment(byte[] bytes, Tier t, string tierHash, Dictionary<EntryKey, ReadOnlyMemory<byte>> index)
+    /// <summary>Adds a segment's index to the tier's: the bytes read, or -1 (and nothing added) when the segment is
+    /// torn, damaged or not this tier's. The values stay in the file.</summary>
+    static long ReadIndex(FileStream fs, Tier t, string tierHash, Dictionary<EntryKey, Location> index)
     {
-        if (bytes.Length < HeadMagic.Length + TrailerSize) return false;
-        var span = bytes.AsSpan();
-        if (!span.StartsWith(HeadMagic) || !span.EndsWith(TailMagic)) return false;
-        int bodyEnd = bytes.Length - TrailerSize;
-        uint count = BinaryPrimitives.ReadUInt32LittleEndian(span[bodyEnd..]);
-        ulong sum = BinaryPrimitives.ReadUInt64LittleEndian(span[(bodyEnd + 4)..]);
-        if (Checksum.Of(span[..bodyEnd]) != sum) return false;
-        var found = new List<(EntryKey, ReadOnlyMemory<byte>)>();
+        long len = fs.Length;
+        if (len < HeadMagic.Length + TrailerSize) return -1;
+        Span<byte> trailer = stackalloc byte[TrailerSize];
+        if (RandomAccess.Read(fs.SafeFileHandle, trailer, len - TrailerSize) != TrailerSize || !trailer.EndsWith(TailMagic)) return -1;
+        long indexAt = (long)BinaryPrimitives.ReadUInt64LittleEndian(trailer);
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(trailer[8..]);
+        ulong sum = BinaryPrimitives.ReadUInt64LittleEndian(trailer[12..]);
+        if (indexAt < HeadMagic.Length || indexAt > len - TrailerSize || len - TrailerSize - indexAt > int.MaxValue) return -1;
+        // (the header is short, magic, tier and the tier hash: read from the file's start, under the index's checksum)
+        int headLen = (int)Math.Min(indexAt, 512);
+        var head = new byte[headLen];
+        var idx = new byte[len - TrailerSize - indexAt];
+        if (RandomAccess.Read(fs.SafeFileHandle, head, 0) != headLen || RandomAccess.Read(fs.SafeFileHandle, idx, indexAt) != idx.Length) return -1;
+        var found = new List<(EntryKey, Location)>((int)Math.Min(count, 1u << 20));
         try
         {
-            var r = new CacheReader(span[..bodyEnd]);
-            r.Raw(HeadMagic.Length);
-            if (r.Byte() != (byte)t || r.String() != tierHash) return false;
+            var hr = new CacheReader(head);
+            if (!hr.Raw(HeadMagic.Length).SequenceEqual(HeadMagic) || hr.Byte() != (byte)t || hr.String() != tierHash) return -1;
+            int headEnd = hr.Position;
+            if (Checksum.Of(head.AsSpan(0, headEnd), idx) != sum) return -1;
+            var r = new CacheReader(idx);
             for (uint i = 0; i < count; i++)
             {
                 byte q = r.Byte();
-                int klen = r.Count(); int kstart = r.Position; r.Raw(klen);
-                int vlen = r.Count(); int vstart = r.Position; r.Raw(vlen);
-                // (the key's bytes with the kind before them: the byte just before the key's length is the kind only when
-                // the length takes one byte, so the key is copied with its kind)
-                var kb = new byte[klen + 1]; kb[0] = q; span.Slice(kstart, klen).CopyTo(kb.AsSpan(1));
-                found.Add((new EntryKey(kb), new ReadOnlyMemory<byte>(bytes, vstart, vlen)));
+                var key = r.Bytes();
+                ulong off = r.U64();
+                int vlen = r.Count();
+                ulong vsum = r.Fixed64();
+                if (off < (ulong)headEnd || off + (ulong)vlen > (ulong)indexAt) return -1;
+                var kb = new byte[key.Length + 1]; kb[0] = q; key.CopyTo(kb.AsSpan(1));
+                found.Add((new EntryKey(kb), new Location(null, fs, (long)off, vlen, vsum)));
             }
             r.ExpectEnd();
         }
-        catch (CacheFormatException) { return false; }
+        catch (CacheFormatException) { return -1; }
         foreach (var (k, v) in found) index.TryAdd(k, v);
-        return true;
+        return headLen + idx.Length + TrailerSize;
     }
 
     public bool TryGet(QueryKind q, Tier tier, ReadOnlySpan<byte> key, out ReadOnlyMemory<byte> value)
@@ -165,7 +187,20 @@ public sealed class CacheStore : IDisposable
         var k = EntryKey.Make(q, key);
         lock (_lock)
         {
-            if (Load(tier).Index.TryGetValue(k, out value)) { Stats.Hits++; return true; }
+            var d = Load(tier);
+            if (d.Index.TryGetValue(k, out var loc))
+            {
+                if (loc.Value != null) { value = loc.Value; Stats.Hits++; return true; }
+                var b = new byte[loc.Length];
+                bool ok;
+                try { ok = RandomAccess.Read(loc.File!.SafeFileHandle, b, loc.Offset) == b.Length && Checksum.Of(b) == loc.Sum; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException) { ok = false; }
+                if (ok) { Stats.BytesRead += b.Length; value = b; Stats.Hits++; return true; }
+                // (damaged since it was written: a miss; the value computed again replaces it)
+                d.Index.Remove(k);
+                Stats.DamagedValues++;
+            }
+            value = default;
             Stats.Misses++;
             return false;
         }
@@ -181,7 +216,7 @@ public sealed class CacheStore : IDisposable
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CacheStore));
             var d = Load(tier);
-            if (!d.Index.TryAdd(k, vb)) { Stats.Duplicates++; return; }
+            if (!d.Index.TryAdd(k, new Location(vb, null, 0, vb.Length, 0))) { Stats.Duplicates++; return; }
             d.Pending.Add((q, kb, vb));
             Stats.Puts++;
         }
@@ -194,6 +229,7 @@ public sealed class CacheStore : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            foreach (var d in _tiers) if (d != null) { foreach (var fs in d.Files) fs.Dispose(); d.Files.Clear(); }
             var written = new HashSet<string>(StringComparer.Ordinal);
             for (int t = 0; t < 2; t++)
             {
@@ -216,8 +252,17 @@ public sealed class CacheStore : IDisposable
         w.Raw(HeadMagic);
         w.Byte((byte)t);
         w.String(_config.TierHash(t));
-        foreach (var (q, k, v) in entries) { w.Byte((byte)q); w.Bytes(k); w.Bytes(v); }
-        var sum = Checksum.Of(w.Written);
+        int headEnd = w.Length;
+        var offsets = new long[entries.Count];
+        for (int i = 0; i < entries.Count; i++) { offsets[i] = w.Length; w.Raw(entries[i].Value); }
+        int indexAt = w.Length;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var (q, k, v) = entries[i];
+            w.Byte((byte)q); w.Bytes(k); w.U64((ulong)offsets[i]); w.Count(v.Length); w.Fixed64(Checksum.Of(v));
+        }
+        var sum = Checksum.Of(w.Written[..headEnd], w.Written[indexAt..]);
+        w.Fixed64((ulong)indexAt);
         w.Fixed32((uint)entries.Count);
         w.Fixed64(sum);
         w.Raw(TailMagic);
@@ -277,6 +322,9 @@ public sealed class CacheStore : IDisposable
 /// <summary>A fast 64-bit checksum (not cryptographic): a torn or damaged segment fails it.</summary>
 static class Checksum
 {
+    /// <summary>The checksum of a pair of spans (the header and the index of a segment).</summary>
+    public static ulong Of(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b) => Of(b) ^ ulong.RotateLeft(Of(a), 17) * 0x9E3779B185EBCA87UL;
+
     public static ulong Of(ReadOnlySpan<byte> s)
     {
         const ulong P1 = 0x9E3779B185EBCA87UL, P2 = 0xC2B2AE3D27D4EB4FUL;
