@@ -131,6 +131,7 @@ Chromium's real DOM, fetch and TextEncoder on a page's main thread).
 
   `Interface` is a name in the page's global scope. The global object itself is `globalThis`, so a static getter with
   entry `globalThis.document` gives the document and `globalThis.window` the window.
+- `WebMember(kind) { AllowShared = true }`: the member takes views of shared memory (I.4).
 - `WebMember(kind) { Identity = true }`: a member whose result is a `JSHandle` gives the same handle for the same host
   object while a handle to it is held (I.3). Off by default.
 - The compiler recognizes `Il2Wasm.Interop.WebMemberAttribute`, `Il2Wasm.Interop.WebMemberKind`,
@@ -266,9 +267,14 @@ a `SharedArrayBuffer` (Chromium's `TextEncoder.encodeInto`: "The provided Uint8A
 the memory is shared the glue passes a copy of the span, and after the call (also when it throws) writes the copy back for
 a `Span<T>` or an array, not for a `ReadOnlySpan<T>`. A span lives only for the call, so the copy is what the member could
 see of it. Over memory that is not shared the glue passes a view, made at the call (a memory that grew is seen). A
-`ReadOnlySpan<T>` and a `Span<T>` of the same member are two bindings (plan codes `{` and `[`). Not done yet: a way for
-the package to say that a member accepts shared views (WebIDL's `[AllowShared]`), so that large uploads (WebGL buffers)
-skip the copy.
+`ReadOnlySpan<T>` and a `Span<T>` of the same member are two bindings (plan codes `{` and `[`).
+
+`WebMember(kind) { AllowShared = true }` says the member accepts typed arrays over shared memory (WebIDL's
+`[AllowShared]`, which the bindings generator reads from the IDL): its spans and arrays are always passed as views, never
+copied (WebGL, WebGPU and audio uploads, the hot paths). The import's kind letter gets a `~`
+(`WebGL2RenderingContext.bufferData/m~/hi{fiv`). It is refused (IL2W1006) on a member with no span or array parameter.
+tools/web-bindings-page-check.mjs uploads a buffer with WebGL2's `bufferData` and reads it back with `getBufferSubData`
+into a span, and checks that those two pass views and `encodeInto` copies.
 
 ### I.5 Decisions taken while implementing
 
@@ -276,4 +282,4 @@ skip the copy.
   so a native backend can serve it too.
 - `long` crosses as a Number in the JavaScript backend (WebIDL's `long long`), not a BigInt.
 - A promise's task completes with `RunContinuationsAsynchronously`, as .NET's interop (I.2.4).
-- Spans on shared memory cross as copies (I.4).
+- Spans on shared memory cross as copies, unless the member says `AllowShared` (I.4).

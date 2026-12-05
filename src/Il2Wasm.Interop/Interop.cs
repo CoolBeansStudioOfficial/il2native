@@ -35,6 +35,9 @@ namespace Il2Wasm.Interop
         public WebMemberKind Kind { get; }
         /// <summary>A <see cref="JSHandle"/> result is the same handle for the same host object while one is held.</summary>
         public bool Identity { get; set; }
+        /// <summary>The member accepts typed arrays over shared memory (WebIDL's <c>[AllowShared]</c>): its span and array
+        /// parameters are passed as views of the module's memory, never copied, even when the memory is shared.</summary>
+        public bool AllowShared { get; set; }
     }
 
     /// <summary>The JavaScript body of a <c>[DllImport, WasmImportLinkage]</c> P/Invoke that is not a Web API member; its

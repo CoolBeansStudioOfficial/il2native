@@ -112,7 +112,7 @@ internal sealed class WebBindingJs : IWebBindingBackend
             case WT.Bool: return $"({v} !== 0)";
             case WT.String: n.Str = true; return $"str({v})";
             case WT.Handle: n.Handles = true; return $"obj({v})";
-            case WT.Span: n.Span = true; return $"s{v}";
+            case WT.Span: return $"s{v}";
             case WT.Delegate: n.Callbacks[t.Callback!.Index] = t.Callback; return $"fn({v}, mk{t.Callback.Index})";
             default: return v;
         }
@@ -184,6 +184,8 @@ internal sealed class WebBindingJs : IWebBindingBackend
             {
                 var t = b.Params[i];
                 if (t.Kind != WT.Span) continue;
+                if (!b.AllowShared) n.Span = true;
+                if (b.AllowShared) { fns.Append($"      const sp{i} = new {TypedArray(t.Letter)}(memory.buffer, p{i}, p{i}n);\n"); continue; } // ([AllowShared]: a view, never a copy)
                 fns.Append($"      const sp{i} = span({TypedArray(t.Letter)}, p{i}, p{i}n);\n");
                 if (!t.IsReadOnly) back.Add($"back({TypedArray(t.Letter)}, p{i}, p{i}n, sp{i});");
             }

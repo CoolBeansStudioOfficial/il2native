@@ -56,6 +56,7 @@ public sealed partial class IlCompiler
             b.Kind = (WebKind)Convert.ToInt32(wm.FixedArguments[0].Value);
             if (b.Kind is < WebKind.Method or > WebKind.Release) return WebUnsupported(m, $"the member kind {(int)b.Kind}");
             b.Identity = wm.NamedArguments.FirstOrDefault(a => a.Name == "Identity").Value is true;
+            b.AllowShared = wm.NamedArguments.FirstOrDefault(a => a.Name == "AllowShared").Value is true;
         }
         else
         {
@@ -92,6 +93,7 @@ public sealed partial class IlCompiler
             WebKind.StaticSetter when b.Params.Length != 1 || b.Result.Kind != WT.Void => "a static setter takes the value and returns nothing",
             WebKind.Release when b.Params.Length != 1 || b.Params[0].Kind != WT.Handle || b.Result.Kind != WT.Void => "a release takes one JSHandle and returns nothing",
             _ when b.Identity && b.Result.Kind != WT.Handle => "Identity is for a member whose result is a JSHandle",
+            _ when b.AllowShared && !b.Params.Any(p => p.Kind == WT.Span) => "AllowShared is for a member with a span or array parameter",
             _ => null,
         };
         if (shape != null) return WebUnsupported(m, shape);
@@ -203,6 +205,7 @@ public sealed partial class IlCompiler
             WebKind.StaticGetter => "G", WebKind.StaticSetter => "S", WebKind.Release => "r", _ => "js",
         });
         if (b.Identity) sb.Append('!');
+        if (b.AllowShared) sb.Append('~');
         sb.Append('/');
         foreach (var p in b.Params) sb.Append(p.Code);
         sb.Append(b.Result.Code);
@@ -543,6 +546,8 @@ internal sealed class WebBinding
     public required string Entry;
     public WebKind Kind;
     public bool Identity;
+    /// <summary>WebMember(AllowShared = true): spans cross as views even over shared memory (no copy).</summary>
+    public bool AllowShared;
     public string? Body;
     public string[] ParamNames = [];
     public WebType[] Params = [];

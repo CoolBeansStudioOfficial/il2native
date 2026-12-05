@@ -5,7 +5,7 @@
 // the C# did. This is the glue against real browser objects and shared memory, which the fake web of
 // tools/web-bindings-check.mjs (Node) cannot be.
 //   node tools/web-bindings-page-check.mjs        (needs Playwright's Chromium: require('playwright'))
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,7 @@ clicked: click False
 dispatched: True
 clicks: 2
 encoded: 6 0,0,104,195,169,108,108,111,0,0,0,0
+webgl: 0 0,-2,3.25,4
 count: 1
 status: 200
 body: hello from the server
@@ -57,6 +58,11 @@ window.__result = { log: log.join(''), code, box: document.querySelector('#box')
     await page.goto(url + rel + '/index.html');
     await page.waitForFunction(() => window.__result, null, { timeout: 60000 });
     const r = await page.evaluate(() => window.__result);
+    // ([AllowShared]: the WebGL members take views, never copies; encodeInto, without it, copies over shared memory)
+    const glue = readFileSync(join(dir, 'web.glue.mjs'), 'utf8');
+    const fn = (field) => glue.slice(glue.indexOf(JSON.stringify(field)), glue.indexOf('\n    },', glue.indexOf(JSON.stringify(field))));
+    if (!/new Float32Array\(memory\.buffer, p2, p2n\)/.test(fn('WebGL2RenderingContext.bufferData/m~/hi{fiv')) || /span\(|back\(/.test(fn('WebGL2RenderingContext.getBufferSubData/m~/hii[fv'))
+      || !/span\(Uint8Array/.test(fn('TextEncoder.encodeInto/m/hs[Ah'))) { console.error(`${mode}: [AllowShared] views or copies not as declared`); bad++; }
     const ok = r.log === expected && r.code === 0 && r.box === 'done from C#';
     console.log(`page in Chromium, ${mode}: ${ok ? 'pass' : 'FAIL'}`);
     if (!ok) { bad++; console.log(JSON.stringify(r, null, 1)); }

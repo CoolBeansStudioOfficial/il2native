@@ -52,6 +52,18 @@ Console.WriteLine("encoded: " + Dom.Written(result) + " " + string.Join(",", byt
 Dom.Release(result);
 Dom.Release(encoder);
 
+// [AllowShared] (WebGL takes views of shared memory): the spans cross as views, no copy; the buffer read back into a span
+var canvas = Dom.CreateElement(doc, "canvas");
+var gl = Dom.GetContext(canvas, "webgl2");
+var buffer = Dom.CreateBuffer(gl);
+const int ArrayBuffer = 0x8892, StaticDraw = 0x88E4;
+Dom.BindBuffer(gl, ArrayBuffer, buffer);
+Dom.BufferData(gl, ArrayBuffer, new float[] { 1.5f, -2f, 3.25f, 4f }, StaticDraw);
+var readBack = new float[4];
+Dom.GetBufferSubData(gl, ArrayBuffer, 4, readBack.AsSpan(1, 3));
+Console.WriteLine("webgl: " + Dom.GetError(gl) + " " + string.Join(",", readBack));
+Dom.Release(buffer); Dom.Release(gl); Dom.Release(canvas);
+
 // JSBody
 Console.WriteLine("count: " + Dom.Count("div#box"));
 
@@ -162,6 +174,24 @@ static class Dom
 
     [DllImport("web", EntryPoint = "Body.json"), WasmImportLinkage, WebMember(WebMemberKind.Method)]
     public static extern Task<JSHandle> Json(JSHandle self);
+
+    [DllImport("web", EntryPoint = "HTMLCanvasElement.getContext"), WasmImportLinkage, WebMember(WebMemberKind.Method)]
+    public static extern JSHandle GetContext(JSHandle self, string contextId);
+
+    [DllImport("web", EntryPoint = "WebGL2RenderingContext.createBuffer"), WasmImportLinkage, WebMember(WebMemberKind.Method)]
+    public static extern JSHandle CreateBuffer(JSHandle self);
+
+    [DllImport("web", EntryPoint = "WebGL2RenderingContext.bindBuffer"), WasmImportLinkage, WebMember(WebMemberKind.Method)]
+    public static extern void BindBuffer(JSHandle self, int target, JSHandle buffer);
+
+    [DllImport("web", EntryPoint = "WebGL2RenderingContext.bufferData"), WasmImportLinkage, WebMember(WebMemberKind.Method, AllowShared = true)]
+    public static extern void BufferData(JSHandle self, int target, ReadOnlySpan<float> data, int usage);
+
+    [DllImport("web", EntryPoint = "WebGL2RenderingContext.getBufferSubData"), WasmImportLinkage, WebMember(WebMemberKind.Method, AllowShared = true)]
+    public static extern void GetBufferSubData(JSHandle self, int target, int srcByteOffset, Span<float> dstBuffer);
+
+    [DllImport("web", EntryPoint = "WebGL2RenderingContext.getError"), WasmImportLinkage, WebMember(WebMemberKind.Method)]
+    public static extern int GetError(JSHandle self);
 
     [DllImport("web", EntryPoint = "page.count"), WasmImportLinkage, JSBody("return document.querySelectorAll(selectors).length;")]
     public static extern int Count(string selectors);
