@@ -226,7 +226,13 @@ public sealed class Sccp
                 {
                     var vals = new Val[n.A.Length - 1];
                     bool any = false;
-                    for (int k = 1; k < n.A.Length; k++) { vals[k - 1] = s.Operand(n, k); any |= vals[k - 1].Type != null; }
+                    // (in the engine also a value that is Top (no contribution yet) or null: the format lowering takes it as a null
+                    // hole, so it only gains code as the value descends; docs/design/SHIFT-6.md 2.2, shift-6-idioms DECISION 23:36)
+                    for (int k = 1; k < n.A.Length; k++)
+                    {
+                        vals[k - 1] = s.Operand(n, k);
+                        any |= vals[k - 1].Type != null || (RoundFacts.Current != null && (vals[k - 1].State == Val.S.Top || vals[k - 1].Equals(Val.Null)));
+                    }
                     if (any) f.FormatArgs[n.ILOffset] = vals;
                 }
         }
