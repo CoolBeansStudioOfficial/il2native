@@ -23,6 +23,8 @@ independent pieces. Correctness and the web groundwork continue alongside.
 
 ## 2. How the work runs (owner decisions, 2026-12-05)
 
+**docs/AGENTS.md is the brief every session follows** (roles, rules, verification, the coordination channel on branch `coord`). The points below are its summary.
+
 - **Where agents run:** cloud sessions on Opus, never the owner's desk.
 - **Verification:** in the agent's own container. That means the full suites (default, `cycles`, `threads`), shipped
   and checked, plus `tools/bench-ab.mjs` and `tools/frames-ab.mjs` before and after for anything that can move speed.
@@ -206,7 +208,7 @@ framework:
     off.
 - **PendingPrograms:** 24 parked old-suite programs, each with its cause.
 
-## 7. First steps for the lead
+## 7. First steps for the lead (the lead is the owner's coordinating session itself: a cloud lead cannot start sessions)
 
 1. Start the integrator: verify `work/integrate` in a container and fast-forward main. Then merge the section 3.2
    branches one by one, plus the correctness fixes listed in section 3.4.
