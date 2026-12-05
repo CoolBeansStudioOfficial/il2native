@@ -48,8 +48,8 @@ cookies, mixed content).
   --no-block` in Node; Boundary/EventLoop.cs): no pump. Node counts the operations started and, while any is pending,
   takes the I/O worker's completions from its own loop and calls the module's export `il2wasm_host_complete` (`http.mjs`'s
   `hostDrivenCompletions`). On a page, `pageNet(getMemory, getExports)` from `web/il2wasm-web.mjs` gives the imports
-  (`webImports` makes them itself for such a module, as `run-page.mjs` runs it; or pass them as `options.net`), which run the fetches and sockets on the page itself and call that export
-  from the page's loop. Once an async Main has ended, an operation still pending (a cancelled WebSocket receive, whose
+  (`webImports` makes them itself for such a module, as `run-page.mjs` runs it; or pass them as `options.net`), which
+  run the fetches and sockets on the page itself and call that export from the page's loop. Once an async Main has ended, an operation still pending (a cancelled WebSocket receive, whose
   promise the browser runtime leaves pending) and a timer still set (HttpClient's timeout) no longer keep `run.mjs`
   alive, as in .NET.
 
