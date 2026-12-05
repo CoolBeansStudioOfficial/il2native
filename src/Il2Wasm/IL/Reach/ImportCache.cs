@@ -42,6 +42,11 @@ public sealed class ImportCache
     /// entries written, entries that could not be written (an entity with no stable form), and verified hits.</summary>
     public int StoreHits, StoreStale, StorePuts, StoreUnsupported, StoreVerified;
 
+    /// <summary>The compile has plugins (IlCompiler.Plugins): their rewrites (ProgramFacts.Rewrite) are an input of every import
+    /// that no key of the store names yet, so the store's tier is off for the compile; the in-memory tier stays (within one
+    /// compile the plugins' effect is constant). Set by the compile that makes the cache.</summary>
+    public bool HasPlugins { get; init; }
+
     /// <summary>The cache of the compile that started last (ImportCacheChecks reads its entries).</summary>
     internal static ImportCache? Last;
 
@@ -156,7 +161,11 @@ public sealed class ImportCache
         {
             if (_persistedTried) return _persisted;
             var settings = CacheSettings.FromEnvironment();
-            if (settings.Mode != CacheMode.Off && m.Context is Il2Wasm.IL.Types.IlContext ctx) _persisted = PersistedImports.Open(settings, ctx);
+            if (settings.Mode != CacheMode.Off && HasPlugins)
+            {
+                if (settings.Stats) Console.Error.WriteLine("import cache: the store is off for this compile: it has plugins (their rewrites are not in the store's key)");
+            }
+            else if (settings.Mode != CacheMode.Off && m.Context is Il2Wasm.IL.Types.IlContext ctx) _persisted = PersistedImports.Open(settings, ctx);
             Volatile.Write(ref _persistedTried, true);
             return _persisted;
         }
