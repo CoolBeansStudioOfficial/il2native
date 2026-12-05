@@ -720,7 +720,9 @@ public static class Plan
                             foreach (var x in sb) changed |= set.Add(x);
                             continue;
                         }
-                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.OrderBy(x => x.Id).ToList(); }
+                        // (only what a store that can reach here put in the variable: a value made on another path is
+                        // not in it, and a release of it here would release a value never made, BigInteger's span ctor)
+                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.Where(x => x.Block == null || Reaches(x.Block, b)).OrderBy(x => x.Id).ToList(); }
                         else if (Ownership.Derives(n) && !IsInserted(n))
                             foreach (var a in n.A)
                             {
@@ -735,6 +737,32 @@ public static class Plan
                     }
                 }
             }
+        }
+
+        // the blocks from which a block can be reached (control flow, a finally's end to its leave targets, a try's
+        // blocks to its handlers)
+        Dictionary<Block, HashSet<Block>>? _reachedFrom;
+        Dictionary<Block, List<Block>>? _flowPreds;
+        bool Reaches(Block from, Block to)
+        {
+            if (from == to) return true;
+            _reachedFrom ??= [];
+            if (!_reachedFrom.TryGetValue(to, out var set))
+            {
+                if (_flowPreds == null)
+                {
+                    _flowPreds = _body.Blocks.ToDictionary(x => x, _ => new List<Block>());
+                    var ends = Ownership.FinallyEnds(_body);
+                    foreach (var x in _body.Blocks)
+                        foreach (var s in x.Succs.Concat(ends.GetValueOrDefault(x) ?? []).Concat(Ownership.ExceptionSuccs(x)))
+                            if (_flowPreds.TryGetValue(s, out var ps)) ps.Add(x);
+                }
+                set = [];
+                var work = new Stack<Block>(); work.Push(to);
+                while (work.Count > 0) foreach (var p in _flowPreds.GetValueOrDefault(work.Pop()) ?? []) if (set.Add(p)) work.Push(p);
+                _reachedFrom[to] = set;
+            }
+            return set.Contains(from);
         }
 
         bool SetBases(Node n, List<Node> l)
@@ -817,6 +845,22 @@ public static class Plan
             }
             var code = b.Code;
             var output = new List<Node>(code.Count * 2);
+            // (the releases a node's operands get at their last use wait until the node's value has been used: until
+            // the last node of the block its value reaches through the nodes that use it, so the expression it is part
+            // of is complete. A release can run a finalizer, and the code a finalizer runs must not see a statement
+            // half done: in `id = task.Id` the task's last use is get_Id, and its exception holder's finalizer raised
+            // UnobservedTaskException before the store to id. Never past a terminator)
+            var settle = new int[code.Count];
+            for (int i = code.Count - 1; i >= 0; i--)
+            {
+                var n = code[i];
+                settle[i] = i;
+                if (n.IsTerminator || n.Kind == VK.Void) continue;
+                for (int j = i + 1; j < code.Count; j++)
+                    if (!code[j].IsTerminator && System.Array.IndexOf(code[j].A, n) >= 0) settle[i] = System.Math.Max(settle[i], settle[j]);
+            }
+            var afters = new List<Node>[code.Count];
+            var befores = new List<Node>[code.Count];
             for (int i = code.Count - 1; i >= 0; i--)
             {
                 var n = code[i];
@@ -889,11 +933,25 @@ public static class Plan
                 }
                 if (kept != null) Keeper(n, kept, b, before);
                 if (conv != null) _args[n] = conv;
-                after.Reverse();
-                output.AddRange(after);
-                output.Add(n);
-                before.Reverse();
-                output.AddRange(before);
+                afters[i] = after;
+                befores[i] = before;
+            }
+            var waiting = new List<Node>?[code.Count];
+            for (int i = 0; i < code.Count; i++)
+            {
+                if (settle[i] == i) continue;
+                // (the node's own value, unused, goes at once; its operands' wait)
+                var n = code[i];
+                (waiting[settle[i]] ??= []).AddRange(afters[i].Where(r => r.A[0] != n));
+                afters[i] = afters[i].Where(r => r.A[0] == n).ToList();
+            }
+            var inOrder = new List<Node>(code.Count * 2);
+            for (int i = 0; i < code.Count; i++)
+            {
+                inOrder.AddRange(befores[i]);
+                inOrder.Add(code[i]);
+                inOrder.AddRange(afters[i]);
+                if (waiting[i] is { } w) inOrder.AddRange(w);
             }
             // at the block's entry: what a predecessor (or, for a handler, its try) may hold that is dead here
             var dead = new HashSet<Node>();
@@ -919,6 +977,7 @@ public static class Plan
             foreach (var phi in b.Phis) if (Owned(phi) && !live.Contains(phi)) dead.Add(phi);
             foreach (var v in dead.OrderBy(v => v.Id)) output.Add(Count(Opc.Release, v, b, handler ? RcCategory.Unwind : RcCategory.Generic));
             output.Reverse();
+            output.AddRange(inOrder);
             // (a handler's caught value comes first, before what its entry releases)
             int cv = output.FindIndex(n => n.Op == Opc.CatchVal);
             if (cv > 0) { var c = output[cv]; output.RemoveAt(cv); output.Insert(0, c); }
