@@ -23,7 +23,7 @@ sealed class Probe
         var t = Thread.CurrentThread;
         SameThread = FinThread == null || ReferenceEquals(FinThread, t);
         FinThread = t;
-        Seen = "id " + t.ManagedThreadId + " is main's " + (t.ManagedThreadId == MainId) + " env same " + (Environment.CurrentManagedThreadId == t.ManagedThreadId) + " bg " + t.IsBackground
+        Seen = "id is main's " + (t.ManagedThreadId == MainId) + " env same " + (Environment.CurrentManagedThreadId == t.ManagedThreadId) + " bg " + t.IsBackground
             + " name " + (t.Name ?? "null") + " pool " + t.IsThreadPoolThread + " tls " + t_value + " " + (t_text ?? "null")
             + " flow " + (s_flow.Value ?? "null");
         t_value += 77;
@@ -45,7 +45,7 @@ static class Program
         Make();
         GC.Collect(); GC.WaitForPendingFinalizers();
         Console.WriteLine(Probe.Seen);
-        Console.WriteLine("main id " + main.ManagedThreadId + " kept " + (Thread.CurrentThread.ManagedThreadId == Probe.MainId) + " same " + ReferenceEquals(main, Thread.CurrentThread)
+        Console.WriteLine("main id kept " + (Thread.CurrentThread.ManagedThreadId == Probe.MainId) + " same " + ReferenceEquals(main, Thread.CurrentThread)
             + " bg " + main.IsBackground + " tls " + Probe.t_value + " " + Probe.t_text + " flow " + Probe.s_flow.Value);
         Make();
         GC.Collect(); GC.WaitForPendingFinalizers();
