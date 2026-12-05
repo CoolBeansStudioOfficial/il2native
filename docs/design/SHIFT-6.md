@@ -114,7 +114,7 @@ greatest one, whatever the order. Every fact-guarded rewrite must keep this (a r
 fact is not allowed); the engine checks it in `IL2WASM_DATAFLOW_CHECK=1` builds (a redone import's dependencies ⊇ the
 previous ones; its contributions ⊑ the previous ones).
 
-**The one allowed loss (ruled 2026-12-05 on impl-6-core's measurement): a call replaced by its callee's value.** To
+**The first allowed loss (ruled 2026-12-05 on impl-6-core's measurement): a call replaced by its callee's value.** To
 know a callee's return the callee must be marked; once the return is known the caller may fold the call (a constant
 return, a pure call), and the caller no longer depends on the callee. That is inherent to fused returns. So:
 - the check accepts that a node processed again loses `MethodNode(c)` **only** when the node read c's return cell
@@ -124,6 +124,20 @@ return, a pure call), and the caller no longer depends on the callee. That is in
   lowering lowers the live set, the graph writes not-live nodes as `L` lines, size-keep ignores them;
 - folding a call away is allowed only where it is today (the callee's value is its value at every return and the call
   has no other effect: PureCalls, constant returns of side-effect-free bodies); the engine does not widen that.
+**The second allowed loss (ruled 2026-12-05 on impl-6-idioms' ask): a fact-guarded replacement whose guard fails.** A
+rule "call c becomes helper h while guard G holds" (the console encoder and UTF-8 decoder idioms, format lowering and
+typed holes) depends on h under G and on c under not-G. G must itself be monotone: true at Top, and once false never true
+again as facts descend; so each replacement flips at most once, from h to c, never back. Then:
+- the source declares h through `IDepSink.Replacement(DepNode target, string reason)` (Static plus the permission);
+  the idioms record the helpers they introduced in an ambient per-import list, which `MethodSource` maps to
+  `Replacement` (core's files);
+- the check accepts that a node processed again loses a target its previous processing declared as a Replacement, only
+  when this processing read a cell that changed since; any other loss stays an error;
+- h stays marked, drops out of `Result.IsLive`, and lowering does not lower it. Declaring h always instead would lower
+  it in every program whose guard fails (a size regression), so the loss is the right shape.
+The idioms run inside the engine always (no `NoIdioms`) once this is in: measured on hello, 895 → 434 methods marked and
+1.8 → 0.8 s.
+
 The two other kinds impl-6-core found are not exceptions; they are sources reading Top pessimistically, fixed at the
 source (`values`): a branch whose condition is Top is not executable (the import keeps neither arm until it is
 decided), and a call on a receiver that is Top is not executable (no object yet), so a slot use never turns into a
