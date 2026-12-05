@@ -1859,6 +1859,7 @@ namespace Il2Wasm.Runtime
             int words = (((top - lo) >> 2) >> 5) + 2;
             s_rbm = Alloc(words * 4); Mem.Fill(s_rbm, 0, words * 4);
             s_rcap = 1 << 18; s_rstack = Alloc(s_rcap * 4); s_rtop = 0; s_rReach = 0; s_rUnreach = 0; s_rShown = 0;
+            bool parked = MsParkWorkers();
             int end = StaticsEnd();
             for (int a = 16; a + 4 <= end; a += 4) MsMark(Mem.LoadI32(a));
             // the threads still running: their thread statics' blocks and their stacks (the frames of a worker blocked in a wait)
@@ -1888,7 +1889,45 @@ namespace Il2Wasm.Runtime
             MsText(overflow ? " (the mark stack overflowed)" : "");
             // (a thread still running at the end, a thread pool's idle workers above all, holds objects on its stack and in its thread statics, which
             // are no root here: what only they reach shows as not reachable)
-            MsText("; threads still running "); MsNum(Threads.LiveCount()); MsEnd();
+            MsText("; threads still running "); MsNum(Threads.LiveCount()); MsText(parked ? "" : " (they did not all stop at a safe point)"); MsEnd();
+            if (s_msThrN > 0) Threads.ResumeAll();
+        }
+
+        /// <summary>The pass reads the heap while the workers still running would change it: a worker going idle makes its
+        /// LowLevelLifoSemaphore's blocker node (held in a wasm local only until it is stored in its thread statics and on the
+        /// semaphore's stack) after its thread statics were read and before the semaphore was (seen on t035 and c127: the node
+        /// reported unreachable, though at the report's end both held it). So the workers first stop at their next safe point
+        /// (Threads.ParkAll, the host's snapshot park), where what they hold is in memory; and no thread is between starting
+        /// and being counted, or between leaving the count and giving back its blocks (its thread statics being released).
+        /// False when they did not within two seconds (a worker that never reaches a safe point): the pass runs anyway.</summary>
+        static bool MsParkWorkers()
+        {
+            if (s_msThrN == 0) return true;
+            Threads.ParkAll();
+            long end = Engine.MonotonicNs() + 2_000_000_000L;
+            while (true)
+            {
+                int live = Threads.LiveCount();
+                if (Threads.ParkedCount() == live && MsThreadsNotEnded() == live) return true;
+                if (Engine.MonotonicNs() > end) return false;
+            }
+        }
+
+        /// <summary>The threads noted whose blocks are not back on the list of ended threads' (each block counted once: a
+        /// block reused by a later thread is that thread's).</summary>
+        static int MsThreadsNotEnded()
+        {
+            int n = 0;
+            RuntimeLock();
+            for (int i = 0; i < s_msThrN; i++)
+            {
+                int tls = ~Mem.LoadI32(s_msThr + i * 12 + 4);
+                bool again = false;
+                for (int j = i + 1; j < s_msThrN; j++) if (~Mem.LoadI32(s_msThr + j * 12 + 4) == tls) again = true;
+                if (!again && !Threads.TlsFinished(tls)) n++;
+            }
+            RuntimeUnlock();
+            return n;
         }
 
         static void MsRefs(string name)
