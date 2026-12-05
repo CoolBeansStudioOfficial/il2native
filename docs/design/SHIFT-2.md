@@ -519,6 +519,19 @@ frozen values).
   "0 Fallback sites" stands as a check, not a goal. The "untagged 28%" of frames tree is to be attributed by piece 4
   (part-list protocol or arena) with il-rcstats.
 
+- **shift 5's hooks (design-lead-5's QUESTION, 2026-12-05):** shift 5's stub files (`Memory/ReflectWrites.cs`,
+  `WideSets.cs`, `GroupSplit.cs` and its 6-line `TypeSets.cs` change, commit 0030977's `src/` part, unchanged) are on
+  `work/shift-2` so the hooks compile; they are shift 5's files. Hooks: **A** (acyclic, Groups.cs ~623: close only
+  field hubs with `S.ReflectionSettable(f)`, flag from `S.ReflectionSetsFields`), **C** (acyclic, `TargetsNode` and the
+  holder-hub branch ~470: `S.HoldsTyped(k)`, a wide set through `S.ExpandWide(w, declared)` where Top reads
+  `ConeNode(declared)`), **D** (acyclic, after the components ~2363: `GroupSplit.Check(S, facts)`, in the same commit as `GroupFacts.ClosingHubs` for impl-5-split: `List<(int Group, string Hub, string? Why, int Proven, int Stores)>`, filled in the capable-hub loop after the numbering), **B** (core,
+  Solver.cs ~707 and ~761: Persistent refuses only fields with `ReflectionSettable(f)`). Each is byte-identical until
+  shift 5's piece lands; each goes in its own commit naming the hook. **Update (design-lead-5, 21:52):** hook C is
+  dropped (impl-2-acyclic removes it); hook **E** (acyclic, the delegate model: one node per `S.DelegatePseudoTypes`
+  entry with D's slots and its own target hub to t only; a slot holding a pseudo-type id points at it) is added once
+  shift 5's stub for `DelegatePseudoTypes`/`DelegateOfPseudo` is on a commit, which the design lead copies into
+  `work/shift-2` as with 0030977.
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
