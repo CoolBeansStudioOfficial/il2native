@@ -162,6 +162,22 @@ static, the arena link of a cycle-group member, an overflow/bounds fact): exactl
 bytes were unchanged (cmp). The prototype's hooks sat in `Lower/IlCompiler.cs`, now shift 6's file, and were removed
 again (next commit); the numbers are the deliverable.
 
+**Across programs (the persisted cache's premise).** `IL2WASM_IMPORT_DUMP=file` (Reach/ImportCache.cs, shift 1's file)
+writes each kept import's reads and answers as stable text at exit. hello and bench compared:
+
+| | hello | bench | in both | same reads and answers |
+|---|---|---|---|---|
+| imports kept | 1,573 | 3,190 | 1,555 | **1,461 (94% of the shared; 46% of bench's)** |
+
+So a cache persisted by hello serves 94% of the imports bench shares with it. The 94 misses differ in argument
+values (`a`, 146 reads: a constant or exact type only one program passes), slot implementations (`i`, 61), returns
+(`r`, 57). The `i` misses are avoidable: a read records the *whole* implementation set (`object.ToString()`'s 12
+vs 16 implementations) when the import only used a coarser fact (one implementation or several; whether a given
+one is in). **Piece 2 records the coarsest answer the import used** (an early cutoff, as Salsa and Roslyn's
+incremental generators do): `Implementations` read for devirtualization records "exactly one: X" or "more than one";
+read to test membership, "contains X: yes/no". The same applies to `Constructed`. This needs the reading call site to
+say what it asks, so it is one of the asks to shift 6 (an `IFactView` overload per question, recorded as asked).
+
 ## 4. Interfaces
 
 ### 4.1 Stable references (`src/Il2Wasm/IL/Cache/SymbolCodec.cs`, piece 1)
