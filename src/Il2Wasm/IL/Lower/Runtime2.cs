@@ -399,7 +399,11 @@ public sealed partial class IlCompiler
         return _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(name[..dot]), Encoding.UTF8.GetBytes(name[(dot + 1)..]));
     }
 
-    internal static int SizeOfAny(TypeDesc t) => Kinds.Of(t) == VK.Struct ? ((DefType)t).InstanceFieldSize.AsInt : Kinds.SizeOf(t);
+    /// <summary>A value's size; 0 for a universal value (one over __UniversalCanon: its size is its descriptor's at run time, piece B's
+    /// Kinds.IsUniversal, written here with the type system's own test so this file builds without B).</summary>
+    internal static int SizeOfAny(TypeDesc t) => Kinds.Of(t) == VK.Struct
+        ? (t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal) ? 0 : ((DefType)t).InstanceFieldSize.AsInt)
+        : Kinds.SizeOf(t);
 
     WasmFunction? _hasComponentSize;
     WasmFunction HasComponentSizeFn() => _hasComponentSize ??= Module.AddFunction("rt.has_component_size", new FuncType([ValType.I32], [ValType.I32]));
