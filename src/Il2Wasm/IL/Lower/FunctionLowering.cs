@@ -228,7 +228,8 @@ sealed partial class FunctionLowering
         }
         // (a handler around the body when the function holds counts an exception must let go; a frame alone is put
         // back where the exception is caught: RestoreFrame)
-        bool hasRefs = _own.CountedValues.Count > 0 || _frameObjOrder.Count > 0
+        FindGcRegions();
+        bool hasRefs = _own.CountedValues.Count > 0 || _frameObjOrder.Count > 0 || _gcRegions.Count > 0
             || _body.Vars.Any(v => v.Kind == VK.Ref || v.Kind == VK.Struct && v.ArgIndex < 0 && Kinds.Counted(v.Type))
             || _fb >= 0 && NoSpAtCatch
             || !s_noArgCopyUnwind && _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
@@ -274,6 +275,7 @@ sealed partial class FunctionLowering
             if (!s_noArgCopyUnwind)
                 foreach (var ((cn, ci), off) in _argSlot)
                     if (ArgCopyHoldsCounts(cn, ci)) { FrameAddr(off); StructCounts(cn.A[ci].Type!, false); }
+            ReleaseGcRegions();
             for (int i = 0; i < _body.Vars.Count; i++)
             {
                 var vr = _body.Vars[i];
@@ -500,8 +502,43 @@ sealed partial class FunctionLowering
         if (v.Kind == VK.Ref && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr)) { E.I32(0); E.Set(L(v)); }
     }
 
+    // ---- GC-reported frame memory
+    // (an idiom of the runtime's own code: `new GCFrameRegistration(p, n, areByRefs: false)` declares n object
+    // references in raw memory p, a stackalloc a GC must scan, as MethodBaseInvoker.InvokeWithManyArgs's copy of the
+    // arguments is; the stores into it count, so the references there are let go when the function leaves, by a return
+    // or an exception. A registration run again first lets go of what its last one held)
+    readonly Dictionary<Node, (int ptr, int count)> _gcRegions = new();
+
+    void FindGcRegions()
+    {
+        foreach (var b in _body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.NewObj && n.X is MethodDesc m && m.IsConstructor && m.OwningType is MetadataType gt && gt.GetName() == "GCFrameRegistration" && gt.GetNamespace() == "System.Runtime"
+                    && n.A.Length == 3 && n.A[2].Op == Opc.Const && n.A[2].I == 0)
+                    _gcRegions[n] = (E.AddLocal(ValType.I32), E.AddLocal(ValType.I32));
+    }
+
+    void RegisterGcRegion(Node n)
+    {
+        if (!_gcRegions.TryGetValue(n, out var r)) return;
+        ReleaseGcRegion(r);
+        Get(n.A[0]); E.Set(r.ptr); Get(n.A[1]); E.Set(r.count);
+    }
+
+    void ReleaseGcRegion((int ptr, int count) r)
+    {
+        E.Get(r.ptr); E.If();
+        E.Get(r.ptr); E.Get(r.count); E.Call(C.Rt.Range(C.Context.GetWellKnownType(WellKnownType.Object), false));
+        E.Get(r.ptr); E.I32(0); E.Get(r.count); E.I32(4); E.Op(WOp.I32Mul); E.Emit(WOp.MemoryFill);
+        E.I32(0); E.Set(r.ptr);
+        E.End();
+    }
+
+    void ReleaseGcRegions() { foreach (var r in _gcRegions.Values) ReleaseGcRegion(r); }
+
     void ReleaseVars()
     {
+        ReleaseGcRegions();
         for (int i = 0; i < _body.Vars.Count; i++)
         {
             var vr = _body.Vars[i];
@@ -680,6 +717,7 @@ sealed partial class FunctionLowering
 
     void EmitOp(Node n)
     {
+        if (_gcRegions.Count > 0) RegisterGcRegion(n);
         if (n.I != 0 && TryRdOp(n)) return;
         if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null))
         {
