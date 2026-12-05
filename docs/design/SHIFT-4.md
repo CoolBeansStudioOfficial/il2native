@@ -43,6 +43,13 @@ class (partition refinement), so these survive it for a reason the pass has (the
 indirect families, exports, positions): piece D finds which (IL2WASM_SHARE_WHY=1) and removes it at the root, by
 sharing before lowering, not by loosening the pass.
 
+**Root cause found (design lead, after approval):** `WasmFunction.Family` and `RefFamily` (Wasm/Ir.cs 156–158) are read
+by ShareConstants (`#fam` indirect families, `Why`) but **set nowhere on main**: their only setter was in the
+operation-tree front end deleted in 35226009 ("Remove the operation-tree front end"). The IL front end never tags a
+function with its generic family, so the family sharing and the IL2WASM_SHARE_WHY report are dead code today. Piece D
+starts by setting them from the lowered method (its canonical form as the family key, `RefFamily` for instances over
+reference arguments), then measures what remains.
+
 The benchmark has almost none because it instantiates each generic over one or two types. Real programs (DI
 containers, ASP.NET-style services, the self-hosted compiler) look like p3, not like the bench. Piece D measures the
 self-build and a package probe too.
