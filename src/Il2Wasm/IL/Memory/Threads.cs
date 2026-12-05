@@ -89,9 +89,11 @@ public sealed class ThreadEscape
     public bool? GroupLocal(TypeDesc t) => _groupLocal.TryGetValue(t, out var l) ? l : null;
 
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
+    static readonly string? s_expLocalIn = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_LOCAL_IN") is { Length: > 0 } x ? x : null;
     public bool MayShareNode(MethodDesc m, Node v)
     {
         if (!_sol.Threaded || s_nothing) return false;
+        if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
         if (All) return true;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids) return AnyShared(ids, v.Type);
         return MayShare(_sol.ExactTypes(m, v), v.Type);

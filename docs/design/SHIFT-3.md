@@ -170,7 +170,10 @@ inference implements the interface and the handoff proof gains its precision wit
    with no hook in the destroy path. **Lock elision:** a `Monitor.Enter`/`Exit` whose argument is Local (2.1) lowers to the same state machine with
    plain loads and stores (an intrinsic the escape folds per site, as `Interlocked` on an unshared location is today):
    .NET's semantics (reentrancy, `SynchronizationLockException`, `IsEntered`) unchanged.
-2. **Atomic counts without loops.** For a count site whose object's possible types are never a part, never an arena
+2. **Atomic counts without loops (measured option, stage 2).** The repository's one-CAS experiment
+   (`IL2WASM_STRAIGHT_ATOMIC=1`, Lower/Threads.cs) measured no gain on the tree scene: on x86 an uncontended
+   `lock cmpxchg` and `lock xadd` cost the same, so the lever is fewer atomics (2.1–2.3), not cheaper ones. Piece
+   `counts` measures the loop-free form on shared4 and the lock-heavy scene and keeps it only if it gains. For a count site whose object's possible types are never a part, never an arena
    member and never a group-local type (known per site from the type sets and Groups), retain is one
    `i32.atomic.rmw.add 1` and release one `i32.atomic.rmw.sub 1` plus the destroy when the old value was 1. Immortal
    objects (count -1 today) get the count word `0x40000000` in a threaded build instead, so an add or a sub never reaches
@@ -210,6 +213,9 @@ public interface IOwnershipFacts
     bool ConsumesParam(MethodDesc m, int index);            // the callee takes the argument's count (moved in)
     bool UniqueLastUse(MethodDesc m, Node call, int arg);   // the argument is the last use of an object no slot holds
     bool IsFreshResult(MethodDesc callee);                  // the result is isolated (2.2 too)
+    Node? TakeAt(MethodDesc m, Node load);                  // the overwrite that makes `load` a take, or null (APPROVED 1:
+                                                            // shift 2 owns the analysis, OwnerFacts.TakeOverwrite; the
+                                                            // interim detector in Handoff.cs is deleted when it lands)
 }
 
 // Memory/SiteTokens.cs (piece tokens): the clone tokens.
@@ -278,7 +284,8 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 
 ### Piece `counts`: lowering of counts and slots (2.4.2–2.4.4, the take/put lowering of 2.3)
 
-- Owns: `src/Il2Wasm/IL/Lower/FunctionLowering.Threads.cs`, `src/Il2Wasm/IL/Lower/Threads.cs`, new
+- Owns: `src/Il2Wasm/IL/Lower/FunctionLowering.Threads.cs`, `src/Il2Wasm/IL/Lower/Threads.cs`,
+  `src/Il2Wasm/Wasm/RcFastPaths.cs` (the inline plain counts, already ported on work/shift-3), new
   `src/Il2Wasm/IL/Lower/Handoffs.cs`; within shift 3, the immortal count's readers in
   `src/Il2Wasm/Upstream/System.Private.CoreLib/Boundary/Runtime.cs` (the tests of -1 for "immortal"; Runtime.cs is
   shared across shifts, so the lead confirms no other shift edits those lines).
@@ -328,10 +335,10 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
   must disqualify K: K is a handoff key only if no address of a K slot is taken and no late method touches K
   (`LateMethod` functions treat every key as Shared, as today). The racy-queue tests (t60x) run in checked mode, which
   poisons freed memory, under `tools/stress.mjs`.
-- **Behaviour of racy programs.** A take writes null at the read, a moment before .NET's code would; a racy reader of
-  the same slot can see null slightly earlier than under .NET. That is a value .NET's own code writes to that slot,
-  in the same thread's program order, and no correctly synchronized program can tell. No difference for programs
-  that synchronize.
+- **Behaviour of racy programs.** The atomic exchange of a take is one interleaving of .NET's own load-then-store-null
+  in which nothing is scheduled between the two; a put's exchange is one interleaving of .NET's store with the read of
+  the old value it replaces. So every behaviour a racy program shows under il2wasm is one .NET's memory model already
+  allows (the standard the owner's identical-behaviour rule needs).
 - **Shift 2's inference** replaces the facts `IOwnershipFacts` reads; the interface is the contract (2.5). **Shift 6's
   engine** replaces the rounds: the classes are a may-lattice per token with monotone transfer, so they become cells;
   piece `handoff` keeps its solve inside `Memory/Threads.cs`, callable from either.
@@ -342,7 +349,23 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 - **The scheduler bound** means the 8-thread figures on a 4-core runner cannot reach the 4-thread ones; the owner should
   know the official `bench.yml` numbers at 8 threads measure the runner.
 
-## 7. Prototype status (design lead, while waiting for approval)
+## 7. Approval and prototype status
 
-Prototyping 2.4.2 (loop-free atomic counts) and 2.4.3 (inline plain counts) on `work/shift-3` behind switches, to
-confirm the pchurn1 gap before `tokens` lands. Results will be posted in `shift-3`.
+APPROVED by the lead (coord/shift-3, 21:26): five pieces as written; takes come from shift 2's analysis (`TakeAt`,
+2.5); the racy-program argument as in 6; Runtime.cs's immortal readers are piece `counts`'s; the bar that matters is
+shared2 and shared4 below shared0 (shared1 at shared0 is a stretch, reported either way). The exact take seam with
+shift 2 is proposed in the `lead` thread (OwnerFacts.TakeOverwrite without a PlanContext; the planner plans a take on
+a shared key when `HandoffAt == Take`; lowering calls `EmitTakeLoad`/`EmitPutStore` from piece `counts`).
+
+Prototypes on `work/shift-3` (container, lowest of 3 runs):
+
+| build | pchurn1 median | pchurn4 median | shared1 median |
+|---|---|---|---|
+| main (+ host fix) | 0.402 | 0.430 | 0.318 |
+| + inline plain counts (RcFastPaths port of speed-threads 39d39ef, on by default; `IL2WASM_NO_RC_FAST_PLAIN=1` off) | 0.403 | | 0.261 |
+| + `IL2WASM_EXPERIMENT_LOCAL_IN=Worker.Churn` (unsound measurement: that method's counts plain, i.e. what clone tokens give the churn) | **0.164** | **0.174** | |
+| pchurn0, no threads | 0.124 | | shared0 0.099 |
+
+So clone tokens (piece `tokens`) plus inline plain counts take pchurn1 from 3.2x to 1.3x of no threads; the rest is
+the allocation call (`Rt.AllocObject` where the build without threads inlines `rt.alloc36`), a follow-up for piece
+`counts` after the first merge.
