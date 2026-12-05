@@ -2,7 +2,7 @@
 // usage: node host/run.mjs module.wasm [export=main] [--pages N] [--max-pages N] [-- program arguments...]
 // (the program's command line is the module's file name, then the arguments after --)
 import { readFileSync, writeFileSync, writeSync } from 'node:fs';
-import { il2wasmImports, threadImports } from './engine.mjs';
+import { il2wasmImports, threadImports, writeAll } from './engine.mjs';
 import { startIo } from './http.mjs';
 import { openSnapshot } from './snapshot.mjs';
 import { linkNatives, bindNatives, loadHostImports } from './natives.mjs';
@@ -53,11 +53,11 @@ const snapshot = process.env.IL2WASM_SNAPSHOT ? openSnapshot(process.env.IL2WASM
 let threadsStarted = false, httpUsed = false;
 const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared: true });
 let buf = '';
-const flush = () => { if (buf) { writeSync(1, buf); buf = ''; } };
+const flush = () => { if (buf) { writeAll(1, buf); buf = ''; } };
 let threaded = process.env.IL2WASM_UNBUFFERED === "1"; // once a worker exists (or IL2WASM_UNBUFFERED=1), output is written through at once so it interleaves in order
 const out = {
   mainCanBlock: true, // (a Node process: its main thread may wait)
-  write: (s) => { if (threaded) { writeSync(1, s); return; } buf += s; if (buf.length > 65536) flush(); },
+  write: (s) => { if (threaded) { writeAll(1, s); return; } buf += s; if (buf.length > 65536) flush(); },
   error: (type, message, stack) => {
     flush();
     process.stderr.write(`Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n`);
