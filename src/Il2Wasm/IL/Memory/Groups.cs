@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -190,7 +191,7 @@ public sealed class GroupFacts
         if (Knows(m, n)) return StoreKind.Plain;
         // (a method the analysis did not see: a store into a slot that may be a group's links)
         if (!AnyCycles) return StoreKind.Plain;
-        Late++;
+        System.Threading.Interlocked.Increment(ref Late);
         return n.Op is Opc.StFld && n.A.Length > 0 && n.A[0].Kind == VK.Ref || n.Op == Opc.StElem ? StoreKind.Link
             : n.Op == Opc.Call ? StoreKind.Move : StoreKind.LinkAt;
     }
@@ -261,6 +262,9 @@ public sealed partial class ProgramSolution
         if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
             : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         GroupFacts = null;
+        // (the solution is frozen when the solve ends and lowering reads it on several threads: the whole-program
+        // reflection flag is computed here, never on first read during lowering)
+        _ = ReflectionSetsFields;
         if (Groups.Off || !TypeSetsSolved) return;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var g = new GroupBuilder(this);
@@ -808,7 +812,7 @@ public sealed partial class ProgramSolution
                 if (!IsOwnedCandidate(f)) continue;
                 if (h.Closing && h.Why != null && !h.Why.StartsWith("an unproven store")) OwnedBad(f, h.Why);
                 if (h.AddressEscaped) OwnedBad(f, "its address escapes");
-                if (_reflectionSets) OwnedBad(f, "reflection");
+                if (S.ReflectionSettable(f)) OwnedBad(f, "reflection");
             }
             // (badness spreads over the dependencies)
             var work = new Queue<FieldDesc>(_ownedBad.Where(e => e.Value != null).Select(e => e.Key));
@@ -1844,7 +1848,7 @@ public sealed partial class ProgramSolution
             if (Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_FIELD_TARGETS") == "1") return null;
             EnsureDelegateFieldIndex();
             if (!_delegateFieldStores!.TryGetValue(f, out var stores) || stores.Count == 0) return null;
-            if (S.KeyWrittenThrough(FKey(f)) || _reflectionSets) return null;
+            if (S.KeyWrittenThrough(FKey(f)) || S.ReflectionSettable(f)) return null;
             IdSet acc = IdSet.Empty;
             foreach (var (m, v) in stores)
             {
@@ -2187,7 +2191,7 @@ public sealed partial class ProgramSolution
 
         void DetectParts()
         {
-            if (Groups.NoParts || _reflectionSets) return;
+            if (Groups.NoParts) return;
             var tried = new HashSet<Hub>();
             for (bool again = true; again;)
             {
@@ -2209,6 +2213,8 @@ public sealed partial class ProgramSolution
                                 { if (slot == null) slot = f; else if (slot != f) { ok = false; break; } }
                     }
                     if (!ok || slot == null || slot == u.Field || PartUp.ContainsKey(slot) || PartUp.ContainsValue(u.Field)) continue;
+                    // reflection may set either field (a part's invariant spans both, so one settable field breaks it)
+                    if (S.ReflectionSettable(slot) || S.ReflectionSettable(u.Field)) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part rejected: reflection ({StableKey.Of(slot)} <- {StableKey.Of(u.Field)})"); continue; }
                     if (!_fieldHubs.TryGetValue(slot, out var d) || d.AddressEscaped || d.Struct) continue;
                     // every object the slot can hold is a part (has the Up field)
                     var td = TargetTypes(d, 64);
@@ -2264,7 +2270,7 @@ public sealed partial class ProgramSolution
 
         void DetectPartLists()
         {
-            if (Groups.NoPartLists || _reflectionSets) return;   // (as part pairs: the part protocol is not atomic)
+            if (Groups.NoPartLists) return;
             var tried = new HashSet<Hub>();
             foreach (var u in _hubs.ToList())
             {
@@ -2284,6 +2290,8 @@ public sealed partial class ProgramSolution
                 }
                 if (!ok || slot == null || PartLists.ContainsKey(slot) || !_fieldHubs.TryGetValue(slot, out var d) || d.AddressEscaped || d.Struct) continue;
                 var listType = (MetadataType)slot.FieldType;
+                // reflection may set the slot, the Up field or the list's own fields (as part pairs: the part protocol is not atomic)
+                if (S.ReflectionSettable(slot) || S.ReflectionSettable(u.Field) || ListFields(listType).Any(S.ReflectionSettable)) { Why("reflection"); continue; }
                 int lti = Array.IndexOf(_all, listType);
                 if (lti < 0) { Why("the list type is not constructed"); continue; }
                 // the slot is stored only a new list or null
@@ -2348,6 +2356,12 @@ public sealed partial class ProgramSolution
                 PartLists[slot] = (u.Field, listType);
                 foreach (int i in parts) PartTypes.Add((_all[i], u.Field));
             }
+        }
+
+        IEnumerable<FieldDesc> ListFields(MetadataType listType)
+        {
+            for (DefType? b = listType; b != null; b = b.BaseType)
+                foreach (var f in InstanceFields(b)) yield return f;
         }
 
         static void Why(string why) { if (Groups.Trace == "2") Console.Error.WriteLine("groups: part list rejected: " + why); }
@@ -3051,7 +3065,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
 {
     readonly GroupFacts _g;
     readonly List<TypeDesc> _cycleTypes;
-    readonly Dictionary<TypeDesc, bool> _addr = new();
+    readonly ConcurrentDictionary<TypeDesc, bool> _addr = new();   // (lowering reads these on several threads: each answer is a pure function of its key)
 
     public GroupFactsAdapter(GroupFacts g)
     {
@@ -3109,15 +3123,13 @@ public sealed class GroupFactsAdapter : IGroupFacts
     StoreKind Linked(MethodDesc m, Node n, StoreKind k) => k == StoreKind.Fresh && !s_noFreshLinks && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
     static readonly bool s_noFreshLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_LINKS") == "1";
 
-    readonly Dictionary<TypeDesc, bool> _arrays = new();
+    readonly ConcurrentDictionary<TypeDesc, bool> _arrays = new();
     static readonly bool s_trustAddressKinds = Environment.GetEnvironmentVariable("IL2WASM_TRUST_ADDRESS_KINDS") == "1";
 
     bool ArrayMayLink(TypeDesc? staticType)
     {
         if (staticType == null) return AnyArray;
-        if (_arrays.TryGetValue(staticType, out var r)) return r;
-        r = _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(staticType));
-        return _arrays[staticType] = r;
+        return _arrays.GetOrAdd(staticType, t => _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(t)));
     }
 
     /// <summary>(the dependent hub, 5.5: any member can be a dependent's target; the lowering visits a member's
@@ -3127,8 +3139,6 @@ public sealed class GroupFactsAdapter : IGroupFacts
     public bool AddressStoreMayLink(TypeDesc valueType)
     {
         if (!Any || Il2Wasm.IL.Ir.Kinds.Of(valueType) != VK.Ref) return false;
-        if (_addr.TryGetValue(valueType, out var r)) return r;
-        r = _cycleTypes.Any(c => c.CanCastTo(valueType));
-        return _addr[valueType] = r;
+        return _addr.GetOrAdd(valueType, t => _cycleTypes.Any(c => c.CanCastTo(t)));
     }
 }
