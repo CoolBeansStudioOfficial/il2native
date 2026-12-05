@@ -3,7 +3,7 @@
 # and tools/corelibs (tools/corelibs-check.mjs: the same module byte for byte, or the same failure): both switches
 # at once (a compile as it was before the rules), then the host's snapshot rules (tools/snapshot-check.sh). Exits 1
 # when one fails.
-#   bash tools/libs-rules-check.sh [par=4]         on the homelab: bash tools/homelab.sh <branch> bash tools/libs-rules-check.sh
+#   bash tools/libs-rules-check.sh [par=4]
 #   EACH=1: each switch in a pass of its own as well; ALL=1: and the older rule (the libraries a program can reach
 #   against all the core libraries)
 cd "$(dirname "$0")/.."

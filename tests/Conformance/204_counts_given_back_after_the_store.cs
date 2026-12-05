@@ -1,4 +1,4 @@
-// A store into a slot a cycle can close through, where the slot held nothing (docs/AUDIT.md A3.5, the build, round
+// A store into a slot a cycle can close through, where the slot held nothing (docs/history/AUDIT.md A3.5, the build, round
 // 10): the unlink of the old value has nothing to release, and is not called, unless the store's link kept a count
 // to give back once the slot is written (Rt.GiveBackLater: the value's last reference from outside, where giving it
 // back before the store could let the value go). That count must go back at this store, not at the next one that

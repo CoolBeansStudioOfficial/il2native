@@ -1,4 +1,4 @@
-// What the two counts of a moved reference are made of (docs/AUDIT.md A3.5, "The churn loop, round 5"): the loop of
+// What the two counts of a moved reference are made of (docs/history/AUDIT.md A3.5, "The churn loop, round 5"): the loop of
 // tools/churn-raw.cs (an array of 19,392 particles in order, every survivor moved 400 slots down) with the counted
 // store written by hand in its parts, the count read and written through a pointer at the object's first word. For
 // il2wasm only: the count's place is its own (every particle is also held by s_master, so no count reaches zero and

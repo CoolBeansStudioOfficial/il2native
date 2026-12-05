@@ -1,6 +1,6 @@
 #!/bin/bash
 # The IL tests in all four modes (default, naive, verify, checked) and the cycles filter, for a branch's gate.
-# Run in a checkout (on the homelab: bash tools/hl-detach.sh <branch> gate bash tools/gate-il.sh).
+# Run in a checkout, one heavy job at a time; each mode runs under tools/watch-run.mjs (8 GB, 90 minutes). Logs: tests/out/gate-<mode>.txt.
 # usage: bash tools/gate-il.sh [filter]    ("" = all)
 cd "$(dirname "$0")/.."
 export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"

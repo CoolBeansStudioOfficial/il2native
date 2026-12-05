@@ -45,7 +45,7 @@ constructor is interpreted at compile time when that is safe, and its statics be
 - `ProgramFacts.NotePreinitStore`: each instance field of each object the compile-time run left in the data meets its value
   into the round's field facts, as a store in code that ran would (a field only the interpreted constructors stored is not
   read as its default).
-- **Non-null returns** (`Reach/NonNullReturns.cs`, docs/netwasm-survey.md section 10 rule (a)): a method that returns a
+- **Non-null returns** (`Reach/NonNullReturns.cs`, docs/history/netwasm-survey.md section 10 rule (a)): a method that returns a
   reference parameter (or `this`) after dereferencing it on every path to the return returns non-null; handler entries assume nothing.
   `ConsoleEncoding.RemovePreamble(encoding)` reads `encoding.Preamble` before `return encoding`, so the console's writer
   never takes `UTF8NoBOM` and the throwing UTF-8 encoding is not constructed: the console idiom's proof

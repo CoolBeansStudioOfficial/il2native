@@ -785,7 +785,7 @@ internal sealed class WasmModule
         // budget for the optimizing tier is counted in the function's size): slower than the shared rt.release and
         // rt.destroy_now, which every release of the program has made hot (tools/colstr-parts.cs "(100 objects
         // alone)": 568 ns to 757 with the call, tools/alloc-parts.cs "made over old ones" the same; written out:
-        // see docs/AUDIT.md). Written out, what is left to call is Rt.FreeObject, shared and hot as well.
+        // see docs/history/AUDIT.md). Written out, what is left to call is Rt.FreeObject, shared and hot as well.
         var flatOf = new Dictionary<long, WasmFunction?>();
         WasmFunction? FlatOf(long hint)
         {

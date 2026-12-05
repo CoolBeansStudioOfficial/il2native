@@ -1050,7 +1050,7 @@ public sealed partial class ProgramSolution
     static readonly bool s_noRawStores = Environment.GetEnvironmentVariable("IL2WASM_NO_RAW_STORES") == "1";
     readonly Dictionary<MethodDesc, string?> _rawStores = new();
 
-    /// <summary>A method's [Il2Wasm.Runtime.RawStores] contract ("elements", "frame"), or null (docs/AUDIT.md: the
+    /// <summary>A method's [Il2Wasm.Runtime.RawStores] contract ("elements", "frame"), or null (docs/history/AUDIT.md: the
     /// methods that carry one).</summary>
     string? RawStoresOf(MethodDesc m)
     {

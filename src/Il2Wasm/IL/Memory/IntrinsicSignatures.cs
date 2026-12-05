@@ -25,7 +25,7 @@ public enum IntrinsicWrites : byte
     /// <summary>A raw clear of memory that holds no counted reference (SpanHelpers.ClearWithoutReferences: its callers
     /// call it only when RuntimeHelpers.IsReferenceOrContainsReferences, which lowering answers with Kinds.Counted, or
     /// ObjectHasReferences says so): it writes no key a borrow, a persistent static or a type set reads, since those
-    /// are all of counted references. The trust boundary is in docs/AUDIT.md. IL2WASM_NO_CLEAR_NO_REFS=1: Wild.</summary>
+    /// are all of counted references. The trust boundary is in docs/history/AUDIT.md. IL2WASM_NO_CLEAR_NO_REFS=1: Wild.</summary>
     NoReferences,
 }
 

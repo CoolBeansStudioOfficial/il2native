@@ -1,6 +1,6 @@
 # Builds the compiler and the framework (tools/build-corelib.mjs: CoreLib from dotnet/runtime's sources at the pinned
 # tag, fetched and cached, plus the stock browser-wasm runtime pack's IL), then runs the IL tests in the shipped and the
-# checked build (freed memory poisoned, counts verified).
+# checked build (freed memory poisoned, counts verified); the second job runs the cycles and threads suites.
 name: ci
 on:
   push:
@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # cs2wasm (the C#-source compiler) is retired for good: fail if any of it comes back (docs/STATUS.md)
+      - run: node tools/retired-check.mjs
       - uses: actions/cache@v4
         with:
           path: ~\AppData\Local\il2wasm
@@ -31,3 +33,25 @@ jobs:
       - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
         env:
           IL2WASM_IL_CHECKED: '1'
+  # the suites the runner runs only by name: cycle groups and threads (each program under .NET and il2wasm, as above)
+  suites:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
+      - run: Remove-Item global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\il2wasm
+          key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Upstream/**/manifest.txt') }}
+      - run: dotnet build il2wasm.sln -c Release --nologo
+      - run: node tools/build-corelib.mjs
+      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe cycles
+      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe threads

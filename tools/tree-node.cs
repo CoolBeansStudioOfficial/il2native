@@ -1,4 +1,4 @@
-// A node of the scene tree of tools/frames.mjs by its steps (docs/AUDIT.md A3.5, the build, round 10): N nodes made
+// A node of the scene tree of tools/frames.mjs by its steps (docs/history/AUDIT.md A3.5, the build, round 10): N nodes made
 // under one living node whose list has room, each with K leaves, in the scene's order (the parent set as the object
 // is made, the node put into its parent's list after its children), then all let go at one store. Nanoseconds a
 // node, the lowest of 30 rounds, for K = 0 (a leaf by another name), 1, 2, 4, 5 (the list grows from four to eight),

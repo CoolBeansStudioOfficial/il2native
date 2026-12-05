@@ -110,7 +110,7 @@ static class Program
         Console.WriteLine("back references: " + Counts());
         Changes();
         // (the cells are not counted while the board lives: the cells of an array that was replaced, which refer
-        // back to the board, stay until the board goes, with an array of one dimension too; docs/AUDIT.md)
+        // back to the board, stay until the board goes, with an array of one dimension too; docs/history/AUDIT.md)
         Collect();
         Console.WriteLine($"kept: boards {Board.Live} {Sum(s_keep!)}");
         s_keep = null;

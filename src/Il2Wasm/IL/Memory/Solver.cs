@@ -418,7 +418,7 @@ public sealed partial class ProgramSolution
     /// <summary>Array.Clear(Array), Array.Clear(Array, int, int) and Il2WasmArrays.ClearCounted: on the runs that
     /// return, each writes only the elements of the array it is given, zeros over them, and releases their old values
     /// (Array.Mono.cs, Boundary/Arrays.cs: ClearCounted's ClearElements when the elements hold counts, else the raw
-    /// clears). By name, a contract of this repository's files (docs/AUDIT.md).</summary>
+    /// clears). By name, a contract of this repository's files (docs/history/AUDIT.md).</summary>
     static bool ClearsElements(MethodDesc c) => c.Signature.Length is 1 or 3 && c.OwningType is MetadataType t && t.Module == t.Context.SystemModule
         && (c.GetName() == "Clear" && t.GetName() == "Array" && t.GetNamespace() == "System" || c.GetName() == "ClearCounted" && t.GetName() == "Il2WasmArrays" && t.GetNamespace() == "Il2Wasm.Runtime");
 

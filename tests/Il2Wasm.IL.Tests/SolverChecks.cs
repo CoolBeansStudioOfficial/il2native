@@ -215,7 +215,7 @@ static class SolverChecks
                 sol.TypeSetsSolved && call != null && (targets == null || targets.Any(t => t.OwningType.ToString()!.EndsWith("C"))));
         }
         {
-            // the raw-write contracts (TypeSets.RawStoresOf, the trust boundary in docs/AUDIT.md): a raw store of a
+            // the raw-write contracts (TypeSets.RawStoresOf, the trust boundary in docs/history/AUDIT.md): a raw store of a
             // reference without one still lands in Slot(its type), the slots every reference the solve cannot place
             // reads (for object: Slot(object), which every field read of a reference type joins); with "elements" it
             // lands in the array elements' key instead (the keys' own sets: KeyTypes)
@@ -314,7 +314,7 @@ static class SolverChecks
             string relShow = rel == null ? "unknown" : string.Join(", ", rel);
             c.True($"solver: the old value of the holder's field is a string ({relShow})", off ? rel == null || rel.Any(t => t.IsObject) : rel != null && !rel.Any(t => t.IsObject) && rel.Any(t => t.IsString));
             // a raw clear of memory without references writes no program key (IntrinsicWrites.NoReferences, the trust
-            // boundary in docs/AUDIT.md; IL2WASM_NO_CLEAR_NO_REFS=1: Wild)
+            // boundary in docs/history/AUDIT.md; IL2WASM_NO_CLEAR_NO_REFS=1: Wild)
             var sh = (Internal.TypeSystem.MetadataType)holder!.Context.SystemModule.GetType("System"u8, "SpanHelpers"u8);
             var cwr = sh.GetMethods().First(m => m.GetName() == "ClearWithoutReferences");
             var ce = IntrinsicSignatures.Effects(sol, cwr, true);

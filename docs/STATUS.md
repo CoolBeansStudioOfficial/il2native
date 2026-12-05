@@ -1,0 +1,161 @@
+# il2wasm: status and handoff (2026-12-05)
+
+Read this first if you are picking the project up with no other context. It says what il2wasm is, what works, what
+is open, how to build and check everything, the rules the owner set, and where everything is. The design is
+docs/SPEC.md (read-only: change it only with the owner's say-so).
+
+## What it is
+
+il2wasm compiles a .NET project (what `dotnet build` produces, NuGet packages included) to one core WebAssembly
+module, with no garbage collector and no .NET runtime. Memory is reference counting decided at compile time: the
+compiler inserts the retains and releases (docs/MEMORY-IR.md), and cycles are freed by cycle groups found statically.
+Finalizers run inline at the last release (SPEC 4.4). Threads use shared memory and wasm atomics. The core library
+is dotnet/runtime's own sources at v11.0.0, built with il2wasm's runtime boundary (`src/Il2Wasm/Upstream`).
+
+The goals in SPEC 1: anything compiles; no GC of any kind; plugins; faster, smaller and leaner than NativeAOT-LLVM's
+WebAssembly build, with no frame spikes; the compiler self-hosts.
+
+## State on main
+
+Figures are from the last measured runs: docs/history/FINISH.md's 2026-12-04 entries and the finish-frontend-4 merge
+(d993e472).
+
+| Check | Result |
+|---|---|
+| IL tests, default and checked (`Il2Wasm.IL.Tests`, all) | 650 passed, 2 failed at 89bf75f2; both fixed since (f218 needed the oracle's Microsoft.CSharp; the f199 leak was fixed in finish-frontend-4). CI runs both modes on every push to main. |
+| IL tests `cycles` | 88 passed, 0 failed |
+| IL tests `threads` | 132 passed, 1 failed. The failure was t023_concurrent, a false report from the heap check, fixed in finish-frontend-3. |
+| IL tests `plugins` | 21 passed, 0 failed |
+| NetWasm suite (`tools/netwasm-suite.mjs`, shipped mode) | 445 of 470 stable cases pass. The bar is every case (see "Open"). |
+| bench.mjs vs NativeAOT-LLVM wasm | time geometric mean 1.01x; peak memory 16.0 MB vs 71.3 MB; size 500.8 KB vs 1328.4 KB plus 170 KB of JavaScript |
+| frames.mjs | worst frames 5 to 10 times better than NativeAOT (no spikes); mean near parity |
+| Self-hosting | il2wasm compiles itself to a 13 MB module, and the self-hosted build's output matches the .NET build's byte for byte (docs/SELFHOST-IL.md) |
+| Determinism | the same module bytes on every run and machine (tools/determinism.sh; SPEC 7) |
+
+## Open
+
+The bar is that every NetWasm case passes, apart from timing the spec allows. Open items, in the owner's order
+(correctness before new subsystems):
+
+1. **NetWasm failures (25 of 470).**
+   - Three fail only because finalizers run inline (SPEC 4.4): DelegateInvocationGc, RuntimeCloneRootsGc and
+     YoungCollectionGc. These are allowed, not bugs.
+   - 17 cases now have a second .NET answer from the linux-x64 oracle (the netwasm-oracle workflow). Rerun them
+     against the merged oracle: some may pass now.
+   - Compile timeouts on the ComponentModel, Runtime and Text.Json library cases.
+   - ImageSharp's WebP output: check it against 64-bit .NET.
+   - Cases that need native libraries.
+
+   `node tools/netwasm-triage.mjs` sorts the failures of the last run.
+2. **Port the rest of tests/Conformance** into the IL tests. 208 of 233 programs are not ported yet (see
+   tests/Conformance/README.md).
+3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
+   mode is a measurement mode, not shipped.
+4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
+   docs/history/FINISH.md). Also open: MSBuild restore in the browser.
+5. **Known flake:** c127 sometimes reports a leak because the heap check sees a LifoBlockerNode while threads are
+   still running at exit.
+
+The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
+80 s. Don't re-measure it as a finding.
+
+## Build and check
+
+Requirements: .NET SDK 11, Node 24, and git. Measuring against NativeAOT needs the Emscripten SDK (`EMSDK`). The
+framework build fetches dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` (or `IL2WASM_CACHE`).
+
+```bash
+dotnet build il2wasm.sln -c Release
+node tools/build-corelib.mjs                     # artifacts/framework; rerun when src/Il2Wasm/Upstream changes
+src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm path/to/project -o out/app.wasm
+node host/run.mjs out/app.wasm
+```
+
+Tests. Cap the heap: `DOTNET_GCHeapHardLimit=0x200000000` (8 GB). One heavy job at a time.
+
+```bash
+T=tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests
+$T                               # everything except cycles and threads (also: a group or a program prefix: fw, f199, plugins)
+$T cycles                        # cycle groups (by name only)
+$T threads                       # threads (by name only; or one program: t023)
+IL2WASM_IL_CHECKED=1 $T          # checked build: freed memory poisoned, counts verified
+bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles, each under a memory cap
+```
+
+Other checks. The header of each tool says how to run it.
+
+| Tool | What it checks |
+|---|---|
+| `tools/netwasm-suite.mjs` | NetWasm's 470 test cases under .NET (the oracle) and il2wasm. The oracle's .NET runs need `--oracle-here`, because some cases call Debugger.Launch. Run them on a spare machine or through the `netwasm-oracle` workflow, then `merge-oracle`. |
+| `tools/bench.mjs`, `tools/frames.mjs`, `tools/frames-threads.mjs` | Speed, memory and size against NativeAOT-LLVM's WebAssembly build, in the same engine. Compare against the wasm build, never the native exe. |
+| `tools/selfhost-il.mjs` | The self-hosted compiler's output against the .NET build's, byte for byte (docs/SELFHOST-IL.md has the recipe). |
+| `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages). |
+| `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
+| `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
+| `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
+
+CI (`.github/workflows/ci.yml`) runs on every push to main and on pull requests. It does the retired check, the build,
+the framework build, the IL tests in default and checked mode, and cycles and threads in a second job.
+`netwasm-oracle.yml` (run by hand) records the NetWasm oracle under linux-x64.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `src/Il2Wasm/IL` | The compiler. `TypeSystem/` is NativeAOT's type system; `Ir/` the IL importer to the SSA IR and its IR passes (inlining, devirtualization); `Reach/` whole-program facts (type flow, SCCP, non-null returns); `Memory/` the memory model (`Solver.cs` the whole-program fixed point, `Groups.cs` cycle groups, `Idioms.cs` the idiom rules, `Plan.cs` places the retains and releases, `Verify.cs` checks the plan); `Lower/` lowering to wasm (`FunctionLowering.cs`, `IlCompiler.cs` the phases); `Plugins/` the plugin interface. Entry: `Il2WasmCompiler.Compile(CompileOptions)`. docs/IL-FRONTEND.md is the map. |
+| `src/Il2Wasm/Wasm` | The back end: instructions, passes, the encoder and the validator. |
+| `src/Il2Wasm/Upstream` | il2wasm's part of the core library (memory, counting, groups, exceptions, threads, host imports), plus manifests of what changes in dotnet/runtime's sources (docs/UPSTREAM.md, docs/CORELIB.md). |
+| `src/Il2Wasm.Cli` | The `il2wasm` command line. |
+| `build/Il2Wasm.targets` | `dotnet publish -p:Il2WasmPublish=true`. |
+| `host/` | The JavaScript hosts: Node, the browser and Godot (host/README.md). |
+| `tests/Il2Wasm.IL.Tests` | The test runner. Each program in `Programs`, `FrameworkPrograms` (f), `CyclePrograms` (c), `ThreadPrograms` (t) and `RuntimePrograms` (r) runs under .NET and il2wasm, the outputs are compared, and the heap is checked at exit. To add a test, add a file with the next number. |
+| `tests/Packages`, `tests/Godot`, `tests/CoreLibNatives` | Package and native-library projects, the Godot proofs, and CoreLib's native-call coverage. |
+| `tests/Conformance`, `tests/Load`, `tests/selfhost/csc` | The old suite's programs: an oracle still to port (tests/Conformance/README.md). |
+| `samples/` | `publish-hello` (the MSBuild target) and `invisible-api` (a plugin that rewrites a game into a server's view of it). |
+| `tools/` | Measurement, suites, the corelib build (`BuildCoreLib`, `CoreLibManifest`, `build-corelib.mjs`), and benchmark kernels (`*.cs`, cited by comments in the back end). |
+| `docs/` | Listed in docs/README.md. `docs/history/` holds the dated working notes. |
+
+## Rules the owner set
+
+These are standing decisions. Follow them unless the owner changes them.
+
+- **Behaviour must not differ** from .NET, including error paths, exception types and `GetType()`. The exception is
+  finalizer timing (SPEC 4.4). No optimization may change behaviour.
+- **No GC of any kind.**
+  - Reference counting is compile-time only (Lobster-style analysis): no run-time checks of a shared bit for borrows,
+    and no GC emulation or deferred-free workarounds.
+  - Cycles: no run-time walk. The drop check and the bounded owner-chain search in the fallback stay, and the drop
+    check is all-or-nothing.
+  - GC APIs keep their observable meaning.
+- **Patch by pattern.** A library case that breaks counting is fixed by an IL or IR idiom rule (docs/IDIOMS.md). Never
+  by special-casing one method, and never by modifying the libraries. Port solved compiler work from NativeAOT (MIT)
+  rather than reinventing it. Only the memory model is original.
+- **No special treatment** for any module. Embedders restrict what a module can do in their own host. A P/Invoke with
+  no wasm library becomes a DllNotFoundException at run time plus a build warning (SPEC 8).
+- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7.3).
+- **Speed:** about 5% slower than NativeAOT on average is acceptable. Frame spikes are not. Measure time per phase
+  before changing code for speed.
+- **Threads** must be faster than no threads, and load flakes and hangs are bugs.
+- **Fix forward:** a change that gains but has a rare flaw is merged and fixed, not reverted.
+- **Machine limits:**
+  - cap each test or build at 8 GB of heap (`DOTNET_GCHeapHardLimit=0x200000000`);
+  - run one heavy job at a time;
+  - kill only your own processes.
+
+  A 40 GB run once filled the disk through the pagefile. The owner's laptop froze twice on 2026-12-04, from GPU driver
+  timeouts, not from the compiler: the full gate peaks at 3.5 GB.
+- **Commits** go to main and are pushed. docs/SPEC.md is not edited without permission.
+
+## The retired compiler
+
+This repository was **cs2wasm**: a compiler from C# *source*, through Roslyn's operation tree, to WebAssembly. It could
+not compile projects with compiled packages, so on 2026-11-23 it was replaced by the IL front end and renamed il2wasm
+(SPEC 12). Its front end was removed on 2026-12-04, and its leftovers (scripts for a retired build machine, the
+"homelab", plus one-off probes) on 2026-12-05.
+
+**cs2wasm is retired for good. Do not restore it from git history, port code back from it, or add a second front end
+beside the IL one.** Every fix goes into the IL front end. `tools/retired-check.mjs` fails CI if its projects
+(`src/Cs2Wasm*`, `tests/Cs2Wasm*`, `tests/Il2Wasm.Tests`, `src/Il2Wasm.IL.Cli`) or its names come back. What was worth
+keeping is already in il2wasm: the runtime, the back end, the host, and the conformance programs. The repository and
+folder are still called `cs2wasm` only because of the GitHub URL. Many old `claude/*` branches still carry the old
+compiler; they are history, and main is the only line of work.

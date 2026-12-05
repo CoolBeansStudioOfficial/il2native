@@ -1,4 +1,4 @@
-// Thread scaling on one shared group (docs/FINISH.md check 5): the shape of the self-hosted compiler's parse, where
+// Thread scaling on one shared group (docs/history/FINISH.md check 5): the shape of the self-hosted compiler's parse, where
 // Roslyn's green nodes are one cycle group, shared through static caches. A cache of nodes that are all members of one
 // arena; each work item reads nodes from the cache (a member's first and last outside reference), makes new nodes
 // that refer to them (each joins the arena), and puts some into the cache (a store into a pinned array, its old value

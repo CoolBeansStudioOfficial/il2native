@@ -334,7 +334,7 @@ rule must keep .NET's behaviour exactly (SPEC 5), messages included.
      - `SystemNative_Write` for descriptors 0 to 2 returns 0 or `bufferSize`, and never a negative value (return
        values, IL2WASM_NO_RETURN_VALUES, extended from constants to ranges).
      - So `if (bytesWritten < 0)` is false, and the IOException path is not reached.
-   - This matches what docs/AUDIT.md's IL front-end entry already names as "integer ranges and flow-sensitive field
+   - This matches what docs/history/AUDIT.md's IL front-end entry already names as "integer ranges and flow-sensitive field
      values are the next general rules".
 7. **Reflectable types and their tables.**
    - **Bytes:** 167,414 B of type names, 89,712 B of tables, 22,074 B of short names and namespaces, 20,852 B of id

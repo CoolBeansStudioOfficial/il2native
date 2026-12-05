@@ -18,7 +18,7 @@
 //     --expected: the output each build must print (a NetWasm suite case's expected/<case>.txt).
 //
 // The oracle for `live` is {"types": {"<type name>": count, ...}}: tools/il-live-oracle's heap walk of the same program
-// under .NET after it exits, made on the homelab (never .NET cases on the desk): bash tools/homelab.sh <branch> bash
+// under .NET after it exits, made on a machine set aside for .NET case runs: bash
 // tools/il-live-oracle/run.sh <case id>... prints one per case. Names are compared without assembly prefixes or outer
 // types; the program's own types must be equal, the runtime's and library's internal objects differ by design.
 //

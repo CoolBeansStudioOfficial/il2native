@@ -22,7 +22,7 @@ const src = join(root, 'tools', 'bench');
 const newest = Math.max(...readdirSync(src).filter((f) => f.endsWith('.cs') || f.endsWith('.csproj')).map((f) => statSync(join(src, f)).mtimeMs));
 
 // NativeAOT, compiled to WebAssembly
-// (--aot-dir: a NativeAOT build made elsewhere, used as it is: the homelab has no Emscripten SDK)
+// (--aot-dir: a NativeAOT build made elsewhere, used as it is: for a machine without the Emscripten SDK)
 const aotDir = opt('--aot-dir', null) ?? join(out, 'naot-wasm');
 const aotJs = join(aotDir, 'bench-naot.js'), aotWasm = join(aotDir, 'bench-naot.wasm');
 const aotSrc = join(root, 'tools', 'bench-naot-wasm');

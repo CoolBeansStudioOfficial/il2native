@@ -24,7 +24,7 @@ Binding inputs:
 - docs/research/rc-literature-review.md (cited below as **R**, with its recommendation number: R1 to R11) and its
   notes in docs/research/rc-literature-notes/ (cited by file name).
 
-Evidence labels follow docs/AUDIT.md: **[read]** comes from reading the code, **[run]** was measured, and
+Evidence labels follow docs/history/AUDIT.md: **[read]** comes from reading the code, **[run]** was measured, and
 **[design]** is proposed here and neither built nor measured. Every number in this document that is a target is
 labelled as a target.
 

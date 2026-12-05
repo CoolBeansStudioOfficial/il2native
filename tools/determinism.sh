@@ -38,7 +38,6 @@ for it in $items; do
       sum $out/$label/bench.wasm bench ;;
     cm)
       DLL=$(ls /c/Users/Levi/AppData/Local/il2wasm/netwasm/work-*/cases/library-System.ComponentModel.Tests/bin/Release/net11.0/win-x86/case.dll 2>/dev/null | head -1)
-      [ -z "$DLL" ] && DLL=$(ls /c/Users/Levi/hl/nw-cache/work-*/cases/library-System.ComponentModel.Tests/bin/Release/net11.0/win-x86/case.dll 2>/dev/null | head -1)
       dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll "$DLL" -o $out/$label/cm.wasm --max-pages 65536 > /dev/null 2>&1; sum $out/$label/cm.wasm cm ;;
   esac
 done

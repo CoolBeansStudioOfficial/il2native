@@ -1,4 +1,4 @@
-// A member's plain part (Rt.PartHolder, docs/AUDIT.md A3.5, the build, round 10): a new object that joins a group in
+// A member's plain part (Rt.PartHolder, docs/history/AUDIT.md A3.5, the build, round 10): a new object that joins a group in
 // one step (Rt.JoinFresh) leaves its own new, empty object (an entity's list of children) a plain object, held by a
 // plain counted reference, with the member and the slot noted in it; whenever that object joins later, its holder's
 // slot is linked first (IL2WASM_NO_PLAIN_PARTS=1: it joins with its holder, as before). Counted against .NET while

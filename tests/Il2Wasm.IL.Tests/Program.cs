@@ -54,8 +54,8 @@ try
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
     if (c.Wants("plugins")) { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }
-    if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name: the cycle tests fail until cycles are freed)
-    // (only by name, "threads" or a program's "tNNN", until they all pass: docs/MEMORY-IR.md S3)
+    if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name; CI runs it in its own job)
+    // (only by name, "threads" or a program's "tNNN"; CI runs it in its own job)
     if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);
     if (RuntimePrograms.Wants(filter)) RuntimePrograms.Run(c, filter);
 }

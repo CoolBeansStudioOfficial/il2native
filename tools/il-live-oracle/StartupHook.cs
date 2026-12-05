@@ -6,7 +6,7 @@
 // type (GCBulkType): the events dotnet-gcdump reads. The session is CoreLib's own in-process one (EventPipeInternal,
 // what EventListener uses, by reflection: EventListener drops the events' arrays), so no package is needed.
 // Written: {"nodes": n, "types": {"<type name>": count}}. IL2WASM_LIVE_DEBUG=1: what it found, on stderr.
-// Run it on the homelab only (never .NET cases on the desk).
+// It runs .NET programs: use a machine set aside for that, not a desk with a debugger registered (some cases call Debugger.Launch).
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;

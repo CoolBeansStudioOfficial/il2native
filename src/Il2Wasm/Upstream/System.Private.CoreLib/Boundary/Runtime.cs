@@ -11,7 +11,7 @@ namespace Il2Wasm.Runtime
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Field)]
     public sealed class IntrinsicAttribute : Attribute { }
 
-    /// <summary>On a method: the memory model takes its effects as declared instead of solving its body (docs/AUDIT.md
+    /// <summary>On a method: the memory model takes its effects as declared instead of solving its body (docs/history/AUDIT.md
     /// lists every such method: the trust boundary). Declared: it writes only its type's private memory (the heap's
     /// blocks, pages and records, a table of its own, or a dead or fresh object's words: no program key), may throw (a
     /// fresh exception: out of memory, an overflow), runs no program code and releases nothing.</summary>
@@ -20,7 +20,7 @@ namespace Il2Wasm.Runtime
 
     /// <summary>On a method: where its stores of references through an address the memory model cannot place (one made
     /// from an integer: Unsafe.AsRef&lt;object&gt;((void*)address)) land, so the type sets need not count them in every
-    /// slot of their type (docs/AUDIT.md lists every such method: the trust boundary). "elements": an element of an
+    /// slot of their type (docs/history/AUDIT.md lists every such method: the trust boundary). "elements": an element of an
     /// array, or memory only references the memory model cannot place read (a span's): never a field or a static;
     /// "frame": a frame variable of a caller whose address the
     /// method was handed (a variable whose address is taken, which the type sets do not know already). Any other such
@@ -231,7 +231,7 @@ namespace Il2Wasm.Runtime
         static int s_cur, s_avail, s_freePages, s_hot, s_takes, s_ringPages;
 
         // ------------------------------------------------------------------
-        // Which block an address is in (docs/AUDIT.md step 7.A). The heap is handed out in granules of 1 KiB: a page
+        // Which block an address is in (docs/history/AUDIT.md step 7.A). The heap is handed out in granules of 1 KiB: a page
         // of small blocks is sixteen of them, a block above 2 KiB a run of as many as it needs. A table has a word
         // per granule (in leaves of 4 MiB of address space, made as the heap's top reaches them):
         //   0          nothing that holds blocks (the tables, a leaf, memory never handed out)
@@ -781,7 +781,7 @@ namespace Il2Wasm.Runtime
         /// <summary>IL2WASM_NO_SLOT_WALK=1 (at compile time): Reevaluate visits the object by its type, not by its slot
         /// bits. (The walk was off from round 2 of the rebuild to round 10, for one long frame of the strings
         /// scene that turned out to be the host's own collection, and because it gained nothing then; with the
-        /// node's add written out, Rt.AddNode, it is what is left of that step: docs/AUDIT.md A3.5, round 10.)</summary>
+        /// node's add written out, Rt.AddNode, it is what is left of that step: docs/history/AUDIT.md A3.5, round 10.)</summary>
         [Intrinsic] static extern bool NoSlotWalk();
         /// <summary>IL2WASM_SLOT_WALK_BREAK=1 (at compile time, tools/slot-walk-breaks.sh): the walk leaves the
         /// member's first counted slot out.</summary>
@@ -789,7 +789,7 @@ namespace Il2Wasm.Runtime
         // IL2WASM_DROP_STATS=1 (a diagnosis, at compile time): the check at the drop counts what it does and says so
         [Intrinsic] static extern bool DropStats();
         /// <summary>IL2WASM_STALE_HOLDS=1 (at compile time, an experiment): an owned member keeps a hold once made, without
-        /// threads (docs/AUDIT.md, holds kept once made: 90% fewer hold changes in the self-hosted compiler, its time the
+        /// threads (docs/history/AUDIT.md, holds kept once made: 90% fewer hold changes in the self-hosted compiler, its time the
         /// same, its peak memory 12% more, which is unexplained, so not the default).</summary>
         [Intrinsic] static extern bool StaleHolds();
         /// <summary>IL2WASM_ARENA_REPORT=1 (a diagnosis, at compile time): GC.Collect prints every arena still there, its
@@ -2584,7 +2584,7 @@ namespace Il2Wasm.Runtime
             /// <summary>Holds that pushed out an older one not taken yet (a bug: that object is then freed later than
             /// its last use; the checked build stops at it).</summary>
             public static int Overflows;
-            /// <summary>Executed holds, takes, and takes that found their hold (the measurements of docs/AUDIT.md's
+            /// <summary>Executed holds, takes, and takes that found their hold (the measurements of docs/history/AUDIT.md's
             /// plan-2 entry: a take after a call that held nothing costs a call and finds nothing).</summary>
             public static int Holds, Takes, Taken;
 
@@ -4728,7 +4728,7 @@ namespace Il2Wasm.Runtime
             ArenaUnlink(x, h, hs);
         }
 
-        /// <summary>A plain part (docs/AUDIT.md A3.5, the build, round 10). JoinFresh joins a new object and, with
+        /// <summary>A plain part (docs/history/AUDIT.md A3.5, the build, round 10). JoinFresh joins a new object and, with
         /// it, each new object of its own that only its slot refers to and that holds nothing to link (an
         /// entity's empty list): a second member for every leaf of a tree, joined, and destroyed as a member
         /// when the leaf goes, though nothing can be linked through it while it holds nothing. Such an object
@@ -4806,7 +4806,7 @@ namespace Il2Wasm.Runtime
         /// which leave what the check at the drop mends later, when that check is off on both sides.)</summary>
         [Intrinsic] static extern int NodePathBreak();
 
-        /// <summary>The node path, 1 of 3 (docs/AUDIT.md A3.5, the build, round 9). A tree built parent first
+        /// <summary>The node path, 1 of 3 (docs/history/AUDIT.md A3.5, the build, round 9). A tree built parent first
         /// (`e = new Node { Parent = p }; e.Kids.Add(child of e) ..; p.Kids.Add(e)`) asks three things of the
         /// general link for each node, each of them a fixed outcome a few loads decide:
         /// this one, a new object (count 1: the store's) stored into a slot of a plain object of its group of
@@ -5792,7 +5792,7 @@ namespace Il2Wasm.Runtime
         /// such a region. Also while the container is a plain object: another
         /// thread can make it a group's member in the middle of the store, and link the slot's old value, which a plain
         /// unlink then leaves counted (test 139, as shipped: two nodes of 320,000 never freed). A protocol that lets a
-        /// plain container's store go without the lock is still to do (docs/AUDIT.md).</summary>
+        /// plain container's store go without the lock is still to do (docs/history/AUDIT.md).</summary>
         public static int StoreLockIf(int container, int slot)
         {
             if (container == 0) return 0;

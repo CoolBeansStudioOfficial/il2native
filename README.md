@@ -1,8 +1,13 @@
 # il2wasm
 
-A compiler from a .NET project's IL to one core WebAssembly module, with no garbage collector and no .NET runtime
-(formerly cs2wasm). The design is [docs/SPEC.md](docs/SPEC.md); the front end's map is
-[docs/IL-FRONTEND.md](docs/IL-FRONTEND.md), the memory model [docs/MEMORY-IR.md](docs/MEMORY-IR.md).
+A compiler from a .NET project's IL to one core WebAssembly module, with no garbage collector and no .NET runtime.
+
+**New here? Read [docs/STATUS.md](docs/STATUS.md) first**: what works, what is open, how to build and check, the
+owner's rules and the code map. The design is [docs/SPEC.md](docs/SPEC.md); the other documents are listed in
+[docs/README.md](docs/README.md).
+
+This repository was cs2wasm, a compiler from C# source. That compiler is retired for good: do not revive it or add a
+second front end (docs/STATUS.md, "The retired compiler"; `tools/retired-check.mjs` enforces it in CI).
 
 ## Layout
 
@@ -16,6 +21,7 @@ A compiler from a .NET project's IL to one core WebAssembly module, with no garb
 | `host` | The reference host in JavaScript: `engine.mjs` (the `il2wasm.*` imports), `run.mjs` (runs a module in Node), `natives.mjs` (native libraries and package host imports), `web/` (the browser). |
 | `tests/Il2Wasm.IL.Tests` | The test runner: programs run under .NET (the oracle) and through il2wasm, shipped and checked, with a heap check at exit. |
 | `tests/Packages` | Projects with NuGet packages, a native library and package host imports (`tools/packages.mjs`, `tools/host-imports-check.mjs`). |
+| `tests/Godot`, `tests/Conformance` | The Godot proofs; the old suite's programs, still to be ported into the IL tests (`tests/Conformance/README.md`). |
 | `tools` | The NetWasm suite (`netwasm-suite.mjs`), measurements against NativeAOT-LLVM (`bench.mjs`, `frames.mjs`), self-hosting (`selfhost-il.mjs`), determinism (`determinism.sh`). Each file's header says how to run it. |
 
 ## Use
@@ -42,7 +48,8 @@ then the module's exports.
 ## Tests
 
 ```bash
-tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests          # all; a name or prefix runs fewer (f161, cycles, threads, plugins)
+tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests          # all but cycles and threads; a name or prefix runs fewer (f161, plugins)
+tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests cycles   # (and threads): by name only
 IL2WASM_IL_CHECKED=1 tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests
 ```
 

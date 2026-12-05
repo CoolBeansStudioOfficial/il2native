@@ -3,7 +3,7 @@
 // configurations (by environment: naive counting, the ownership plan). bench.mjs and frames.mjs build with the old
 // front end; this builds the same sources with the IL front end (one .cs each: the sources plus a Main, through the IL
 // tests' `framework` mode) and times them the way those tools do. Building needs the Emscripten SDK (the desk);
-// running needs only Node, so a build directory can be copied to another machine (the homelab) and run there.
+// running needs only Node, so a build directory can be copied to another machine and run there.
 //   node tools/il-speed.mjs build <dir> [--fw <framework>] [--tests <Il2Wasm.IL.Tests.dll>] [--config name=K=V,K=V ...] [--rebuild-aot]
 //   node tools/il-speed.mjs run <dir> [--runs N] [--js-young MB] [--json file] [--only bench|frames]
 // Default configs: naive (IL2WASM_MEM_NAIVE=1) and plan (IL2WASM_MEM_PLAN=1). Runs are interleaved (NativeAOT, then

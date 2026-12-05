@@ -9,7 +9,7 @@ the owner can check a statement against its source.
   cloned outside this repository. NetWasm version in its SDK props: 0.4.2.
 - **Read on 2026-11-23.** "Unsure" marks a statement inferred from names, comments or docs rather than traced through
   the code.
-- **What changed since docs/netwasm-survey.md:** that survey called NetWasm MIT. That holds only for the parts the
+- **What changed since docs/history/netwasm-survey.md:** that survey called NetWasm MIT. That holds only for the parts the
   survey read (CoreLib and libraries). The compiler and its tests are not MIT (section 0).
 
 ---
@@ -485,7 +485,7 @@ SharedVirtualDispatch*.cs,Instructions/Dispatch/KeyedDispatchEmitter.cs,Generate
 
 ## 4. CoreLib strategy and runtime boundary
 
-Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`, `docs/netwasm-survey.md` (ours),
+Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`, `docs/history/netwasm-survey.md` (ours),
 `src/NetWasm.CoreLib/` (directory, csproj, attribute counts), `src/libraries/` (directory), `src/NetWasm.Runtime/`
 (file list), `src/NetWasm.Compiler.Wasm/Emission/{WasmRuntimeImports,RuntimeImportCatalog}.cs` (comments),
 `src/NetWasm.Compiler.Metadata/RuntimeProvidedMembers/*` (names).
@@ -495,7 +495,7 @@ Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`,
 - **Its own CoreLib, in the tree.** `NetWasm.CoreLib` (MIT, about 1,600 source files) is a port: dotnet/runtime's
   `System.Private.CoreLib` sources copied at fixed commits where they fit, with hand-written replacements where they do
   not. Rewritten are Task without contingent properties, Encoding, StringBuilder, Array, ordinal-only comparison and
-  exception messages; see docs/netwasm-survey.md for the list. The assembly is named `NetWasm.CoreLib`.
+  exception messages; see docs/history/netwasm-survey.md for the list. The assembly is named `NetWasm.CoreLib`.
 - **Its own framework libraries.** `src/libraries` holds about 70 dotnet/runtime libraries copied in-tree, some
   modified. They are built to IL once and shipped in `NetWasm.App.Runtime`.
 - **The runtime boundary has three layers:**

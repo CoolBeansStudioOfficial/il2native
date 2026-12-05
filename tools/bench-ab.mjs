@@ -1,6 +1,6 @@
 // The benchmarks (tools/bench/Programs.cs) built by il2wasm with and without compiler switches, run in turn: per
 // benchmark and build the best time over the rounds (each run's own best of five) and every round's, in ms. No
-// NativeAOT side: runs where there is no Emscripten (the homelab), for a change's own effect.
+// NativeAOT side: runs where there is no Emscripten (a machine without the Emscripten SDK), for a change's own effect.
 //   node tools/bench-ab.mjs [--rounds N] <name>=<SWITCH=1,...> ...
 //   node tools/bench-ab.mjs --rounds 5 on= off=IL2WASM_NO_FIELD_HOIST=1
 import { execFileSync, spawnSync } from 'node:child_process';

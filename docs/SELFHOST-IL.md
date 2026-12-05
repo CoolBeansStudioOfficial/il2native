@@ -36,8 +36,12 @@ The self-hosted module is run with `IL2WASM_PROCESSORS=1` (tools/selfhost-il.mjs
 `Parallel.For` over the functions (`WasmModule.EachFunction`) would otherwise ask the host for a thread the module cannot make
 (`__thread_entry is not a function`). The passes then run in order, to the same module.
 
-Limits for any of these on the desk: the heap cap above, a timeout, a watchdog on private bytes, and the heavy-job lock
-(`bash tests/out/heavy.sh`).
+Limits for any of these: the heap cap above, a timeout and a cap on private bytes (`node tools/watch-run.mjs`), and
+one heavy job at a time.
+
+The sections below are the measured history of the self-host work. Scripts they name other than tools/selfhost-il.mjs,
+tools/selfhost-roslyn.sh, tools/csc-cmp.sh, tools/csc-wasm.sh and tools/wasm-stack.mjs, and the homelab build machine,
+were retired on 2026-12-05 and are in git history.
 
 ## Measured
 

@@ -1,5 +1,5 @@
 // `foreach` over a List<T> written with the size's test first, the list's fields read before the loop where nothing
-// the loop runs stores them, and the changed list's throw on an enumerator made on the spot (docs/AUDIT.md A3.5, the
+// the loop runs stores them, and the changed list's throw on an enumerator made on the spot (docs/history/AUDIT.md A3.5, the
 // build, round 10): a list changed by the body, by what the body calls, through another reference and through another
 // instantiation; changed in the last round and after it; a loop left early after a change; a change in a callee far
 // below, seen when the walk comes back; the exception's frames; the stack after a catch in the function that loops.
