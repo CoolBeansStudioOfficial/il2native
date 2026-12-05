@@ -138,7 +138,7 @@ static class ShareConstants
 
     static readonly int MaxSlots = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SHARE_MAX"), out var sm) ? sm : 6;
     /// <summary>A generic family's hidden parameters (its dictionary, as .NET's shared code has one): more than other groups may have.</summary>
-    static readonly int MaxFamilySlots = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SHARE_MAX_FAMILY"), out var smf) ? smf : 24;
+    static readonly int MaxFamilySlots = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SHARE_MAX_FAMILY"), out var smf) ? smf : 128;
     static int Max(Plan pl) => pl.Members[0].Family != null && s_indirect ? MaxFamilySlots : MaxSlots;
 
     /// <summary>A group and its differing values: per slot, each member's constant (an i32.const instruction).</summary>
@@ -458,8 +458,10 @@ static class ShareConstants
             return sb.ToString();
         }
         var fam = new Dictionary<string, List<WasmFunction>>();
+        var dbg = Environment.GetEnvironmentVariable("IL2WASM_SHARE_DEBUG");
         foreach (var f in fns)
         {
+            if (dbg != null && f.Name.Contains(dbg)) Console.Error.WriteLine($"dbg: {f.Name} fam={f.Family} ref={f.RefFamily} frame={f.FrameName} n={f.Body.Count} died={s_died.GetValueOrDefault(f)}");
             if (f.IsImport || f.Body.Count == 0 || f.ForwardTo != null || !f.RefFamily || f.Name.StartsWith("shared ")) continue;
             // (a stub: a call of a shared body)
             if (f.Body.Count > 0 && f.Body[^1].Op == Op.Call && f.Body[^1].Ref is WasmFunction s && s.Name.StartsWith("shared ")) continue;
