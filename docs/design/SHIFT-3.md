@@ -297,11 +297,12 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 ### Piece `tokens`: clone tokens at fresh-result calls (2.2)
 
 - Owns: `src/Il2Wasm/IL/Memory/SiteTokens.cs`, new `src/Il2Wasm/IL/Memory/CloneTokens.cs`.
-- Tests: f610–f614 (programs whose output is unchanged; the IL tests' token report, `TokenReport`, asserts that a
+- Tests: t610–t614 (thread programs whose output is unchanged; the IL tests' token report, `TokenReport`, asserts that a
   worker-private `Split`'s strings are not shared while a handed-over one's are).
 - Depends on: nothing (reads Groups' fresh-return facts as they are).
 - Done when: pchurn1's churn counts are plain (`IL2WASM_TRACE_PLAIN_COUNTS`), pchurn1 median within 10% of pchurn0,
-  site-token solve time within 10% of today on the self-build's trace.
+  whole-compile time within 3% on frames-threads and the bench (the self-build never makes the token solve: over
+  IL2WASM_SITE_TOKEN_MAX), the token solve's own time reported.
 
 ### Piece `handoff`: Sendable and handoff keys (2.1, 2.3)
 
