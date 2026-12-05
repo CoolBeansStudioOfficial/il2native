@@ -251,6 +251,20 @@ public interface IDependencySource
 }
 ```
 
+**Coarse reads** (asked by shift 1, accepted for `core`): readers ask the question they use, and the engine records
+that question's answer, not the whole set; a reader is processed again only when *its answer* changes (an early
+cutoff: fewer redone imports, fewer cache misses).
+
+```csharp
+    MethodDesc? SingleImplementation(MethodDesc slot);   // answer "one X" / "none" / "many"
+    bool Implements(MethodDesc slot, MethodDesc impl);   // "yes" / "no"
+    TypeDesc? SingleConstructed(TypeDesc baseType);      // "one X" / "none" / "many"
+    bool IsConstructed(TypeDesc t);                      // "yes" / "no"
+```
+
+The engine keeps, per (reader, cell), the derived answers it gave; when the cell changes it recomputes each and
+requeues the reader only if one differs. The full-set accessors stay for readers that use the set.
+
 "Dynamic" dependencies (2.1) need no API of their own: a source reads a set cell (a slot's implementations, the types
 constructed under a base, the Type values at a place), and the engine processes it again when the set grows.
 
