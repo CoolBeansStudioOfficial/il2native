@@ -167,7 +167,13 @@ public sealed class MethodSummary
     }
 
     /// <summary>The reach edges and memory facts of the body lowering lowers.</summary>
-    public void AddEdges(Body body, IReachHost host) => Edges(body, host);
+    public void AddEdges(Body body, IReachHost host) { Edges(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); }
+
+    /// <summary>Some return gives an address into an object read from a field, an element, a byref or a static (Plan.Replaceable
+    /// read off the body alone, init-only fields aside): the keeper rule (7.4) asks it when the body is no longer held.</summary>
+    public bool ReturnsRead;
+    /// <summary>The out parameters' address writes (Plan.OutWritesOf), or null.</summary>
+    internal List<Plan.OutWrite>? OutWrites;
 
     static readonly HashSet<string> s_attributeQueries = ["GetCustomAttribute", "GetCustomAttributes", "IsDefined", "GetCustomAttributesData"];
 

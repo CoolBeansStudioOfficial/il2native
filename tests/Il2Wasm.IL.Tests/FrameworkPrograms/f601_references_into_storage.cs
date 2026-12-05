@@ -1,4 +1,3 @@
-// PENDING: a span or ref into a List/Dictionary's storage got from a call (CollectionsMarshal.AsSpan, GetValueRef*) does not keep the old array when the collection grows: it is freed (use after free: NullReferenceException at Lists, an Item left at exit)
 // Ported from tests/Conformance/222_references_into_storage.cs (the old suite): the same program, entered at a plain Main.
 // A span over a list's items (CollectionsMarshal.AsSpan) or a `ref` to a dictionary's value (GetValueRefOrNullRef,
 // GetValueRefOrAddDefault) held while the collection grows, is cleared or is dropped: .NET keeps the old array
