@@ -170,15 +170,14 @@ inference implements the interface and the handoff proof gains its precision wit
    with no hook in the destroy path. **Lock elision:** a `Monitor.Enter`/`Exit` whose argument is Local (2.1) lowers to the same state machine with
    plain loads and stores (an intrinsic the escape folds per site, as `Interlocked` on an unshared location is today):
    .NET's semantics (reentrancy, `SynchronizationLockException`, `IsEntered`) unchanged.
-2. **Atomic counts without loops (measured option, stage 2).** The repository's one-CAS experiment
-   (`IL2WASM_STRAIGHT_ATOMIC=1`, Lower/Threads.cs) measured no gain on the tree scene: on x86 an uncontended
-   `lock cmpxchg` and `lock xadd` cost the same, so the lever is fewer atomics (2.1–2.3), not cheaper ones. Piece
-   `counts` measures the loop-free form on shared4 and the lock-heavy scene and keeps it only if it gains. For a count site whose object's possible types are never a part, never an arena
-   member and never a group-local type (known per site from the type sets and Groups), retain is one
-   `i32.atomic.rmw.add 1` and release one `i32.atomic.rmw.sub 1` plus the destroy when the old value was 1. Immortal
-   objects (count -1 today) get the count word `0x40000000` in a threaded build instead, so an add or a sub never reaches
-   zero (2^30 more holders than any program can have); the immortal tests (`Rt.IsImmortal`) read `>= 0x20000000`. The CAS
-   loop stays only for types that can be parts or members.
+2. **Atomic counts without loops (measured option).** At a count site whose object's types are never a part, never an
+   arena member and never group-local (`CountWithoutLoop`), retain is `c = atomic.load; if (c > 0) rmw.add 1` and
+   release `c = atomic.load; if (c > 0 && rmw.sub 1 == 1) destroy`. Sound with today's immortal word -1: the caller
+   holds a reference, so a positive count cannot reach 0 between the load and the rmw, and these types' words are only
+   positive, 0 (dying, on its own thread) or -1 (DECISION 22:21: the immortal word stays -1; moving it would edit
+   five other shifts' files for a load and a branch). On by default only if threads-ab shows it neutral or better
+   overall at merge (first numbers: shared4 0.339 vs 0.406 better, lock2 0.717 vs 0.641 worse, rest neutral);
+   `IL2WASM_NO_LOOPFREE_COUNTS=1` turns it off.
 3. **Plain counts inline.** `rt.retain_plain`/`rt.release_plain` are inlined at the site as the build without threads
    does (port of work/speed-threads 39d39ef, which measured it).
 4. **Place locks sized to the machine, with a real wait.** The table of `rt.load_retain`/`rt.store_ref` grows from 64 to
@@ -270,7 +269,6 @@ Rt.LocalLock(object o)` in `Monitor.Mono.cs`'s fast paths, folded per inlined si
 | one token per helper allocation site | plus clone tokens at fresh-result calls | tokens |
 | `CountFn`: `rt.retain`/`rt.release` (CAS loop) or calls to the plain ones | inline plain; loop-free atomic where `CountWithoutLoop`; the CAS loop only for parts/members | counts |
 | `rt.load_retain`/`rt.store_ref` at every shared key | `rt.take_ref`/`rt.put_ref` at handoff keys; the place locks, 1024 lines, hashed, with waits, elsewhere | counts |
-| immortal count -1 (threaded build) | `0x40000000` | counts |
 | `Monitor.Mono.cs` table under the runtime lock, `Threads.WakeAll` on every exit | lock-free per-object entries, per-waiter waits (Boundary/Waits.cs), elision for Local arguments | monitor |
 | frames-threads without a machine baseline per scene; no A/B against main | spinN beside every N, a handoff scene and a lock-heavy scene, `tools/threads-ab.mjs` | bench |
 | MEMORY-IR 2.4, 6.3–6.7 | rewritten for the classes, handoff keys and the protocol (design lead, at merge) | lead |
@@ -312,9 +310,7 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
 
 - Owns: `src/Il2Wasm/IL/Lower/FunctionLowering.Threads.cs`, `src/Il2Wasm/IL/Lower/Threads.cs`,
   `src/Il2Wasm/Wasm/RcFastPaths.cs` (the inline plain counts, already ported on work/shift-3), new
-  `src/Il2Wasm/IL/Lower/Handoffs.cs`; within shift 3, the immortal count's readers in
-  `src/Il2Wasm/Upstream/System.Private.CoreLib/Boundary/Runtime.cs` (the tests of -1 for "immortal"; Runtime.cs is
-  shared across shifts, so the lead confirms no other shift edits those lines).
+  `src/Il2Wasm/IL/Lower/Handoffs.cs` (the immortal word stays -1, so no edit in Runtime.cs).
 - Tests: t615–t629: immortal objects shared by many threads (counts never reach zero), loop-free counts on strings and
   arrays raced by 4 threads (the heap check), place-lock contention with a preempted holder (8 threads on the place of
   one static), takes and puts once `handoff` lands.
@@ -377,8 +373,7 @@ shipped and checked) and the A/B tools before `PIECE DONE`.
   piece `handoff` keeps its solve inside `Memory/Threads.cs`, callable from either.
 - **Monitor rewrite** touches every program with a `lock`. The old implementation stays behind `IL2WASM_OLD_MONITOR=1`
   for one merge, and the threads suite runs both.
-- **Immortal encoding** changes a word other code reads (`Rt.IsImmortal`, the heap check, the snapshot). Piece `counts`
-  finds every reader by the constant's uses before changing it; checked mode verifies counts.
+- **Immortal encoding:** unchanged (-1), so no other shift's file is touched (2.4.2).
 - **The scheduler bound** means the 8-thread figures on a 4-core runner cannot reach the 4-thread ones; the owner should
   know the official `bench.yml` numbers at 8 threads measure the runner.
 
