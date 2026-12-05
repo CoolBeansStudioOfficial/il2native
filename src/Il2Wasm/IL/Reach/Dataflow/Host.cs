@@ -14,6 +14,7 @@ namespace Il2Wasm.IL.Lower;
 public sealed partial class IlCompiler : IDataflowHost
 {
     ProgramFacts IDataflowHost.ProgramFacts => Facts;
+    TypeSystemContext IDataflowHost.TypeSystem => _ctx;
 
     /// <summary>The compile-time run of a static constructor, as the worklist took it (Lower/Worklist.cs TryPreinit): null when
     /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object.</summary>

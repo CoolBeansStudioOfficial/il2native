@@ -31,6 +31,7 @@ namespace Il2Wasm.IL.Reach.Dataflow;
 public interface IDataflowHost : IReachHost
 {
     ProgramFacts ProgramFacts { get; }
+    TypeSystemContext TypeSystem { get; }
     /// <summary>The compile-time run of a type's static constructor: the statics it leaves (null: it cannot run at compile time).</summary>
     PreinitStatics? Preinit(MetadataType t);
     /// <summary>The methods code outside the program calls: the entry, the exports, the plugins' and the state exports.</summary>
@@ -90,7 +91,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         finally { RoundFacts.Current = before; }
     }
 
-    TypeDesc StringType => (_roots.FirstOrDefault()?.Context ?? throw new InvalidOperationException("dataflow: no roots")).GetWellKnownType(WellKnownType.String);
+    TypeDesc StringType => _host.TypeSystem.GetWellKnownType(WellKnownType.String);
 
     /// <summary>A method reached other than by a call the import saw (a root, a dispatch, a function pointer, a finalizer):
     /// its arguments are not known.</summary>
@@ -228,13 +229,17 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, rootList);
         var o = new EngineOptions { ImportConfig = h is Il2Wasm.IL.Lower.IlCompiler c ? c.DataflowImportConfig() : "" };
+        // (the probe's module is still the rounds': a violation is counted and named, not a failed compile, until lowering reads
+        // the engine (piece needs); IL2WASM_DATAFLOW_CHECK=log prints each)
+        if (o.Check) { o.CheckLog = true; o.CheckPrint = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") == "log"; }
         var e = new Engine([src], o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         var methods = r.NodesOf<MethodNode>().Count();
         var liveMethods = r.LiveNodes.OfType<MethodNode>().Count();
         var cache = h.ProgramFacts.Cache;
-        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots, {r.NodesOf<InitNode>().Count()} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(e.Violations > 0 ? $", {e.Violations} check violations" : "")}; {sw.ElapsedMilliseconds} ms");
+        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots, {r.NodesOf<InitNode>().Count()} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} nodes not monotone" : "")}; {sw.ElapsedMilliseconds} ms");
+        if (e.ViolationsOf.Count > 0) Console.Error.WriteLine("dataflow: not monotone: " + string.Join("; ", e.ViolationsOf.Take(20)) + (e.ViolationsOf.Count > 20 ? "; ..." : ""));
         if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g)
         {
             using var w = new System.IO.StreamWriter(g);

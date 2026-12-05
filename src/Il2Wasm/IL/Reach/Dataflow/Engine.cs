@@ -27,6 +27,8 @@ public sealed class EngineOptions
     /// <summary>IL2WASM_DATAFLOW_CHECK=log: every violation is printed and counted (Engine.Violations), and the run goes on, so
     /// one compile lists all of them.</summary>
     public bool CheckLog = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") == "log";
+    /// <summary>With CheckLog: each violation printed (else only counted, Engine.Violations and ViolationsOf).</summary>
+    public bool CheckPrint = true;
     /// <summary>A range cell that descends more than this many times goes to Bottom (widening: termination).</summary>
     public int RangeWidening = 3;
     /// <summary>IL2WASM_DATAFLOW_TRACE=1: each batch, each resume, the totals.</summary>
@@ -36,6 +38,9 @@ public sealed class EngineOptions
     /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
     /// plugins' paths and content hashes): the persisted import cache's key names it (SHIFT-6.md 3.7).</summary>
     public string ImportConfig = "";
+    /// <summary>(tests) Each batch's nodes run their sources in reverse order: what an executor's order may be. The result
+    /// must not change (the sink calls are replayed in id order whatever the order they were made in).</summary>
+    public bool ReverseOrder;
 }
 
 /// <summary>Runs a batch's imports (SHIFT-6.md 3.7). The batch is the whole queue's MethodNodes at that point, never sized
@@ -69,7 +74,6 @@ public sealed class Engine
     // the graph: interned nodes with ids in first-mark order, the edges with their reasons
     readonly Dictionary<DepNode, int> _ids = new();
     readonly List<DepNode> _nodes = [];
-    readonly List<(int From, int To, string Reason)> _edges = [];
     readonly Dictionary<DepNode, List<(DepNode Target, int From, string Reason)>> _pending = new();
     readonly List<(int From, DepNode Condition, DepNode Target, string Reason)> _conditionals = [];
 
@@ -82,7 +86,7 @@ public sealed class Engine
     readonly Dictionary<Cell, HashSet<int>> _readers = new();
     readonly Dictionary<Cell, Dictionary<int, List<Asked>>> _askers = new();
     readonly Dictionary<int, List<Cell>> _readCells = new();
-    readonly Dictionary<int, FactRead[]> _readsOf = new();
+    readonly Dictionary<int, Read[]> _readsOf = new();
     // each node's dependencies as its last processing declared them (static targets; conditionals with their condition)
     readonly Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
     readonly List<(DepNode Node, string Reason)> _roots = [];
@@ -94,6 +98,9 @@ public sealed class Engine
     // the queue: node ids to process; a node is in it at most once
     readonly SortedSet<int> _queue = new();
     public int Processed, Redone, Batches, Resumes, Cutoffs, Violations;
+    /// <summary>The nodes the check found not monotone (CheckLog), each once, in the order found.</summary>
+    public readonly List<string> ViolationsOf = [];
+    readonly HashSet<int> _violators = [];
     public long Ticks;
     int _runs;
 
@@ -126,7 +133,6 @@ public sealed class Engine
             if (_pending.Remove(n, out var waiting)) foreach (var (t, f, r) in waiting) Mark(t, f, r);
             Changed(new Cell('m', n));
         }
-        _edges.Add((from, id, reason));
     }
 
     /// <summary>Processes the queue to the fixed point (again after more roots: a resume).</summary>
@@ -151,14 +157,16 @@ public sealed class Engine
         var methods = new List<MethodNode>();
         var at = new Dictionary<DepNode, int>();
         // (everything but the imports runs here, one after the other; the imports by the executor)
-        for (int k = 0; k < ids.Length; k++)
+        for (int j = 0; j < ids.Length; j++)
         {
+            int k = _o.ReverseOrder ? ids.Length - 1 - j : j;
             var n = _nodes[ids[k]];
             if (n is MethodNode mn) { methods.Add(mn); at[mn] = k; continue; }
             ctxs[k] = Buffered(ids[k]);
         }
         if (methods.Count > 0)
         {
+            if (_o.ReverseOrder) methods.Reverse();
             var ex = _o.Executor ?? SerialExecutor.Instance;
             ex.Run(methods, mn => { int k = at[mn]; ctxs[k] = Buffered(ids[k]); });
         }
@@ -206,7 +214,7 @@ public sealed class Engine
             }
         }
         _readCells[id] = cells;
-        _readsOf[id] = ctx.Reads.Select(r => new FactRead(r.Cell, r.Text)).ToArray();
+        _readsOf[id] = ctx.Reads.ToArray();
     }
 
     void Replay(int id, Ctx ctx)
@@ -258,7 +266,7 @@ public sealed class Engine
             var lost = before.Where(d => !deps.Contains(d)).ToList();
             if (lost.Count > 0)
             {
-                Violation($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5).Select(Show))} (a source must be monotone)");
+                Violation(id, $"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5).Select(Show))} (a source must be monotone)");
                 // (log mode: each loss reported once)
                 deps.UnionWith(lost);
             }
@@ -270,17 +278,18 @@ public sealed class Engine
             if (prev.TryGetValue(c, out var pv))
             {
                 bool weaker = v is Val vv ? Val.Meet((Val)pv, vv).Equals(vv) : ((TypeSet)pv).Meet((TypeSet)v).Equals((TypeSet)v);
-                if (!weaker) { Violation($"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)"); continue; }
+                if (!weaker) { Violation(id, $"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)"); continue; }
             }
             prev[c] = v;
         }
     }
 
-    void Violation(string what)
+    void Violation(int id, string what)
     {
         Violations++;
         if (!_o.CheckLog) throw new DataflowCheckException(what);
-        Console.Error.WriteLine("dataflow check: " + what);
+        if (_violators.Add(id)) ViolationsOf.Add(_nodes[id].ToString()!);
+        if (_o.CheckPrint) Console.Error.WriteLine("dataflow check: " + what);
     }
 
     static string Show(object d) => d switch
@@ -313,7 +322,6 @@ public sealed class Engine
     internal IReadOnlyCollection<object> SetOf(Cell c) => _setOrder.TryGetValue(c, out var l) ? l : Array.Empty<object>();
     internal bool Marked(DepNode n) => _ids.ContainsKey(n);
     internal IReadOnlyList<DepNode> MarkedNodes => _nodes;
-    internal IReadOnlyList<(int From, int To, string Reason)> Edges => _edges;
     internal IReadOnlyList<(int From, DepNode Condition, DepNode Target, string Reason)> Conditionals => _conditionals;
     /// <summary>The nodes the roots reach through each node's last dependencies (a conditional one once its condition is live
     /// too): what the fixed point needs. A node marked earlier that no node depends on any more (an import that, under
@@ -355,7 +363,18 @@ public sealed class Engine
     }
 
     internal int IdOf(DepNode n) => _ids.TryGetValue(n, out var id) ? id : -1;
-    internal IReadOnlyList<FactRead> ReadsOf(DepNode n) => _ids.TryGetValue(n, out var id) && _readsOf.TryGetValue(id, out var r) ? r : Array.Empty<FactRead>();
+    internal IReadOnlyList<FactRead> ReadsOf(DepNode n) => _ids.TryGetValue(n, out var id) && _readsOf.TryGetValue(id, out var r) ? r.Select(x => new FactRead(x.Cell, Text(x))).ToArray() : Array.Empty<FactRead>();
+
+    /// <summary>A read's answer as text (made only when asked: a set's members as they were then, the first Count of its
+    /// insertion-ordered list, which only grows).</summary>
+    string Text(Read r) => r.Kind switch
+    {
+        ReadKind.Value => ((Val)r.Answer!).ToString(),
+        ReadKind.Types => ((TypeSet)r.Answer!).ToString(),
+        ReadKind.Set => Coarse.SetText(SetOf(r.Cell).Take(r.Count).ToArray()),
+        ReadKind.Marked => (bool)r.Answer! ? "1" : "0",
+        _ => r.Answer?.ToString() ?? "-",
+    };
 
     void MeetValue(Cell c, Val v)
     {
@@ -393,7 +412,9 @@ public sealed class Engine
 
     readonly record struct Op(OpKind Kind, DepNode? Target = null, DepNode? Condition = null, string? Reason = null, Cell Cell = default, Val Value = default, TypeSet Types = default, object? Member = null);
 
-    readonly record struct Read(Cell Cell, string Text, Func<IReadOnlyCollection<object>, object?>? Question = null, object? Answer = null);
+    enum ReadKind : byte { Value, Types, Set, Marked, Ask }
+
+    readonly record struct Read(Cell Cell, ReadKind Kind, object? Answer, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null);
 
     /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
     /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
@@ -403,14 +424,14 @@ public sealed class Engine
         public readonly List<Op> Ops = [];
         public int Id => id;
 
-        public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, v.ToString())); return v; }
-        public TypeSet Types(Cell c) { var t = e.TypesOf(c); Reads.Add(new(c, t.ToString())); return t; }
-        public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); Reads.Add(new(c, Coarse.SetText(s))); return s; }
-        public bool IsMarked(DepNode n) { bool m = e.Marked(n); Reads.Add(new(new Cell('m', n), m ? "1" : "0")); return m; }
+        public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, ReadKind.Value, v)); return v; }
+        public TypeSet Types(Cell c) { var t = e.TypesOf(c); Reads.Add(new(c, ReadKind.Types, t)); return t; }
+        public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); Reads.Add(new(c, ReadKind.Set, null, s.Count)); return s; }
+        public bool IsMarked(DepNode n) { bool m = e.Marked(n); Reads.Add(new(new Cell('m', n), ReadKind.Marked, m)); return m; }
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question)
         {
             var a = question(e.SetOf(c));
-            Reads.Add(new(c, a?.ToString() ?? "-", s => question(s), a));
+            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s)));
             return a;
         }
 
