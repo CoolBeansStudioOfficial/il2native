@@ -63,11 +63,14 @@ static class ImportCacheChecks
         // entries are shared between programs)
         var lib = Path.Combine(Build.Dir, "import-cache-fw", "System.Private.CoreLib.dll");
         if (!File.Exists(lib)) { Directory.CreateDirectory(Path.GetDirectoryName(lib)!); File.Copy(Build.CoreLib(), lib); }
-        if (!s_built.TryGetValue(name, out var prog)) s_built[name] = prog = Build.Program(name, Source(name));
+        // (under a name of its own: the end-to-end suite builds the program by its name later in this process, and a
+        // compile here keeps its file open)
+        var asm = name + "_importcache";
+        if (!s_built.TryGetValue(name, out var prog)) s_built[name] = prog = Build.Program(asm, Source(name));
         var ctx = new Il2Wasm.IL.Types.IlContext();
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
-        var entry = ctx.Load(name).EntryPoint ?? throw new Exception(name + " has no entry point");
+        var entry = ctx.Load(asm).EntryPoint ?? throw new Exception(name + " has no entry point");
         var comp = new Il2Wasm.IL.Lower.IlCompiler(ctx) { Checked = EndToEnd.s_checked };
         comp.LiveCounter = ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
         return comp.Compile(entry);
