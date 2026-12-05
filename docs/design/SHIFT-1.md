@@ -253,8 +253,10 @@ public sealed class ImportCache
 }
 ```
 
-Proposed to design-lead-6 in the lead thread (21:22); the DECISION text that comes back replaces this section if it
-differs. Serialization of `ImportFacts` and `MethodSummary` lives in shift 1's own files (`Cache/ImportCodec.cs`),
+Agreed: lead-thread DECISION 20261205-212605 (recorded in SHIFT-6.md 3.7). `Cell` is shift 6's
+`record struct Cell(char Kind, object Key, int Index = 0)` (`Reach/Dataflow/Cells.cs`), used as is. Answers for sets
+and type sets are sorted stable names; reads are ordered and include `PureCalls`' and preinit's reads during an
+import; on a hit the engine takes the returned reads as the import's reads. Serialization of `ImportFacts` and `MethodSummary` lives in shift 1's own files (`Cache/ImportCodec.cs`),
 with a test that fails when either type gains a field the codec does not write (reflection over the fields), so a
 change by shift 6 or shift 2 cannot silently drop an input.
 
@@ -278,6 +280,9 @@ Switches: `IL2WASM_CACHE=off|on|verify` (`off` until piece 4 shows every suite b
 ### 4.6 The import executor (`src/Il2Wasm/IL/Cache/ImportExecutor.cs`, piece 5)
 
 ```csharp
+// A batch is the engine's whole queue of MethodNodes at that point, never sized by the thread count; the engine applies
+// the results in node-id order, so range widening (order-dependent) and the module bytes do not depend on the executor
+// (DECISION 20261205-212605, amendment a).
 public interface IImportExecutor { void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne); }
 public sealed class ParallelImportExecutor(int workers) : IImportExecutor { /* chunks; exceptions in batch order */ }
 ```
