@@ -276,6 +276,8 @@ public sealed partial class IlCompiler
             case "Rt.RuntimeUnlock": e.Call(LockExit); return true;
             case "Rt.RuntimeLockHeld": e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.GGet(ThreadIdGlobal); e.Op(WOp.I32Eq); return true;
             case "Rt.RefLock": e.Call(RefLockFn); return true;
+            // (GroupLocks' store region takes a place's word itself: the same hash and table as rt.ref_lock's)
+            case "Rt.PlaceLockWord": EmitPlaceWord(e); return true;
             case "Rt.RefUnlock": e.Call(RefUnlockFn); return true;
             case "Rt.BulkEnter": e.Call(BulkEnterFn); return true;
             case "Rt.BulkExit": e.Call(BulkExitFn); return true;
@@ -299,10 +301,16 @@ public sealed partial class IlCompiler
     IAddress LockOwner => NamedStatic("rt.lock.owner", 4, 4);
     IAddress LockDepth => NamedStatic("rt.lock.depth", 4, 4);
     IAddress LockWaiters => NamedStatic("rt.lock.waiters", 4, 4);
-    /// <summary>The places' locks: one of 64 words by the place's address, each on a line of its own
-    /// (Rt.PlaceLockWord's table).</summary>
-    const int RefLockBytes = 64 * 64;
+    /// <summary>The places' locks (SHIFT-3.md 2.4.4): a table of lines (1024; IL2WASM_PLACE_LOCKS=n, a power of two, for
+    /// measurement: 64 is the old table), a lock word on each line of its own, found by a multiplicative hash of the place's
+    /// address (the top bits of addr * 0x9E3779B1), so an object's neighbouring fields and addresses 256 bytes apart do not
+    /// share one. A word is 0 free, 1 held, 2 held with a thread asleep on it (the holder notifies one at its unlock).</summary>
+    static readonly int s_placeLines = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_PLACE_LOCKS"), out int pl) && pl >= 1 && (pl & (pl - 1)) == 0 ? pl : 1024;
+    static readonly int s_placeBits = System.Numerics.BitOperations.Log2((uint)s_placeLines);
+    static readonly int RefLockBytes = s_placeLines * 64;
     IAddress RefLocks => NamedStatic("rt.ref.locks", RefLockBytes, 64);
+    /// <summary>A place lock's spins before it sleeps on the word (SHIFT-3.md 2.4.4: 128).</summary>
+    const int PlaceSpins = 128;
 
     WasmFunction? _lockEnter, _lockExit, _refLock, _refUnlock, _bulkEnter, _bulkExit, _loadRetain, _storeRef;
 
@@ -362,17 +370,63 @@ public sealed partial class IlCompiler
         }
     }
 
-    /// <summary>(place address) -> its lock's word, taken (a spin: held for a few instructions, never across a call
-    /// into the program).</summary>
-    void EmitRefLock(Emitter e, int addrLocal, int lockLocal)
+    /// <summary>(address on the stack) -> the address of its place's lock word (the hash of RefLocks).</summary>
+    void EmitPlaceWord(Emitter e)
     {
-        e.I32Addr(RefLocks); e.Get(addrLocal); e.I32(2); e.Op(WOp.I32ShrU); e.I32(63); e.Op(WOp.I32And); e.I32(6); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Set(lockLocal);
-        var brk = e.Block(); var top = e.Loop();
-        e.Get(lockLocal); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(brk);
-        e.Br(top); e.End(); e.End();
+        if (s_placeLines == 1) { e.Op(WOp.Drop); e.I32Addr(RefLocks); return; }
+        e.I32(unchecked((int)0x9E3779B1u)); e.Op(WOp.I32Mul); e.I32(32 - s_placeBits); e.Op(WOp.I32ShrU); e.I32(6); e.Op(WOp.I32Shl);
+        e.I32Addr(RefLocks); e.Op(WOp.I32Add);
     }
 
-    static void EmitRefUnlock(Emitter e, int lockLocal) { e.Get(lockLocal); e.I32(0); e.Store(WOp.I32AtomicStore); }
+    /// <summary>(place address) -> its lock's word, taken: one compare-and-swap, and on a held word rt.place_lock_wait
+    /// (held for a few instructions, never across a call into the program).</summary>
+    void EmitRefLock(Emitter e, int addrLocal, int lockLocal)
+    {
+        e.Get(addrLocal); EmitPlaceWord(e); e.Set(lockLocal);
+        e.Get(lockLocal); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg);
+        e.If(); e.Get(lockLocal); e.Call(PlaceLockWaitFn); e.End();
+    }
+
+    /// <summary>The lock word given back: exchanged for 0, and one sleeper woken when it said 2.</summary>
+    void EmitRefUnlock(Emitter e, int lockLocal)
+    {
+        e.Get(lockLocal); e.I32(0); e.Load(WOp.I32AtomicRmwXchg); e.I32(2); e.Op(WOp.I32Eq);
+        e.If(); e.Get(lockLocal); e.I32(1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop); e.End();
+    }
+
+    WasmFunction? _placeLockWait;
+    /// <summary>(lock word) a held place lock taken: PlaceSpins reads for it to be free, then (a worker) the word set to 2 and
+    /// a sleep on it until the holder's unlock wakes this thread, as a futex mutex (Drepper's third). The main thread spins
+    /// on (it may not block in a browser). The sleep is bounded (a millisecond) because a store's region (GroupLocks'
+    /// RegionExit) gives the word back by a plain store of 0, which wakes nobody.</summary>
+    WasmFunction PlaceLockWaitFn
+    {
+        get
+        {
+            if (_placeLockWait != null) return _placeLockWait;
+            _placeLockWait = Module.AddFunction("rt.place_lock_wait", new FuncType([ValType.I32], []));
+            var e = new Emitter(_placeLockWait);
+            int n = e.AddLocal(ValType.I32);
+            var got = e.Block();
+            {
+                var spin = e.Loop();
+                e.Get(0); e.Load(WOp.I32AtomicLoad); e.Op(WOp.I32Eqz);
+                e.If(); e.Get(0); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(got); e.End();
+                e.Get(n); e.I32(1); e.Op(WOp.I32Add); e.Tee(n); e.I32(PlaceSpins); e.Op(WOp.I32LtS); e.BrIf(spin);
+                e.GGet(ThreadIdGlobal); e.I32(1); e.Op(WOp.I32Eq); e.BrIf(spin);
+                e.End();
+            }
+            {
+                var sleep = e.Loop();
+                e.Get(0); e.I32(2); e.Load(WOp.I32AtomicRmwXchg); e.Op(WOp.I32Eqz); e.BrIf(got);
+                e.Get(0); e.I32(2); e.I64(1000000); e.Load(WOp.MemoryAtomicWait32); e.Op(WOp.Drop);
+                e.Br(sleep);
+                e.End();
+            }
+            e.End();
+            return _placeLockWait;
+        }
+    }
 
     WasmFunction RefLockFn
     {
@@ -412,7 +466,8 @@ public sealed partial class IlCompiler
             e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(WOp.I32Add); e.Set(end);
             var done = e.Block(); var next = e.Loop();
             e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(done);
-            { var got = e.Block(); var spin = e.Loop(); e.Get(p); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(got); e.Br(spin); e.End(); e.End(); }
+            e.Get(p); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg);
+            e.If(); e.Get(p); e.Call(PlaceLockWaitFn); e.End();
             e.Get(p); e.I32(64); e.Op(WOp.I32Add); e.Set(p);
             e.Br(next); e.End(); e.End();
             return _bulkEnter;
@@ -430,7 +485,7 @@ public sealed partial class IlCompiler
             e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(WOp.I32Add); e.Set(end);
             var done = e.Block(); var next = e.Loop();
             e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(done);
-            e.Get(p); e.I32(0); e.Store(WOp.I32AtomicStore);
+            EmitRefUnlock(e, p);
             e.Get(p); e.I32(64); e.Op(WOp.I32Add); e.Set(p);
             e.Br(next); e.End(); e.End();
             e.Call(LockExit);
