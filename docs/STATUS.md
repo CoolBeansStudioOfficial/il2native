@@ -63,6 +63,13 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    (`Rt.MsReach` in Boundary/Runtime.cs) should see, so a worker's statics are being skipped in some exit race. Not yet
    diagnosed; it can turn CI's `suites` job red on a run where nothing else is wrong.
 
+7. **The network on a page's main thread.** HttpClient and ClientWebSocket work on every host for a module with
+   threads (.NET's browser builds over the host's fetch and WebSocket: docs/CORELIB.md 5.1, host/README.md "HTTP and
+   WebSockets"; tests f240 to f242, `tools/web-net-check.mjs` in a headless browser). A module that may not block and
+   has no threads (on a page's own thread, or a build with one thread) has no completion pump: its host queues the
+   completions (`pageNet`), and the export-driven completion path that hands them to `HostOps.Deliver` is the
+   `work/web-eventloop` branch's to build. Until then such a module's request starts but its task never completes.
+
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
@@ -99,6 +106,7 @@ Other checks. The header of each tool says how to run it.
 | `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages). |
 | `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
 | `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
+| `tools/net-test-server.mjs`, `tools/web-net-check.mjs` | The local HTTP and WebSocket server of the network tests (the IL test runner starts it for f240 to f242), and the browser host's network in a headless Chromium: modules' output against the Node host's, and the page-thread path. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
 Every suite runs on GitHub; the desk runs single programs only.
