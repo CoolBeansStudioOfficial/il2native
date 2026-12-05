@@ -43,6 +43,13 @@ class (partition refinement), so these survive it for a reason the pass has (the
 indirect families, exports, positions): piece D finds which (IL2WASM_SHARE_WHY=1) and removes it at the root, by
 sharing before lowering, not by loosening the pass.
 
+**Root cause found (design lead, after approval):** `WasmFunction.Family` and `RefFamily` (Wasm/Ir.cs 156–158) are read
+by ShareConstants (`#fam` indirect families, `Why`) but **set nowhere on main**: their only setter was in the
+operation-tree front end deleted in 35226009 ("Remove the operation-tree front end"). The IL front end never tags a
+function with its generic family, so the family sharing and the IL2WASM_SHARE_WHY report are dead code today. Piece D
+starts by setting them from the lowered method (its canonical form as the family key, `RefFamily` for instances over
+reference arguments), then measures what remains.
+
 The benchmark has almost none because it instantiates each generic over one or two types. Real programs (DI
 containers, ASP.NET-style services, the self-hosted compiler) look like p3, not like the bench. Piece D measures the
 self-build and a package probe too.
@@ -184,6 +191,15 @@ The adapter count is bounded by (slots reached × universal templates implementi
   size and references come from the element's descriptor; the exact id is the word after the elements (as made
   arrays of references have today). Destroy, clone, `Array.Copy`, `GetValue`/`SetValue`, `IList<T>` members and
   covariance checks read the descriptor through the exact id.
+- **Md-array layout (ruled 2026-12-05, shift-4-arrays):** `[header 16][lengths 4r][lower bounds 4r][exact id 4]`, data at
+  `round8(20 + 8r)`. Every md-array stores its id there (a program one its own id, a made one its made id), so .NET's
+  lower bounds work everywhere and a made md-array's id needs no element size. SZ arrays do not change. Byte-identical
+  for programs without md-arrays.
+- **Made SZ arrays of universal elements:** exact id after the elements as for other made arrays; their element size
+  is found through a side table in `DynArrays` (array address -> exact id, an open-addressing table in raw memory under
+  the DynTypes lock, the entry removed by the universal array's destroy). Internal only, never observable; only
+  universal SZ arrays pay it. (Rejected: an exact `E[]` per value type with a Type object: size grows with every Type
+  object, and run-time-made structs still need a universal array.)
 - **Rank above one.** `Array.CreateInstance(t, a, b)`, `MakeArrayType(2)` and `new T[n, m]` in shared code make an
   md-array record (definition `ArrayDef`, element id, rank) with the program's md-array layout (bounds and lengths
   after the header) and the exact id after the elements. Element access in shared code: `rt.md_addr(arr, i, j, ...,
@@ -318,7 +334,7 @@ byte-identical with the switches on and off (hello, bench), except D's merges, w
 |---|---|---|---|---|
 | **A. dict**: generic dictionaries | `shift-4-dict`, `work/shift-4-dict` | new `Lower/Dictionaries.cs`, new `Boundary/DynDict.cs`, `Lower/CanonicalLookups.cs`, `Lower/CanonicalSpecs.cs`, new `Reach/Dataflow/Instantiation.cs` (the `IInstantiationSource` of 3.1; until shift 6's engine lands, the dependencies stay where the rounds ask for them today) | none | f650–f657: every lookup kind of f177–f189 through dictionaries, made and program instances, per thread; checked mode; a speed check of a shared method called in a loop (old vs new) |
 | **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Kinds.cs` | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
-| **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Array.CreateInstance` path in the Upstream boundary, new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
+| **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Runtime/System/Array.Mono.cs`, `Boundary/Arrays.cs`, `Lower/MdArrays.cs`, `Lower/Runtime2.cs` (C writes hooks others need there, e.g. B's), new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
 | **D. share**: exact instances share code | `shift-4-share`, `work/shift-4-share` | `Wasm/ShareConstants.cs`, `Wasm/WasmModule.cs` (the sharing call site), `Lower/DestroyDepth.cs`, new `Lower/DispatchCases.cs` (the `IDispatchCases` hook of section 3.1, called from shift 6's dispatch writer in `Lower/IlCompiler.cs`, which shift 4 does not edit), new `tools/generic-dups.mjs`; phase 2: new `Lower/InstanceSharing.cs` | none for phase 1; A for phase 2 | f685–f694: p3 and variants print the same; trace frames of shared instances name the exact instance (`Environment.StackTrace`, exception `StackTrace`) as .NET does; size table in this file for p3, bench, hello, the DI tests and the self-build; bench-ab and frames-ab against main |
 
 The design lead keeps 695–699 for integration tests across pieces.
