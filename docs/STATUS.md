@@ -100,9 +100,19 @@ Other checks. The header of each tool says how to run it.
 | `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
-CI (`.github/workflows/ci.yml`) runs on every push to main and on pull requests. It does the retired check, the build,
-the framework build, the IL tests in default and checked mode, and cycles and threads in a second job.
-`netwasm-oracle.yml` (run by hand) records the NetWasm oracle under linux-x64.
+Every suite runs on GitHub; the desk runs single programs only.
+- `ci.yml` (push to main and `work/**`, pull requests): the retired check, then the IL tests sharded over 12 runners
+  (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
+- `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
+  win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
+- `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
+  NativeAOT-LLVM, both sides on the same runner. Read the ratios: a runner's absolute times are not the desk's.
+  The table goes to the step summary, the JSON to the artifacts.
+- `selfhost.yml` (push to main, or by hand): il2wasm compiles itself; the self-hosted module must compile the samples
+  (tools/selfhost-il/Samples) to the .NET build's bytes.
+- `probe.yml` (by hand): a few test programs by prefix, `-f programs="f223 t035" [-f checked=true] [-f repeat=20]
+  [-f env="KEY=VALUE"]`, without a local build.
+- `netwasm-oracle.yml` (by hand) records the NetWasm oracle under linux-x64.
 
 ## Where things are
 
