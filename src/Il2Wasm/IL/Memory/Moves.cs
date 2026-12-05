@@ -313,6 +313,13 @@ public static class Moves
         var g = s1.X;
         var b1 = l.Block;
         var sol = ctx.Solution;
+        // (design-lead-2's condition: F is used by no handler of a try around the window, which would read F.g as null
+        // while S1 waits at its new place; the window stays in L's region, so these are the tries around it)
+        for (var r = b1.Region; r != null; r = r.Parent)
+            if (r.Kind == RegionKind.Try)
+                foreach (var h in r.Handlers)
+                    foreach (var hb in ctx.Body.Blocks)
+                        if ((h.Contains(hb.Region) || h.Filter != null && h.Filter.Contains(hb.Region)) && hb.Phis.Concat(hb.Code).Any(n => Array.IndexOf(n.A, f) >= 0)) return null;
         int key = KeyOf(sol, l);
         if (key == -2) return null;
         // (a release in the region (the plan's, made later) may run a destroy or a finalizer: the method's release effects)
