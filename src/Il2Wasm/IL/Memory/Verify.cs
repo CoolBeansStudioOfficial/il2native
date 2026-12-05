@@ -29,6 +29,9 @@ public sealed class PlanVerifyException(string message) : Exception(message);
 /// 8. a call's argument conventions match the variant it calls (HandOver or KeepAlive exactly at the variant's owned
 ///    parameters, HandOver with its Moves bit); only direct sites call variants;
 /// 9. in a build without threads, no Atomic count, load or access kinds;
+/// 10. a take (Loads Take, shift 2's moves, docs/design/SHIFT-2.md 3.2): the load is Owned from its definition, its
+///    slot's overwrite (Stores InitAfterTake) follows in its block, and between them nothing reads the slot, calls,
+///    releases or can throw (Moves.Window); every InitAfterTake store is a take's overwrite;
 /// and every call to a target that may keep (7.4) is followed by its Rt.ReturnKeepers.Take (after the releases that follow the
 /// call, nothing else between). (Check 4, a flip's retain at the
 /// definition, is lowering's: a flipped load is an Owned load, which lowering counts.)</summary>
@@ -141,6 +144,9 @@ public static class Verify
                         else if (n.Op == Opc.Ret && _ctx.Entry.Kind == VariantKind.BorrowReturn && Plan.IsRef(a) && !Plan.IsTrivial(a) && Kind(a) == OwnKind.Owned)
                             throw Fail("a borrowed-return entry returns an Owned value (its result must be a borrow of a parameter's path)", a, b);
                     }
+                    if (_plan.Loads[n] == LoadKind.Take) CheckTake(n, b);
+                    if (_plan.Stores[n] == StoreKind.InitAfterTake && !b.Code.Take(i).Any(l => _plan.Loads[l] == LoadKind.Take && Moves.SameSlot(l, n)))
+                        throw Fail("an InitAfterTake store that no take's load before it in its block reads (check 10)", n, b);
                     if (!threaded && (_plan.Counts[n] == CountKind.Atomic || _plan.Loads[n] == LoadKind.LoadRetain || _plan.Accesses[n] == AccessKind.Atomic))
                         throw Fail("an atomic count, load or access in a build without threads (check 9)", n, b);
                     // (7.4: a call that may have held a keeper is followed by its take)
@@ -152,6 +158,17 @@ public static class Verify
                     }
                 }
             }
+        }
+
+        /// <summary>Check 10: the take's load is Owned and its first overwrite later in the block is planned InitAfterTake,
+        /// with Moves.Window's rule between them.</summary>
+        void CheckTake(Node l, Block b)
+        {
+            if (!Owned(l)) throw Fail("a take's load is not Owned (check 10)", l, b);
+            int i = b.Code.IndexOf(l);
+            var s2 = b.Code.Skip(i + 1).FirstOrDefault(x => Moves.SameSlot(l, x));
+            if (s2 == null || _plan.Stores[s2] != StoreKind.InitAfterTake) throw Fail("a take's slot is not overwritten later in its block by an InitAfterTake store (check 10)", l, b);
+            if (Moves.Window(l, s2, x => _plan.Stores[x] == StoreKind.Init) is { } why) throw Fail($"a take's window: {why} (check 10)", l, b);
         }
 
         // ---- the paths

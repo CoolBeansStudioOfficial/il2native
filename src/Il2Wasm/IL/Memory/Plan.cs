@@ -58,7 +58,7 @@ public static class Plan
         if (s_stats)
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
-                Console.Error.WriteLine($"plan: {Plans} plans, {Keepers} keepers held ({MovedKeepers} moved), {Takes} takes, {MissedKeepers} keeps not handed on, {Flips} flips, {InitStores.Found} init stores ({InitStores.Skipped} bodies past the budget), {FrameObjects.Found} frame objects, {Verify.Checked} verified");
+                Console.Error.WriteLine($"plan: {Plans} plans, {Keepers} keepers held ({MovedKeepers} moved), {Takes} takes, {Moves.Found} slot takes ({Moves.Rewrites} windows made), {MissedKeepers} keeps not handed on, {Flips} flips, {InitStores.Found} init stores ({InitStores.Skipped} bodies past the budget), {FrameObjects.Found} frame objects, {Verify.Checked} verified");
                 foreach (var m in s_missed) Console.Error.WriteLine("plan: keep not handed on: " + m);
                 if (s_takeDump) foreach (var (k, c) in s_takeCallees.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal)) Console.Error.WriteLine($"plan: take after {k}: {c}");
             };
@@ -374,6 +374,8 @@ public static class Plan
 
         public MethodPlan Run()
         {
+            // (shift 2's moves: a take's window made first, so every analysis below sees the moved store, Moves.cs)
+            Moves.Prepare(_ctx);
             _init = InitStores.Find(_ctx);
             var info = Ownership.Analyze(_body);
             var borrows = Borrows.Analyze(_ctx, info);
@@ -382,12 +384,14 @@ public static class Plan
             _mayKeep = _keeper != null && MayKeep(_ctx.Solution, _ctx.Method, _ctx.Entry);
             foreach (var b in _body.Blocks) { foreach (var n in b.Phis) _byId[n.Id] = n; foreach (var n in b.Code) _byId[n.Id] = n; }
             Kinds(info, borrows);
+            SlotTakes();
             Variants(info);
             Validate();
             InsertTakes();
             FindBases();
             Liveness();
             foreach (var b in _body.Blocks) Insert(b);
+            TakeWindows();
             EntryRetains();
             return Result();
         }
@@ -500,6 +504,36 @@ public static class Plan
         }
 
         void Flip(Node v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
+
+        // ---- takes (SHIFT-2.md 2.4, 3.2; Moves.cs)
+
+        /// <summary>The planned takes: load to overwrite.</summary>
+        Dictionary<Node, Node> _slotTakes = [];
+
+        /// <summary>A take's load holds the slot's count from its definition: Owned, with no retain (lowering reads
+        /// Loads[load] = Take), whatever Borrows made it.</summary>
+        void SlotTakes()
+        {
+            _slotTakes = Moves.Find(_ctx, n => _init.Contains(n));
+            foreach (var l in _slotTakes.Keys) { _kind[l] = OwnKind.Owned; _path.Remove(l); }
+        }
+
+        /// <summary>The releases the insertion put between a take's load and its overwrite (other values' last uses there,
+        /// or the load's own when nothing else uses it) wait until after the overwrite: a release may run a destroy or a
+        /// finalizer, which must not find the slot pointing at an object whose count the load holds (Moves.Window).</summary>
+        void TakeWindows()
+        {
+            foreach (var (l, s2) in _slotTakes.OrderBy(p => p.Key.Id))
+            {
+                var code = l.Block.Code;
+                int i = code.IndexOf(l), j = code.IndexOf(s2);
+                if (i < 0 || j <= i) continue;
+                var moved = new List<Node>();
+                for (int k = j - 1; k > i; k--)
+                    if (code[k].Op == Opc.Release) { moved.Insert(0, code[k]); code.RemoveAt(k); }
+                if (moved.Count > 0) code.InsertRange(code.IndexOf(s2) + 1, moved);
+            }
+        }
 
         /// <summary>The phis made borrows of persistent statics (their inputs are such loads, getters or phis).</summary>
         readonly HashSet<Node> _persistentPhis = [];
@@ -1099,6 +1133,8 @@ public static class Plan
             foreach (var (n, c) in _cat) plan.Categories[n] = c;
             // (5.3's Init: a store into an object only this code knows, whose field is still null)
             foreach (var n in _init) plan.Stores[n] = StoreKind.Init;
+            // (2.4's takes: the load keeps the slot's count, the overwrite releases nothing)
+            foreach (var (l, s2) in _slotTakes) { plan.Loads[l] = LoadKind.Take; plan.Stores[s2] = StoreKind.InitAfterTake; }
             // (2.3's FrameOwned: an object nothing outside this frame can reach)
             foreach (var n in FrameObjects.Find(_ctx)) plan.Allocs[n] = AllocKind.FrameOwned;
             if (_keeps.Count > 0) KnownKeeps.AddOrUpdate(_body, _keeps);

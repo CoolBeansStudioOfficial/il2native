@@ -17,6 +17,9 @@ namespace Il2Wasm.IL.Lower;
 //   takes none, and the unwind cleanup does not release it. Counts[load] Elided also means the load takes none.
 // - Counts[Retain/Release] Elided: nothing. Atomic (and Loads' LoadRetain): plain, and only in a program the solution
 //   says is single-threaded (S3 brings the atomic forms); in a threaded one it is an internal error.
+// - Loads[load] Take (shift 2's moves, docs/design/SHIFT-2.md 2.4): an Owned load that takes no count, the slot's moves
+//   into it; Stores[st] InitAfterTake, the take's overwrite: lowered like Init.
+// - an Owned value whose count is held at no operation that can throw (FindUnwindFree): no unwind release, no zeroing.
 // - Stores[st] Init, or Counts[st] Elided: the old value is neither read nor released. Every other store kind is Plain
 //   (the group kinds are S2's).
 // - Args[call][i], aligned with call.A (a constructor's new object is always lent): Lend as before; HandOver (or a
@@ -42,12 +45,14 @@ sealed partial class FunctionLowering
     {
         if (_own.Own.IsEmpty && _own.Counts.IsEmpty && _own.Loads.IsEmpty) return true;
         if (!Holds(n)) return false;
+        // (a take: the slot's count moves into the value, the slot is overwritten before anything reads it, 2.4)
+        if (_own.Loads[n] == LoadKind.Take) return false;
         if (_own.Loads[n] == LoadKind.LoadRetain) SingleThreadOnly(n, "rt.load_retain");
         return Kind(n) != CountKind.Elided;
     }
 
     /// <summary>A store reads and releases the old value.</summary>
-    bool OldReleased(Node store) => (_own.Stores.IsEmpty || _own.Stores[store] != StoreKind.Init) && Kind(store) != CountKind.Elided;
+    bool OldReleased(Node store) => (_own.Stores.IsEmpty || _own.Stores[store] is not (StoreKind.Init or StoreKind.InitAfterTake)) && Kind(store) != CountKind.Elided;
 
     /// <summary>A site's count kind; an atomic one is lowered plain only in a single-threaded program.</summary>
     CountKind Kind(Node site)
