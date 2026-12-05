@@ -134,6 +134,8 @@ public sealed partial class IlCompiler
     void CheckThreadsSeen()
     {
         if (Solution != null && Solution.Threaded && !ThreadBuild) throw new ThreadsSeen();
+        // (piece counts' fact for IThreadFacts.CountWithoutLoop, read by the solve's other users through Memory/Threads.cs)
+        if (ThreadBuild && Solution != null) Il2Wasm.IL.Memory.ThreadEscape.CountWithoutLoopHook = CountWithoutLoopAt;
     }
 
     /// <summary>A runtime method of Il2Wasm.Runtime by its type and name.</summary>
@@ -842,6 +844,8 @@ public sealed partial class IlCompiler
         // member's first and last outside references still under its group's lock, which other members' threads share)
         // (a body with no loop, as the unthreaded build's rt.retain and rt.release are, so that V8 inlines it into the caller;
         // what is not a plain count goes to the loops, as before. IL2WASM_NO_STRAIGHT_PLAIN=1: the loop bodies)
+        if (_retainAdd != null) EmitRetainAdd(_retainAdd);
+        if (_releaseSub != null) EmitReleaseSub(_releaseSub);
         if (_retainPlain != null)
         {
             if (s_noStraightPlain) EmitRetain(_retainPlain, false, retainSlow);
@@ -1067,6 +1071,76 @@ public sealed partial class IlCompiler
             e.Br(top);
         }
         e.End(); e.End();
+        e.End();
+    }
+
+    WasmFunction? _retainAdd, _releaseSub;
+    /// <summary>The loop-free atomic counts (SHIFT-3.md 2.4.2) of objects that are never a group's member or a part
+    /// (FunctionLowering.CountWithoutLoop): named as counts (Rc.IsRetain/IsRelease read "count Retain "/"count Release ") so
+    /// the module's count passes treat them as rt.retain and rt.release.</summary>
+    internal WasmFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new FuncType([ValType.I32], [ValType.I32]));
+    internal WasmFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new FuncType([ValType.I32], []));
+
+    /// <summary>IThreadFacts.CountWithoutLoop (SHIFT-3.md 2.4.2; Memory/Threads.cs asks through ThreadEscape.CountWithoutLoopHook,
+    /// set after each round's solve): the value's exact types when the type sets know them, else its static type's cone,
+    /// hold no cycle-capable, part or part-list type.</summary>
+    internal bool CountWithoutLoopAt(MethodDesc m, Il2Wasm.IL.Ir.Node v)
+    {
+        if (Solution?.ExactTypes(m, v) is { } exact)
+        {
+            foreach (var t in exact) if (!CountsWithoutLoop(t)) return false;
+            return true;
+        }
+        return v.Type is { } st && ConeCountsWithoutLoop(st);
+    }
+
+    /// <summary>An object of this exact type is never a cycle group's member, a part or a part list: its count word is a
+    /// positive count, 0 or -1 only.</summary>
+    internal bool CountsWithoutLoop(TypeDesc t)
+    {
+        if (_loopFree.TryGetValue(t, out bool r)) return r;
+        r = Groups.SccOf(t) == 0 && !Groups.CycleTypes.Contains(t) && !Groups.PartTypes.Any(p => p.Type == t) && !Groups.PartListTypes.Any(p => p.ListType == t);
+        return _loopFree[t] = r;
+    }
+    readonly Dictionary<TypeDesc, bool> _loopFree = new();
+
+    /// <summary>No cycle-capable or part type is a value of this static type (unknown exact types: the cone).</summary>
+    internal bool ConeCountsWithoutLoop(TypeDesc st)
+    {
+        if (_coneLoopFree.TryGetValue(st, out bool r)) return r;
+        r = !Groups.CycleTypes.Any(c => c.CanCastTo(st)) && !Groups.PartTypes.Any(p => p.Type.CanCastTo(st)) && !Groups.PartListTypes.Any(p => p.ListType.CanCastTo(st));
+        return _coneLoopFree[st] = r;
+    }
+    readonly Dictionary<TypeDesc, bool> _coneLoopFree = new();
+
+    /// <summary>rt.retain_add: a positive count plus one by one atomic add; null, 0 (dead) and -1 (immortal) left. A positive
+    /// count cannot fall to 0 between the read and the add: the caller holds one of its references.</summary>
+    void EmitRetainAdd(WasmFunction f)
+    {
+        var e = new Emitter(f);
+        int r = e.AddLocal(ValType.I32);
+        WatchEvent(e, 1);
+        CheckedCount(e, false);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.If(); e.Get(0); e.I32(1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop); e.End();
+        e.End();
+        e.Get(0);
+    }
+
+    /// <summary>rt.release_sub: a positive count less one by one atomic sub, the object destroyed by the release that took
+    /// it from 1; null, 0 and -1 left.</summary>
+    void EmitReleaseSub(WasmFunction f)
+    {
+        var e = new Emitter(f);
+        WatchEvent(e, 2);
+        CheckedCount(e, true);
+        e.Get(0); e.If();
+        e.Get(0); e.Load(WOp.I32AtomicLoad); e.I32(0); e.Op(WOp.I32GtS);
+        e.If();
+        e.Get(0); e.I32(1); e.Load(WOp.I32AtomicRmwSub); e.I32(1); e.Op(WOp.I32Eq);
+        e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
+        e.End();
         e.End();
     }
 

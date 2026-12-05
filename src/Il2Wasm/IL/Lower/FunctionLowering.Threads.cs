@@ -57,9 +57,24 @@ sealed partial class FunctionLowering
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
         if (InPartProtocol || !Shares(v)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); return retain ? C.RetainPlain : C.ReleasePlain; }
+        // (an object no type of which can be a group's member or a part: one atomic add or sub, no loop, SHIFT-3.md 2.4.2)
+        if (CountWithoutLoop(v)) return retain ? C.RetainAdd : C.ReleaseSub;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
+    /// <summary>The objects a shared count at this site can be of are never a cycle group's member, a part or a part list
+    /// (SHIFT-3.md 2.4.2, IThreadFacts.CountWithoutLoop until piece handoff provides it): their count word is only ever a
+    /// positive count, 0 (being destroyed by the thread that took the last reference) or -1 (immortal), so the count is one
+    /// atomic add or sub after a read of the word (rt.retain_add, rt.release_sub, Threads.cs). The value's exact types when
+    /// the type sets know them, else every cycle-capable and part type its static type admits. IL2WASM_NO_LOOPFREE_COUNTS=1:
+    /// the compare-and-swap loop everywhere.</summary>
+    bool CountWithoutLoop(Node v)
+    {
+        if (s_noLoopFree || !IlCompiler.ThreadBuild || LateMethod) return false;
+        return C.CountWithoutLoopAt(_body.Method, v);
+    }
+    static readonly bool s_noLoopFree = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LOOPFREE_COUNTS") == "1";
+
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
     WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? C.ReleasePlain : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
