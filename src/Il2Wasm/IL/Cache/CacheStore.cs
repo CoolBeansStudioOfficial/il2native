@@ -99,6 +99,8 @@ public sealed class CacheStore : IDisposable
     }
 
     public CacheMode Mode => _settings.Mode;
+    /// <summary>The switches this store was opened with (the compile's, taken once at its start).</summary>
+    public CacheSettings Settings => _settings;
     public CacheStats Stats { get; } = new();
 
     string TierDir(Tier t) => Path.Combine(_configDir, (t == Tier.Framework ? "fw-" : "prog-") + _config.TierHash(t));
