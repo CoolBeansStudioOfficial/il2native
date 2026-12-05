@@ -49,7 +49,7 @@ fix; against the same-source .NET build both modules are byte-identical).
 Before shift 2's fix, the self-hosted module failed on both programs (ArgumentNullException in Groups.cs BuildGraph):
 a miscompile on main of byref-like local keeps after IR inlining (repro f586 in shift 2's range, fixed in Ir/Ownership.cs).
 The self-hosted compiler is 22-25 times slower than NativeAOT-LLVM's build and holds 3-4 times its memory. That gap is
-proof 3's open item; the memory part is what this shift's split addresses, the time part is mostly not (section 2.7).
+proof 3's open item; the memory part is what this shift's split addresses, the time part needs its own profile (1.2a, by phase, below).
 
 ### 1.3 Why the self-hosted compiler keeps every round: the groups of the self-compile
 
