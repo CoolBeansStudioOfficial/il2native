@@ -711,9 +711,32 @@ threads depends on scheduling (Q7); single-threaded and correctly synchronized p
 
 SPEC 4.4 says that inside an inline finalizer `Thread.CurrentThread` reports a finalizer thread (`ManagedThreadId` 2,
 `Name` null, `IsBackground` true, its own `[ThreadStatic]` and `AsyncLocal` state) and that a finalizer that would block
-on a lock the interrupted code holds is reported to the host and ends the instance. **This is not implemented**: no
-finalizer context exists in the runtime; a finalizer runs as ordinary code on the releasing thread. An exception that
-escapes an inline finalizer is not handled by a rule of its own either (Q12).
+on a lock the interrupted code holds is reported to the host and ends the instance. `Boundary/FinalizerThread.cs` does it:
+
+- Every finalizer call (a single object's destroy, `Lower/Finalizers.cs` `EmitFinalizerCall`, and a group member's,
+  `Lower/Groups.cs` `EmitArenaFinalize`) is `FinalizerThread.Enter`, the call inside a `try_table`, `FinalizerThread.Leave`.
+  Only destroys that run a finalizer pay; the memory model sees Enter and Leave among a finalizer's destroy targets
+  (`ProgramSolution.DestroyTargets`), and the solver roots them once a constructed type has a finalizer.
+- Enter (at depth 0) exchanges the thread statics with the finalizer thread's block (`Rt.FinSwap`, the generated
+  `rt.fin_swap`: each block of thread statics of a type outside `Il2Wasm.Runtime`, the current thread's at `__tls_base` in
+  the threaded build, a static block without threads, with its place in the static block `rt.fin.statics`); Leave
+  exchanges them back. So `Thread.CurrentThread` is the finalizer thread's (`Thread.InitializeCurrentThread` makes it
+  with id 2, `IsBackground`, no name), and with it its `ExecutionContext` (AsyncLocal), `SynchronizationContext`,
+  `ManagedThreadId.Current` and every `[ThreadStatic]`. The block stays from one finalizer to the next (a thread's
+  statics do) and is reachable from the statics. The runtime's own thread statics stay the real thread's. Not exchanged:
+  thread statics of shared canonical code (DynTypes' thread blocks).
+- One finalizer thread, as in .NET: with threads, a thread whose release runs a finalizer while another thread runs one
+  waits for it (`s_host`); a finalizer's release that runs another nests (`s_depth`). Threads the program starts get ids
+  from 3 (`Threads.NewId`). Known limit: if the running finalizer waits for a lock the waiting thread holds, both wait.
+- Monitor records the finalizer thread's id (`FinalizerThread.MonitorOwner`); Lock goes by `ManagedThreadId.Current`,
+  which is the finalizer thread's there. A wait with no timeout for a lock the interrupted thread holds (or, without
+  threads, for any lock not the waiter's) reports an InvalidOperationException to the host and ends the instance
+  (`CheckBlock`: Monitor's `Take`, and Lock.cs's wait by a manifest edit). A wait with a timeout times out.
+- An exception that escapes a finalizer is reported to the host and ends the instance (`FinalizerThread.Escaped`: the
+  report, then a trap; host/run.mjs ends quietly on a trap after a report).
+
+.NET 11's own ids differ from SPEC 4.4's: under .NET 11 the finalizer thread is 1 and the main thread 2 (measured
+2026-12-05); il2wasm follows the spec (main 1, finalizer 2). Tests f660-f664 and t660.
 
 ---
 
@@ -861,15 +884,15 @@ amended to match.
 | Q2 | The drop check stays in the fallback only. |
 | Q3 | The run-time owner-chain search (at most 8 steps, a constant bound) stays in the fallback. |
 | Q4 | Borrow-returning specializations are allowed where every caller borrows; the method's own entry returns owned (SPEC 4.1). |
-| Q5 | A finalizer that would block on a lock the interrupted code holds is reported to the host and ends the instance (SPEC 4.4; not implemented, 6.9). |
-| Q6 | The finalizer thread: `ManagedThreadId` 2, `Name` null, `IsBackground` true (SPEC 4.4; not implemented, 6.9). |
+| Q5 | A finalizer that would block on a lock the interrupted code holds is reported to the host and ends the instance (SPEC 4.4; 6.9). |
+| Q6 | The finalizer thread: `ManagedThreadId` 2, `Name` null, `IsBackground` true (SPEC 4.4; 6.9). |
 | Q7 | Scheduling-dependent free order for racy releases of shared objects is allowed; single-threaded and correctly synchronized programs stay deterministic. |
 | Q8 | The call rule's "further calls": an inlined call and a cheap intrinsic are not further calls; exceptional paths are; the rule covers `this` and structs with references (4.3). |
 | Q9 | Size decides specialization (deterministic); executed counts only tune the caps (4.4). |
 | Q10 | `Published` plain counts on a static hand-off proof are accepted in principle, verified by the checked build (not implemented, 2.4). |
 | Q11 | Persistent static graphs are never freed and their finalizers never run, as under .NET. |
-| Q12 | An exception that escapes an inline finalizer ends the instance (reported to the host), as it ends the process under .NET (not implemented, 6.9). |
-| Q13 | The finalizer context has its own `[ThreadStatic]` and `AsyncLocal` state (SPEC 4.4; not implemented, 6.9). |
+| Q12 | An exception that escapes an inline finalizer ends the instance (reported to the host), as it ends the process under .NET (6.9). |
+| Q13 | The finalizer context has its own `[ThreadStatic]` and `AsyncLocal` state (SPEC 4.4; 6.9). |
 | Q14 | The analysis budget (at most 20% of build time, at most 25% more peak memory) is accepted as a target; the whole build still has to shrink toward NativeAOT-LLVM's. |
 
 Later rulings that bear on this file: merged cycle groups get a static fix and the drop check is all-or-nothing, with no

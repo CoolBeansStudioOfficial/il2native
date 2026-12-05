@@ -53,10 +53,10 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    mode is a measurement mode, not shipped.
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
    tests/Godot/*/README.md). Also open: MSBuild restore in the browser.
-5. **Finalizer thread identity (SPEC 4.4) is not implemented.** Inside an inline finalizer, `Thread.CurrentThread`
-   should report a finalizer thread (ManagedThreadId 2, its own thread statics). A finalizer that would block on a lock
-   the interrupted code holds, or that lets an exception escape, should be reported to the host and end the instance.
-   None of this exists yet (docs/MEMORY-IR.md 6.9).
+5. **Finalizer thread identity (SPEC 4.4)** is implemented (Boundary/FinalizerThread.cs, docs/MEMORY-IR.md 6.9; tests
+   f660-f664, t660). Open: .NET 11 numbers its finalizer thread 1 and its main thread 2, where SPEC 4.4 says the
+   finalizer thread is 2 (il2wasm follows the spec); thread statics of shared canonical code are not exchanged; with
+   threads, a finalizer that waits for a lock held by a thread waiting to run a finalizer waits for ever.
 
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
