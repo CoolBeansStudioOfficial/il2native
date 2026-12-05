@@ -94,6 +94,7 @@ public sealed class FlowFacts
     public readonly List<TypeDesc> NamedTypes = [];
     public readonly List<FlowMake> Makes = [];
     public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0 || Makes.Count > 0;
+    public override string ToString() => $"flow facts: {Edges.Count} edges, {Sinks.Count} sinks, {Makes.Count} makes";
 }
 
 /// <summary>The local part of the type flow: from one method's SSA body, the Type values its reflection calls ask of
@@ -132,7 +133,13 @@ sealed class FlowBuilder
         return null;
     }
 
-    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; }
+    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; _engine = RoundFacts.Current != null; }
+
+    /// <summary>Inside the dataflow engine (docs/design/SHIFT-6.md 3.1): an argument still Top has no contribution yet, so a reflection call
+    /// whose name or binding flags is Top asks for nothing yet (the optimistic end), rather than for any name; it is made again when the
+    /// argument descends. The rounds never see Top here, so their behaviour is unchanged.</summary>
+    readonly bool _engine;
+    bool _topArg;
 
     static bool IsTypeType(TypeDesc? t) => t is MetadataType { Name: var _ } m && m.GetNamespace() == "System" && m.GetName() is "Type" or "RuntimeType"
         || t is MetadataType m2 && m2.GetNamespace() == "System.Reflection" && m2.GetName() == "TypeInfo";
@@ -389,6 +396,16 @@ sealed class FlowBuilder
 
     void CallFacts(Node n, MethodDesc c)
     {
+        int sinks = Facts.Sinks.Count;
+        _topArg = false;
+        CallFactsCore(n, c);
+        // (a sink asked with a Top name or flags: nothing yet, see _engine)
+        if (_topArg && Facts.Sinks.Count > sinks) Facts.Sinks.RemoveRange(sinks, Facts.Sinks.Count - sinks);
+        _topArg = false;
+    }
+
+    void CallFactsCore(Node n, MethodDesc c)
+    {
         var sig = c.Signature;
         int off = sig.IsStatic ? 0 : 1;
         // (every Type argument goes to its parameter, a Type receiver to the callee's `this`)
@@ -473,6 +490,7 @@ sealed class FlowBuilder
     long? ConstArg(Node n, int i)
     {
         var v = _s.Operand(n, i);
+        if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.IsConst ? v.V : null;
     }
 
@@ -481,6 +499,7 @@ sealed class FlowBuilder
         var a = n.A[i];
         if (a.Op == Opc.LdStr && a.X is string s) return s;
         var v = _s.Operand(n, i);
+        if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.Obj as string;
     }
 
