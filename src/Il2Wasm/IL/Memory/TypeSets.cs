@@ -756,7 +756,6 @@ public sealed partial class ProgramSolution
     static readonly bool s_noCtorInit = Environment.GetEnvironmentVariable("IL2WASM_NO_CTOR_INIT") == "1";
     readonly Dictionary<MethodDesc, (FieldDesc F, int P)[]> _ctorInits = new();
     readonly Dictionary<FieldDesc, bool> _initField = new();
-    bool? _ctorReflSets;
 
     /// <summary>The constructor's own-parameter stores: field and parameter number (this is 0).</summary>
     (FieldDesc F, int P)[] CtorInits(MethodDesc ctor)
@@ -786,10 +785,9 @@ public sealed partial class ProgramSolution
         {
             if (!f.IsStatic && !f.FieldType.IsValueType && !f.FieldType.IsPointer && !f.FieldType.IsByRef && f.FieldType is not ArrayType)
             {
-                _ctorReflSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
                 var typical = MemKey.Field(f);
-                if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn0 && f.ToString()!.Contains(tn0)) Console.Error.WriteLine("ctorinit: " + f + " reflSets " + _ctorReflSets + " addr " + StoreIdx.AddrFields.Contains(typical));
-                if (_ctorReflSets != true && !StoreIdx.AddrFields.Contains(typical))
+                if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn0 && f.ToString()!.Contains(tn0)) Console.Error.WriteLine("ctorinit: " + f + " reflSets " + ReflectionSettable(f) + " addr " + StoreIdx.AddrFields.Contains(typical));
+                if (!ReflectionSettable(f) && !StoreIdx.AddrFields.Contains(typical))
                 {
                     var stores = StoresOfKey(typical);
                     ok = stores.Count > 0 && stores.All(x => x.N == 1 && x.M.IsConstructor && CtorInits(x.M).Any(c => c.F.GetTypicalFieldDefinition() == f.GetTypicalFieldDefinition()));
