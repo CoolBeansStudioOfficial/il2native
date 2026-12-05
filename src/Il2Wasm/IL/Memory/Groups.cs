@@ -372,7 +372,8 @@ public sealed partial class ProgramSolution
         // ---- shift 5's hook E (docs/design/SHIFT-5.md 2.2a, Memory/DelegateSites.cs): a delegate value's set may hold
         // pseudo-type ids (a delegate type D with one target type), after the constructed types' ids. Each gets a node of its
         // own that has D's slots but its own target hub, whose edges go to that target type only; a set's pseudo id points
-        // at that node. With no pseudo-types (the stub) nothing changes.
+        // at that node. Off unless ProgramSolution.DelegatePseudoOn (and the delegate model) is on; with no pseudo-types
+        // nothing changes.
 
         readonly Dictionary<int, int> _pseudoNode = new();     // pseudo id -> its node
         readonly Dictionary<int, int> _pseudoType = new();     // its node -> D's type index
@@ -394,7 +395,7 @@ public sealed partial class ProgramSolution
         /// <summary>The pseudo-types' nodes, before the graph is built (so the sets' nodes can point at them).</summary>
         void PseudoNodes()
         {
-            if (!S.DelegateModelOn) return;
+            if (!ProgramSolution.DelegatePseudoOn || !S.DelegateModelOn) return;
             foreach (var (p, d, _) in S.DelegatePseudoTypes)
             {
                 int di = TypeIndex(d);
