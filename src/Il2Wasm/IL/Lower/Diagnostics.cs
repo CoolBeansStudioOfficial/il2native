@@ -70,7 +70,7 @@ namespace Il2Wasm.IL.Lower
         internal int LoweringPos = -1;
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
-        { Q2?.Note('W', id + " " + message); Diagnostics.Add(Locate(new Diagnostic(severity, id, message), at, ilOffset)); }
+            => Diagnostics.Add(Locate(new Diagnostic(severity, id, message), at, ilOffset));
 
         internal void Warn(string id, string message, MethodDesc? at = null, int ilOffset = 0) => Report(DiagnosticSeverity.Warning, id, message, at, ilOffset);
 
