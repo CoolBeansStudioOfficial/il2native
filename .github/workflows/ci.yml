@@ -1,57 +1,55 @@
-# Builds the compiler and the framework (tools/build-corelib.mjs: CoreLib from dotnet/runtime's sources at the pinned
-# tag, fetched and cached, plus the stock browser-wasm runtime pack's IL), then runs the IL tests in the shipped and the
-# checked build (freed memory poisoned, counts verified); the second job runs the cycles and threads suites.
+# On every push to main or to an agent's work/** branch, and on pull requests: the retired-compiler check, then the IL
+# tests split over runners (IL2WASM_SHARD=i/n by a hash of each program's name) in the shipped and the checked build
+# (freed memory poisoned, counts verified), and the cycles and threads suites. docs/STATUS.md says what each covers.
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, 'work/**']
   pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  tests:
-    runs-on: windows-latest
-    timeout-minutes: 120
+  retired:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 11.0.x
-          dotnet-quality: preview
-      # (global.json asks for the released 11.0.100; until the runners' feed has it, the newest 11.0 SDK there is builds)
-      - run: Remove-Item global.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       # cs2wasm (the C#-source compiler) is retired for good: fail if any of it comes back (docs/STATUS.md)
       - run: node tools/retired-check.mjs
-      - uses: actions/cache@v4
-        with:
-          path: ~\AppData\Local\il2wasm
-          key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Upstream/**/manifest.txt') }}
-      - run: dotnet build il2wasm.sln -c Release --nologo
-      - run: node tools/build-corelib.mjs
-      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
-      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
-        env:
-          IL2WASM_IL_CHECKED: '1'
-  # the suites the runner runs only by name: cycle groups and threads (each program under .NET and il2wasm, as above)
-  suites:
+  tests:
+    needs: retired
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+        mode: [shipped, checked]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 11.0.x
-          dotnet-quality: preview
-      - run: Remove-Item global.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/cache@v4
-        with:
-          path: ~\AppData\Local\il2wasm
-          key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Upstream/**/manifest.txt') }}
-      - run: dotnet build il2wasm.sln -c Release --nologo
-      - run: node tools/build-corelib.mjs
-      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe cycles
-      - run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe threads
+      - uses: ./.github/actions/setup
+      - name: IL tests ${{ matrix.mode }} ${{ matrix.shard }}/6
+        shell: pwsh
+        env:
+          IL2WASM_SHARD: ${{ matrix.shard }}/6
+          DOTNET_GCHeapHardLimit: '0x200000000'
+        run: |
+          if ('${{ matrix.mode }}' -eq 'checked') { $env:IL2WASM_IL_CHECKED = '1' }
+          tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
+  suites:
+    needs: retired
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [cycles, threads]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: IL tests ${{ matrix.suite }}
+        shell: pwsh
+        env:
+          DOTNET_GCHeapHardLimit: '0x200000000'
+        run: tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe ${{ matrix.suite }}

@@ -27,6 +27,7 @@
 //   --commit <sha>      default the pinned commit below
 //   --checkout <dir>    use an existing checkout of that commit instead of fetching
 //   --filter <regex>    only the cases whose id matches
+//   --shard <i>/<n>     only every n-th case from the i-th (a CI shard)
 //   --par <n>           processes at once (builds, oracle runs, module runs); default half the cores
 //   --runs <n>          oracle runs per case (default 3)
 //   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET; linux-x64 on
@@ -197,7 +198,8 @@ async function extract() {
 function loadCases() {
   const all = readJson(join(work, 'cases.json'), null);
   if (!all) { console.error(`no ${join(work, 'cases.json')}: run extract first`); process.exit(1); }
-  return all.filter((c) => !filter || filter.test(c.id) || c.aliases.some((a) => filter.test(a)));
+  const [si, sn] = (opt('--shard', '0/1')).split('/').map(Number);
+  return all.filter((c, i) => (!filter || filter.test(c.id) || c.aliases.some((a) => filter.test(a))) && i % sn === si);
 }
 
 // ---- setup: the oracle's runtime ----

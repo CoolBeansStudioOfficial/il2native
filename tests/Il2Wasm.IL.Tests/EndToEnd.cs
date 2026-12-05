@@ -209,6 +209,7 @@ static class EndToEnd
             var name = Path.GetFileNameWithoutExtension(file);
             if (!all && !c.WantsProgram(name)) continue;
             if (only.Length > 0 && !name.StartsWith(only)) continue;
+            if (all && !Checks.InShard(name)) continue;
             if (all && Environment.GetEnvironmentVariable("IL2WASM_ONLY") is { Length: > 0 } onlyEnv && !onlyEnv.Split(',').Any(o => name.StartsWith(o))) continue;
             var src = File.ReadAllText(file);
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan

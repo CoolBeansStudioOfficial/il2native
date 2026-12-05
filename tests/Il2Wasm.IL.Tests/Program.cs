@@ -45,19 +45,23 @@ var filter = args.Length > 0 ? args[0] : "";
 var c = new Checks(filter);
 try
 {
-    if (c.Wants("types")) TypeSystemChecks.Run(c);
-    if (c.Wants("import")) ImporterChecks.Run(c);
-    if (c.Wants("solver")) SolverChecks.Run(c);
-    if (c.Wants("borrows")) BorrowChecks.Run(c);
-    if (c.Wants("sigs")) SignatureChecks.Run(c);
-    if (c.Wants("groups")) GroupChecks.Run(c);
+    // (IL2WASM_SHARD=i/n: the programs whose name falls in shard i of n; the checks that are no program run in shard 0 only)
+    if (Checks.FirstShard)
+    {
+        if (c.Wants("types")) TypeSystemChecks.Run(c);
+        if (c.Wants("import")) ImporterChecks.Run(c);
+        if (c.Wants("solver")) SolverChecks.Run(c);
+        if (c.Wants("borrows")) BorrowChecks.Run(c);
+        if (c.Wants("sigs")) SignatureChecks.Run(c);
+        if (c.Wants("groups")) GroupChecks.Run(c);
+    }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
-    if (c.Wants("plugins")) { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }
+    if (c.Wants("plugins") && Checks.FirstShard) { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }
     if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name; CI runs it in its own job)
     // (only by name, "threads" or a program's "tNNN"; CI runs it in its own job)
     if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);
-    if (RuntimePrograms.Wants(filter)) RuntimePrograms.Run(c, filter);
+    if (RuntimePrograms.Wants(filter) && Checks.FirstShard) RuntimePrograms.Run(c, filter);
 }
 finally { try { Directory.Delete(Build.Dir, true); } catch { } }
 Console.WriteLine($"{c.Passed} passed, {c.Failed} failed");
@@ -69,7 +73,11 @@ sealed class Checks(string filter)
     string _section = "";
     public bool Wants(string group) => filter.Length == 0 || group.Contains(filter) || filter.Contains(group) || group == "e2e" && char.IsDigit(filter[0]) || group == "fw" && filter.StartsWith("f");
     /// <summary>A program by name: all, or those the filter (a number prefix: "03") names.</summary>
-    public bool WantsProgram(string name) => filter.Length == 0 || filter is "e2e" or "fw" || name.StartsWith(filter);
+    public bool WantsProgram(string name) => InShard(name) && (filter.Length == 0 || filter is "e2e" or "fw" || name.StartsWith(filter));
+    static readonly (int I, int N) s_shard = Environment.GetEnvironmentVariable("IL2WASM_SHARD") is { } sh && sh.Split('/') is [var i, var n] ? (int.Parse(i), int.Parse(n)) : (0, 1);
+    public static bool FirstShard => s_shard.I == 0;
+    /// <summary>IL2WASM_SHARD=i/n: a program is in shard (a stable hash of its name) mod n.</summary>
+    public static bool InShard(string name) { uint h = 2166136261; foreach (char ch in name) h = (h ^ ch) * 16777619; return h % (uint)s_shard.N == (uint)s_shard.I; }
     public void Section(string s) { _section = s; Console.WriteLine("== " + s); }
     public void Info(string s) => Console.WriteLine("   " + s);
     public void True(string what, bool ok) => Report(what, ok, "");
