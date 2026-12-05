@@ -362,6 +362,7 @@ when each listed commit is on main or merged together in `work/integrate`.
 | SetFamily in FunctionFor, VariantFor | Lower/IlCompiler.cs (shift 6) | D | asked 2026-12-05 |
 | T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
 | B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
+| B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
 | IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
 | B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | approved, patch to impl-1-parallel |
