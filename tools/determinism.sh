@@ -15,6 +15,8 @@ export IL2WASM_FRAMEWORK="$(pwd -W 2>/dev/null || pwd)/artifacts/framework"
 T=tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.dll
 echo "det $label commit $(git rev-parse --short=8 HEAD)"
 echo "$(sha256sum artifacts/framework/System.Private.CoreLib.dll | cut -c1-16) corelib"
+# (framework.txt: the size and sha256 of every file of the framework, CoreLib's PDB and the libraries built from source included)
+echo "$(sha256sum artifacts/framework/framework.txt | cut -c1-16) framework"
 # (a module that did not compile is an error, not a line that could match the other machine's)
 status=0
 sum() { [ -s "$1" ] || { echo "MISSING $2 (did not compile)"; status=1; return; }; echo "$(sha256sum "$1" | cut -c1-16) $2 ($(stat -c %s "$1") B)"; }
