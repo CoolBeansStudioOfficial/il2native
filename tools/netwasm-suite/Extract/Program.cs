@@ -42,6 +42,9 @@ var trees = files.Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), pa
 var ev = new Evaluator(trees) { ResourceRoot = testRoot, RepositoryRoot = checkout };
 var notCases = new List<JsonObject>();
 var reached = 0;
+// the evaluator recurses deeply (a call or expression depth of up to 1000): run sections 1 and 2 on a thread with a stack
+// far larger than a main thread's, which is 1 MiB on Windows
+OnLargeStack(() => {
 foreach (var type in ev.AllTypes.OrderBy(t => t.SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(t => t.SpanStart))
     foreach (var m in type.Members.OfType<MethodDeclarationSyntax>())
     {
@@ -172,6 +175,7 @@ foreach (var manifest in Directory.EnumerateFiles(fixturesDir, "*.case.json", Se
     };
     Add(ci);
 }
+});
 
 // ---- 3. the open-source programs of eng/open-source-suts (MIT) ----
 var sutRoot = Path.Combine(checkout, "eng", "open-source-suts");
@@ -410,6 +414,15 @@ CaseInfo FromFixture(Obj o, string test, string file, bool skipped)
         Skipped = skipped,
     };
     return ci;
+}
+
+static void OnLargeStack(Action body)
+{
+    System.Runtime.ExceptionServices.ExceptionDispatchInfo? error = null;
+    var t = new Thread(() => { try { body(); } catch (Exception e) { error = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e); } }, 1 << 30);
+    t.Start();
+    t.Join();
+    error?.Throw();
 }
 
 static string? Try(Func<string?> f) { try { return f(); } catch (Unsupported) { return null; } }
