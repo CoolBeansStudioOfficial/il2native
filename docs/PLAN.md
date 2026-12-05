@@ -214,3 +214,36 @@ framework:
 3. Restart web-bindings from docs/WEB-BINDINGS.md, and continue web-http's page-thread completions.
 4. When a design lands, start its implementers, one per piece, each owning its files.
 5. Keep docs/STATUS.md current after every merge to main.
+
+## 8. Coordinator notes (standing owner decisions not written elsewhere)
+
+These were kept in the previous coordinator's local notes and are recorded here for the lead in the cloud. docs/STATUS.md's
+"Rules the owner set" section still applies in full.
+
+- **Keep going.** Work through the spec without stopping after each feature, until the spec is met. Stop early only
+  for an owner decision or an action that needs permission.
+- **What "beat NativeAOT" means:** compare against NativeAOT-LLVM's WebAssembly build in the same engine, never the
+  native exe. All output must be faster, smaller and use less memory, with no frame spikes. Steer by frame times
+  (tools/frames.mjs), not by the self-hosted compiler alone.
+- **Reference-count removal:** aim for as near 100% as possible (95% is only Lobster's figure). Finish ownership
+  before tuning the runtime. When asked whether the target is met, answer yes or no first.
+- **NetWasm bar:** every case passes. The only exception is a difference in finalizer timing. Never call a failure
+  acceptable.
+- **Size:** the goal is below NetWasm's hello world (28,383 B raw). Never shrink a default (stack size, memory limits)
+  to hit a number; find the structural fix. Don't spend days on a lever worth a few KB, and don't lose compile time
+  for size.
+- **Compile time and RAM are first-class.** Cap big builds, and form a hypothesis before running an experiment.
+- **Quality first:** fix wrong behaviour before building new subsystems. In a merged cycle group, use a static fix,
+  never a partial drop.
+- **Memory-model rulings (2026-11-23):**
+  - the call hand-off rule;
+  - cycles: measure, then decide;
+  - finalizers run inline, with the finalizer thread's identity emulated (now the .NET 11 ids: finalizer 1, main 2).
+- **System.Console** stays stock IL; its write path is lowered by an IL pattern rule.
+- **Agents:** use Opus, and run every agent as a cloud session. Briefs are self-contained, because a cloud session
+  sees only the repository: the task, the files it owns, `work/<task>`, the toolchain setup, the owner rules, verifying
+  in the container, "WIP:" for unfinished commits, and the report in the commit message and STATUS. Cloud sessions
+  send nothing back when they finish; read their branches.
+- **Git:** never force-push another session's branch. `backup/*` branches hold commits that existed only on the old
+  desk: `backup/csc-lv-ff339ba5` (a checked-mode use-after-free fix, on top of `claude/csc-lv`) and
+  `backup/speed-dispatch-8f68d299` (the original WIP of speed-dispatch, before that session split it into commits).
