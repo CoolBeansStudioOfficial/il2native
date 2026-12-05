@@ -30,6 +30,9 @@ namespace Il2Wasm.IL.Lower;
 public sealed partial class IlCompiler
 {
     public static bool NoThreads = Environment.GetEnvironmentVariable("IL2WASM_NO_THREADS") == "1";
+    /// <summary>A module that runs no thread declares unshared memory (IL2WASM_UNSHARED_MEMORY=1; off by default until the hosts read
+    /// the module's memory flag, lead DECISION coord/shift-3-counts 21:45).</summary>
+    internal static bool UnsharedMemory = Environment.GetEnvironmentVariable("IL2WASM_UNSHARED_MEMORY") == "1";
     static readonly bool s_traceThreads = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_TRACE") == "1";
     /// <summary>This compile is the threaded build.</summary>
     internal static bool ThreadBuild => Ir.Constants.Threads;
@@ -654,7 +657,12 @@ public sealed partial class IlCompiler
     /// <summary>Finish's end, the threaded build: the worker's start and the parking exports (SPEC 7.2).</summary>
     void EmitThreadEntry()
     {
-        if (!ThreadBuild) return;
+        // (a module that runs no thread, IL2WASM_NO_THREADS or the build without threads: unshared memory, so a host
+        // needs no cross-origin isolation and Web APIs take views instead of copies. Its Atomic.Wait32 is lowered to
+        // "timed out" (IlCompiler.TryIntrinsic) and EventLoop.Wait32 sleeps through the host, so no memory.atomic.wait,
+        // which traps on unshared memory, runs; the other atomic instructions are valid on it. Lead DECISION 21:45: behind
+        // IL2WASM_UNSHARED_MEMORY=1 until every host reads the module's memory flag, then on by default)
+        if (!ThreadBuild) { if (UnsharedMemory) Module.MemoryShared = false; return; }
         void Export(string name, string method)
         {
             var target = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Threads", method));
@@ -701,7 +709,7 @@ public sealed partial class IlCompiler
     /// thread statics.</summary>
     void EmitThreadsLate()
     {
-        if (!ThreadBuild) return;
+        if (!ThreadBuild) { CheckNoWaits(); return; }
         AtomicCounts();
         if (_releaseThreadStatics != null)
         {
@@ -726,6 +734,22 @@ public sealed partial class IlCompiler
             }
             // (the blocks a thread made for made instances of shared canonical code, DynTypes.ReleaseThreadBlocks)
             if (_releaseDynThread != null) e.Call(_releaseDynThread);
+        }
+    }
+
+    /// <summary>A module with unshared memory runs no memory.atomic.wait (it traps there): the build without threads lowers
+    /// Atomic.Wait32 to "timed out" and its event loop sleeps through the host. Checked here, at the end of generation, so a
+    /// later change that brings one in fails the compile instead of a page. (il2wasm.safepoint, made for the state exports,
+    /// waits only while a park is requested, which a module with no worker never waits for: host/state.mjs's park.)</summary>
+    void CheckNoWaits()
+    {
+        if (Module.MemoryShared) return;
+        foreach (var f in Module.Functions)
+        {
+            if (f.IsImport || f.Name == "il2wasm.safepoint") continue;
+            foreach (var ins in f.Body)
+                if (ins.Op is WOp.MemoryAtomicWait32 or WOp.MemoryAtomicWait64)
+                    throw new InvalidOperationException($"memory.atomic.wait in {f.Name} of a module with unshared memory (IL2WASM_UNSHARED_MEMORY): it would trap");
         }
     }
 
