@@ -22,6 +22,8 @@ sealed partial class FunctionLowering
     /// without the call that checks them.</summary>
     readonly HashSet<Node> _inBounds;
     readonly Body _body;
+    /// <summary>The method lowered.</summary>
+    internal MethodDesc Method => _body.Method;
     readonly MethodPlan _own;
     readonly WasmFunction _fn;
     readonly Emitter E;

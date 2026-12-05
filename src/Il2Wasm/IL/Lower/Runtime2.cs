@@ -216,6 +216,13 @@ public sealed partial class IlCompiler
         TypeDesc? T0() => m.Instantiation.Length > 0 ? m.Instantiation[0] : null;
         switch (type + "." + name)
         {
+            // (the assembly of the method that calls it, known here: CoreCLR walks the stack to it. The IR inliner does
+            // not splice a body with this call into another method: Ir/Inline.cs's CallsExecutingAssembly)
+            case "System.Reflection.Assembly.GetExecutingAssembly" when Inline.IsExecutingAssembly(m):
+                _assembliesWanted = true;
+                e.I32(fl.Method.GetTypicalMethodDefinition() is EcmaMethod caller ? AssemblyIndex(caller.Module) : 0);
+                e.Call(FunctionFor(CoreMethod("System.Reflection", "RuntimeAssembly", "OfIndex")));
+                break;
             case "System.Runtime.CompilerServices.Unsafe.AsPointer":
             case "System.Runtime.CompilerServices.Unsafe.AsRef":
                 fl.PushArgs(n); break;
