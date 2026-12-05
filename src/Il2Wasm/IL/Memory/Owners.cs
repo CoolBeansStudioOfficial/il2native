@@ -92,6 +92,9 @@ public sealed class MethodOwners
     public Prov[] ParamProv = [];
     public Prov ResultProv = Prov.Top;
     public AccessPath? ResultPath;
+    /// <summary>The result is fresh and its reachable slots hold only fresh or frozen values (Groups' isolated value;
+    /// shift 3's IsFreshResult, SHIFT-2.md 5.7).</summary>
+    public bool ResultIsolated;
     /// <summary>Sorted, at most 64 entries; past the cap one wild entry per key (today's Mods).</summary>
     public IReadOnlyList<SlotRef> Writes = [];
     /// <summary>The slots the method leaves cleared after reading them (2.4).</summary>

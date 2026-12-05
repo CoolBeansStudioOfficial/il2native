@@ -1,7 +1,7 @@
 # Shift 2: one ownership, uniqueness and acyclicity inference
 
-Design lead: `design-lead-2`. Thread `shift-2`, branch `work/shift-2`. Status: **DESIGN READY** (2026-12-05), waiting for
-the lead's `APPROVED` or `CHANGES`. This file is the single source of truth for the shift; implementers ask in
+Design lead: `design-lead-2`. Thread `shift-2`, branch `work/shift-2`. Status: **APPROVED** (2026-12-05, with the lead's points
+folded in: targets 1.2a, the seams 5.6 and 5.7, R5 as the next step). This file is the single source of truth for the shift; implementers ask in
 `shift-2-<piece>` and the answer lands here.
 
 Binding: docs/SPEC.md, docs/AGENTS.md section 2, docs/MEMORY-IR.md section 11 (no partial drop, the drop check
@@ -49,6 +49,18 @@ Scripts and raw outputs: `tools/rc-share.mjs` (piece 5) will make this one comma
 Static share by category (bench linq module, 7,516 count sites left): Unwind 28%, Generic 18%, untagged 16%, Destroy
 11%, ArgAfterCall 7.5%, StoreOld 6%, StoreRetain 5%, Phi 3%, flips 4%.
 
+### 1.2a Targets (lead APPROVED, point 1)
+
+Every piece reports against these, measured by piece 5's `tools/rc-share.mjs` against main in the same container:
+
+- **avoidable executed share ≥ 97% on every bench kernel and frames scene** (bigdrop and collections included; main:
+  70.0% to 99.9%);
+- **static share without runtime and generated code: 75–85%** (main: 58.6% to 63.9%), reported beside the executed one;
+- **frames tree: 0 Fallback store sites** (main: 2, the `Entity` component in the arena);
+- **frames mean and worst frame times no worse than main on any scene**, and `tools/bench-ab.mjs` no slower on any
+  benchmark (AGENTS.md section 2);
+- compile time within 5% of main on the bench and the self-build (3.4).
+
 ### 1.3 Which proof removes what
 
 Each plan build with one switch off, the same naive baseline (executed / static):
@@ -92,8 +104,9 @@ Readings:
 
 ## 2. The design
 
-One whole-program inference, `Owners` (`src/Il2Wasm/IL/Memory/Owners.cs`), solved once per round in the solve phase
-after the type sets and before signatures, groups and thread escape. Every pass that today asks a type-based alias
+One whole-program inference, `Owners` (`src/Il2Wasm/IL/Memory/Owners.cs`), solved in the solve phase after the type
+sets and before signatures, groups and thread escape (today once per round; after shift 6's engine, once after its
+fixed point and again on a resume, SHIFT-6.md 2.5). Every pass that today asks a type-based alias
 question, a freshness question or an "is this a copy" question asks `OwnerFacts` instead. It is a monotone may-analysis
 over finite lattices (sets that only grow), so it has a unique least fixed point and does not depend on worklist order
 (MEMORY-IR 3.1, 3.5). No run-time check is added anywhere.
@@ -169,7 +182,9 @@ Shared at:
 5. a store the analysis cannot place: a raw reference store through a pointer (every key Shared), reflection's
    `FieldInfo.SetValue` (every field key Shared), an address store whose targets the type sets do not record, and
    **every key written by a method that was a late import in an earlier round** (late imports are outside the
-   solution; their seeds are known from the previous round, `ProgramFacts`).
+   solution; their seeds are known from the previous round, `ProgramFacts`). After shift 6's switch there are no late
+   imports: a request outside the graph that a shipped compile serves pessimistically makes every key that method may
+   write Shared (5.6).
 
 Three refinements, found by the prototype (2.8), keep the boundary from being needlessly coarse:
 
@@ -207,7 +222,10 @@ on any path. Then:
   is detached and whose callee stores the parameter get an owned variant regardless of the size rule's estimate.
 
 The churn compaction (`p = a[i]; if (alive) a[w++] = p;` then `RemoveRange`) is a move only with an index relation
-(`w ≤ i`, the old slot overwritten later); it is **out of scope** for this shift (risk R5) and stays counted.
+(`w ≤ i`, the old slot overwritten later); it is **out of scope** for this shift (risk R5, accepted by the lead) and
+stays counted. It is the **next step after this shift**: speed-churn measured the churn update loop at 100 us against
+NativeAOT's 70, and NativeAOT with the same two count updates written by hand at 117 us, so the whole remaining churn
+gap is the count on that store.
 
 ### 2.5 Acyclicity
 
@@ -293,6 +311,7 @@ public sealed class MethodOwners
     public Prov[] ParamProv = [];
     public Prov ResultProv;
     public AccessPath? ResultPath;
+    public bool ResultIsolated;                     // fresh and holding only fresh or frozen values (5.7)
     public IReadOnlyList<SlotRef> Writes = [];      // sorted, capped (2.7); Wild entry when capped
     public IReadOnlyList<SlotRef> Takes = [];
 }
@@ -452,6 +471,23 @@ the final facts; the helpers the plan picks become roots and the engine resumes.
 2.3 rule 5 (late imports' keys Shared) becomes "every store of a marked node is seen", and a late request served with
 Bottom facts in a shipped compile makes every key it may write Shared. `Memory/TypeSets.cs` is not shift 2's: shift 6's
 `values` piece may move it into `Reach/Dataflow/TypeSets.cs`.
+
+### 5.7 The seam with shift 3 (lead DECISION: one take analysis, owned by shift 2)
+
+Shift 2's core owns the take analysis; shift 3 consumes it through its `IOwnershipFacts` (SHIFT-3.md 2.5), which
+`OwnerFacts` implements once piece 1 lands (shift 3's interim detector in `Memory/Handoff.cs` is deleted then):
+
+| `IOwnershipFacts` (shift 3) | answered by (shift 2) |
+|---|---|
+| `Node? TakeAt(MethodDesc m, Node load)`: the store that leaves the slot cleared or overwritten, null when not a take | `BodyOwners.TakeOverwrite(load)` (2.4); the shape only, whatever the slot's sharing |
+| `bool ConsumesParam(MethodDesc m, int index)` | `Signatures.Of(m).Params[index] == HandOver` |
+| `bool UniqueLastUse(MethodDesc m, Node call, int arg)` | the argument is at its last use and `BodyOwners.DetachedAt(arg, call)` |
+| `bool IsFreshResult(MethodDesc callee)` | `MethodOwners.ResultProv.IsDetached && MethodOwners.ResultIsolated` |
+
+`MethodOwners` gains `bool ResultIsolated` (the result's reachable slots hold only fresh or frozen values: Groups'
+isolated value, computed by the core from 2.3's facts). A take on a slot another thread may reach is still reported:
+shift 3 lowers it as its atomic `rt.take_ref`; shift 2's planner (piece 3) uses only takes on slots no other thread
+reaches.
 
 ## 6. Risks
 
