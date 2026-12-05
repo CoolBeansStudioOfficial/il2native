@@ -168,6 +168,6 @@ not compile projects with compiled packages, so on 2026-11-23 it was replaced by
 **cs2wasm is retired for good. Do not restore it from git history, port code back from it, or add a second front end
 beside the IL one.** Every fix goes into the IL front end. `tools/retired-check.mjs` fails CI if its projects
 (`src/Cs2Wasm*`, `tests/Cs2Wasm*`, `tests/Il2Wasm.Tests`, `src/Il2Wasm.IL.Cli`) or its names come back. What was worth
-keeping is already in il2wasm: the runtime, the back end, the host, and the conformance programs. The repository and
-folder are still called `cs2wasm` only because of the GitHub URL. The old branches were pruned on 2026-12-05; main is the
+keeping is already in il2wasm: the runtime, the back end, the host, and the conformance programs. The GitHub repository is `il2wasm`; only older local
+clones may still sit in a folder called `cs2wasm`. The old branches were pruned on 2026-12-05; main is the
 only line of work.
