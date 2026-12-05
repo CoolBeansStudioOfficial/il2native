@@ -115,6 +115,18 @@ the framework build, the IL tests in default and checked mode, and cycles and th
 | `tools/` | Measurement, suites, the corelib build (`BuildCoreLib`, `CoreLibManifest`, `build-corelib.mjs`), and benchmark kernels (`*.cs`, cited by comments in the back end). |
 | `docs/` | Listed in docs/README.md. `docs/history/` holds the dated working notes. |
 
+## Unmerged work kept on branches
+
+On 2026-12-05 every branch was checked against main before it was pruned. Four hold work that is not on main and may be
+worth picking up. Each one is based on an older main, so rebase or port it rather than merging it as it is.
+
+| Branch | What it holds |
+|---|---|
+| `claude/nw-sidemodule` | System.IO.Compression.Brotli built from its Unix sources over libbrotli, as a side module on native/libc (BuildCoreLib's NativeLibs step, `tools/native.mjs framework`, f213 on that branch). Main still has Brotli as PlatformNotSupported. This bears on the NetWasm native-library failures. |
+| `claude/csc-lv` | A CsvHelper package probe (`tests/Packages/CsvProbe`) compared with .NET's output. |
+| `claude/churn-phases` | Free by size class (`rt.free<size>`, a speed experiment), churn split into frame scenes, and `IL2WASM_MEMSTATS=1` in netwasm-suite.mjs to keep each case's heap report (a leak audit). |
+| `claude/compile-speed` | Compile-time experiments: a rounds trace, a cap on the cast memo, per-section memory marks, and a converge mode (`IL2WASM_IL_CONVERGE`). |
+
 ## Rules the owner set
 
 These are standing decisions. Follow them unless the owner changes them.
@@ -157,5 +169,5 @@ not compile projects with compiled packages, so on 2026-11-23 it was replaced by
 beside the IL one.** Every fix goes into the IL front end. `tools/retired-check.mjs` fails CI if its projects
 (`src/Cs2Wasm*`, `tests/Cs2Wasm*`, `tests/Il2Wasm.Tests`, `src/Il2Wasm.IL.Cli`) or its names come back. What was worth
 keeping is already in il2wasm: the runtime, the back end, the host, and the conformance programs. The repository and
-folder are still called `cs2wasm` only because of the GitHub URL. Many old `claude/*` branches still carry the old
-compiler; they are history, and main is the only line of work.
+folder are still called `cs2wasm` only because of the GitHub URL. The old branches were pruned on 2026-12-05; main is the
+only line of work.
