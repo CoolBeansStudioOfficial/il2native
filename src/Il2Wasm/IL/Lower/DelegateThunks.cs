@@ -43,7 +43,7 @@ public sealed partial class IlCompiler
         bool any = false;
         foreach (var t in _types.ToList())
         {
-            if (!ThunkableDelegate(t)) continue;
+            if (!ThunkableDelegate(t, byRef: _objectArrayUsed)) continue;
             if (_objectArrayUsed && !_objectArrayThunks.ContainsKey(t))
             {
                 // (made by the dispatch at run time: its destructor and its dispatch cases are needed)
@@ -51,7 +51,7 @@ public sealed partial class IlCompiler
                 Constructed(t);
                 any = true;
             }
-            if (_dynamicUsed && !_dynamicThunks.ContainsKey(t) && _constructed.Contains(t))
+            if (_dynamicUsed && !_dynamicThunks.ContainsKey(t) && _constructed.Contains(t) && ThunkableDelegate(t, byRef: false))
             {
                 _argumentThunks[t] = ArgumentsThunk(t);
                 _dynamicThunks[t] = DynamicThunk(t);
@@ -115,13 +115,15 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A delegate type the thunks serve: a closed delegate type whose Invoke takes and returns no by-ref, pointer
-    /// or ref-like value.</summary>
-    static bool ThunkableDelegate(TypeDesc t)
+    /// or ref-like value. byRef: by-ref parameters too, to a value an object can hold (not a Nullable or a ref-like one): the
+    /// object-array thunk boxes the value referred to and copies the array's element back after the call (as .NET's
+    /// DelegateHelpers.CreateObjectArrayDelegateRefEmit does).</summary>
+    static bool ThunkableDelegate(TypeDesc t, bool byRef)
     {
         // (an open generic delegate, Getter<,>, has no code and no Invoke to call: its signature has variables)
         if (!t.IsDelegate || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
         var sig = DelegateInvokeOf(t).Signature;
-        foreach (var p in sig) if (!Plain(p)) return false;
+        foreach (var p in sig) if (!Plain(p) && !(byRef && p is ByRefType { ParameterType: var et } && Plain(et) && !et.IsNullable)) return false;
         return Plain(sig.ReturnType) || sig.ReturnType.IsVoid;
     }
 
@@ -157,8 +159,11 @@ public sealed partial class IlCompiler
         for (int i = 0; i < n; i++)
         {
             var pt = sig[i];
+            bool byRef = pt is ByRefType;
+            if (pt is ByRefType br) pt = br.ParameterType;
             e.Get(arr);
-            if (Kinds.Of(pt) == VK.Ref) { e.Get(i + 1); e.Call(Rt.Retain); }
+            // (a by-ref parameter: the value it refers to, which a struct's own parameter is already the address of)
+            if (Kinds.Of(pt) == VK.Ref) { e.Get(i + 1); if (byRef) e.Load(WOp.I32Load, 0); e.Call(Rt.Retain); }
             else if (pt.IsNullable) { int pi = i + 1; NullableToBox(e, pt, () => e.Get(pi)); }
             else
             {
@@ -172,10 +177,37 @@ public sealed partial class IlCompiler
                     e.Get(i + 1); e.I32(SizeOfStructOf(pt)); e.Emit(WOp.MemoryCopy);
                     if (Kinds.Counted(pt)) { e.Get(box); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(pt)); }
                 }
-                else { e.Get(i + 1); StoreTyped(e, pt, 0); }
+                else { e.Get(i + 1); if (byRef) LoadTyped(e, pt, 0); StoreTyped(e, pt, 0); }
                 e.Get(box);
             }
             e.Store(WOp.I32Store, ElemDataOffset + 4 * i);
+        }
+        // (the by-ref parameters get the array's elements back, after the call and when it throws: the finally of .NET's thunk,
+        // each converted as unbox.any converts: InvalidCastException, or NullReferenceException for a null value)
+        void CopyBack()
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (sig[i] is not ByRefType { ParameterType: var et }) continue;
+                int o = e.AddLocal(ValType.I32);
+                e.Get(arr); e.Load(WOp.I32Load, ElemDataOffset + 4 * i); e.Set(o);
+                if (Kinds.Of(et) == VK.Ref)
+                {
+                    int old = e.AddLocal(ValType.I32);
+                    e.Get(o); e.Call(CastFn(et)); e.Call(Rt.Retain); e.Op(WOp.Drop);
+                    e.Get(i + 1); e.Load(WOp.I32Load, 0); e.Set(old);
+                    e.Get(i + 1); e.Get(o); e.Store(WOp.I32Store, 0);
+                    e.Get(old); e.Call(Rt.Release);
+                }
+                else if (Kinds.Of(et) == VK.Struct)
+                {
+                    int src = e.AddLocal(ValType.I32);
+                    e.Get(o); e.Call(UnboxFn(et)); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Set(src);
+                    if (Kinds.Counted(et)) { e.Get(src); e.Call(Rt.RetainStruct(et)); e.Get(i + 1); e.Call(Rt.ReleaseStruct(et)); }
+                    e.Get(i + 1); e.Get(src); e.I32(SizeOfStructOf(et)); e.Emit(WOp.MemoryCopy);
+                }
+                else { e.Get(i + 1); e.Get(o); e.Call(UnboxFn(et)); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); LoadTyped(e, et, 0); StoreTyped(e, et, 0); }
+            }
         }
         // (the handler is called with the array, which it borrows; the array is released after: its elements with it)
         // (a handler that throws lets the array go too)
@@ -189,9 +221,11 @@ public sealed partial class IlCompiler
         e.Op(WOp.Unreachable);
         e.End();
         e.Set(thrown);
+        CopyBack();
         e.Get(arr); e.Call(Rt.Release);
         e.Get(thrown); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
         e.End();
+        CopyBack();
         e.Get(arr); e.Call(Rt.Release);
         var rt = sig.ReturnType;
         if (rt.IsVoid) { e.Get(result); e.Call(Rt.Release); }

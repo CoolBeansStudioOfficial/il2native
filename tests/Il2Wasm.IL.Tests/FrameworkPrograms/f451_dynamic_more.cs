@@ -1,5 +1,4 @@
 // Ported from tests/Conformance/058_dynamic_more.cs (the old suite): the same program, its entry a plain Main.
-// PENDING: a dynamic call with an out argument (c.TryGet(2, out got)) needs an object-array delegate of a by-ref delegate type (<>F{00000200}`5): DelegateThunks makes none for by-ref parameters (PlatformNotSupportedException)
 using System;
 
 public class Counter { public int Count { get; set; } public int[] Items = { 1, 2, 3 }; public int this[int i] { get => Items[i]; set => Items[i] = value; }
