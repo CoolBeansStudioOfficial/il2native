@@ -126,11 +126,11 @@ namespace System
 
             // il2wasm: the positions from the lower bounds and the lengths checked before any copy, the fast one included (CoreCLR's CopyImpl)
             int srcLB = sourceArray.GetLowerBound(0);
-            ArgumentOutOfRangeException.ThrowIfLessThan(sourceIndex, srcLB);
+            if (sourceIndex < srcLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(sourceIndex, srcLB, nameof(sourceIndex));
             ArgumentOutOfRangeException.ThrowIfNegative(sourceIndex - srcLB, nameof(sourceIndex));
             int source_pos = sourceIndex - srcLB;
             int dstLB = destinationArray.GetLowerBound(0);
-            ArgumentOutOfRangeException.ThrowIfLessThan(destinationIndex, dstLB);
+            if (destinationIndex < dstLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(destinationIndex, dstLB, nameof(destinationIndex));
             ArgumentOutOfRangeException.ThrowIfNegative(destinationIndex - dstLB, nameof(destinationIndex));
             int dest_pos = destinationIndex - dstLB;
             if (source_pos > sourceArray.Length - length)

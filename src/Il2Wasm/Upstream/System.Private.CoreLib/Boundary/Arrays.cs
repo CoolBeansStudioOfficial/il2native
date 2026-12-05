@@ -58,7 +58,14 @@ namespace Il2Wasm.Runtime
 
         /// <summary>CoreCLR's error for an element Array.Copy cannot store (its cast helper's message, both types by their exact names).</summary>
         internal static InvalidCastException ElementCast(object o, int to)
-            => new InvalidCastException("Unable to cast object of type '" + TypeInfo.FullName(Rt.TypeId(o)) + "' to type '" + TypeInfo.FullName(to) + "'.");
+        {
+            ThrowHelpers.InvalidCast(o, TypeInfo.FullName(to)); // (the cast helpers' error, which names a made object by its exact type)
+            return null!;
+        }
+
+        /// <summary>ArgumentOutOfRangeException.ThrowIfLessThan's error for an index below an array's lower bound (one helper for both indices).</summary>
+        internal static void BelowBound(int value, int lowerBound, string name)
+            => throw new ArgumentOutOfRangeException(name, value, SR.Format(SR.ArgumentOutOfRange_Generic_MustBeGreaterOrEqual, name, value, lowerBound));
 
         static void NoDimension() => throw new IndexOutOfRangeException(SR.IndexOutOfRange_ArrayRankIndex);
 

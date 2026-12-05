@@ -184,10 +184,16 @@ namespace Il2Wasm.Runtime
             int exact = ExactTypeId(source);
             int len = ((Array)source).Length;
             int rank = RankOfDef(Mem.LoadI32(Rec(exact) + RDef));
-            // (an array that is not a vector: its lengths and lower bounds, which its header holds, then its elements)
-            int src = Rt.AddressOf(source);
-            int copy = rank == 0 ? NewDynArray(len, exact) : NewMdArray(exact, rank, (int*)(src + 16), (int*)(src + 16 + 4 * rank));
-            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Borrow<Array>(copy), 0, len, ElementSizeOf(exact));
+            int es = ElementSizeOf(exact), copy;
+            if (rank == 0) copy = NewDynArray(len, exact);
+            else
+            {
+                // (an array that is not a vector: a block of the source's size (its header is a template's: the word its destroy frees
+                // after the elements), then its lengths, lower bounds and exact id word as they are)
+                copy = Rt.AllocArrayWithHeader(len, es, Forward(exact), MdDataOffset(rank) + 4);
+                Mem.Copy(copy + 16, Rt.AddressOf(source) + 16, 8 * rank + 4);
+            }
+            Il2WasmArrays.CopyElements((Array)source, 0, Rt.Borrow<Array>(copy), 0, len, es);
             return copy;
         }
 
