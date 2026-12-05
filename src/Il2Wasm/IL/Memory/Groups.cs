@@ -86,14 +86,12 @@ public enum StoreReason : byte
 {
     /// <summary>No hub of the site is in a cycle-capable component.</summary>
     Acyclic,
-    /// <summary>(d) the container is fresh: nothing refers to it yet.</summary>
-    Fresh,
-    /// <summary>the container is <c>this</c> of a constructor that has not let it out (the construction-only edge).</summary>
-    Construction,
-    /// <summary>(d) the container is a parameter every caller passes a fresh object for.</summary>
-    FreshParameter,
-    /// <summary>(d) the value is an object that refers to nothing.</summary>
-    Iso,
+    /// <summary>No path leads from the value back to the container (docs/design/SHIFT-2.md 2.5): the container is
+    /// detached (fresh, a constructor's own <c>this</c>, a parameter every caller passes fresh), or the value is (an
+    /// object that refers to nothing, a builder's isolated result, or a detached value stored into a container reached
+    /// from a root it cannot be above, by Unique steps), or the container is shallower than the value under one root.
+    /// <see cref="OwnedBy"/> says which (Memory/OwnedStores.cs).</summary>
+    Owned,
     /// <summary>(c) the value was read out of the container.</summary>
     Down,
     /// <summary>(c) the value is fresh and holds only what was read out of the container.</summary>
@@ -107,6 +105,15 @@ public enum StoreReason : byte
     /// <summary>The run-time fallback: nothing proves the store.</summary>
     Fallback,
 }
+
+/// <summary>Which case proved an <see cref="StoreReason.Owned"/> store (docs/design/SHIFT-2.md 2.5; Memory/OwnedStores.cs).
+/// Container, Construction and Parameter: the container is detached (no heap slot refers to it), so nothing the value
+/// reaches is it (MEMORY-IR 5.2 (d): the old Fresh, Construction and FreshParameter). Isolated: the value is detached and
+/// refers to nothing (the old Iso). Tree: the value is a call's detached result whose structure holds only what the call
+/// made, used by this store alone (speed-tree's tree stores). Root: the value is detached and the container is reached
+/// from a root that is not below it by Unique, owning steps (the detached-root rule). Depth: value and container have
+/// paths from one root by Unique, owning steps, the container's shorter (the depth rule).</summary>
+public enum OwnedBy : byte { None, Container, Construction, Parameter, Isolated, Tree, Root, Depth }
 
 /// <summary>The List&lt;T&gt; methods whose calls a part list wraps (they add or remove an element where the owner is known).</summary>
 internal static class PartListNames { public static readonly HashSet<string> Wrapped = ["Add", "Insert", "set_Item", "RemoveAt", "Remove", "Clear"]; }
@@ -257,7 +264,7 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>The graph, the per-body proofs, the components and the kinds.</summary>
-    sealed class GroupBuilder
+    sealed partial class GroupBuilder
     {
         readonly ProgramSolution S;
         readonly TypeDesc[] _all;
@@ -526,6 +533,8 @@ public sealed partial class ProgramSolution
             public bool Unknown;
             public TypeDesc? ValueType;
             public StoreReason Reason = StoreReason.Fallback;
+            /// <summary>The case of an Owned store (SHIFT-2.md 2.5).</summary>
+            public OwnedBy Owned;
             public StoreKind Kind = StoreKind.Plain;
             /// <summary>The container object and the value (SSA), and whether the value was fresh at the store: what the
             /// part and up-reference proofs pair (5.2 a, b).</summary>
@@ -979,7 +988,7 @@ public sealed partial class ProgramSolution
 
         // ------------------------------------------------------------------ one body
 
-        sealed class BodyScan
+        sealed partial class BodyScan
         {
             readonly GroupBuilder G;
             readonly MethodDesc M;
@@ -1224,14 +1233,12 @@ public sealed partial class ProgramSolution
                     s.ValueFresh = v != null && atSite != null && atSite.TryGetValue((s.N, v), out var vff) && vff.Fresh;
                     s.BaseFresh = bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var bff) && bff.Fresh;
                     s.Reason = StoreReason.Fallback;
+                    s.Owned = OwnedBy.None;
                     if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
                     if (s.Unknown) continue;
-                    if (Groups.FreshBreak && bo != null) { s.Reason = StoreReason.Fresh; continue; }
-                    if (bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var cf) && cf.Fresh && !Groups.NoFresh && v != bo)
-                    { s.Reason = bo == self ? StoreReason.Construction : bo.Op == Opc.Arg ? StoreReason.FreshParameter : StoreReason.Fresh; continue; }
+                    // (the Owned store's detached cases, Memory/OwnedStores.cs: the container, then an isolated value)
+                    if (OwnedDetached(s, bo, v, self, atSite) is var by and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by; continue; }
                     if (v == null) continue;
-                    if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && (vf.Empty || Groups.IsoBreak) && !Groups.NoIso)
-                    { s.Reason = StoreReason.Iso; continue; }
                     if (!Groups.NoPersistent && PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
                     if (bo != null && s.N.Op == Opc.StFld && v.Kind == VK.Ref && !Groups.NoReversal && IsReversal(s, bo, v)) { s.Reason = StoreReason.Reversal; continue; }
                     if (bo != null && !Groups.NoDown && v.Kind == VK.Ref)
@@ -1242,6 +1249,9 @@ public sealed partial class ProgramSolution
                         // (a fresh value that holds only what was read out of the container: it goes just below it)
                         if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var bf) && bf.Fresh && HoldsOnlyBelow(v, bo)) { s.Reason = StoreReason.FreshBelow; continue; }
                     }
+                    // (the Owned store's cases that read the ownership facts, Memory/OwnedStores.cs: a builder's isolated result,
+                    // the detached root, the depth)
+                    if (OwnedSteps(s, bo, v, atSite) is var by2 and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by2; continue; }
                 }
             }
 
@@ -2412,7 +2422,7 @@ public sealed partial class ProgramSolution
                     // object is a plain counted reference, as Memory/StoreKinds.cs's contract has it)
                     Shape.Address when !s.Unknown && s.Hubs.Length > 0 && s.Hubs.All(h => h.Struct) => StoreKind.Plain,
                     Shape.Address => StoreKind.LinkAt,
-                    _ => s.Reason switch { StoreReason.Fresh or StoreReason.Construction => StoreKind.Fresh, StoreReason.Iso => StoreKind.Iso, _ => StoreKind.Link },
+                    _ => s.Owned switch { OwnedBy.Container or OwnedBy.Construction => StoreKind.Fresh, OwnedBy.Isolated => StoreKind.Iso, _ => StoreKind.Link },
                 };
                 if (!facts.Kinds.TryGetValue(s.M, out var ks)) facts.Kinds[s.M] = ks = new();
                 ks[s.N.Id] = (s.Kind, s.N.Op);
@@ -2836,6 +2846,7 @@ public sealed partial class ProgramSolution
             string Share(int n) => total == 0 ? "0" : (100.0 * n / total).ToString("F1") + "%";
             var byReason = _sites.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Count()} ({Share(g.Count())})");
             sb.Append($"groups: {total} store sites by reason: {string.Join(", ", byReason)}\n");
+            sb.Append(OwnedReport());
             var byKind = _sites.GroupBy(s => s.Kind).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Count()} ({Share(g.Count())})");
             sb.Append($"groups: by kind: {string.Join(", ", byKind)}; fallback (Link, LinkAt, Move) {Share(_sites.Count(s => s.Kind is StoreKind.Link or StoreKind.LinkAt or StoreKind.Move))}\n");
             var inCap = _sites.Where(s => s.Kind != StoreKind.Plain).ToList();
@@ -2870,7 +2881,7 @@ public sealed partial class ProgramSolution
 
         public void Dump(string file)
         {
-            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}").OrderBy(l => l, StringComparer.Ordinal);
+            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}{(s.Owned != OwnedBy.None ? ":" + s.Owned : "")}").OrderBy(l => l, StringComparer.Ordinal);
             var sb = new StringBuilder("# groups\n");
             foreach (var h in _hubs.OrderBy(h => h.Name, StringComparer.Ordinal)) sb.Append($"hub {h.Name} closing={h.Closing} capable={HubCapable(h)} escaped={h.AddressEscaped} {h.Why}\n");
             foreach (var l in lines) sb.Append(l).Append('\n');
