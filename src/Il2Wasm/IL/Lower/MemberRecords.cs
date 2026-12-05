@@ -533,7 +533,8 @@ public sealed partial class IlCompiler
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
-                    if (inherited || b.IsGenericDefinition) continue;
+                    // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
+                    if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
                     if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;

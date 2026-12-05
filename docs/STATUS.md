@@ -56,7 +56,12 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    should report a finalizer thread (ManagedThreadId 2, its own thread statics). A finalizer that would block on a lock
    the interrupted code holds, or that lets an exception escape, should be reported to the host and end the instance.
    None of this exists yet (docs/MEMORY-IR.md 6.9).
-6. **Known flake in the exit heap check:** a thread program (c127, t035 on CI's threads job) sometimes reports a
+6. **Frames of library methods have no method.** Lower/FrameMethods.cs maps the program's frames (and the [StackTraceHidden]
+   throwers' throw sites) to their methods, so StackFrame.GetMethod is null for a frame of a library method, and
+   Exception.TargetSite and Source are null and `<unknown>` for an exception a library method throws outside such a helper,
+   where .NET gives the method and "System.Private.CoreLib". Listing the library's frames costs a record per method on any
+   stack; measure before adding them. A frame of a static constructor has no method yet.
+7. **Known flake in the exit heap check:** a thread program (c127, t035 on CI's threads job) sometimes reports a
    `LowLevelLifoSemaphore+LifoBlockerNode` as unreachable while thread-pool workers are still running. The node lives in
    a waiting worker's thread statics (`t_blockerNode`) and on the semaphore's `_blockerStack`, both of which the check
    (`Rt.MsReach` in Boundary/Runtime.cs) should see, so a worker's statics are being skipped in some exit race. Not yet
