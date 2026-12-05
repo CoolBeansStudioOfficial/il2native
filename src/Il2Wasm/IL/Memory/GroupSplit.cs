@@ -16,9 +16,9 @@ namespace Il2Wasm.IL.Memory;
 /// name followed by the end, a generic arity, an instantiation or a nested type; a name ending in '.' takes a whole namespace) overrides the default sides of 2.6.</para>
 /// <para>On failure it names, for each shared component: its size and the side types in it; the closing hubs (why the
 /// component is cycle-capable, from <see cref="GroupFacts"/>); the shortest chain of keys from side A to side B and back
-/// (each key with its set: exact, wide or Top, and why it is Top under IL2WASM_TYPESETS_TOPROOTS=1, and whether reflection can
+/// (each key with its set: exact or Top, and why it is Top under IL2WASM_TYPESETS_TOPROOTS=1, and whether reflection can
 /// set it); the delegate types in it with their pseudo targets (hook E unions the components of a delegate type's nodes, which can
-/// undo the split); and every key a side-A type holds whose set is Top or wide and admits a side-B type (the edges typed edges
+/// undo the split); and every key a side-A type holds whose set is Top and admits a side-B type (the edges typed edges
 /// remove), with its cause. A delegate pseudo-type id in a set is read as its delegate type. Reads only GroupFacts and the solved type sets, so it costs nothing when the switch is off, and it
 /// changes no fact: the module is the same with or without it.</para></summary>
 public static class GroupSplit
@@ -48,8 +48,8 @@ public static class GroupSplit
     }
 
     /// <summary>The check's answer: split or not, the side sizes, the shared group numbers, the keys that join the sides (on a
-    /// chain from one side to the other, or held by side A as Top or wide), and the report's text.</summary>
-    public sealed record Result(bool Split, int SideA, int SideB, IReadOnlyList<int> Shared, IReadOnlyList<string> JoinKeys, IReadOnlyList<string> WideKeys, string Text);
+    /// chain from one side to the other), the side-A keys that are Top and admit side B, and the report's text.</summary>
+    public sealed record Result(bool Split, int SideA, int SideB, IReadOnlyList<int> Shared, IReadOnlyList<string> JoinKeys, IReadOnlyList<string> TopKeys, string Text);
 
     /// <summary>The check on the solution's groups for the given sides ("A names;B names").</summary>
     public static Result Analyze(ProgramSolution s, GroupFacts g, string sides)
@@ -114,19 +114,19 @@ public static class GroupSplit
                 }
             }
         }
-        // (the keys typed edges remove: a side-A type's key whose set is Top or wide and admits a side-B type)
-        var wide = new List<string>();
+        // (the keys typed edges remove: a side-A type's key whose set is Top and admits a side-B type)
+        var top = new List<string>();
         if (b.Count > 0)
             foreach (int t in a)
                 foreach (var e in edges.Of(t).Where(e => e.Exact == null && e.Targets.Any(inB.Contains)).GroupBy(e => e.Label).Select(x => x.First()))
-                    wide.Add($"{keys[t]} {e.Label}: {edges.Describe(e)}, admits {e.Targets.Count(inB.Contains)} side-B types ({List(e.Targets.Where(inB.Contains).Select(i => keys[i]).OrderBy(k => k, StringComparer.Ordinal), 3)})");
-        if (wide.Count > 0)
+                    top.Add($"{keys[t]} {e.Label}: {edges.Describe(e)}, admits {e.Targets.Count(inB.Contains)} side-B types ({List(e.Targets.Where(inB.Contains).Select(i => keys[i]).OrderBy(k => k, StringComparer.Ordinal), 3)})");
+        if (top.Count > 0)
         {
-            sb.Append($"groups-split: {wide.Count} keys of side A are Top or wide and admit side B:\n");
-            foreach (var w in wide.Take(ListCap * 4)) sb.Append("  ").Append(w).Append('\n');
-            if (wide.Count > ListCap * 4) sb.Append($"  ... {wide.Count - ListCap * 4} more\n");
+            sb.Append($"groups-split: {top.Count} keys of side A are Top and admit side B:\n");
+            foreach (var w in top.Take(ListCap * 4)) sb.Append("  ").Append(w).Append('\n');
+            if (top.Count > ListCap * 4) sb.Append($"  ... {top.Count - ListCap * 4} more\n");
         }
-        return new Result(shared.Count == 0, a.Count, b.Count, shared, [.. joinKeys], wide, sb.ToString());
+        return new Result(shared.Count == 0, a.Count, b.Count, shared, [.. joinKeys], top, sb.ToString());
     }
 
     /// <summary>A side name matches a stable key where the key contains it and the next character ends the type's name (the end,
@@ -157,7 +157,7 @@ public static class GroupSplit
 
     /// <summary>One edge of the type graph as the type sets give it: a type's key and the types its set (filtered by the slot's
     /// declared type) admits.</summary>
-    internal sealed record Edge(int From, string Label, MemKey Key, FieldDesc? Field, IdSet? Exact, WideSet? Wide, int[] Targets, int To = -1);
+    internal sealed record Edge(int From, string Label, MemKey Key, FieldDesc? Field, IdSet? Exact, int[] Targets, int To = -1);
 
     /// <summary>The type graph's edges for the report: per constructed type its counted slots (instance reference fields up the
     /// base chain, a struct's references inside them, an array's elements, a box's contents), each with the key the groups read
@@ -178,7 +178,7 @@ public static class GroupSplit
                 var e = at.ElementType;
                 if (!Counted(e)) return r;
                 if (Il2Wasm.IL.Ir.Kinds.IsStruct(e)) StructEdges(t, e, "elements of " + StableKey.Of(at), r, 0);
-                else r.Add(Make(t, "elements of " + StableKey.Of(at), MemKey.Elem(e), null, s.HoldsTyped(MemKey.Elem(e)), e));
+                else r.Add(Make(t, "elements of " + StableKey.Of(at), MemKey.Elem(e), null, s.SplitHolds(MemKey.Elem(e)), e));
                 return r;
             }
             if (type.IsValueType) { if (Counted(type)) StructEdges(t, type, "box of " + StableKey.Of(type), r, 0); return r; }
@@ -188,18 +188,16 @@ public static class GroupSplit
                     if (f.IsStatic || f.IsLiteral || !Counted(f.FieldType)) continue;
                     if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType)) { StructEdges(t, f.FieldType, StableKey.Of(f), r, 0); continue; }
                     if (type.IsDelegate && f.GetName() == "_target" && s.DelegateTargetSet(type) is { } dts)
-                    { r.Add(Make(t, "delegate target of " + StableKey.Of(type), new MemKey(KeyKind.Field, f), f, (dts, null), f.FieldType)); continue; }
+                    { r.Add(Make(t, "delegate target of " + StableKey.Of(type), new MemKey(KeyKind.Field, f), f, dts, f.FieldType)); continue; }
                     if (s.InitPatternField(f))
                     {
                         var hk = ProgramSolution.HolderKey(f, t);
-                        var (hx, hw) = s.HoldsTyped(hk);
-                        var (wx, ww) = s.HoldsTyped(ProgramSolution.HolderKey(f, int.MaxValue));
-                        (IdSet?, WideSet?) joined = hx is { } x1 && wx is { } x2 ? (s.Pool.Join(x1, x2), null) : (null, hw ?? ww);
+                        IdSet? joined = s.SplitHolds(hk) is { } x1 && s.SplitHolds(ProgramSolution.HolderKey(f, int.MaxValue)) is { } x2 ? s.Pool.Join(x1, x2) : null;
                         r.Add(Make(t, StableKey.Of(f) + "@" + StableKey.Of(type), hk, f, joined, f.FieldType));
                         continue;
                     }
                     var k = new MemKey(KeyKind.Field, f);
-                    r.Add(Make(t, StableKey.Of(f), k, f, s.HoldsTyped(k), f.FieldType));
+                    r.Add(Make(t, StableKey.Of(f), k, f, s.SplitHolds(k), f.FieldType));
                 }
             return r;
         }
@@ -212,18 +210,17 @@ public static class GroupSplit
                 if (f.IsStatic || f.IsLiteral || !Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
                 if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType)) { StructEdges(t, f.FieldType, via + "." + f.GetName(), r, depth + 1); continue; }
                 var k = MemKey.Field(f) with { Target = f };
-                r.Add(Make(t, via + "." + f.GetName(), k, f, s.HoldsTyped(k), f.FieldType));
+                r.Add(Make(t, via + "." + f.GetName(), k, f, s.SplitHolds(k), f.FieldType));
             }
         }
 
-        Edge Make(int from, string label, MemKey k, FieldDesc? f, (IdSet? Exact, WideSet? Wide) set, TypeDesc declared)
+        Edge Make(int from, string label, MemKey k, FieldDesc? f, IdSet? set, TypeDesc declared)
         {
             var cone = s.SplitCone(declared);
             int[] targets;
-            if (set.Exact is { } ex) { var cs = new HashSet<int>(cone); targets = ex.Items.ToArray().Select(Project).Where(cs.Contains).Distinct().ToArray(); }
-            else if (set.Wide is { } w) targets = s.ExpandWide(w, declared).Items.ToArray();
+            if (set is { } ex) { var cs = new HashSet<int>(cone); targets = ex.Items.ToArray().Select(Project).Where(cs.Contains).Distinct().ToArray(); }
             else targets = cone;
-            return new Edge(from, label, k, f, set.Exact, set.Wide, targets);
+            return new Edge(from, label, k, f, set, targets);
         }
 
         static bool Counted(TypeDesc t) => !t.IsGenericParameter && !t.ContainsSignatureVariables(true) && Il2Wasm.IL.Ir.Kinds.Counted(t);
@@ -263,12 +260,11 @@ public static class GroupSplit
             return null;
         }
 
-        /// <summary>A key's set in words: exact (n types), wide (its cone roots) or Top (with its cause where the diagnosis
+        /// <summary>A key's set in words: exact (n types) or Top (with its cause where the diagnosis
         /// recorded one), and whether reflection can set the field.</summary>
         public string Describe(Edge e)
         {
             string set = e.Exact is { } x ? $"exact {x.Count} types"
-                : e.Wide is { } w ? $"wide {w.Roots.Length} cones ({string.Join(", ", w.Roots.Select(i => StableKey.Of(all[i])))})"
                 : "Top: " + (s.SplitTopCause(e.Key) ?? "set IL2WASM_TYPESETS_TOPROOTS=1 for the cause");
             if (e.Field != null && s.ReflectionSettable(e.Field)) set += "; reflection can set it";
             return set;
@@ -282,6 +278,10 @@ public sealed partial class ProgramSolution
 {
     /// <summary>The constructed types, indexed as the type sets' ids are.</summary>
     internal TypeDesc[] SplitTypes() { EnsureIndex(); return _all!; }
+
+    /// <summary>A key's set as the groups read it (raw: a delegate pseudo-type id stays in it, the check reads it as its delegate);
+    /// null: Top.</summary>
+    internal IdSet? SplitHolds(MemKey k) => HoldsIds(k);
 
     /// <summary>The constructed types (ids) a static type admits; none for a generic parameter, a pointer or a byref.</summary>
     internal int[] SplitCone(TypeDesc t) => t.IsGenericParameter || t.IsPointer || t.IsByRef || t.IsFunctionPointer ? [] : ConeOf(t);
