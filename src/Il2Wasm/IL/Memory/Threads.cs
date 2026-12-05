@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Il2Wasm.IL.Ir;
 using Internal.TypeSystem;
 
@@ -40,6 +41,10 @@ public interface IThreadFacts
     bool CountWithoutLoop(MethodDesc m, Node v);
     /// <summary>SHIFT-3.md 2.4.1: the lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
     bool MonitorLocal(MethodDesc m, Node lockArg);
+    /// <summary>The node's site tokens (null: Top), for monitor's rule.</summary>
+    IdSet? TokensOf(MethodDesc m, Node v);
+    /// <summary>The class of one token.</summary>
+    ThreadClass OfToken(int token);
 }
 
 /// <summary>Thread escape (docs/MEMORY-IR.md 2.4, 6.2; slice S3), by type: the constructed types whose objects another
@@ -82,7 +87,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>The struct types (by definition) that sit in a slot of a shared container or a worker's static.</summary>
     readonly HashSet<TypeDesc> _sharedStructs = [];
     HashSet<FieldDesc>? _workerStaticDefs;
-    readonly Dictionary<FieldDesc, bool> _emptyArrayStatic = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _emptyArrayStatic = new();
     readonly Dictionary<MethodDesc, MethodDesc?> _parent = new();
     static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_WHY") is { Length: > 0 } y ? y : null;
     readonly Dictionary<TypeDesc, string> _why = new();
@@ -117,7 +122,7 @@ public sealed class ThreadEscape : IThreadFacts
         return false;
     }
 
-    readonly Dictionary<TypeDesc, bool> _groupLocal = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, bool> _groupLocal = new();
     /// <summary>Lowering's answer for a cycle-capable type: its component's arenas are local to one thread (no lock), for the tests.</summary>
     public void NoteGroupLocal(TypeDesc t, bool local) => _groupLocal[t] = local;
     /// <summary>What lowering said of a type's group (null: not asked).</summary>
@@ -452,6 +457,13 @@ public sealed class ThreadEscape : IThreadFacts
     /// which the field and element queries use. IL2WASM_NO_SITE_TOKENS=1: the type-level answer.</summary>
     void SolveTokens(TypeDesc? thread, List<TypeDesc> takes, List<Site> sites, HashSet<int> invokable)
     {
+        var swTokens = System.Diagnostics.Stopwatch.StartNew();
+        try { SolveTokensCore(thread, takes, sites, invokable); }
+        finally { if (Environment.GetEnvironmentVariable("IL2WASM_HANDOFF_TIME") == "1") Console.Error.WriteLine($"handoff-time: token closure with classes {swTokens.ElapsedMilliseconds} ms"); }
+    }
+
+    void SolveTokensCore(TypeDesc? thread, List<TypeDesc> takes, List<Site> sites, HashSet<int> invokable)
+    {
         // (every token reached, with its class: Sendable through a handoff slot or a Sendable object's slot, Shared otherwise;
         // SHIFT-3.md 2.1, 2.3. The tokens reached are those of the closure without classes: only the classes are new)
         var cls = new Dictionary<int, ThreadClass>();
@@ -599,8 +611,8 @@ public sealed class ThreadEscape : IThreadFacts
     Handoff? _handoff;
     /// <summary>Piece counts' fact for <see cref="CountWithoutLoop"/> (SHIFT-3.md 2.4.2), set by lowering; null: false.</summary>
     public static Func<MethodDesc, Node, bool>? CountWithoutLoopHook;
-    readonly Dictionary<FieldDesc, ThreadClass> _fieldClass = new();
-    readonly Dictionary<(TypeDesc, bool), ThreadClass> _elemClass = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, ThreadClass> _fieldClass = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, bool), ThreadClass> _elemClass = new();
 
     ThreadClass ClassOfToken(int t) => _sharedTokens == null || !_sharedTokens.Contains(t) ? ThreadClass.Local : _sendable != null && _sendable.Contains(t) ? ThreadClass.Sendable : ThreadClass.Shared;
 
@@ -669,13 +681,63 @@ public sealed class ThreadEscape : IThreadFacts
         return _elemClass[(arrayType, exact)] = c;
     }
 
-    public HandoffOp HandoffAt(MethodDesc m, Node site) => _handoff == null || !_sol.Threaded || s_nothing || All ? HandoffOp.None : _handoff.OpAt(m, site, ClassOfToken);
+    public HandoffOp HandoffAt(MethodDesc m, Node site)
+    {
+        if (_handoff == null || !_sol.Threaded || s_nothing || All) return HandoffOp.None;
+        var (om, on) = Origin(m, site);
+        return _handoff.OpAt(om, on, ClassOfToken);
+    }
 
-    public Node? TakeClear(MethodDesc m, Node take) => HandoffAt(m, take) == HandoffOp.Take ? _handoff!.ClearOf(m, take) : null;
+    public Node? TakeClear(MethodDesc m, Node take)
+    {
+        if (HandoffAt(m, take) != HandoffOp.Take) return null;
+        var (om, on) = Origin(m, take);
+        if (_handoff!.ClearIdOf(om, on) is not int clearId) return null;
+        // (the take's own clear in the body lowering holds: the node of that id after it, or, for an inlined copy, the copy of the
+        // origin's clear that follows the copy of the take)
+        return Handoff.After(take, n => om == m && on == take ? n.Id == clearId : Origin(m, n) is var (cm, cn) && cm == om && cn.Id == clearId);
+    }
+
+    /// <summary>Ir/Inline.cs's map from a node of a body after inlining to the (callee, node) it was copied from, nested copies composed
+    /// to the first origin; null for a node no inlining made. Set by the inliner's owner (SHIFT-3.md, the counts DECISION 22:31).</summary>
+    public static Func<MethodDesc, Node, (MethodDesc Callee, Node Src)?>? InlineOriginHook;
+
+    (MethodDesc, Node) Origin(MethodDesc m, Node n) => InlineOriginHook?.Invoke(m, n) is var (c, src) ? (c, src) : (m, n);
 
     public bool CountWithoutLoop(MethodDesc m, Node v) => CountWithoutLoopHook?.Invoke(m, v) ?? false;
 
-    public bool MonitorLocal(MethodDesc m, Node lockArg) => OfNode(m, lockArg) == ThreadClass.Local;
+    /// <summary>False until piece monitor's rule (SHIFT-3.md 2.5) decides it from <see cref="TokensOf"/> and <see cref="OfToken"/>:
+    /// OfNode == Local alone is unsound for elision.</summary>
+    public bool MonitorLocal(MethodDesc m, Node lockArg) => false;
+
+    public IdSet? TokensOf(MethodDesc m, Node v) => _sol.TryTokensOfNode(m, v.Id, out var set) ? set : null;
+
+    public ThreadClass OfToken(int token) => TokenClass(token);
+
+    /// <summary>For the tests: the handoff proof saw a method only by its summary (built after lowering took bodies; until shift 2's
+    /// ProgramSolution.Freeze builds the escape before lowering), so nothing is Sendable.</summary>
+    public bool HandoffBlind => _handoff?.Blind ?? false;
+
+    bool _frozen;
+    /// <summary>The solution freezes (shift 2's ProgramSolution.Freeze, after OwnerFacts): everything a query reads is computed here,
+    /// so lowering, which may run in parallel, only reads. The closures, the classes and the handoff proof are made by the constructor
+    /// already; this makes the lazy parts eager: the worker statics by definition, the empty-array statics of every static a method
+    /// touches (BodyOf must not re-import during lowering), the handoff proof's keys and operations. The class caches are concurrent
+    /// (pure functions of frozen facts), as is the group-local report.</summary>
+    public void Freeze()
+    {
+        if (_frozen) return;
+        _frozen = true;
+        if (!_sol.Threaded) return;
+        _workerStaticDefs ??= new HashSet<FieldDesc>(_workerStatics.Select(f => f.GetTypicalFieldDefinition()));
+        foreach (var m in _sol.Methods.Items)
+            if (_sol.Summary(m) is { } s)
+            {
+                foreach (var f in s.StaticsRead) EmptyArrayStatic(f);
+                foreach (var f in s.StaticsWritten) EmptyArrayStatic(f);
+            }
+        _handoff?.Freeze();
+    }
 
     /// <summary>For the tests: the class of the program's class by its tokens (the join over its site tokens; Local when it has none
     /// that another thread reaches).</summary>
@@ -873,9 +935,18 @@ public sealed class ThreadEscape : IThreadFacts
 
 public sealed partial class ProgramSolution
 {
-    ThreadEscape? _threadEscape;
-    /// <summary>Thread escape by type (Memory/Threads.cs).</summary>
-    public ThreadEscape ThreadEscape => _threadEscape ??= new ThreadEscape(this);
+    Lazy<ThreadEscape>? _threadEscape;
+    /// <summary>Thread escape by type (Memory/Threads.cs), made once, frozen (ThreadEscape.Freeze: everything a query reads computed
+    /// at once), on first use under the lazy's lock: parallel lowering builds it once. Shift 2's ProgramSolution.Freeze() asks for it
+    /// before lowering starts, so that it sees every body the solve holds (lowering takes a method's body when it lowers it).</summary>
+    public ThreadEscape ThreadEscape
+    {
+        get
+        {
+            if (_threadEscape == null) Interlocked.CompareExchange(ref _threadEscape, new Lazy<ThreadEscape>(() => { var e = new ThreadEscape(this); e.Freeze(); return e; }, LazyThreadSafetyMode.ExecutionAndPublication), null);
+            return _threadEscape.Value;
+        }
+    }
 
     /// <summary>ExactTypes by a node's id (a summary keeps ids, not nodes).</summary>
     internal IEnumerable<TypeDesc>? ExactTypesById(MethodDesc m, int id)
