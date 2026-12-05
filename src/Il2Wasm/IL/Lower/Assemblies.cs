@@ -73,8 +73,11 @@ public sealed partial class IlCompiler
     /// counted by RetainContents, its plan and its type tables are made).</summary>
     bool RequestBoxedElements()
     {
-        if (!_boxesElements) return false;
         bool any = false;
+        // (the value types a DynamicMethod's IL names: the interpreter boxes them)
+        foreach (var t in Facts.EmitTypes.ToList())
+            if (t is MetadataType { IsValueType: true, IsByRefLike: false } && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !_boxedValues.Contains(t)) { Boxed(t); Reflectable(t); any = true; }
+        if (!_boxesElements) return any;
         foreach (var t in _constructedOrder.ToList())
             if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
             {
@@ -106,7 +109,7 @@ public sealed partial class IlCompiler
                 Constructed(da);
                 any = true;
             }
-        IEnumerable<TypeDesc> elements = Facts.ArrayElementTypes.Concat(attributeArrays);
+        IEnumerable<TypeDesc> elements = Facts.ArrayElementTypes.Concat(Facts.EmitTypes).Concat(attributeArrays);
         // (an array made of a Type that comes from elsewhere (Facts.ArrayElementUnknown): code can use it only as an object or through the
         // generic collection interfaces of its element type, so each T an instance of those names has its array: the array Microsoft.Extensions.
         // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)

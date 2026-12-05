@@ -89,8 +89,16 @@ public sealed partial class IlCompiler
     /// <summary>Once Activator is reached: each candidate's constructor compiled (ResolveDispatch's fixed point).</summary>
     bool RequestActivation()
     {
-        if (_createInstance == null) return false;
         bool any = false;
+        if (UninitializedReached()) foreach (var t in ActivationCandidates().ToList())
+            {
+                // (RuntimeHelpers.GetUninitializedObject makes an object of any of these types without a constructor: each that can be
+                // instantiated is a type the program constructs, a value type's box too, so its type tests, dispatch and destroy see it)
+                if (_constructed.Contains(t) || ActivationOf(t).how is not (0 or 3 or 6) || t is not DefType || t.IsArray || t.IsGenericDefinition || t.IsByRefLike || t.IsDelegate || t.IsPointer || t.IsByRef || t.IsFunctionPointer) continue;
+                Constructed(t);
+                any = true;
+            }
+        if (_createInstance == null) return any;
         foreach (var t in ActivationCandidates().ToList())
         {
             if (!_activationSeen.Add(t)) continue;
@@ -105,6 +113,21 @@ public sealed partial class IlCompiler
         if (TryCoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "CannotCreate") is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
         if (TryCoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "InvocationFailed") is { } inv && !_functions.ContainsKey(inv)) { FunctionFor(inv); any = true; }
         return any;
+    }
+
+    MethodDesc? _uninitialized;
+    bool _uninitializedLooked;
+
+    /// <summary>Whether RuntimeHelpers.GetUninitializedObject's allocation (il2wasm's GetUninitializedObjectInternal) is compiled, or was
+    /// reached by the round before (it can be inlined into its caller).</summary>
+    bool UninitializedReached()
+    {
+        if (!_uninitializedLooked)
+        {
+            _uninitializedLooked = true;
+            _uninitialized = _ctx.SystemModule.GetType("System.Runtime.CompilerServices"u8, "RuntimeHelpers"u8, throwIfNotFound: false)?.GetMethods().FirstOrDefault(m => m.GetName() == "GetUninitializedObjectInternal");
+        }
+        return _uninitialized != null && (_functions.ContainsKey(_uninitialized) || Facts.Previous is { } prev && prev.Reached(_uninitialized));
     }
 
     void EmitCreateInstance(System.Func<TypeDesc, int> final)

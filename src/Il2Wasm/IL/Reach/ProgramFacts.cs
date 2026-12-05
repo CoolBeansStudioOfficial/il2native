@@ -151,6 +151,7 @@ public sealed class ProgramFacts : ISccpOracle
         foreach (var t in sum.TypeObjects) TypeObjects.Add(t);
         foreach (var fm in sum.FunctionPointers) MarkIndirect(fm);
         foreach (var t in sum.ArrayElementTypes) ArrayElementTypes.Add(t);
+        foreach (var t in sum.EmitTypes) EmitTypes.Add(t);
         ArrayElementUnknown |= sum.ArrayElementUnknown;
         foreach (var t in sum.AttributeQueryTargets) AttributeQueryTargets.Add(t);
         foreach (var t in sum.AttributeQueryTypes) AttributeQueryTypes.Add(t);
@@ -186,6 +187,8 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The types code that can run makes arrays of at run time, by name (typeof straight into
     /// Array.CreateInstance or MakeArrayType).</summary>
     public readonly HashSet<TypeDesc> ArrayElementTypes = [];
+    /// <summary>The types code that can run names into a DynamicMethod's IL (Summary.EmitTypes): arrays and boxes of them are made at run time.</summary>
+    public readonly HashSet<TypeDesc> EmitTypes = [];
     /// <summary>Code that can run makes an array of a Type that is not a typeof (Array.CreateInstance, MakeArrayType): the element type may be any.</summary>
     public bool ArrayElementUnknown;
     /// <summary>The Type objects the code that can run asks attributes of (the first argument of a query), and the
