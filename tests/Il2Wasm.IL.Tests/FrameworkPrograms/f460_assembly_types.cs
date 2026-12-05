@@ -1,4 +1,3 @@
-// PENDING: Assembly.GetTypes/GetExportedTypes list only the program types the rest of the program uses (TopLevel, Other.Zeta, Plugins.Alpha... are missing), and Activator.CreateInstance over them needs their constructors kept
 // Ported from tests/Conformance/060_assembly_types.cs (the old suite).
 using System;
 using System.Linq;

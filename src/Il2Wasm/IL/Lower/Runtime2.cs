@@ -424,6 +424,22 @@ public sealed partial class IlCompiler
     /// reflectable types of the program's assembly, in metadata order.</summary>
     internal Blob ProgramTypesBlob => _programTypes ??= DataBlob(new byte[4], 4);
 
+    /// <summary>Once the program's types are asked for (Assembly.GetTypes, GetExportedTypes, Module.GetTypes read TypeInfo.ProgramTypes): every
+    /// type of the program's assembly is one the program can get a Type object of, as .NET lists them all (generic definitions as such),
+    /// and so one Activator can make. True when any is new.</summary>
+    bool RequestProgramTypes()
+    {
+        if (_programTypes == null || (_programModule ?? ProgramModule) is not { } pm) return false;
+        bool any = false;
+        foreach (var t in pm.GetAllTypes())
+        {
+            if (t.GetName() == "<Module>" || _typeOfs.Contains(t)) continue;
+            Reflectable(t); NoteTypeOf(t);
+            any = true;
+        }
+        return any;
+    }
+
     static readonly bool s_noOpenInstanceEntries = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_INSTANCE_ENTRIES") == "1";
     Blob? _instances;
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
