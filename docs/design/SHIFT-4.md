@@ -94,8 +94,8 @@ made instance whose code is the universal template's. Instances the program comp
 already prefers them.
 
 **Values of universal type.** A value whose type contains a universal parameter by value (`T`,
-`KeyValuePair<T,int>`, `Nullable<T>`) has a size known only at run time. In the IR it is `VK.Struct` with the node
-flag `Univ`: it lives at an address, exactly as structs do today, in a frame slot whose size comes from the dictionary
+`KeyValuePair<T,int>`, `Nullable<T>`) has a size known only at run time. In the IR it is `VK.Struct` whose type holds `__UniversalCanon`
+(`Kinds.IsUniversal`): it lives at an address, exactly as structs do today, in a frame slot whose size comes from the dictionary
 (`TypeSize` slot). The frame of a universal method is laid out at entry: fixed slots first, then the universal slots,
 the stack pointer bumped by the sum read from the dictionary.
 
@@ -221,8 +221,8 @@ public static readonly bool UniversalEnabled;               // IL2WASM_NO_UNIVER
 public static bool IsUniversalTemplate(TypeDesc t);          // Cell<__UniversalCanon> and partly universal forms
 public override bool SupportsUniversalCanon => UniversalEnabled;
 
-// Ir/Ir.cs: Node flag
-public const byte FlagUniv = ...;   // a VK.Struct value whose size is a TypeSize slot
+// Ir/Kinds.cs (piece B)
+public static bool IsUniversal(TypeDesc t);   // a VK.Struct whose type holds __UniversalCanon by value: size from a TypeSize slot
 
 // Lower/Dictionaries.cs (piece A)
 enum DictSlotKind : byte { TypeId = 1, TypeSize, FieldOffset, ArrayOf, MdArrayOf, StaticBase, ThreadStaticBase,
@@ -282,6 +282,15 @@ Asked of shift 6 (in the lead thread, 2026-12-05), three additions:
    implemented by shift 4 in `Lower/DispatchCases.cs`: it merges candidates whose implementation shares one body
    (piece D) and adds universal templates' adapter cases (piece B). Default: one case per candidate, as today.
 
+**Hooks in files other shifts own.** `Lower/FunctionLowering*.cs` belongs to shift 1's `parallel` piece and
+`Ir/Importer.cs` to shift 6's `idioms` piece. Shift 4 adds no importer change (a universal value is recognised in
+lowering from its type: a `VK.Struct` whose type contains `__UniversalCanon` by value; `Ir/Kinds.cs` answers that and
+belongs to piece B). Lowering reaches shift 4's code through one call per node kind that today goes to
+`CanonicalLookups.cs` (`RdTypeOf`, `PrepareRdLookups`): those two entry points keep their names and signatures, and
+piece B adds `bool TryLowerUniversal(Node n)` in its own `Lower/UniversalLowering.cs`, called from the one place in
+`FunctionLowering.cs` that switches on `n.Op`. That single call line is asked of shift 1's `parallel` owner in
+`shift-1`'s thread; until then B's branch carries it as a one-line commit the integrator resolves.
+
 Spec blob (`CanonInfo`): gains, per canonical owner, its dictionary layout (slot kind, spec expression, extra), so
 `DynDict.Of` builds made instances' dictionaries from the same expressions the compiler used.
 
@@ -307,7 +316,7 @@ byte-identical with the switches on and off (hello, bench), except D's merges, w
 | Piece | Thread / branch | Owns (no file in two pieces) | Depends on | Tests |
 |---|---|---|---|---|
 | **A. dict**: generic dictionaries | `shift-4-dict`, `work/shift-4-dict` | new `Lower/Dictionaries.cs`, new `Boundary/DynDict.cs`, `Lower/CanonicalLookups.cs`, `Lower/CanonicalSpecs.cs`, new `Reach/Dataflow/Instantiation.cs` (the `IInstantiationSource` of 3.1; until shift 6's engine lands, the dependencies stay where the rounds ask for them today) | none | f650–f657: every lookup kind of f177–f189 through dictionaries, made and program instances, per thread; checked mode; a speed check of a shared method called in a loop (old vs new) |
-| **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Ir.cs` (the flag) | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
+| **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Kinds.cs` | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
 | **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Array.CreateInstance` path in the Upstream boundary, new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
 | **D. share**: exact instances share code | `shift-4-share`, `work/shift-4-share` | `Wasm/ShareConstants.cs`, `Wasm/WasmModule.cs` (the sharing call site), `Lower/DestroyDepth.cs`, new `Lower/DispatchCases.cs` (the `IDispatchCases` hook of section 3.1, called from shift 6's dispatch writer in `Lower/IlCompiler.cs`, which shift 4 does not edit), new `tools/generic-dups.mjs`; phase 2: new `Lower/InstanceSharing.cs` | none for phase 1; A for phase 2 | f685–f694: p3 and variants print the same; trace frames of shared instances name the exact instance (`Environment.StackTrace`, exception `StackTrace`) as .NET does; size table in this file for p3, bench, hello, the DI tests and the self-build; bench-ab and frames-ab against main |
 
