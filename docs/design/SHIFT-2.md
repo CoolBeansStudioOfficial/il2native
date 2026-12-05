@@ -542,6 +542,10 @@ frozen values).
 - **acyclic, hook E (22:01, confirmed by design-lead-5):** every capable component holding D's node or a (D, t) pseudo
   node is unioned before numbering; c717 (work/shift-5-wide) is its regression test.
 
+- **reflection, hooks A/B (22:15):** impl-5-reflect's per-field text is taken (Groups.cs: owned-field and delegate-target
+  rules, piece 4; Solver.cs: both Persistent checks, piece 1). Parts and part lists are refused per field: a candidate
+  is refused when any of its fields is `ReflectionSettable`. Byte-identical against shift 5's stub.
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
