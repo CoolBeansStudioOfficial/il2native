@@ -215,6 +215,7 @@ public sealed partial class IlCompiler
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
+        x.Q2 = Q2;
         x.Facts.Pure.ShareWith(Facts.Pure);
         return x;
     }
@@ -279,11 +280,13 @@ public sealed partial class IlCompiler
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
         Diagnostics.AddRange(c.Diagnostics);
+        Q2?.Report();
         FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
         return bytes;
     }
 
     int _round;
+    internal int RoundNumber => _round;
 
     /// <summary>IL2WASM_IL_SOLVE_ROUNDS=1 (MEMORY-IR 3.4, phase 2): round 0 is a whole round (reach, solve, lower), the
     /// rounds after it reach and solve only, to the facts' fixed point, and one more whole round from those facts is
@@ -632,6 +635,7 @@ public sealed partial class IlCompiler
 
     internal WasmFunction FunctionFor(MethodDesc m)
     {
+        Q2?.Note('F', m);
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
@@ -879,9 +883,11 @@ public sealed partial class IlCompiler
             var body = u.TakeBody()!;
             Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Wasm.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
+            var q2 = Q2 != null && !FinalRound && !isVariant ? Q2.Begin(this, m, u.Summary) : null;
             var plan = PlanMethod(m, body, variant);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
             new FunctionLowering(this, body, plan, f).Run();
+            q2?.End();
         }
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
         {
@@ -895,6 +901,7 @@ public sealed partial class IlCompiler
 
     internal int TypeId(TypeDesc t)
     {
+        Q2?.Note('T', t);
         if (_typeIds.TryGetValue(t, out int id)) return id;
         id = _types.Count;
         _typeIds[t] = id;
@@ -905,6 +912,7 @@ public sealed partial class IlCompiler
     /// <summary>A type whose objects the program makes (dispatch and destroy cover these).</summary>
     internal void Constructed(TypeDesc t)
     {
+        Q2?.Note('C', t);
         TypeId(t);
         Needs.Type(t, _compiling);
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
@@ -924,6 +932,7 @@ public sealed partial class IlCompiler
 
     internal WasmFunction DispatchFor(MethodDesc slot)
     {
+        Q2?.Note('D', slot);
         if (_stubs.TryGetValue(slot, out var f)) return f;
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
         // override of the method's definition on the receiver's type, instantiated as called: NativeAOT's resolution)
@@ -940,6 +949,7 @@ public sealed partial class IlCompiler
     /// across it (a call that returns, in a loop, costs three times the loop in the engine's optimizing tier). Otherwise it is the stub.</summary>
     internal WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested)
     {
+        Q2?.Note('G', slot + "|" + string.Join(",", tested.Select(t => t.ToString())));
         var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
         if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
         DispatchFor(slot);
@@ -1208,6 +1218,7 @@ public sealed partial class IlCompiler
 
     internal IAddress StringLiteral(string s)
     {
+        Q2?.Note('L', s);
         if (_literals.TryGetValue(s, out var l)) return l.addr;
         int i = _literalOrder.Count;
         _literalOrder.Add(s);
