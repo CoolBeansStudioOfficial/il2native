@@ -2235,6 +2235,24 @@ public sealed partial class IlCompiler
             e.End(); e.End();
         });
 
+        /// <summary>(addr, count) for references: each element read, its slot set to null, then the reference released.
+        /// Array.Clear's order as a program can see it: a release may run a finalizer (or a destruction) that reads or
+        /// stores the slot (List.Clear's finalizer that adds its object to the list being cleared), which must find it
+        /// null already, as under .NET, where the finalizer runs only after the clear.</summary>
+        public WasmFunction ClearRange(TypeDesc t) => Cached("rt.clear_range " + t, FT([I, I], []), e =>
+        {
+            int i = e.AddLocal(I), a = e.AddLocal(I), v = e.AddLocal(I);
+            bool plain = PlainElements(t);
+            var brk = e.Block(); var loop = e.Loop();
+            e.Get(i); e.Get(1); e.Op(WOp.I32GeU); e.BrIf(brk);
+            e.Get(0); e.Get(i); e.I32(4); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(a);
+            e.Get(a); e.Load(WOp.I32Load); e.Set(v);
+            e.Get(a); e.I32(0); e.Store(WOp.I32Store);
+            e.Get(v); e.Call(plain ? c.ReleasePlain : Release);
+            e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
+            e.End(); e.End();
+        });
+
         /// <summary>One thread: (location, value) -> old, location += value; (location, expected, replacement) -> old,
         /// replaced when it was the expected.</summary>
         public WasmFunction PlainRmw(bool cmpxchg) => cmpxchg
