@@ -225,7 +225,7 @@ static class EndToEnd
             int live = -1;
             try
             {
-                Il2Wasm.IL.Lower.ConsoleIdiom.Reset();
+                Il2Wasm.IL.Lower.ConsoleIdiom.Reset(); Il2Wasm.IL.Ir.Importer.ProgramTypedHole = false;
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
@@ -233,6 +233,9 @@ static class EndToEnd
                 // ("// decoder idiom: on|off": the UTF-8 decoder idiom, the same)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.DecoderOff && lines.FirstOrDefault(l => l.StartsWith("// decoder idiom: ")) is { } dl && dl[18..].Trim().Split(' ')[0] is var dwant and ("on" or "off"))
                     c.Eq($"{name}: the UTF-8 decoder idiom is {dwant}", Il2Wasm.IL.Lower.ConsoleIdiom.DecoderApplied ? "on" : "off", dwant);
+                // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
+                if (!Il2Wasm.IL.Ir.Importer.NoTypedHoles && lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
+                    c.Eq($"{name}: typed holes are {twant}", Il2Wasm.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);
                 actual = Run(wasm, name);
                 LeakCheck(c, name);
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own

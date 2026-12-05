@@ -14,5 +14,8 @@ public sealed class ImportFacts
     /// <summary>The calls whose value is a known object (by IL offset): a TypeDesc (that type's Type object, typeof) or a
     /// string (the literal); the call goes, its receiver being known not null and the call without effect.</summary>
     public readonly Dictionary<int, object> Objects = new();
-    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0;
+    /// <summary>The format calls the format lowering may take (Importer.IsFormatCall), by IL offset: each object argument's
+    /// value where one has an exact type (the argument after the format is index 0).</summary>
+    public readonly Dictionary<int, Il2Wasm.IL.Reach.Val[]> FormatArgs = new();
+    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0;
 }
