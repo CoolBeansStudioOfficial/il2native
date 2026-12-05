@@ -62,26 +62,54 @@ public sealed partial class IlCompiler
         }
     }
 
+    /// <summary>What one compilation learns about shared code while it lowers and keeps across its rounds (each round is a fresh
+    /// IlCompiler): whether the program wants canonical code, the signatures of fat function pointers, the templates whose statics
+    /// shared code reaches, the instances the program has statics of. Any growth while a round lowers makes the round again
+    /// (IlCompiler.Compile compares the counts), so the last round's lowering only reads what was there at its start.
+    /// The sets keep insertion order (the order the ids are given in); adds are serialized. When shift 6's fixed point replaces
+    /// the rounds these become facts declared by Reach/Dataflow/Instantiation.cs.</summary>
+    internal sealed class CanonState
+    {
+        internal bool Known;
+        internal HashSet<string>? FatSigs;
+        internal HashSet<TypeDesc>? RdOwners, StaticOwners;
+        internal readonly object Lock = new();
+    }
+
+    /// <summary>The compilation the calling thread lowers for. The compiling thread makes one at the start of Compile (Threads.cs
+    /// resets it through the members below); a thread that lowers for it in parallel enters it first (<see cref="EnterCanonState"/>).</summary>
+    [System.ThreadStatic] static CanonState? t_canon;
+    static CanonState CanonNow => t_canon ??= new CanonState();
+
+    /// <summary>The calling thread's compilation state, to hand to the threads that lower for the same compilation.</summary>
+    internal static CanonState CurrentCanonState => CanonNow;
+    /// <summary>A lowering thread (shift 1's waves) works for the compilation whose state this is, until the scope ends. Adds made
+    /// on such a thread must go through the waves' replay (ISymbols) in queue order to keep the bytes; reads see the shared state.</summary>
+    internal static System.IDisposable EnterCanonState(CanonState state) { var old = t_canon; t_canon = state; return new CanonScope(old); }
+    sealed class CanonScope(CanonState? old) : System.IDisposable { public void Dispose() => t_canon = old; }
+
+    // (the names the rest of the compiler uses: Threads.cs resets them at the start of a compilation, IlCompiler.Compile compares
+    // the counts around a round, FunctionLowering adds and reads)
     /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
-    [System.ThreadStatic] static HashSet<string>? s_fatSigs;
+    static HashSet<string>? s_fatSigs { get => CanonNow.FatSigs; set { lock (CanonNow.Lock) CanonNow.FatSigs = value; } }
     /// <summary>The templates whose statics shared code reaches (their instances made by the program must be found by the interner: constructed, reflectable, in the instance table).</summary>
-    [System.ThreadStatic] static HashSet<TypeDesc>? s_rdOwners;
-    internal static int RdOwnerCount => (s_rdOwners?.Count ?? 0) + (s_staticOwners?.Count ?? 0);
+    static HashSet<TypeDesc>? s_rdOwners { get => CanonNow.RdOwners; set { lock (CanonNow.Lock) CanonNow.RdOwners = value; } }
+    internal static int RdOwnerCount { get { var c = CanonNow; lock (c.Lock) return (c.RdOwners?.Count ?? 0) + (c.StaticOwners?.Count ?? 0); } }
     /// <summary>The generic instances the program has statics of (with shared canonical code in the program): the interner must find them, so the program's statics and a made instance's are one.</summary>
-    [System.ThreadStatic] static HashSet<TypeDesc>? s_staticOwners;
+    static HashSet<TypeDesc>? s_staticOwners { get => CanonNow.StaticOwners; set { lock (CanonNow.Lock) CanonNow.StaticOwners = value; } }
     void NoteStaticOwner(TypeDesc owner)
     {
         if (s_canonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
-            (s_staticOwners ??= []).Add(owner);
+        { var c = CanonNow; lock (c.Lock) (c.StaticOwners ??= []).Add(owner); }
     }
-    internal static void NoteRdOwner(TypeDesc t) => (s_rdOwners ??= []).Add(t);
-    internal static int FatSigCount => s_fatSigs?.Count ?? 0;
+    internal static void NoteRdOwner(TypeDesc t) { var c = CanonNow; lock (c.Lock) (c.RdOwners ??= []).Add(t); }
+    internal static int FatSigCount { get { var c = CanonNow; lock (c.Lock) return c.FatSigs?.Count ?? 0; } }
     internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
-    internal static void NoteFatSig(FuncType t) => (s_fatSigs ??= []).Add(SigKey(t));
-    internal static bool FatSigPossible(FuncType t) => s_fatSigs != null && s_fatSigs.Contains(SigKey(t));
+    internal static void NoteFatSig(FuncType t) { var c = CanonNow; lock (c.Lock) (c.FatSigs ??= []).Add(SigKey(t)); }
+    internal static bool FatSigPossible(FuncType t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
-    /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (one compilation at a time per thread: Compile clears it).</summary>
-    [System.ThreadStatic] static bool s_canonKnown;
+    /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (Compile clears it).</summary>
+    static bool s_canonKnown { get => CanonNow.Known; set => CanonNow.Known = value; }
 
     /// <summary>The templates the program constructs (Repo&lt;__Canon&gt;).</summary>
     IReadOnlyList<TypeDesc> CanonTemplates => _canonTemplateList;
