@@ -251,6 +251,13 @@ public interface IOwnershipFacts
    for the `InitAfterTake` store. A move store into a handoff key calls `EmitPutStore(addr, value) -> old`.
 4. Verify.cs check 10 holds unchanged for both kinds.
 
+**Inlined copies (DECISION, coord/shift-3-counts 22:31):** Ir/Inline.cs runs after the solve and copies sites into
+callers; every copy of a handoff key's site must lower as its origin does (an exchange beside a place-locked load on
+one key is unsound for racy programs). `Inline.OriginOf(Body, Node) -> (MethodDesc, Node)?`, filled in Splice and
+composed for nested inlining (one isolated commit by impl-3-counts); `HandoffAt`/`TakeClear` resolve through it
+(impl-3-handoff); a checked build fails compilation if a lowered access of a handoff key did not take the exchange
+path. The exchange lowering is off by default (`IL2WASM_HANDOFF_LOWERING=1`) until this lands and t60x pass checked.
+
 **Freeze (DECISION, coord/shift-3-handoff 22:16, for shift 1's parallel lowering):** `ThreadEscape.Freeze()`
 (piece `handoff`) computes the closures, classes, handoff keys, worker statics and empty-array statics; shift 2's
 `ProgramSolution.Freeze()` calls it after OwnerFacts. Nothing in ThreadEscape is filled during lowering afterwards;
