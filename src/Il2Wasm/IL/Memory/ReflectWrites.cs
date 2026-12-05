@@ -67,38 +67,33 @@ public sealed partial class ProgramSolution
         return _reflectScope;
     }
 
+    bool _valueParamDone;
+    (MethodDesc Method, int Index)? _valueParam;
+
     /// <summary>RuntimeFieldInfo.SetValueInternal(FieldInfo, object, object): the value every reflection write stores
-    /// (after SetValue's CheckValue conversion) is its parameter 2. Null when it is not reached.</summary>
-    internal (MethodDesc Method, int Index)? ReflectionValueParam
+    /// (after SetValue's CheckValue conversion) is its parameter 2, which it passes to the record's thunk as
+    /// `new object[] { value }`. Null when it is not reached.</summary>
+    (MethodDesc Method, int Index)? ReflectionValueParam
     {
         get
         {
+            if (_valueParamDone) return _valueParam;
+            _valueParamDone = true;
             foreach (var m in Methods.Items)
                 if (m.GetName() == "SetValueInternal" && m.Signature.IsStatic && m.Signature.Length == 3 && m.OwningType is MetadataType { } t
                     && t.GetName() == "RuntimeFieldInfo" && t.GetNamespace() == "System.Reflection" && t.Module == t.Context.SystemModule)
-                    return (m, 2);
+                    return _valueParam = (m, 2);
             return null;
         }
     }
 
-    /// <summary>The reached setter calls' value sets, for each settable field (the type sets write them into the field's
-    /// keys): the type set of SetValueInternal's value parameter as the type sets have it now (null: unknown), written to
-    /// each field a record's thunk sets. The type sets call it again when that parameter's set grows
-    /// (ReflectionValueParam). Nothing when the scope is every field: the closing of every field hub is the defence
-    /// there.</summary>
-    internal void ReflectionWrites(Action<FieldDesc, IdSet?> write)
-    {
-        if (!ReflectionSetsFields || ReflectScope() == null || _reflectThunkFields is not { Count: > 0 } fields) return;
-        IdSet? value = null;
-        if (_ts is { } st && ReflectionValueParam is { } vp && st.Ids.TryGetValue(new Var(VarKind.Param, vp.Method, vp.Index, default), out int id)) value = st.Sets[id];
-        else if (ReflectionValueParam == null) value = IdSet.Empty;   // (no setter that writes: the thunks are reached by GetValue only)
-        foreach (var f in fields)
-        {
-            // (a reference field's key: a value-typed field's references are the struct's own fields, stored by the thunk)
-            if (f.FieldType.IsValueType || f.FieldType.IsPointer || f.FieldType.IsFunctionPointer || f.IsLiteral) continue;
-            write(f, value);
-        }
-    }
+    /// <summary>The value a record's field-writing thunk stores: its args[0], which is always RuntimeFieldInfo.SetValueInternal's
+    /// value parameter (the thunks' one caller with arguments, through TypeInfo.Invoke's table call; GetValueInternal passes
+    /// none, and the thunk then reads). The type sets give the thunk's read of args[0] that parameter's set, a fixed-point
+    /// edge, instead of the unknown set of an externally called method's argument. Null for any other method, or when no
+    /// setter is reached (the thunk then never stores).</summary>
+    public (MethodDesc Method, int Param)? FieldThunkValue(MethodDesc thunk) =>
+        thunk is ReflectionThunk { What: ReflectionThunk.Kind.Field } && ReflectionValueParam is { } p ? p : null;
 
     /// <summary>IL2WASM_REFLECT_TRACE=1: the setters reached and a chain of callers from the program's own code to each,
     /// and the settable fields by assembly.</summary>
