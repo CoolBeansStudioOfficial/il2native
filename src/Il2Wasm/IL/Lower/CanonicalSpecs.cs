@@ -57,7 +57,7 @@ public sealed partial class IlCompiler
         get
         {
             if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
-            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) s_canonKnown = true;
+            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) { NoteCanon(0, true); return true; }
             return s_canonKnown;
         }
     }
@@ -74,6 +74,13 @@ public sealed partial class IlCompiler
         internal HashSet<string>? FatSigs;
         internal HashSet<TypeDesc>? RdOwners, StaticOwners;
         internal readonly object Lock = new();
+        /// <summary>A copy, to lower a round again from the state it started with (shift 1 piece 5b: a wave round whose sets grew is
+        /// lowered again serially; the copies keep insertion order, as nothing is ever removed).</summary>
+        internal CanonState Copy()
+        {
+            lock (Lock)
+                return new CanonState { Known = Known, FatSigs = FatSigs == null ? null : new(FatSigs), RdOwners = RdOwners == null ? null : new(RdOwners), StaticOwners = StaticOwners == null ? null : new(StaticOwners) };
+        }
     }
 
     /// <summary>The compilation the calling thread lowers for. The compiling thread makes one at the start of Compile (Threads.cs
@@ -100,13 +107,37 @@ public sealed partial class IlCompiler
     void NoteStaticOwner(TypeDesc owner)
     {
         if (s_canonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
-        { var c = CanonNow; lock (c.Lock) (c.StaticOwners ??= []).Add(owner); }
+            NoteCanon(3, owner);
     }
-    internal static void NoteRdOwner(TypeDesc t) { var c = CanonNow; lock (c.Lock) (c.RdOwners ??= []).Add(t); }
+    internal static void NoteRdOwner(TypeDesc t) => NoteCanon(2, t);
     internal static int FatSigCount { get { var c = CanonNow; lock (c.Lock) return c.FatSigs?.Count ?? 0; } }
     internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
-    internal static void NoteFatSig(FuncType t) { var c = CanonNow; lock (c.Lock) (c.FatSigs ??= []).Add(SigKey(t)); }
+    internal static void NoteFatSig(FuncType t) => NoteCanon(1, SigKey(t));
     internal static bool FatSigPossible(FuncType t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
+
+    // The route of the adds (shift 1 piece 5b, coord shift-4-dict 20261205-231338): a lowering thread of a wave sets it, so its adds go
+    // to its method's log and are replayed through ApplyCanonNote in queue order (the serial insertion order); a serial compile never
+    // sets it, so each add is applied where it is made, as before. Sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners,
+    // 3 StaticOwners (key: the TypeDesc).
+    [System.ThreadStatic] static System.Action<int, object>? t_canonNote;
+    static void NoteCanon(int set, object key) { if (t_canonNote is { } n) n(set, key); else ApplyCanonNote(set, key); }
+    /// <summary>The calling thread's adds go to <paramref name="note"/> until the scope ends (then the route it had before).</summary>
+    internal static System.IDisposable RouteCanonNotes(System.Action<int, object> note) { var old = t_canonNote; t_canonNote = note; return new NoteScope(old); }
+    sealed class NoteScope(System.Action<int, object>? old) : System.IDisposable { public void Dispose() => t_canonNote = old; }
+    /// <summary>One add, applied to the calling thread's compilation state (under its lock; the sets keep insertion order).</summary>
+    internal static void ApplyCanonNote(int set, object key)
+    {
+        var c = CanonNow;
+        lock (c.Lock)
+            switch (set)
+            {
+                case 0: c.Known = true; break;
+                case 1: (c.FatSigs ??= []).Add((string)key); break;
+                case 2: (c.RdOwners ??= []).Add((TypeDesc)key); break;
+                case 3: (c.StaticOwners ??= []).Add((TypeDesc)key); break;
+                default: throw new System.ArgumentOutOfRangeException(nameof(set));
+            }
+    }
 
     /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (Compile clears it).</summary>
     static bool s_canonKnown { get => CanonNow.Known; set => CanonNow.Known = value; }
