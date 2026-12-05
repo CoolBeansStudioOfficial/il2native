@@ -633,9 +633,10 @@ public sealed partial class ProgramSolution
 
         void ScanBodies()
         {
-            _reflectionSets = S.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+            // (shift 5's hook A, Memory/ReflectWrites.cs: the fields reflection can set, when a setter is reached)
+            _reflectionSets = S.ReflectionSetsFields;
             if (_reflectionSets)
-                foreach (var h in _fieldHubs.Values) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
+                foreach (var h in _fieldHubs.Values) if (S.ReflectionSettable(h.Field!)) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
             foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!)) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
             foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType))) Close(h, "a store through an address");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
