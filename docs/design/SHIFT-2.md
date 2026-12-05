@@ -552,6 +552,14 @@ frozen values).
   method, GroupFactsAdapter, SimpleGroups). Counters are Interlocked (piece 4). Serial bytes stay the same.
   ThreadEscape's caches are shift 3's.
 
+- **Ir/Ownership.cs (lead DECISION 22:33):** shift 2's file, assigned to piece 3 (moves), whose Plan.cs reads its bases
+  and naive liveness. The LINQ-in-a-loop miscompile (a readonly receiver taken for a write of a span local) was fixed
+  ahead of the pieces by design-lead-2 (ed51edc9, f586/f587), sent to main on its own.
+- **ConditionalWeakTable leak (lead DECISION 22:15), open:** c584/c585 in my range. Root cause: a failed drop check's
+  outside number is not lowered for references that turn inside (a member adopted under the top after the check) or
+  for the hold an ownerless member gives back; a patch fixes both, but a drop check run at that adoption traps under
+  IL2WASM_IL_CHECKED=1 (a count of a freed object), so the patch waits on that case (reverted on work/shift-2, 49d83b8d).
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
