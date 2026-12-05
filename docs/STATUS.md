@@ -103,6 +103,7 @@ Other checks. The header of each tool says how to run it.
 | `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
 | `tools/watch-run.mjs` | Runs a command under a time cap and, on Windows, a memory cap. gate-il.sh uses it. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
+| `tools/upstream-report.mjs` | Regenerates docs/UPSTREAM.md (what il2wasm changes in dotnet/runtime's sources). Needs Mono's CoreLib sources checked out (its header says how); rerun when a manifest under `src/Il2Wasm/Upstream` changes. |
 
 Every suite runs on GitHub; the desk runs single programs only.
 - `ci.yml` (push to main and `work/**`, pull requests): the retired check, then the IL tests sharded over 12 runners
