@@ -8,10 +8,10 @@ docs/STATUS.md.
 
 A compile is `Il2WasmCompiler.Compile(CompileOptions)` (`Il2WasmCompiler.cs`): it loads the program's assemblies and
 the framework (`tools/build-corelib.mjs` builds the framework directory: docs/CORELIB.md) into an `IlContext`
-(`Types/IlContext.cs`, over NativeAOT's type system in `TypeSystem/`, MIT, see its README), roots the entry point and
-the `[UnmanagedCallersOnly(EntryPoint = ...)]` exports, runs the plugins (docs/PLUGINS.md), and calls
-`IlCompiler.Compile` (`Lower/IlCompiler.cs`). The result is the module's bytes, diagnostics, a source map and the files
-a host needs beside the module. `src/Il2Wasm.Cli` is the command line over this call.
+(`Types/IlContext.cs`, over NativeAOT's type system in `TypeSystem/`, MIT, see its README), loads the plugins, and calls
+`IlCompiler.Compile` (`Lower/IlCompiler.cs`), which roots the entry point and the
+`[UnmanagedCallersOnly(EntryPoint = ...)]` exports and runs the plugins (docs/PLUGINS.md). The result is the module's
+bytes, diagnostics, a source map and the files a host needs beside the module. `src/Il2Wasm.Cli` is the command line over this call.
 
 | Directory | What it holds |
 |---|---|
