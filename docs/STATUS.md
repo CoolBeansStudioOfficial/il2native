@@ -4,6 +4,9 @@ Read this first if you are picking the project up with no other context. It says
 is open, how to build and check everything, the rules the owner set, and where everything is. The design is
 docs/SPEC.md (read-only: change it only with the owner's say-so).
 
+**Next phase (2026-12-05): read docs/PLAN.md.** It holds the owner's direction (fix root causes through six architectural
+shifts, fanned out wide), how the work runs now, and every branch the 2026-12-05 fleet left (main does not have them yet).
+
 ## What it is
 
 il2wasm compiles a .NET project (what `dotnet build` produces, NuGet packages included) to one core WebAssembly
