@@ -332,6 +332,18 @@ sealed partial class FunctionLowering
     // `this`'s exact type, or the context global for a static method) and keeps it, its size and its storage size in locals. Each universal
     // value's frame slot holds the address of its storage, made at entry below the fixed frame (UniversalFrame), so a catch that puts the
     // stack pointer back to the frame base keeps it. Piece A's dictionaries replace the entry lookup by a slot load.
+    // ---- the hooks' defining declarations, until shift 1's FunctionLowering.cs and shift 3's FunctionLowering.Threads.cs carry them
+    // (coord/shift-4-univ 23:18 items 5 and 6; impl-1-parallel and impl-3-counts b0da651 land them): delete this block when they merge.
+    // Without those files' calls the implementations below are never reached.
+    partial void LowerUniversal(Node n, ref bool done);
+    partial void UniversalType(TypeDesc t, ref bool universal);
+    partial void UniversalSize(TypeDesc t, ref bool done);
+    partial void UniversalCounts(TypeDesc t, bool retain, ref bool done);
+    partial void UniversalSlot(int at, TypeDesc t);
+    partial void UniversalFrame();
+    partial void UniversalLocked(TypeDesc t, int kind, ref bool done);
+    // ---- end of the block
+
     readonly List<int> _univSlots = [];
     int _univDesc = -1, _univSize = -1;
 
@@ -368,6 +380,8 @@ sealed partial class FunctionLowering
         E.Op(WOp.Unreachable);
     }
 
+    partial void UniversalType(TypeDesc t, ref bool universal) => universal = Kinds.IsUniversal(t);
+
     partial void UniversalSize(TypeDesc t, ref bool done) { PushUnivDesc(t); E.Op(WOp.Drop); E.Get(_univSize); done = true; }
 
     partial void UniversalCounts(TypeDesc t, bool retain, ref bool done)
@@ -382,6 +396,7 @@ sealed partial class FunctionLowering
     /// use, dst and src on the stack: the descriptor's locked helper.</summary>
     partial void UniversalLocked(TypeDesc t, int kind, ref bool done)
     {
+        if (!Kinds.IsUniversal(t)) return;
         PushUnivDesc(t);
         E.Call(C.UnivStructLockedFn(kind));
         done = true;
