@@ -80,3 +80,24 @@ writes the same bytes, when the round's facts prove the program constructs only 
 replacement fallback and sets no fallback. `Console.Out` and `Console.Error` are writers of that shape, as is any other.
 A program with another encoding takes the stock path. The rule matches the signature, not a library method by name, and
 the library's IL stays as it is. The tests are f100 to f107.
+
+## The UTF-8 decoder (`IL2WASM_NO_UTF8_DECODER_IDIOM`)
+
+The encoder's rule the other way, in the same file. `UTF8Encoding`'s two byte-to-char workhorses (`GetCharCountCommon`,
+`GetCharsCommon`) become `Il2Wasm.Runtime.Utf8Decoder`'s when the round's facts prove that every encoding constructed is
+UTF-8's, none throws on invalid input, and nothing sets a `DecoderFallback`. The helper counts and writes the same chars
+(each invalid subsequence one U+FFFD) and throws the same overflow, without `DecoderFallbackBuffer` and its error paths.
+Test f792.
+
+## Typed format holes (`IL2WASM_NO_TYPED_HOLES`, `IL2WASM_NO_EXACT_BOX`)
+
+A rule of the importer's format lowering (`Importer.LowerFormat`), a size rule too. `string.Format` and a library SR's
+`SR.Format` with a constant format of plain holes already become `string.Concat` of the pieces when every argument is a
+string or null. A hole whose argument is a box of an integer primitive or char, either in the IL there or by the
+constant propagation's value of the argument (null or exactly such a box: a field only ever stored one), becomes
+`Il2Wasm.Runtime.FormatHole.Of<T>`, the value's `ToString()` or null. With no provider and no item format, the formatter
+writes such a value through `ISpanFormattable.TryFormat` with an empty format and a null provider, which is what
+`ToString()` writes, the current culture's negative sign included. Enums, other types and holes with an alignment or
+item format stay calls of the formatter. For the facts, the constant propagation gives a box of a value type its exact
+type (`IL2WASM_NO_EXACT_BOX=1`: only not null) and records a format call's argument values for the second import
+(`ImportFacts.FormatArgs`). The test is f790.
