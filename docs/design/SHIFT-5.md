@@ -132,23 +132,46 @@ no field outside it (a checked-build trap). So:
 Sound because a field with no `FieldInfo` cannot be named by reflection (no `RuntimeFieldHandle` for it is in the
 module). `IL2WASM_NO_REFLECT_SCOPE=1` gives today's rule.
 
-### 2.2 Typed edges 2: a saturated set widens to the cones it came from, not to the declared type's cone
+### 2.2 Typed edges 2 (re-scoped after measurement): delegate targets by creation, and the roots of the object slots
 
-A memory type set past 64 types becomes Top (`TypeSets.cs` line 444), and Top is read as the slot's declared cone. For
-an `object` slot that is every type: `Node.X` (an IR operand: method, field, type, string, boxed constant), the
-dependent handles of `ConditionalWeakTable<object,object>`, `Task.m_stateObject`, `Dictionary` entries with object
-values. These are most of the edges back from the type system to the round.
+**Measured after approval, and it replaced the first version of this section** (a wide set of cones past the 64-type
+cap). Self-compile, round 0, input with DebugInfo's change, a local hook D (all commands in 1.4, `IL2WASM_GROUPS_CUT` is
+the existing measurement-only switch that drops a hub's edges):
 
-New lattice element between an exact set and Top: **a wide set**, the union of at most 8 cones. When a join exceeds
-the cap, its members are grouped by their least common ancestor below `object` (the nearest class that is not
-`object`, `ValueType` or `Enum`; an array by its element type's cone; a boxed struct by itself; an interface-only
-type keeps `object`): `{cone(TypeDesc), cone(MethodDesc), cone(FieldDesc), string, box(int), …}`. Past 8 cones it is
-Top as today. Joins keep the cones minimal (a cone contained in another is dropped). The groups graph reads a wide set
-as the union of its cones filtered by the declared type, exactly as it reads Top today with one cone.
+| Experiment | Largest component | Split check | Fallback stores |
+|---|---|---|---|
+| as is | 6,620 | FAIL (18 type-system / 228 work types share it) | 32.4% |
+| `IL2WASM_TYPESETS_CAP=100000` (any widening's upper bound) | 6,618 | FAIL | 32.4% |
+| cut every delegate target hub | 6,620 | FAIL, 12 last hops left | – |
+| cut the delegate target hubs and those 12 object slots | 2,096 | **ok** (type system in components of 8 and 2 types) | 18.5% |
 
-Monotone (the order is exact ⊂ wide ⊂ Top, and a join only goes up), bounded (64 types, then 8 cones, then Top), so the
-fixed point and determinism hold. It is the class-hierarchy abstraction that NativeAOT's and RyuJIT's devirtualization
-use for a receiver they cannot pin down (the nearest base class), applied to the memory sets.
+`IL2WASM_GROUPS_LASTHOPS`: of 212 distinct last hubs from the type system to the work side, **182 are per-delegate-type
+target hubs** (`delegate target of Func<TypeDesc,MethodDesc,MethodDesc>`, `Action<MethodDesc>`, …): every delegate of a
+type shares one target hub, so `IlContext.PreinitState` → `PreinitManager._impl` (a `Func`3`) reaches the targets of
+every delegate of that type, among them closures that hold `IlCompiler`. The other 12 are object-typed library slots
+whose sets are Top: `Task.m_stateObject`, `Task<object>.m_result`, `Delegate._target` (via `WithList`), async
+state-machine boxes' `StateMachine`, `object[]` elements, `ExceptionDispatchInfo._exception`, `Dictionary` entries with
+object keys or values, `KeyValuePair<string,object>[]`, two HTTP/diagnostics fields. `IL2WASM_TYPESETS_TOPROOTS` names the
+roots behind such Top sets: reflection invoke results (`Meta.ArgsFrom`'s `Rt.Borrow<object>`, 8,742 variables;
+`RuntimeFieldInfo.GetValueInternal` → `TypeInfo.Invoke`, 5,886), span element addresses the solve does not place
+(`ReadOnlySpan<T>.get_Item`'s returned address, about 7,000 over its instantiations), external parameters
+(`StableKey.Of(object)`, 601), stores through addresses. The cap itself is a root of 36 variables. So:
+
+**2.2a Delegate targets by creation.** A delegate value's memory type set carries, beside its delegate type D, the
+type of its target: a delegate made by `ldftn/newobj D(target, fn)` with target set T has the pseudo-types `(D, t)` for t
+in T (a static method's delegate: `(D, none)`). `Delegate.Combine`/`Remove`/`WithList` lists hold the union of their
+operands' pseudo-types (invocation lists are per-D arrays already, Groups.cs's delegate model). The groups graph makes one
+node per `(D, t)`, a member of D's type for everything but its target hub, whose edges go to t only. Sound because a
+delegate's `_target` is written only at its creation (and by `WithList` copying another delegate's target, which keeps
+the pseudo-type of that delegate). Today's per-type hub is the case of one pseudo-type per D.
+
+**2.2b Roots of the object slots.** Each Top root above gets a rule, in this order, until the 12 slots are not Top: span
+element addresses (`ReadOnlySpan<T>/Span<T>.get_Item`, `GetPinnableReference`, the indexer over an array or an inline
+array: the address names the elements of the span's source, which the type sets already give `Span._reference`
+through ref-field address sets); reflection invoke results typed by the member records (the union of the declared return
+types of the methods whose thunks the records hold, and of the field types for GetValue); external parameters that are
+only external because a delegate or interface call reaches them (`StableKey.Of`, `Worklist.Signal`). Each rule has a
+switch and is measured by the split check and the TOPROOTS count.
 
 ### 2.3 Typed edges 3: holder-typed keys for every store, not only constructor-only fields
 
@@ -241,33 +264,29 @@ Solver.cs:707 and :761 `_reflectionSets` (**hook B**, shift 2 core); TypeSets.cs
 `Lower/MemberRecords.cs` asserts, in the checked build, that it lists no field outside `ReflectionSettable` when a setter
 is reached (one line; MemberRecords.cs is unowned: piece 1 claims it).
 
-### 3.2 Wide sets (`Memory/WideSets.cs`, new; used by `Memory/TypeSets.cs`)
+### 3.2 Delegate pseudo-types (`Memory/DelegateSites.cs`, new) and roots (`Memory/TypeRoots.cs`, new)
 
-The memory type sets keep their representation: `IdSet?` with null for Top (`SetPool` in Facts.cs is shift 2's and is
-not touched). A wide set is a separate value the type sets keep beside it:
+(Replaces the wide sets of the first version; `WideSets.cs`'s stub and hook C are dropped: nothing reads them.)
 
 ```csharp
-/// <summary>A saturated memory type set as the union of at most WideCap cones (type ids of the cone roots, sorted).</summary>
-public sealed record WideSet(int[] Roots)
-{
-    public const int WideCap = 8;
-}
 public sealed partial class ProgramSolution
 {
-    /// <summary>A key's set: exact (Exact != null), wide (Wide != null) or Top (both null). HoldsIds is unchanged: it
-    /// still answers null for a wide set, so every existing consumer keeps today's behaviour.</summary>
-    public (IdSet? Exact, WideSet? Wide) HoldsTyped(MemKey k);
-    /// <summary>The exact types a wide set admits under a declared type: the union of its cones, filtered.</summary>
-    public IdSet ExpandWide(WideSet w, TypeDesc declared);
+    /// <summary>The pseudo-types of delegate D: one per target type its creations were given (t = -1: no target), as type ids
+    /// past the constructed types (_all.Count + n), stable by (D's id, t's id). Stub: none (today's one hub per D).</summary>
+    public IReadOnlyList<(int Pseudo, TypeDesc Delegate, TypeDesc? Target)> DelegatePseudoTypes { get; }
+    /// <summary>The delegate type of a pseudo-type id, or null for an ordinary type id.</summary>
+    public TypeDesc? DelegateOfPseudo(int id);
 }
+// Memory/TypeRoots.cs: one method per root rule, called by TypeSets.cs where the root is made today; each returns the set
+// it can prove, or null (Top, as today). IL2WASM_NO_TYPE_ROOTS=1: every one null.
+internal IdSet? SpanElementAddress(MethodDesc callee, Node call, Func<Node, IdSet?> addrOf);
+internal IdSet? ReflectionInvokeResult(MethodDesc callee, Node call);
+internal IdSet? ExternalParameter(MethodDesc m, int index);
 ```
 
-The join (in TypeSets.cs, where the cap is hit today, line 444): past the cap, the members are grouped by
-`WideSets.Root(type)` (the nearest class below `object`, `ValueType`, `Enum`; an array by its element's root; a boxed
-struct by itself; a type with no class base but `object` keeps `object`, which makes the set Top), the roots made
-minimal (a root inside another's cone is dropped), and past `WideCap` roots the set is Top. A variable's state is then
-Exact → Wide → Top, monotone. **Hook C** (shift 2 acyclic, Groups.cs `TargetsNode` and the holder-hub branch): read
-`HoldsTyped` and, for a wide set, `ExpandWide(w, declared)` where it calls `ConeNode(declared)` for Top today.
+**Hook E** (shift 2 acyclic, Groups.cs, the delegate model): build one node per pseudo-type with D's slots, and its target
+hub's edges to that pseudo-type's target only; a slot whose set holds pseudo-types points at their nodes. Byte-identical
+while `DelegatePseudoTypes` is empty.
 
 ### 3.3 Holder keys and parameter stores (`Memory/TypeSets.cs`)
 
@@ -336,14 +355,15 @@ No two pieces own the same file, here or in another shift. Tests: each piece its
 |---|---|---|---|---|
 | 0 `measure` (design lead) | `shift-5` | `tools/selfhost-naot.mjs`, `tools/selfhost-naot/**`, `tools/bench-naot-wasm/peak.cjs`, `.github/workflows/selfhost.yml`, `docs/SELFHOST-IL.md`, `Lower/DebugInfo.cs` | – | the three-way table of 1.2, rerun at every merge |
 | 1 `reflect` | `shift-5-reflect` | `Memory/ReflectWrites.cs` (new), `Lower/MemberRecords.cs` (the checked-build assert only) | stubs | c700–c707: SetValue on one reflected type while other types' cycles are freed; a SetValue that closes a cycle (collected as a group); a reflected field set to an object of a later phase (correct, kept as .NET keeps it); FieldInfo from `ldtoken` and `TypedReference` |
-| 2 `wide` | `shift-5-wide` | `Memory/WideSets.cs` (new), `Memory/TypeSetsDump.cs` | stubs | c710–c717: an object slot holding more than 64 types of two hierarchies, a cycle through one hierarchy only (collected) while the other's objects are plain; a wide set past 8 roots (Top, as today); two builds, the same bytes |
+| 2 `delegates` (was `wide`) | `shift-5-wide` | `Memory/DelegateSites.cs` (new), `Memory/TypeSetsDump.cs`, the one isolated call-site commit in TypeSets.cs (below) | stubs; hook E | c710-c717: two closures of one delegate type, one holding a long-lived context and one a short-lived object, the short-lived one freed while the context lives; Combine/Remove lists; a static method's delegate; WithList; two builds, same bytes |
+| 5 `roots` (new) | `shift-5-roots` | `Memory/TypeRoots.cs` (new), its one isolated call-site commit in TypeSets.cs | stubs | c745-c749: a span over an array of a class hierarchy whose element read stays exact; a reflection invoke result typed by the records; a method reached only through a delegate whose parameter stays exact |
 | 3 `holder` | `shift-5-holder` | `Memory/TypeSets.cs` | 1 and 2 through the stubs | c720–c729: a base field set by setters of two subclasses, one closes a cycle and the other must stay plain; exception inner chains (`Exception._innerException` of a library exception never holding a program type it was not given); a CWT of two instantiations; a virtual setter |
-| 4 `split` | `shift-5-split` | `Memory/GroupSplit.cs` (new), `tests/Il2Wasm.IL.Tests/SplitChecks.cs` (new) | 1–3 for the self-compile; alone for the tests | c730–c739: the work pattern with no immortal root (a context that lives to the end, work objects pointing into it and at each other, let go phase by phase): every work object freed before the next phase, `live: 1` at the end; SplitChecks: the check's report on a split and an unsplit program; f740–f744: a compiler-shaped program (a type-system side, a work side, object operands, a reflection setter reached) whose sides split |
+| 4 `split` | `shift-5-split` | `Memory/GroupSplit.cs` (new), `tests/Il2Wasm.IL.Tests/SplitChecks.cs` (new) | 1, 2, 3, 5 for the self-compile; alone for the tests | c730–c739: the work pattern with no immortal root (a context that lives to the end, work objects pointing into it and at each other, let go phase by phase): every work object freed before the next phase, `live: 1` at the end; SplitChecks: the check's report on a split and an unsplit program; f740–f744: a compiler-shaped program (a type-system side, a work side, object operands, a reflection setter reached) whose sides split |
 
 Hooks asked of shift 2 (posted in `shift-2` with the stub commit): **A** Groups.cs closes `ReflectionSettable(f)` hubs
 only; **B** Solver.cs's Persistent refuses `ReflectionSettable(f)` fields only; **C** Groups.cs reads `HoldsTyped` and
 expands wide sets where it reads Top as the declared cone; **D** Groups.cs calls `GroupSplit.Check(S, facts)` after the
-components. Each is a few lines; each is byte-identical against the stub.
+components; **E** the delegate pseudo-type nodes (3.2). Hook C is dropped (nothing reads wide sets). Each is a few lines; each is byte-identical against the stub.
 
 Order: pieces 1, 2, 3 and 4 start together on the stubs. The self-compile's split needs 1–3 merged and hooks A and C;
 the design lead runs it at each merge and posts the report in `shift-5`.
@@ -385,3 +405,11 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   older run on main too (the latest main is the one to measure; a specific commit is dispatched by hand).
 - Adds the NativeAOT-LLVM column (Emscripten cached as bench.yml does) with `tools/selfhost-naot.mjs`, so proof 3 is
   measured on every self-host run, and uploads the JSON.
+
+## 8. Changes after approval
+
+- 20261205 (measured, section 2.2): the 64-type cap is not what joins the sides (raising it to 100,000 moves the largest
+  component from 6,620 to 6,618 types). Piece `wide` becomes `delegates` (2.2a); a new piece `roots` (2.2b) takes the Top
+  roots of the 12 object slots. With both classes cut, the split check passes on the self-compile (upper bound by
+  `IL2WASM_GROUPS_CUT`). TypeSets.cs: `delegates` and `roots` each write one isolated call-site commit there, merged
+  by the design lead before impl-5-holder goes on (the exception granted to `wide` in shift-5-wide, extended).
