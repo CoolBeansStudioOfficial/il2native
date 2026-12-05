@@ -149,6 +149,8 @@ sealed partial class FunctionLowering
     /// a count (the load of LdFld, LdElem, LdSFld, LdInd).</summary>
     void LoadCounted(TypeDesc t, int offset, Node n, bool threadLocal = false)
     {
+        // (a take from a handoff slot: one exchange, no lock, Handoffs.cs)
+        if (!threadLocal && IlCompiler.ThreadBuild && TryTakeLoad(offset, n)) return;
         if (n.Kind == VK.Ref && LoadRetains(n) && LockedRefs && !threadLocal && SlotShared(n))
         {
             if (s_traceLoads) System.Console.Error.WriteLine($"threads: locked load in {_body.Method} at {n.Op} {n.X} (container {(n.A.Length > 0 ? n.A[0].Op + " " + n.A[0].Type : "-")}, exact {(n.A.Length > 0 && C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, n.A[0])?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-")})");
@@ -187,6 +189,8 @@ sealed partial class FunctionLowering
     /// exchanged for the old under the place's lock, the old one released.</summary>
     bool StoreRefLocked(int addr, int offset, Node v, bool moved, Node site)
     {
+        // (a take's clearing store, or a put into a handoff slot: Handoffs.cs)
+        if (IlCompiler.ThreadBuild && TryHandoffStore(addr, offset, v, moved, site)) return true;
         if (!LockedRefs || !SlotShared(site)) return false;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: locked store in " + _body.Method + " at " + site.Op + " " + site.X + " (container " + (site.A.Length > 0 ? site.A[0].Op + " " + site.A[0].Type : "-") + ")");
         int old = E.AddLocal(ValType.I32);
