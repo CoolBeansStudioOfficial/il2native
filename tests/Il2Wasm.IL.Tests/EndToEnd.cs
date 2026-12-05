@@ -212,6 +212,8 @@ static class EndToEnd
             if (all && !Checks.InShard(name)) continue;
             if (all && Environment.GetEnvironmentVariable("IL2WASM_ONLY") is { Length: > 0 } onlyEnv && !onlyEnv.Split(',').Any(o => name.StartsWith(o))) continue;
             var src = File.ReadAllText(file);
+            // (a program that reads IL2WASM_TEST_SERVER talks to tools/net-test-server.mjs: started for it, once)
+            if (src.Contains("IL2WASM_TEST_SERVER", StringComparison.Ordinal)) NetTestServer.Ensure();
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
             // (IL2WASM_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
             var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
@@ -298,4 +300,22 @@ static class EndToEnd
     }
 
     internal static string Indent(string s) => string.Join("", s.Split('\n').Take(int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_TEST_LINES"), out int tl) ? tl : 40).Select(l => "       | " + l + "\n"));
+}
+
+/// <summary>tools/net-test-server.mjs, the local HTTP and WebSocket server of the network programs (f240...): started once, on the
+/// first program that names IL2WASM_TEST_SERVER, its address put in this process's environment (the oracle runs here, and the
+/// module's host inherits it); it ends with this process (its stdin closes).</summary>
+static class NetTestServer
+{
+    static Process? s_server;
+
+    public static void Ensure()
+    {
+        if (s_server != null) return;
+        var psi = new ProcessStartInfo("node", [Path.Combine(EndToEnd.RepoRoot, "tools", "net-test-server.mjs")]) { RedirectStandardOutput = true, RedirectStandardInput = true };
+        s_server = Process.Start(psi)!;
+        var line = s_server.StandardOutput.ReadLine() ?? throw new Exception("tools/net-test-server.mjs did not start");
+        Environment.SetEnvironmentVariable("IL2WASM_TEST_SERVER", "http://127.0.0.1:" + line["listening ".Length..].Trim());
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { s_server.Kill(); } catch { } };
+    }
 }

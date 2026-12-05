@@ -80,7 +80,7 @@ for (const imp of WebAssembly.Module.imports(module)) {
 // (a module with threads: a worker is made ready now, so its first thread starts at once)
 if (WebAssembly.Module.exports(module).some((x) => x.name === '__thread_entry')) imports.il2wasm.__prewarm();
 startIo(module, memory);
-if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
+if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_') || k.startsWith('ws_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
 const t0 = performance.now();
 const instance = new WebAssembly.Instance(module, imports);
 bindNatives(instance.exports); // (the libraries' allocator is the module's: host/natives.mjs)
