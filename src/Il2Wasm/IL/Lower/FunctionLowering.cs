@@ -1661,9 +1661,6 @@ sealed partial class FunctionLowering
     public void PushArgs(Node n) { foreach (var a in n.A) Get(a); }
     public void SetResult(Node n) { if (n.HasValue && n.Kind != VK.Struct) Set(n); }
 
-    /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs, MdNew): sets done when it emitted the md-array construction itself.</summary>
-    partial void MdNewHook(Node n, ArrayType mat, int argCount, ref bool done);
-
     void NewObj(Node n)
     {
         var ctor = (MethodDesc)n.X!;
@@ -1671,10 +1668,7 @@ sealed partial class FunctionLowering
         {
             EntryOnly(n);
             PushCallArgs(n);
-            // (shift 4's md-array constructor in shared code, Lower/CanonicalArrays.cs: without it, exact code's call as before)
-            bool mdDone = false;
-            MdNewHook(n, mat, ctor.Signature.Length, ref mdDone);
-            if (!mdDone) E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));
+            E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));
             Set(n);
             return;
         }
