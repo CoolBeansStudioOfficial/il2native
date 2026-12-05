@@ -28,7 +28,7 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _specDefSet = [];
     readonly Dictionary<TypeDesc, List<int>> _specExprs = new();
     /// <summary>The generated function rt.exact_tid(object) -> the id of the object's exact type.</summary>
-    WasmFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new FuncType([ValType.I32], [ValType.I32]));
+    internal WasmFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new FuncType([ValType.I32], [ValType.I32]));
     internal Blob CanonInfoTable => _canonInfo ??= DataBlob(new byte[12], 4);
 
     readonly List<TypeDesc> _canonTemplateList = [];
@@ -312,6 +312,7 @@ public sealed partial class IlCompiler
     void FillCanonInfo(System.Func<TypeDesc, int> final, int count)
     {
         CheckInstDeclared();
+        FillDictLayouts(final);
         foreach (var (blob, words, consts) in _rdPendingBlobs) blob.Bytes = [.. words.SelectMany(x => System.BitConverter.GetBytes(x < 0 && consts.TryGetValue(x, out var ct) ? final(ct) : x))];
         if (_canonInfo == null) return;
         var b = new List<byte>();

@@ -45,6 +45,8 @@ sealed partial class FunctionLowering
             _rdCtx = E.AddLocal(ValType.I32);
             E.GGet(C.CanonCtxGlobal()); E.Set(_rdCtx);
         }
+        // (the dictionary of the instance, found once: every lookup below is then a load of a slot)
+        if (IlCompiler.DictEnabled && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0 && RdTypeOf(x) != null))) PrepareDict();
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
             {
@@ -61,6 +63,7 @@ sealed partial class FunctionLowering
         var m = _body.Method;
         var def = m.OwningType.GetTypeDefinition();
         C.Reflectable(def);
+        if (_dict >= 0) { _ = C.RdExpression(rdType); return DictSlotLocal(new DictSlot(DictSlotKind.TypeId, rdType)); }
         int tid = E.AddLocal(ValType.I32);
         if (StructCtx && GenericCtx)
         {
