@@ -12,7 +12,8 @@ stock IL of the Mono browser-wasm runtime pack, except a few that are built from
 - The manifest's 25 `define`s, including `MONO`, `TARGET_WASM`, `TARGET_32BIT`, `TARGET_BROWSER` and
   `FEATURE_MULTITHREADING`, and its 40 exact `edit`s.
 - il2wasm's own files beside the manifest: `Boundary/` (the runtime), `Runtime/` (the Mono-derived runtime half) and
-  `Generated/` (SR, unavailable platform invokes, `Interop.Boundary.g.cs`, `ProductVersionInfo.g.cs`). They are named `il2wasm/upstream/System.Private.CoreLib/...`.
+  `Generated/` (SR, unavailable platform invokes, `Interop.Boundary.g.cs`, `ProductVersionInfo.g.cs`). They are named
+  `il2wasm/upstream/System.Private.CoreLib/...`.
 - CoreLib's ILLink substitution files (`ILLink/`), merged into one `ILLink.Substitutions.xml` resource as the runtime's
   own build embeds them.
 
