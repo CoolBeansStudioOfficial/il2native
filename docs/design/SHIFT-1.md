@@ -62,28 +62,31 @@ Per phase, summed over the rounds (ms):
 
 ### 1.4 The self-build
 
-`il2wasm il2wasm.dll -o self.wasm --max-pages 65536`, heap cap 12 GB (`DOTNET_GCHeapHardLimit=0x300000000`), alone
-in the 4-core, 15 GB container. **It did not finish: stopped after 75.8 min** (81 min CPU), during round 1's solve.
+`il2wasm il2wasm.dll -o self.wasm --max-pages 65536`, heap cap 12 GB, alone in the 4-core, 15 GB container.
 
-| phase | time | private bytes after | heap after |
+**On main (defd846) it does not finish**: stopped after 75.8 min (round 0's lowering took 45.6 min and grew the heap
+to 11 GB; round 1's reach then ran 17× slower against the cap). impl-1-measure's run was killed by the kernel at 13.6
+GB after 34 min. The cause (design-lead-5, SHIFT-5.md 8): `DebugInfo.cs`'s reflection-based `JsonSerializer` (577868d,
+Dec 3) reaches `FieldInfo.SetValue`, which makes every field a closing hub, so all types fall into one cycle-group
+component and the rounds' memory is never freed. `baba772` (byte-identical output) fixes it and goes to main ahead of
+shift 5 (lead DECISION 20261205-223148).
+
+**On main + baba772: 1,057 s wall, 1,219 s CPU, 8.28 GB peak RSS, 20,945,330 B module, exit 0**, 8 rounds (98,210
+methods in round 1 → 82,770 by round 5). Time by phase, summed over the rounds:
+
+| phase | time | share | owner of the cause |
 |---|---|---|---|
-| r0 reach (unthreaded) | 24.5 s | 1.4 GB | 1.0 GB |
-| threaded restart: r0 reach again | 21.3 s | 2.0 GB | 1.6 GB |
-| r0 type sets, groups, released, signatures | 19.6 s | 2.3 GB | 1.8 GB |
-| **r0 lower** | **2,734 s (45.6 min)** | **11.3 GB** | **11.0 GB** |
-| r1 reach | 357 s (r0's: 21 s) | 11.5 GB | 10.8 GB |
-| stopped in r1's solve | at 2,801 + 357 s | 12.4 GB RSS | |
+| cycle groups (`groups`) | 354 s | 33.5% | shift 2 / shift 5 (Memory/Groups.cs) |
+| lowering in rounds 0..6 (discarded) | 259 s | 24.6% | shift 6 (one lowering) |
+| reach (import + SCCP + summaries) | 156 s | 14.8% | shift 6 (one fixed point); shift 1 (cache, parallel imports) |
+| type sets | 90 s | 8.5% | shift 5 (Memory/TypeSets.cs) |
+| lowering, encoded round | 84 s | 7.9% | shift 1 (lowering cache, parallel lowering) |
+| encode (back end) | 58 s | 5.5% | — (back end; parallel already in part) |
+| signatures, released, generate late, rest | 55 s | 5.2% | |
 
-What it says:
-- Round 0's lowering alone grows the heap by 9 GB, and with the heap near the 12 GB cap every later phase runs 10–17×
-  slower (r1's reach: 357 s against r0's 21 s): the garbage collector, not the work, sets the pace from there on.
-  (SELFHOST-IL.md's 393–503 s for the whole build is from the owner's 24-core desk with more memory; this container
-  cannot reproduce it.) The lowering was single-threaded (the main thread at 100%, GC threads mostly idle) until the
-  heap neared the cap.
-- The rounds multiply this: rounds 1–7 would each repeat reach, solve and lowering under the same pressure.
-- So for the self-build the order of causes is: memory held across a round (shift 5's round state, shift 6's single
-  lowering), then the repeated rounds (shift 6), then serial lowering (shift 1 piece 5), then the framework's share of
-  import and lowering (shift 1 pieces 2–3). NativeAOT-LLVM: 80 s / 8.7 GB for the same project.
+Against NativeAOT-LLVM's 80 s / 8.7 GB: memory is already below it (8.28 GB); time is 13×. Shift 1's own share is
+the reach (with shift 6) and the encoded round's lowering, about 23% today; the cycle-group solve alone is a third,
+and it runs once per round, so shift 6's single fixed point divides it by the rounds before any solver work.
 
 ## 2. Why not "compile CoreLib to an object file once"
 
@@ -371,7 +374,7 @@ once it lands (it removes the rounds; its own target is "no program slower than 
 - hello: 13.5 s today. With shift 6 (one lowering, ~0.8 s of fixed point measured by SHIFT-6.md) plus a warm cache
   (imports and lowering of framework methods reused) and parallel lowering: under 3 s warm.
 - bench: 22.9 s today → under 5 s warm.
-- self-build: the owner's comparison is NativeAOT-LLVM's **80 s and 8.7 GB** for the same project. Today: §1.4. What
+- self-build: main + baba772 takes 1,057 s / 8.28 GB (1.4). The owner's comparison is NativeAOT-LLVM's **80 s and 8.7 GB** for the same project. Today: §1.4. What
   the shifts together reach: shift 6 removes the rounds and the restart's repeated rounds; shift 1 removes the
   framework's share of import and lowering on a warm cache and divides the rest by the cores. Shift 1's target: warm
   self-build under 2× NativeAOT-LLVM's time (160 s) on 4 cores and peak memory not above today's; reaching 80 s needs
