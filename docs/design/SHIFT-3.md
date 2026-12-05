@@ -203,8 +203,14 @@ public interface IThreadFacts
     HandoffOp HandoffAt(MethodDesc m, Node site);           // None, Take, Put, MoveTake (2.3)
     Node? TakeClear(MethodDesc m, Node take);               // the clearing store lowering drops
     bool CountWithoutLoop(MethodDesc m, Node v);            // 2.4.2: never a part, member or group-local type
-    bool MonitorLocal(MethodDesc m, Node lockArg);          // 2.4.1: lock elision
+    bool MonitorLocal(MethodDesc m, Node lockArg);          // 2.4.1: lock elision (rule below)
+    IdSet? TokensOf(MethodDesc m, Node v);                  // the node's site tokens (null: Top); for monitor's rule
+    ThreadClass OfToken(int token);
 }
+// Lock elision's rule (agreed with impl-3-monitor): a Monitor site is elided only if every token of its argument is
+// Local AND every Monitor site (Enter, Exit, TryEnter, IsEntered, Wait, Pulse, inlined or not) whose argument holds
+// any of those tokens holds only Local tokens; otherwise an elided Enter could meet a table-based Exit. Count
+// decisions may skip immortal tokens (SiteTokens.IsImmortalToken: literals, count -1); slot-sharing decisions may not.
 public enum HandoffOp : byte { None, Take, Put, MoveTake }
 
 // Memory/Handoff.cs (piece handoff): the proof's input from the ownership side (shift 2 implements it later).
