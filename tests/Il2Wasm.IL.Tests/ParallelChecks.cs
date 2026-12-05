@@ -78,7 +78,7 @@ static class ParallelChecks
         c.Eq($"{name[..4]} every import the same serially and in parallel, after the compile ({repeats} parallel runs)", res.Differences.Count, 0);
         // the cold pass: two fresh compilers, one imported in parallel first, the other serially
         var (cold, skipped) = ImportHarness.CheckCold(lowered!, () => Fresh(out _), workers);
-        c.Info($"cold: {cold.Methods} methods ({skipped} compiler-made skipped); serial {cold.SerialMs:F0} ms, {cold.Workers} workers {cold.ParallelMs:F0} ms: x{cold.SerialMs / Math.Max(1, cold.ParallelMs):F2}");
+        c.Info($"cold: {cold.Methods} methods ({skipped} compiler-made skipped); serial {cold.SerialMs:F0} ms, {cold.Workers} workers {cold.ParallelMs:F0} ms: x{cold.SerialMs / Math.Max(1, cold.ParallelMs):F2}; longest import {cold.Longest}");
         foreach (var d in cold.Differences.Take(10)) c.Info("differs: " + d);
         c.Eq($"{coldId} cold: every import the same serially and in parallel in fresh type systems", cold.Differences.Count, 0);
     }

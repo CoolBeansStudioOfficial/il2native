@@ -22,7 +22,11 @@ namespace Il2Wasm.IL.Cache;
 /// import: a per-import log is shift 6's, SHIFT-6.md 3.7).</summary>
 public static class ImportHarness
 {
-    public sealed record Result(int Methods, int Workers, double SerialMs, double ParallelMs, IReadOnlyList<string> Differences);
+    public sealed record Result(int Methods, int Workers, double SerialMs, double ParallelMs, IReadOnlyList<string> Differences)
+    {
+        /// <summary>The longest single import of the parallel run (a batch takes at least that long).</summary>
+        public string Longest { get; init; } = "";
+    }
 
     /// <summary>Compiles with <paramref name="compile"/>, keeping the compiler of the encoded round and the methods it lowered
     /// (FunctionLowering.Observer), then checks their imports.</summary>
@@ -91,15 +95,18 @@ public static class ImportHarness
         var hp = (IReachHost)cp; var hs = (IReachHost)cs;
         var par = new string?[mp.Count]; var ser = new string?[ms.Count];
         var sw = Stopwatch.StartNew();
+        var itemMs = new double[mp.Count];
         using (var ex = new ParallelImportExecutor(workers))
-            ex.Run(Enumerable.Range(0, mp.Count).ToArray(), i => par[i] = Text(hp.Import(mp[i])));
+            ex.Run(Enumerable.Range(0, mp.Count).ToArray(), i => { var t = Stopwatch.StartNew(); par[i] = Text(hp.Import(mp[i])); itemMs[i] = t.Elapsed.TotalMilliseconds; });
         double parMs = sw.Elapsed.TotalMilliseconds;
         sw.Restart();
         SerialImportExecutor.Instance.Run(Enumerable.Range(0, ms.Count).ToArray(), i => ser[i] = Text(hs.Import(ms[i])));
         double serMs = sw.Elapsed.TotalMilliseconds;
         var diffs = new List<string>();
         for (int i = 0; i < mp.Count; i++) if (par[i] != ser[i]) diffs.Add($"{ms[i]}: {FirstDifference(ser[i], par[i])}");
-        return (new Result(mp.Count, workers, serMs, parMs, diffs), skipped);
+        int top = itemMs.Length == 0 ? -1 : Array.IndexOf(itemMs, itemMs.Max());
+        var longest = top < 0 ? "" : $"{itemMs[top]:F0} ms {mp[top]}; sum of items {itemMs.Sum():F0} ms";
+        return (new Result(mp.Count, workers, serMs, parMs, diffs) { Longest = longest }, skipped);
     }
 
     /// <summary>A method of one type system named in another of the same inputs (module + token, instantiations mapped), or
