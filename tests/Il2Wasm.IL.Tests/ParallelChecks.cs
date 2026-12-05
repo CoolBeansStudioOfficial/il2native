@@ -1,0 +1,73 @@
+using Il2Wasm.IL.Cache;
+using Il2Wasm.IL.Lower;
+using Il2Wasm.IL.Types;
+
+namespace Il2Wasm.IL.Tests;
+
+/// <summary>Shift 1 piece 5 (docs/design/SHIFT-1.md 3.4, 4.6), group `parallel`, tests 540-549: the import executor's
+/// contract, and import's thread safety on real programs: every method hello and the bench reach imported again serially
+/// and through the parallel executor gives the same body, import facts and summary (Cache/ImportHarness.cs).</summary>
+static class ParallelChecks
+{
+    public static void Run(Checks c)
+    {
+        c.Section("parallel: the import executor (540)");
+        Executor(c);
+        var fw = EndToEnd.FrameworkDir();
+        if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs): 541-542 skipped"); return; }
+        int workers = Math.Max(2, ParallelImportExecutor.Workers());
+        c.Section("parallel: hello's imports, serial vs parallel (541)");
+        Imports(c, fw, "p541_hello", File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "hello42.cs")), workers);
+        if (Environment.GetEnvironmentVariable("IL2WASM_PARALLEL_BENCH") != "0")
+        {
+            c.Section("parallel: the bench's imports, serial vs parallel (542)");
+            var bench = File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "bench", "Programs.cs"))
+                + "\nstatic class IlMain { static void Main() => Bench.RunAll(); }\n";
+            Imports(c, fw, "p542_bench", bench, workers);
+        }
+    }
+
+    static void Executor(Checks c)
+    {
+        using var ex = new ParallelImportExecutor(4) { ParallelFrom = 1 };
+        // every item runs exactly once
+        var hits = new int[1000];
+        ex.Run(Enumerable.Range(0, 1000).ToArray(), i => Interlocked.Increment(ref hits[i]));
+        c.True("540a every item of a batch runs once", hits.All(h => h == 1));
+        // the earliest failing item's exception, as the serial loop meets it
+        var items = Enumerable.Range(0, 200).ToArray();
+        Exception? got = null;
+        try { ex.Run(items, i => { if (i == 150) throw new InvalidOperationException("late"); if (i == 37) { Thread.Sleep(20); throw new ArgumentException("first"); } }); }
+        catch (Exception e) { got = e; }
+        c.True("540b the earliest item's exception is rethrown", got is ArgumentException { Message: "first" });
+        // the executor is reusable after a failure, and an empty batch is nothing
+        int n = 0;
+        ex.Run(items, _ => Interlocked.Increment(ref n));
+        ex.Run(Array.Empty<int>(), _ => throw new Exception());
+        c.Eq("540c the next batch after a failure runs whole", n, 200);
+        // work runs on several threads
+        var threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        ex.Run(Enumerable.Range(0, 64).ToArray(), _ => { threads[Environment.CurrentManagedThreadId] = true; Thread.Sleep(5); });
+        c.True("540d a batch runs on more than one thread", threads.Count > 1);
+        // the serial executor stops at the first failure
+        int ran = 0;
+        try { SerialImportExecutor.Instance.Run(items, i => { ran++; if (i == 3) throw new Exception(); }); } catch { }
+        c.Eq("540e the serial executor stops at the first failure", ran, 4);
+    }
+
+    static void Imports(Checks c, string fw, string name, string source, int workers)
+    {
+        var refs = Directory.GetFiles(fw, "*.dll");
+        var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        var ctx = new IlContext();
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var comp = new IlCompiler(ctx) { Checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1" };
+        if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+        int repeats = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_PARALLEL_REPEATS"), out int r) ? r : 2;
+        var res = ImportHarness.Check(() => comp.Compile(ctx.Load(name).EntryPoint!), workers, repeats);
+        c.Info($"{res.Methods} methods; serial {res.SerialMs:F0} ms, {res.Workers} workers {res.ParallelMs:F0} ms (best of {repeats}): x{res.SerialMs / Math.Max(1, res.ParallelMs):F2}");
+        foreach (var d in res.Differences.Take(10)) c.Info("differs: " + d);
+        c.Eq($"{name[..4]} every import the same serially and in parallel ({repeats} parallel runs)", res.Differences.Count, 0);
+    }
+}

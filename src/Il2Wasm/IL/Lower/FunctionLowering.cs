@@ -216,8 +216,13 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ the function
 
+    /// <summary>Called with each method as its lowering starts (null by default): shift 1's import harness
+    /// (Cache/ImportHarness.cs) takes the encoded round's compiler and its methods from it.</summary>
+    internal static Action<IlCompiler, MethodDesc>? Observer;
+
     public void Run()
     {
+        Observer?.Invoke(C, _body.Method);
         // (IL2WASM_IL_TRACE=name: a call of the host's il2wasm_trace.enter(the method's number, its first three i32
         // arguments) on entry to each method whose name contains it; host/run.mjs logs any import it does not know)
         if (s_trace != null && _body.Method.ToString()!.Contains(s_trace))
