@@ -318,6 +318,9 @@ public sealed class Solver
                     throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
             }
         Il2Wasm.IL.Lower.PhaseLog.Mark("   released");
+        // (shift 2's ownership facts, Memory/Owners.cs: solved here when a dump or a trace asks for them, otherwise by the
+        // first consumer; nothing reads them yet)
+        if (OwnerFacts.Eager) { OwnerFacts.Of(sol); Il2Wasm.IL.Lower.PhaseLog.Mark("   owners"); }
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
         return sol;
@@ -361,6 +364,10 @@ public sealed class Solver
 public sealed partial class ProgramSolution
 {
     readonly IReachHost _host;
+    /// <summary>Lowering expands a call of the method in place (an intrinsic: IReachHost.LoweredInline).</summary>
+    public bool LoweredInline(MethodDesc m) => _host.LoweredInline(m);
+    /// <summary>The method a constructor call becomes (string's static Ctor), or the constructor itself.</summary>
+    internal MethodDesc ConstructorTarget(MethodDesc ctor) => _host.ConstructorTarget(ctor);
     /// <summary>A covered method's body before lowering takes it (Signatures.Compute reads it; null once taken or when there is none).
     /// Use BodyOf when you need a body (it imports again when the held one is gone); HeldBody when you would rather skip the method than pay for an import.</summary>
     public Func<MethodDesc, Il2Wasm.IL.Ir.Body?> BodyOf { get; internal set; } = _ => null;

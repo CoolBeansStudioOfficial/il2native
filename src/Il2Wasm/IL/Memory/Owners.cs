@@ -8,16 +8,25 @@ using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Memory;
 
-// Shift 2's ownership, uniqueness and acyclicity inference (docs/design/SHIFT-2.md sections 2 and 3.1).
+// Shift 2's ownership, uniqueness and provenance inference (docs/design/SHIFT-2.md sections 2.1-2.4 and 3.1).
 //
-// THIS IS THE STUB the design lead pushed so pieces 2-4 can code against the frozen API from the start: every query
-// answers Top (every key Shared, every provenance Unknown, no access paths, every write a possible conflict), and
-// IsTop is true, so a consumer that checks IsTop keeps today's behaviour and the modules stay byte-identical to main.
-// Piece 1 (shift-2-core) replaces the bodies, not the signatures; a signature changes only by an answer in
-// docs/design/SHIFT-2.md.
+// One whole-program solve over the bodies the reach phase holds, in the solve phase after the type sets and groups. It
+// reads the marked set and the final facts only (the type sets' boundary, the summaries, the call graph) and adds no
+// helper of its own (5.6). Every fact is a may-set that only grows (MEMORY-IR 3.1): Prov per value, ParamProv,
+// ResultProv, the stored-parameter masks and Shared(k); the must-facts (Unique, detached) are the emptiness of their
+// counter-evidence, read off the final solution. Paths (Path, ResultPath) are functions of the values' paths, with a
+// phi of two different paths falling to a path of its own (Val), so they settle too.
 //
-// Switches: IL2WASM_NO_OWNERS=1 (Top, as this stub), IL2WASM_OWNERS_BREAK=1 (every key Unique: the negative tests),
-// IL2WASM_OWNERS_DUMP=file, IL2WASM_OWNERS_TRACE=1.
+// The soundness boundary of Unique (2.3) is Groups' (MEMORY-IR 5.1): every store of a reference into the heap is seen
+// (field, element, static and address stores, the reference-slot APIs, the counted block copies), a raw reference store
+// through a pointer makes every key Shared, reflection's FieldInfo.SetValue every field key, and every key written by a
+// late import of an earlier round (a seed), or by a covered method whose body is not held, is Shared.
+//
+// Nothing reads it yet (piece 1 lands with no consumer: modules are byte-identical). Switches: IL2WASM_NO_OWNERS=1 (Top:
+// every key Shared, every Prov Unknown, no paths), IL2WASM_OWNERS_BREAK=1 (every key Unique: the negative tests),
+// IL2WASM_OWNERS_DUMP=file (every key with the first site that made it Shared, every method summary, sorted),
+// IL2WASM_OWNERS_TRACE=1 (sizes, time and memory of the solve). With DUMP or TRACE the solve runs in the solve phase
+// (Solver.Solve), otherwise when a consumer first asks.
 
 /// <summary>A may-set of the places an object may be held by a heap slot (2.1): <c>Key(k)</c> atoms, <c>Arg(i)</c> atoms
 /// (bit i: whatever the caller passed for parameter i) and Unknown. Empty: detached (fresh, or taken out of its slot).</summary>
@@ -34,7 +43,9 @@ public readonly record struct Prov(IdSet Keys, uint Args, bool Unknown)
 /// callee's root the caller cannot name).</summary>
 public enum PathRoot : byte { Arg, Val, Static, Var, Any }
 
-/// <summary>An access path: a root and its last <see cref="MaxSteps"/> steps (2.1). Immutable; compared by value.</summary>
+/// <summary>An access path: a root and its last <see cref="MaxSteps"/> steps (2.1). Immutable; compared by value. A static
+/// root names the static's own slot: <c>Static(s)</c> is the object in static s, <c>Static(s).f</c> its field f. A write of
+/// static s is the slot <c>(Static(s), s)</c>: a container of root Static with no steps whose key is that static.</summary>
 public sealed class AccessPath : IEquatable<AccessPath>
 {
     public const int MaxSteps = 6;
@@ -49,6 +60,8 @@ public sealed class AccessPath : IEquatable<AccessPath>
         Root = root; Index = root == PathRoot.Any ? 0 : index; Steps = steps;
     }
 
+    public static readonly AccessPath AnyRoot = new(PathRoot.Any, 0, []);
+
     public AccessPath Append(PathStep s) => new(Root, Index, [.. Steps, s]);
 
     /// <summary>A callee's path in the caller's terms: an Arg(i) root replaced by the caller's path for argument i (null:
@@ -59,6 +72,9 @@ public sealed class AccessPath : IEquatable<AccessPath>
         var p = argPath(Index);
         return p == null ? new(PathRoot.Any, 0, Steps) : new(p.Root, p.Index, [.. p.Steps, .. Steps]);
     }
+
+    /// <summary>The path in a summary's roots (Arg, Static, Any): a body's own Val and Var roots become Any.</summary>
+    public AccessPath InSummaryRoots() => Root is PathRoot.Val or PathRoot.Var ? new(PathRoot.Any, 0, Steps) : this;
 
     public bool Equals(AccessPath? o) => o != null && Root == o.Root && Index == o.Index && Steps.AsSpan().SequenceEqual(o.Steps);
     public override bool Equals(object? o) => Equals(o as AccessPath);
@@ -88,59 +104,1550 @@ public enum ConflictReason : byte { None, TypeAndPath, SharedStep, RootAlias, Wi
 /// substitutes its own arguments.</summary>
 public sealed class MethodOwners
 {
-    public static readonly MethodOwners Top = new() { ResultProv = Prov.Top, Writes = [new SlotRef(new AccessPath(PathRoot.Any, 0, []), -1)] };
+    public static readonly MethodOwners Top = new() { ResultProv = Prov.Top, Writes = [new SlotRef(AccessPath.AnyRoot, -1)], StoredParams = ~0u, StoresUnknown = ~0u };
     public Prov[] ParamProv = [];
     public Prov ResultProv = Prov.Top;
     public AccessPath? ResultPath;
-    /// <summary>Sorted, at most 64 entries; past the cap one wild entry per key (today's Mods).</summary>
+    /// <summary>Sorted, at most 64 entries; past the cap one wild-container entry per key (today's Mods). Its projection on
+    /// keys holds the method's Mods (a write the paths do not place is an entry with root Any).</summary>
     public IReadOnlyList<SlotRef> Writes = [];
-    /// <summary>The slots the method leaves cleared after reading them (2.4).</summary>
+    /// <summary>The slots the method leaves cleared after reading them, the value read returned (2.4: Stack.Pop).</summary>
     public IReadOnlyList<SlotRef> Takes = [];
+    /// <summary>Bit i: the call may store what is passed for parameter i into a heap slot (here or in a callee), so the
+    /// caller counts the call as a store of its argument (2.3 rule 2).</summary>
+    public uint StoredParams;
+    /// <summary>Bit i: a store of parameter i that the summary cannot name a key for (an unknown callee).</summary>
+    public uint StoresUnknown;
+    /// <summary>Per parameter, the keys a store of it (here or in a callee) writes.</summary>
+    public IdSet[] ParamKeys = [];
 }
 
-/// <summary>A body's values (2.1, 2.4), for one plan.</summary>
-public sealed class BodyOwners
-{
-    internal static readonly BodyOwners Top = new();
-    public Prov Prov(Node v) => Memory.Prov.Top;
-    public AccessPath? Path(Node v) => null;
-    public bool DetachedAt(Node v, Node use) => false;
-    /// <summary>The store that makes <paramref name="load"/> a take (2.4), or null.</summary>
-    public Node? TakeOverwrite(Node load) => null;
-    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) => [];
-}
-
-/// <summary>The program's ownership facts (docs/design/SHIFT-2.md 2, 3.1), solved once per round on first use.</summary>
-public sealed class OwnerFacts
+/// <summary>The program's ownership facts (docs/design/SHIFT-2.md 2, 3.1), solved once in the solve phase.</summary>
+public sealed partial class OwnerFacts
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_OWNERS") == "1";
     public static readonly bool Break = Environment.GetEnvironmentVariable("IL2WASM_OWNERS_BREAK") == "1";
+    static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2WASM_OWNERS_DUMP");
+    static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_OWNERS_TRACE") == "1";
+    /// <summary>The solve phase solves the facts itself (a dump or a trace was asked for); otherwise the first consumer does.</summary>
+    internal static bool Eager => !Off && (s_trace || !string.IsNullOrEmpty(s_dump));
 
     static readonly ConditionalWeakTable<ProgramSolution, OwnerFacts> s_of = new();
     readonly ProgramSolution _sol;
+    internal ProgramSolution Solution => _sol;
+    /// <summary>The take keys the solve found Shared (a take of one is a copy), for the plans' body flows.</summary>
+    internal HashSet<int>? FinalTakesShared;
+    bool _solved, _top = true;
 
     OwnerFacts(ProgramSolution sol) { _sol = sol; }
 
-    public static OwnerFacts Of(ProgramSolution sol) => s_of.GetValue(sol, s => new OwnerFacts(s));
+    /// <summary>The facts of a solution, solved on first use (Top when switched off or before the type sets are solved).</summary>
+    public static OwnerFacts Of(ProgramSolution sol)
+    {
+        OwnerFacts f;
+        lock (s_of) f = s_of.GetValue(sol, s => new OwnerFacts(s));
+        f.EnsureSolved();
+        return f;
+    }
 
-    /// <summary>True while every answer is the top (the stub, IL2WASM_NO_OWNERS=1, an unsolved round): a consumer keeps
-    /// its old rule.</summary>
-    public bool IsTop => true;
+    /// <summary>True while every answer is the top (IL2WASM_NO_OWNERS=1, a solve without the type sets: round 0): a
+    /// consumer keeps its old rule.</summary>
+    public bool IsTop { get { EnsureSolved(); return _top; } }
 
-    public bool Unique(int key) => false;
-    public KeyEdge Edge(int key) => KeyEdge.Owning;
-    public MethodOwners Method(MethodDesc m) => MethodOwners.Top;
-    public BodyOwners Body(PlanContext ctx) => BodyOwners.Top;
+    void EnsureSolved()
+    {
+        if (_solved) return;
+        lock (this)
+        {
+            if (_solved) return;
+            if (!Off && _sol.TypeSetsSolved) { Solve(); _top = false; }
+            _solved = true;
+            if (!_top && !string.IsNullOrEmpty(s_dump)) System.IO.File.WriteAllText(s_dump, Dump());
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ the solution
+
+    /// <summary>Per key id: why it is Shared (the first site, in the solve's deterministic order), or null: Unique.</summary>
+    string?[] _sharedWhy = [];
+    readonly Dictionary<MethodDesc, MethodOwners> _methods = new();
+    readonly Dictionary<MethodDesc, BodyFlow> _flows = new();
+    readonly HashSet<MethodDesc> _external = new();
+    internal (long Ms, long Bytes, int Bodies, int Flows, int Iterations, int Keys, int Shared, int Stores, long PeakMb) Stats;
+
+    public bool Unique(int key)
+    {
+        EnsureSolved();
+        if (_top) return false;
+        if (Break) return true;
+        return key >= 0 && (key >= _sharedWhy.Length ? !NewKeyShared(key) : _sharedWhy[key] == null);
+    }
+
+    /// <summary>A key interned after the solve (a later pass named it): no store of it was seen by the solve unless it
+    /// aliases a key that was: Unique only when it is a struct's inline key.</summary>
+    bool NewKeyShared(int key) => !IsInlineKey(_sol.Keys[key]);
+
+    /// <summary>Why the key is Shared (the first site the solve found), or null.</summary>
+    public string? SharedWhy(int key) => _top ? "top" : key >= 0 && key < _sharedWhy.Length ? _sharedWhy[key] : "interned after the solve";
+
+    public KeyEdge Edge(int key)
+    {
+        EnsureSolved();
+        if (_top || key < 0 || key >= _sol.Keys.Count) return KeyEdge.Owning;
+        var k = _sol.Keys[key];
+        if (k.Kind == KeyKind.Field && k.Target is FieldDesc f && _sol.GroupFacts is { } g && (g.UpPart.ContainsKey(f) || g.ListUps.Contains(f))) return KeyEdge.Back;
+        if (k.Kind == KeyKind.Static && k.Target is FieldDesc sf && _sol.Persistent(sf)) return KeyEdge.Frozen;
+        if (k.Kind == KeyKind.Field && ProgramBorrows.Of(_sol).InitOnly(k)) return KeyEdge.Frozen;
+        return KeyEdge.Owning;
+    }
+
+    public MethodOwners Method(MethodDesc m)
+    {
+        EnsureSolved();
+        if (_top) return MethodOwners.Top;
+        return _methods.TryGetValue(m, out var o) ? o : MethodOwners.Top;
+    }
+
+    static readonly ConditionalWeakTable<PlanContext, BodyOwners> s_bodies = new();
+
+    /// <summary>The values of a plan's body, memoized per plan. The body may be the planner's (inlined, canonicalized):
+    /// its values are worked out against the solved summaries.</summary>
+    public BodyOwners Body(PlanContext ctx)
+    {
+        EnsureSolved();
+        if (_top) return BodyOwners.Top;
+        lock (s_bodies) return s_bodies.GetValue(ctx, c => new BodyOwners(this, new BodyFlow(this, c.Method, c.Body, held: _flows.TryGetValue(c.Method, out var hf) && hf.B == c.Body, solving: false)));
+    }
+
+    /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
+    internal BodyOwners? HeldBody(MethodDesc m) => _flows.TryGetValue(m, out var f) ? new BodyOwners(this, f) : null;
+
+    // ------------------------------------------------------------------------------------------------ keys
+
+    readonly Dictionary<TypeDesc, int[]> _inner = new();
+    readonly Dictionary<FieldDesc, int> _fieldKeys = new();
+    readonly Dictionary<TypeDesc, int> _elemKeys = new();
+    readonly Dictionary<int, Prov> _keyProv = new();
+
+    internal int FieldKey(FieldDesc f)
+    {
+        if (_fieldKeys.TryGetValue(f, out int k)) return k;
+        return _fieldKeys[f] = _sol.Keys.Intern(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f));
+    }
+
+    internal int ElemKey(TypeDesc e)
+    {
+        if (_elemKeys.TryGetValue(e, out int k)) return k;
+        return _elemKeys[e] = _sol.Keys.Intern(MemKey.Elem(e));
+    }
+
+    /// <summary>{Key(k)}, made once per key.</summary>
+    internal Prov KeyProv(int key)
+    {
+        if (_keyProv.TryGetValue(key, out var p)) return p;
+        return _keyProv[key] = new Prov(_sol.Pool.Of(key), 0, false);
+    }
+
+    /// <summary>The keys of the counted reference fields inside a struct, recursively (where a struct's references live).</summary>
+    internal int[] InnerKeys(TypeDesc structType)
+    {
+        if (_inner.TryGetValue(structType, out var r)) return r;
+        _inner[structType] = [];   // (a recursive struct cannot exist; a guard all the same)
+        var l = new List<int>();
+        if (structType is DefType dt)
+            foreach (var f in dt.GetFields())
+            {
+                if (f.IsStatic || f.FieldType.IsByRef || f.FieldType.IsPointer || f.FieldType.IsFunctionPointer || !Kinds.Counted(f.FieldType)) continue;
+                if (IsStructType(f.FieldType)) l.AddRange(InnerKeys(f.FieldType));
+                else l.Add(FieldKey(f));
+            }
+        return _inner[structType] = [.. l.Distinct().OrderBy(x => x)];
+    }
+
+    /// <summary>A struct-typed key: its "object" is inline in its container, so it is never Shared (2.3: copies of a
+    /// struct are copies; the references inside it are its inner keys').</summary>
+    static bool IsInlineKey(MemKey k) => IsStructType(KeyType(k));
+
+    /// <summary>Kinds.Counted of a type that is not open (an open one: not known, false).</summary>
+    internal static bool Counted(TypeDesc? t) => t != null && !t.IsGenericParameter && !t.IsSignatureVariable
+        && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && Kinds.Counted(t);
+
+    /// <summary>A struct type (not open: a typical field's type may be a type variable, which says nothing).</summary>
+    internal static bool IsStructType(TypeDesc? t) => t != null && !t.IsGenericParameter && !t.IsSignatureVariable
+        && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && Kinds.IsStruct(t);
+
+    internal static TypeDesc? KeyType(MemKey k) => k.Kind switch
+    {
+        KeyKind.Field or KeyKind.Static => ((FieldDesc)k.Target!).FieldType,
+        KeyKind.Elem or KeyKind.Slot => (TypeDesc)k.Target!,
+        _ => null,
+    };
+
+    /// <summary>Two keys may name the same slot, by type (RefStores' rule as the type sets apply it).</summary>
+    internal bool KeysMayAlias(int a, int b)
+    {
+        if (a == b) return true;
+        if (a < 0 || b < 0) return true;
+        return _sol.OwnersKeysMayAlias(_sol.Keys[a], _sol.Keys[b]);
+    }
+
+    readonly Dictionary<int, int[]> _aliasesOfSlot = new();
+
+    /// <summary>Every key a store through a ref of this Slot key may write (the keys of its type and its views), itself
+    /// included; struct keys are expanded to their inner keys by the caller.</summary>
+    int[] AliasesOf(int slotKey)
+    {
+        if (_aliasesOfSlot.TryGetValue(slotKey, out var r)) return r;
+        var l = new List<int> { slotKey };
+        for (int k = 0; k < _sol.Keys.Count; k++) if (k != slotKey && _sol.Keys[k].Kind is KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot && KeysMayAlias(k, slotKey)) l.Add(k);
+        return _aliasesOfSlot[slotKey] = [.. l];
+    }
+
+    // ------------------------------------------------------------------------------------------------ the solve
+
+    /// <summary>A method is called from places the solve cannot see (TypeSets' external parameters: roots no IR edge reaches,
+    /// address-taken methods, finalizers, Il2Wasm.Runtime's methods the generated code calls): its parameters are Unknown.</summary>
+    internal bool External(MethodDesc m) => _external.Contains(m);
+
+    internal MethodOwners? Solved(MethodDesc m) => _methods.TryGetValue(m, out var o) ? o : null;
+
+    void Solve()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long bytes0 = GC.GetAllocatedBytesForCurrentThread();
+        var S = _sol;
+        var methods = S.Methods.Items;
+        foreach (var m in methods) if (S.OwnersExternal(m)) _external.Add(m);
+        var bodies = new Dictionary<MethodDesc, Body>();
+        foreach (var m in methods) if (S.HeldBody(m) is { } b) bodies[m] = b;
+
+        // the call graph over the held bodies: callees first (Tarjan), for the results' fixed point
+        int n = methods.Count;
+        var succ = new List<int>[n];
+        for (int i = 0; i < n; i++)
+        {
+            var l = new List<int>();
+            if (S.Summary(methods[i]) is { } su)
+            {
+                foreach (var c in su.Calls) if (S.MethodId(c) is int j and >= 0) l.Add(j);
+                foreach (var (slot, recv, nid) in su.SlotCalls) foreach (var c in (nid >= 0 ? S.CallTargetsOf(methods[i], nid) : null) ?? S.Targets(slot, recv)) if (S.MethodId(c) is int j and >= 0) l.Add(j);
+            }
+            succ[i] = l;
+        }
+        var comps = ProgramSolution.OwnersComponents(succ);
+
+        var callers = new List<int>[n];
+        for (int i = 0; i < n; i++) callers[i] = [];
+        for (int i = 0; i < n; i++) foreach (int j in succ[i]) if (j != i) callers[j].Add(i);
+        // (the take keys that may not be taken: the outer iteration of 2.4. A taken value is detached only while its key
+        // is Unique, which the stores of such values decide; the Shared set only grows from one pass to the next. A later
+        // pass makes again only the bodies with such a take and the callers of a summary that changed)
+        var takesShared = new HashSet<int>();
+        int iterations = 0, flowsMade = 0;
+        HashSet<int>? dirty = null;
+        for (; ; )
+        {
+            iterations++;
+            foreach (var comp in comps)
+            {
+                if (dirty != null && !comp.Any(dirty.Contains)) continue;
+                // (a component's members to their fixed point: results, stored parameters, writes)
+                for (int round = 0; ; round++)
+                {
+                    bool changed = false;
+                    foreach (int i in comp)
+                    {
+                        var m = methods[i];
+                        var before = _methods.GetValueOrDefault(m);
+                        MethodOwners mo;
+                        if (bodies.TryGetValue(m, out var body))
+                        {
+                            var flow = new BodyFlow(this, m, body, held: true, solving: true, takesShared, wide: round >= 8);
+                            flowsMade++;
+                            _flows[m] = flow;
+                            mo = flow.Summarize();
+                        }
+                        else mo = Unheld(m);
+                        if (before == null || !SameResult(before, mo))
+                        {
+                            changed = true;
+                            if (dirty != null) foreach (int c in callers[i]) dirty.Add(c);
+                        }
+                        if (before != null) mo.ParamProv = before.ParamProv;
+                        _methods[m] = mo;
+                    }
+                    if (!changed || comp.Length == 1 && !succ[comp[0]].Contains(comp[0])) break;
+                    if (round > 24) break;   // (wide from round 8: paths fall to their Val roots, so it settles)
+                }
+            }
+            SolveParamProv(methods);
+            var shared = SolveShared(methods, bodies);
+            _sharedWhy = shared;
+            // (a take of a key now Shared is no take: again with it Key(k), until no take key changes; from the fourth pass
+            // every take key is taken as a copy)
+            var nowShared = new HashSet<int>();
+            foreach (var f in _flows.Values) foreach (int k in f.TakeKeys) if ((iterations >= 4 || shared[k] != null) && takesShared.Add(k)) nowShared.Add(k);
+            if (nowShared.Count == 0) break;
+            dirty = [];
+            for (int i = 0; i < n; i++) if (_flows.TryGetValue(methods[i], out var f) && f.TakeKeys.Any(nowShared.Contains)) dirty.Add(i);
+            if (iterations > 5) break;
+        }
+        FinalTakesShared = takesShared;
+        foreach (var m in methods) if (_methods.TryGetValue(m, out var mo)) FinishWrites(m, mo);
+        int sharedCount = _sharedWhy.Count(x => x != null);
+        Stats = (clock.ElapsedMilliseconds, GC.GetAllocatedBytesForCurrentThread() - bytes0, bodies.Count, flowsMade, iterations, _sharedWhy.Length, sharedCount,
+            _flows.Values.Sum(f => f.Stores.Count), System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
+        if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
+    }
+
+    static bool SameResult(MethodOwners a, MethodOwners b) =>
+        a.ResultProv.Equals(b.ResultProv) && Equals(a.ResultPath, b.ResultPath) && a.StoredParams == b.StoredParams && a.StoresUnknown == b.StoresUnknown
+        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && a.Takes.SequenceEqual(b.Takes) && a.Writes.SequenceEqual(b.Writes);
+
+    /// <summary>A covered method whose body is not held (an ILLink stub, a body let go): what its summary says.</summary>
+    MethodOwners Unheld(MethodDesc m)
+    {
+        int np = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
+        var su = _sol.Summary(m);
+        // (a stub that only returns its constant stores nothing; any other unheld body may store any parameter anywhere)
+        bool stub = su is { Stores.Count: 0, WildStores: false, CallsUnknown: false, Calls.Count: 0, SlotCalls.Count: 0 };
+        return new MethodOwners
+        {
+            ResultProv = stub ? Prov.Detached : Prov.Top,
+            StoredParams = stub ? 0 : ~0u,
+            StoresUnknown = stub ? 0 : ~0u,
+            ParamKeys = Enumerable.Repeat(IdSet.Empty, np).ToArray(),
+            ParamProv = Enumerable.Repeat(Prov.Top, np).ToArray(),
+        };
+    }
+
+    /// <summary>ParamProv (2.1): the join of every call site's argument provenance, in the caller's resolved terms (its
+    /// Arg atoms through its own ParamProv); Unknown for a method called from where the solve cannot see. A worklist over
+    /// callers; sets only grow.</summary>
+    void SolveParamProv(IReadOnlyList<MethodDesc> methods)
+    {
+        var pool = _sol.Pool;
+        foreach (var m in methods)
+            if (_methods.TryGetValue(m, out var mo))
+            {
+                int np = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
+                mo.ParamProv = Enumerable.Repeat(External(m) || !_flows.ContainsKey(m) && mo.StoredParams == ~0u ? Prov.Top : Prov.Detached, np).ToArray();
+            }
+        var callersOf = new Dictionary<MethodDesc, List<MethodDesc>>();
+        foreach (var (m, f) in _flows)
+            foreach (var p in f.Passes)
+                foreach (var t in p.Callees)
+                {
+                    if (!callersOf.TryGetValue(t, out var l)) callersOf[t] = l = [];
+                    if (l.Count == 0 || l[^1] != m) l.Add(m);
+                }
+        var work = new Queue<MethodDesc>(_flows.Keys);
+        var queued = new HashSet<MethodDesc>(_flows.Keys);
+        while (work.Count > 0)
+        {
+            var m = work.Dequeue(); queued.Remove(m);
+            var f = _flows[m];
+            var mine = _methods[m].ParamProv;
+            foreach (var p in f.Passes)
+            {
+                var ap = Resolve(p.Prov, mine);
+                foreach (var t in p.Callees)
+                {
+                    if (!_methods.TryGetValue(t, out var to) || p.Param >= to.ParamProv.Length) continue;
+                    var old = to.ParamProv[p.Param];
+                    var nw = old.Join(ap, pool);
+                    if (nw.Equals(old)) continue;
+                    to.ParamProv[p.Param] = nw;
+                    if (_flows.ContainsKey(t) && queued.Add(t)) work.Enqueue(t);
+                }
+            }
+        }
+    }
+
+    /// <summary>A provenance with its Arg atoms replaced by the parameters' provenances.</summary>
+    internal Prov Resolve(Prov p, Prov[]? paramProv)
+    {
+        if (p.Args == 0) return p;
+        var r = new Prov(p.Keys, 0, p.Unknown);
+        for (int i = 0; i < 32; i++)
+            if ((p.Args & (1u << i)) != 0)
+                r = paramProv == null || i >= paramProv.Length ? new Prov(r.Keys, 0, true) : r.Join(paramProv[i], _sol.Pool);
+        return r;
+    }
+
+    /// <summary>2.3: the keys that may hold an object some other heap slot holds too, each with the first site found.</summary>
+    string?[] SolveShared(IReadOnlyList<MethodDesc> methods, Dictionary<MethodDesc, Body> bodies)
+    {
+        var S = _sol;
+        var why = new List<string?>();
+        void Share(int k, string reason)
+        {
+            if (k < 0) return;
+            while (why.Count <= k) why.Add(null);
+            if (why[k] != null || IsInlineKey(S.Keys[k])) return;
+            why[k] = reason;
+        }
+        void ShareStored(int k, string reason)
+        {
+            // (a struct key's references are its inner keys'; a Slot key is every key a ref of its type may name)
+            if (k < 0) return;
+            var mk = S.Keys[k];
+            // (an element store may be into an array of a narrower element type viewed as this one: covariance)
+            if (mk.Kind is KeyKind.Slot or KeyKind.Elem) { foreach (int a in AliasesOf(k)) ShareOne(a, reason); return; }
+            ShareOne(k, reason);
+        }
+        void ShareOne(int k, string reason)
+        {
+            if (KeyType(S.Keys[k]) is { } t && IsStructType(t)) { foreach (int ik in InnerKeys(t)) Share(ik, reason); return; }
+            Share(k, reason);
+        }
+        string Where(MethodDesc m, Node site) => StableKey.Of(m) + " v" + site.Id + " " + site.Op;
+        foreach (var m in methods)
+        {
+            if (!_flows.TryGetValue(m, out var f)) continue;
+            var mine = _methods[m].ParamProv;
+            // rule 1: a store of an object still held elsewhere (Arg atoms through ParamProv), and every key it is held under
+            foreach (var st in f.Stores)
+            {
+                if (st.Value == null) continue;
+                var p = Resolve(st.Prov, mine);
+                if (p.Keys.IsEmpty && !p.Unknown) continue;
+                string reason = "copy " + (p.Unknown ? "of an unknown value " : "") + "at " + Where(m, st.Site);
+                foreach (int k in st.Keys) ShareStored(k, reason);
+                foreach (int j in p.Keys.Items) ShareStored(j, reason);
+            }
+            // rule 2: one object stored twice (two store sites of one class, or one that may run twice for one value)
+            foreach (var (k, site) in f.DoubleStores) ShareStored(k, "stored twice at " + Where(m, site));
+            // rule 3: a block copy of references between live arrays
+            foreach (var (k, site) in f.Copies)
+            {
+                if (k >= 0) { ShareStored(k, "block copy at " + Where(m, site)); continue; }
+                // (an Array the copy's types do not name: every element key)
+                for (int e = 0; e < S.Keys.Count; e++) if (S.Keys[e].Kind == KeyKind.Elem) ShareOne(e, "block copy of an Array at " + Where(m, site));
+            }
+        }
+        // rule 5: what the solve cannot place
+        if (S.OwnersRawRefStore) for (int k = 0; k < S.Keys.Count; k++) Share(k, "a reference stored through a raw pointer");
+        if (methods.Any(x => x.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(x.OwningType, "System.Reflection", "FieldInfo")))
+            for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static) Share(k, "reflection can set fields (FieldInfo.SetValue reached)");
+        var seeds = S.SeedNeeds;
+        foreach (var m in methods)
+        {
+            bool seed = seeds != null && seeds.ContainsKey(m);
+            bool unheld = !bodies.ContainsKey(m) && _methods.TryGetValue(m, out var mo) && mo.StoredParams != 0;
+            if (!seed && !unheld) continue;
+            if (S.Summary(m) is not { } su) continue;
+            string reason = seed ? "written by a late import of an earlier round: " + StableKey.Of(m) : "written by a method whose body is not held: " + StableKey.Of(m);
+            // (its raw stores, WildStores, are of numbers: a raw store of a reference is TypeSets' RawRefStore, every key)
+            // (a store of a number is no reference: a Slot of a number type names no reference slot)
+            // (a [RawStores] method's raw stores land where its contract says: "frame", "modeled" (its callers model them) in no
+            // heap slot, "elements" in elements)
+            var into = S.OwnersRawStores(m);
+            foreach (var k0 in su.Stores)
+            {
+                var k = k0;
+                if (k.Kind == KeyKind.Var || KeyType(k) is { } kt && !OwnerFacts.Counted(kt) && !IsStructType(kt)) continue;
+                if (k.Kind == KeyKind.Slot && (into is "frame" or "modeled" || BodyFlow.RefSlotApi(m) != null)) continue;   // (a reference-slot API: its callers store)
+                if (k.Kind == KeyKind.Slot && into == "elements" && KeyType(k) is { } et) k = MemKey.Elem(et);
+                ShareStored(S.Keys.Intern(k), reason);
+            }
+        }
+        // (every key interned by now has an entry)
+        while (why.Count < S.Keys.Count) why.Add(null);
+        if (Break) for (int k = 0; k < why.Count; k++) why[k] = null;
+        return [.. why];
+    }
+
+    static bool DerivesFrom(TypeDesc? t, string ns, string name)
+    {
+        for (var x = t; x != null; x = x.BaseType) if (x is MetadataType mt && mt.GetName() == name && mt.GetNamespace() == ns) return true;
+        return false;
+    }
+
+    /// <summary>Writes (2.1): the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
+    /// cap, one Any entry per key: today's Mods); then every key of its Mods no entry names, as an Any entry, so that the
+    /// projection on keys always holds Mods.</summary>
+    void FinishWrites(MethodDesc m, MethodOwners mo)
+    {
+        var facts = _sol.Facts(m);
+        var set = new HashSet<SlotRef>(mo.Writes);
+        if (facts.Mods.Wild) set.Add(new SlotRef(AccessPath.AnyRoot, -1));
+        var named = new HashSet<int>(set.Select(w => w.Key));
+        foreach (int k in facts.Mods.Keys.Items) if (!named.Contains(k)) set.Add(new SlotRef(AccessPath.AnyRoot, k));
+        if (set.Count > 64)
+        {
+            var keys = set.Select(w => w.Key).Distinct().ToList();
+            set = new HashSet<SlotRef>(keys.Select(k => new SlotRef(AccessPath.AnyRoot, k)));
+        }
+        mo.Writes = Sorted(set);
+    }
+
+    /// <summary>Slots in a deterministic order (key, then the container's root, index and steps: ids are given in the
+    /// solve's own deterministic order); the dump sorts by name.</summary>
+    internal List<SlotRef> Sorted(IEnumerable<SlotRef> slots)
+    {
+        var l = slots.ToList();
+        l.Sort(CompareSlots);
+        return l;
+    }
+
+    static int CompareSlots(SlotRef a, SlotRef b)
+    {
+        int c = a.Key.CompareTo(b.Key);
+        if (c != 0) return c;
+        AccessPath x = a.Container, y = b.Container;
+        if ((c = x.Root.CompareTo(y.Root)) != 0 || (c = x.Index.CompareTo(y.Index)) != 0 || (c = x.Steps.Length.CompareTo(y.Steps.Length)) != 0) return c;
+        for (int i = 0; i < x.Steps.Length; i++)
+            if ((c = x.Steps[i].Key.CompareTo(y.Steps[i].Key)) != 0 || (c = x.Steps[i].Elem.CompareTo(y.Steps[i].Elem)) != 0) return c;
+        return 0;
+    }
+
+    // ------------------------------------------------------------------------------------------------ the alias test (2.2)
+
+    /// <summary>A path normalized for the walk: a static root becomes a step on the program's statics (root Global).</summary>
+    readonly struct NPath(PathRoot root, int index, PathStep[] steps, bool global)
+    {
+        public readonly PathRoot Root = root; public readonly int Index = index; public readonly PathStep[] Steps = steps; public readonly bool Global = global;
+    }
+
+    static NPath Norm(AccessPath p, bool asContainerOfStatic = false)
+    {
+        if (p.Root == PathRoot.Static)
+            return asContainerOfStatic && p.Steps.Length == 0 ? new NPath(PathRoot.Static, 0, [], true) : new NPath(PathRoot.Static, 0, [new PathStep(p.Index, false), .. p.Steps], true);
+        return new NPath(p.Root, p.Index, p.Steps, false);
+    }
 
     /// <summary>May the two paths denote the same object (2.2)?</summary>
-    public bool MayAlias(AccessPath a, AccessPath b, BodyOwners where) => true;
+    public bool MayAlias(AccessPath a, AccessPath b, BodyOwners where)
+    {
+        EnsureSolved();
+        if (_top) return true;
+        return MayAliasN(Norm(a), a.Steps.Length + (a.Root == PathRoot.Static ? 1 : 0), Norm(b), b.Steps.Length + (b.Root == PathRoot.Static ? 1 : 0), where, out _);
+    }
 
-    /// <summary>Does a write to <paramref name="write"/> break a borrow of <paramref name="path"/> (2.2)?</summary>
+    /// <summary>The objects at the first <paramref name="na"/> and <paramref name="nb"/> steps of two normalized paths.</summary>
+    bool MayAliasN(NPath a, int na, NPath b, int nb, BodyOwners where, out ConflictReason why)
+    {
+        int i = na - 1, j = nb - 1;
+        while (i >= 0 && j >= 0)
+        {
+            int ka = a.Steps[i].Key, kb = b.Steps[j].Key;
+            bool ua = Unique(ka), ub = Unique(kb);
+            // (an object in a slot of a Unique key is in no other heap slot: the same object is the same slot, so the keys
+            // must alias and the containers be one object; two Shared keys: anything)
+            if (!ua && !ub) { why = ConflictReason.SharedStep; return true; }
+            if (!KeysMayAlias(ka, kb)) { why = ConflictReason.None; return false; }
+            i--; j--;
+        }
+        if (i < 0 && j < 0) { bool r = RootsMayAlias(a, b, where); why = r ? ConflictReason.RootAlias : ConflictReason.None; return r; }
+        // one side's root against the other's step: the root's object may be in a slot of that key
+        var (root, key) = i < 0 ? (a, b.Steps[j].Key) : (b, a.Steps[i].Key);
+        bool may = RootMayBeIn(root, key, where);
+        why = may ? ConflictReason.RootAlias : ConflictReason.None;
+        return may;
+    }
+
+    bool RootsMayAlias(NPath a, NPath b, BodyOwners where)
+    {
+        if (a.Global || b.Global) return a.Global && b.Global;
+        if (a.Root == PathRoot.Any || b.Root == PathRoot.Any) return true;
+        if (a.Root == b.Root && a.Index == b.Index) return true;
+        if (a.Root == PathRoot.Arg && b.Root == PathRoot.Arg) return true;   // (a caller may pass one object twice)
+        if (where.Flow is not { } f) return true;
+        if (f.SameClass(a.Root, a.Index, b.Root, b.Index)) return true;
+        var pa = f.EffProv(a.Root, a.Index); var pb = f.EffProv(b.Root, b.Index);
+        if (pa.Unknown || pb.Unknown) return true;
+        foreach (int x in pa.Keys.Items) foreach (int y in pb.Keys.Items) if (KeysMayAlias(x, y)) return true;
+        return false;
+    }
+
+    bool RootMayBeIn(NPath r, int key, BodyOwners where)
+    {
+        if (r.Global) return false;   // (the statics are no object)
+        if (r.Root == PathRoot.Any || where.Flow is not { } f) return true;
+        var p = f.EffProv(r.Root, r.Index);
+        if (p.Unknown) return true;
+        foreach (int x in p.Keys.Items) if (KeysMayAlias(x, key)) return true;
+        return false;
+    }
+
+    /// <summary>Does a write to <paramref name="write"/> break a borrow of <paramref name="path"/> (2.2)? The write
+    /// conflicts at step i when its key may alias the step's key by type and its container may be the object the path
+    /// reaches before that step.</summary>
     public bool Conflicts(SlotRef write, AccessPath path, BodyOwners where, out ConflictReason why)
     {
-        why = ConflictReason.Top;
+        EnsureSolved();
+        if (_top) { why = ConflictReason.Top; return true; }
+        if (write.Wild) { why = ConflictReason.Wild; return true; }
+        var c = Norm(write.Container, asContainerOfStatic: write.Container.Root == PathRoot.Static && write.Container.Index == write.Key);
+        var p = Norm(path);
+        for (int i = 0; i < p.Steps.Length; i++)
+        {
+            if (!KeysMayAlias(write.Key, p.Steps[i].Key)) continue;
+            if (MayAliasN(c, c.Steps.Length, p, i, where, out var w))
+            {
+                why = w == ConflictReason.RootAlias && i == 0 && c.Steps.Length == 0 ? ConflictReason.TypeAndPath : w == ConflictReason.None ? ConflictReason.TypeAndPath : w;
+                return true;
+            }
+        }
+        why = ConflictReason.None;
+        return false;
+    }
+
+}
+
+/// <summary>A body's values (2.1, 2.4), for one plan (or a held body in the solve).</summary>
+public sealed class BodyOwners
+{
+    internal static readonly BodyOwners Top = new(null, null);
+    readonly OwnerFacts? _facts;
+    internal readonly BodyFlow? Flow;
+
+    internal BodyOwners(OwnerFacts? facts, BodyFlow? flow) { _facts = facts; Flow = flow; }
+
+    /// <summary>The value's provenance at its definition, Arg atoms symbolic (2.1). Top for a value the flow does not track.</summary>
+    public Prov Prov(Node v) => Flow?.ProvOf(v) ?? Memory.Prov.Top;
+    public AccessPath? Path(Node v) => Flow?.PathOf(v);
+
+    /// <summary>The value's object is in no heap slot at <paramref name="use"/> (2.4): detached at its definition (its Arg
+    /// atoms through ParamProv), and no store of it, or of a value it is joined with, may come before the use.</summary>
+    public bool DetachedAt(Node v, Node use) => Flow != null && _facts != null && Flow.DetachedAt(v, use);
+
+    /// <summary>The store that makes <paramref name="load"/> a take (2.4), or null: the same slot (same container value, same
+    /// index value, or the same static) overwritten after the load in its block with nothing between that may throw, call,
+    /// read or write a slot of an aliasing key. The slot's thread sharing is not asked here (R3: the consumer asks).</summary>
+    public Node? TakeOverwrite(Node load) => Flow?.TakeOverwrite(load);
+
+    /// <summary>The calls after <paramref name="load"/> in its block, with nothing between that may throw or touch the slot,
+    /// whose callee's Takes (in the call's argument paths) clear the slot the load read (a field or a static slot: an
+    /// element's index is no path).</summary>
+    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) => Flow?.CallTakes(load) ?? [];
+}
+
+public sealed partial class ProgramSolution
+{
+    /// <summary>Shift 2's facts (Memory/Owners.cs): TypeSets' external parameters (null before the sets are solved: all).</summary>
+    internal bool OwnersExternal(MethodDesc m) => _externalParams?.Contains(m) ?? true;
+    /// <summary>A reference was stored through a raw pointer (TypeSets' RawRefStore; true when the sets are not solved).</summary>
+    internal bool OwnersRawRefStore => _ts?.RawRefStore ?? true;
+    /// <summary>Two keys may name one slot: the same key; two element keys or a Slot key and another, by their types
+    /// (KeysMayAlias0, Unsafe.As's pairs included). Two different fields or statics never, nor a field and an element.</summary>
+    internal bool OwnersKeysMayAlias(MemKey a, MemKey b)
+    {
+        if (a == b) return true;
+        if (a.Kind is KeyKind.Var or KeyKind.Private || b.Kind is KeyKind.Var or KeyKind.Private) return false;
+        bool af = a.Kind is KeyKind.Field or KeyKind.Static, bf = b.Kind is KeyKind.Field or KeyKind.Static;
+        if (af && bf) return false;
+        if (af && b.Kind == KeyKind.Elem || bf && a.Kind == KeyKind.Elem) return false;
+        return KeysMayAlias(a, b) || KeysMayAlias(b, a);
+    }
+    internal static TypeDesc? OwnersArrayDataReference(MethodDesc m) => IsArrayDataReference(m);
+    internal string? OwnersRawStores(MethodDesc m) => s_noRawStores ? null : RawStoresOf(m);
+    internal static List<int[]> OwnersComponents(List<int>[] succ) => Components(succ);
+}
+
+/// <summary>A heap store the flow saw: the keys written (a struct's inner keys for a struct value), the container in
+/// the body's paths, and the value stored (null: a write of no tracked value) with its provenance.</summary>
+internal readonly record struct StoreEv(Node Site, int[] Keys, AccessPath? Container, Node? Value, Prov Prov);
+
+/// <summary>A tracked argument passed to a parameter of the call's targets (empty: not known, an unknown store).</summary>
+internal sealed record PassEv(Node Call, MethodDesc[] Callees, int Param, Node Arg, Prov Prov);
+
+/// <summary>One body's values (2.1): provenance and access path per tracked value (a reference, or a struct holding
+/// references), the classes of values that may be one object (phis, casts, frame variables, a call's result that is an
+/// argument), the heap stores, the arguments passed, the takes, and the method's summary. Flow-insensitive over SSA,
+/// iterated to its fixed point; made once per held body in the solve and once per plan for a consumer.</summary>
+internal sealed class BodyFlow
+{
+    readonly OwnerFacts F;
+    readonly ProgramSolution S;
+    public readonly MethodDesc M;
+    public readonly Body B;
+    readonly bool _held, _solving, _wide;
+    readonly HashSet<int> _takesShared;
+    readonly Node?[] _byId;
+    readonly Prov[] _prov;
+    readonly AccessPath?[] _path;
+    readonly bool[] _done;
+    readonly int[] _uf;
+    /// <summary>Per node: the base path its own path was made from (a step's container), so a pass makes no new path when the
+    /// base is the same object; its own Val path, made once; the call's targets, worked out once.</summary>
+    readonly AccessPath?[] _pathBase;
+    readonly AccessPath?[] _own;
+    readonly MethodDesc[]?[] _targets;
+    readonly bool[] _targetsDone;
+    readonly int[] _pos;
+    readonly Dictionary<int, List<Node>> _varStores = new();
+    readonly HashSet<int> _addressedVars = new();
+    readonly Dictionary<Node, Node> _takes = new();
+    readonly List<Node> _rets = [];
+    readonly List<SlotRef> _writes = [];
+    public readonly List<StoreEv> Stores = [];
+    public readonly List<PassEv> Passes = [];
+    public readonly List<(int Key, Node Site)> DoubleStores = [];
+    public readonly List<(int Key, Node Site)> Copies = [];
+    public readonly List<int> TakeKeys = [];
+    /// <summary>Per class root: the store events of its values (a heap store, or a pass to a parameter the callee may store).</summary>
+    readonly Dictionary<int, List<(Node Site, IdSet Keys, bool Unknown)>> _events = new();
+    readonly Dictionary<Block, HashSet<Block>> _reach = new();
+
+    static readonly HashSet<int> s_none = [];
+
+    public BodyFlow(OwnerFacts f, MethodDesc m, Body body, bool held, bool solving, HashSet<int>? takesShared = null, bool wide = false)
+    {
+        F = f; S = f.Solution; M = m; B = body; _held = held; _solving = solving; _wide = wide;
+        _takesShared = takesShared ?? f.FinalTakesShared ?? s_none;
+        int n = body.ValueCount;
+        foreach (var b in body.Blocks) { foreach (var x in b.Phis) n = Math.Max(n, x.Id + 1); foreach (var x in b.Code) n = Math.Max(n, x.Id + 1); }
+        _byId = new Node?[n]; _prov = new Prov[n]; _path = new AccessPath?[n]; _done = new bool[n]; _uf = new int[n];
+        _pathBase = new AccessPath?[n]; _own = new AccessPath?[n]; _targets = new MethodDesc[]?[n]; _targetsDone = new bool[n]; _pos = new int[n];
+        for (int i = 0; i < n; i++) _uf[i] = i;
+        foreach (var b in body.Blocks)
+        {
+            foreach (var x in b.Phis) { _byId[x.Id] = x; _pos[x.Id] = -1; }
+            for (int i = 0; i < b.Code.Count; i++)
+            {
+                var x = b.Code[i];
+                _byId[x.Id] = x; _pos[x.Id] = i;
+                if (x.Op == Opc.VarSt && x.A.Length > 0) { if (!_varStores.TryGetValue((int)x.I, out var l)) _varStores[(int)x.I] = l = []; l.Add(x.A[0]); }
+                else if (x.Op == Opc.LocA) _addressedVars.Add((int)x.I);
+            }
+        }
+        FindTakes();
+        Fix();
+        Classes();
+        Events();
+    }
+
+    /// <summary>Unsafe.As&lt;T&gt;(object): the same object, viewed as another class.</summary>
+    static bool IsReinterpretValue(MethodDesc m, Node n) => n.Kind == VK.Ref && n.A.Length > 0 && n.A[0].Kind == VK.Ref && m.GetName() == "As" && MethodSummary.IsReinterpret(m);
+
+    public static bool Tracked(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && OwnerFacts.Counted(n.Type);
+
+    // ---------------------------------------------------------------------------------------------- provenance and paths
+
+    void Fix()
+    {
+        // (sets only grow; a path changes at most twice per phi (unset, one path, its own Val): a few passes settle it)
+        for (int pass = 0; ; pass++)
+        {
+            bool changed = false, wide = _wide || pass >= 12;
+            foreach (var b in B.Blocks)
+            {
+                foreach (var x in b.Phis) changed |= Step(x, wide);
+                foreach (var x in b.Code) changed |= Step(x, wide);
+            }
+            if (!changed || pass > 40) break;
+        }
+    }
+
+    bool Step(Node x, bool wide)
+    {
+        bool tracked = x.HasValue && Tracked(x), addr = x.Op is Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA or Opc.LocA;
+        if (!tracked && !addr) return false;
+        bool changed = false;
+        if (tracked)
+        {
+            var p = Eval(x);
+            var old = _prov[x.Id];
+            var nw = _done[x.Id] ? old.Join(p, S.Pool) : p;
+            if (!_done[x.Id] || !nw.Equals(old)) { _prov[x.Id] = nw; changed = true; }
+        }
+        var path = EvalPath(x, wide);
+        if (!Equals(path, _path[x.Id])) { _path[x.Id] = path; changed = true; }
+        _done[x.Id] = true;
+        return changed;
+    }
+
+    Prov P(Node n) => n.Id < _prov.Length && _done[n.Id] ? _prov[n.Id] : Tracked(n) ? Prov.Detached : Prov.Top;
+
+    /// <summary>A value read out of a slot of the key: held there, or for a struct (its type as read, <paramref name="actual"/>:
+    /// a field key's own type may be open) held by the slots of its inner keys.</summary>
+    Prov KeyProv(int key, TypeDesc? actual)
+    {
+        if (OwnerFacts.IsStructType(actual)) return new Prov(S.Pool.OfSorted(F.InnerKeys(actual!)), 0, false);
+        return F.KeyProv(key);
+    }
+
+    Prov KeysProv(IdSet keys, TypeDesc? actual)
+    {
+        if (OwnerFacts.IsStructType(actual)) return new Prov(S.Pool.OfSorted(F.InnerKeys(actual!)), 0, false);
+        return new Prov(keys, 0, false);
+    }
+
+    int FieldKey(FieldDesc f) => F.FieldKey(f);
+    int ElemKey(TypeDesc e) => F.ElemKey(e);
+
+    Prov Eval(Node n)
+    {
+        switch (n.Op)
+        {
+            case Opc.Arg: return n.I is >= 0 and < 32 ? new Prov(IdSet.Empty, 1u << (int)n.I, false) : Prov.Top;
+            case Opc.LdNull: return Prov.Detached;
+            case Opc.NewArr: case Opc.Box: return Prov.Detached;
+            case Opc.NewObj when n.X is MethodDesc ctor:
+            {
+                if (!ctor.OwningType.IsValueType) return Prov.Detached;
+                var r = Prov.Detached;
+                foreach (var a in n.A) if (Tracked(a)) r = r.Join(P(a), S.Pool);
+                return r;
+            }
+            case Opc.LdFld when n.X is FieldDesc f:
+                if (_takes.ContainsKey(n) && !_takesShared.Contains(FieldKey(f))) return Prov.Detached;
+                return KeyProv(FieldKey(f), f.FieldType);
+            case Opc.LdSFld when n.X is FieldDesc sf:
+                if (_takes.ContainsKey(n) && !_takesShared.Contains(FieldKey(sf))) return Prov.Detached;
+                return KeyProv(FieldKey(sf), sf.FieldType);
+            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at:
+            {
+                int k = ElemKey(at.ElementType);
+                if (_takes.ContainsKey(n) && !_takesShared.Contains(k)) return Prov.Detached;
+                return KeyProv(k, at.ElementType);
+            }
+            case Opc.LdInd or Opc.LdObj when n.A.Length > 0:
+                return AddrKeys(n.A[0]) is { } ks && !ks.Frame ? KeysProv(ks.Keys, n.Type) : Prov.Top;
+            case Opc.CastClass or Opc.IsInst when n.A.Length > 0 && Tracked(n.A[0]): return P(n.A[0]);
+            case Opc.UnboxAny when n.Kind == VK.Ref && n.A.Length > 0 && Tracked(n.A[0]): return P(n.A[0]);
+            case Opc.Phi: case Opc.Select:
+            {
+                var r = Prov.Detached;
+                foreach (var a in n.A) if (Tracked(a)) r = r.Join(P(a), S.Pool);
+                return r;
+            }
+            case Opc.VarLd:
+            {
+                if (_addressedVars.Contains((int)n.I)) return Prov.Top;
+                var r = Prov.Detached;
+                if (_varStores.TryGetValue((int)n.I, out var l)) foreach (var a in l) if (Tracked(a)) r = r.Join(P(a), S.Pool);
+                return r;
+            }
+            case Opc.Call when n.X is MethodDesc cm:
+            {
+                if (IsReinterpretValue(cm, n)) return P(n.A[0]);
+                if (RefSlotApi(cm) is "exchange" && n.A.Length > 0) return AddrKeys(n.A[0]) is { Frame: false } xk ? KeysProv(xk.Keys, n.Type) : Prov.Top;
+                if (MethodSummary.NewByName(cm, n) != null) return Prov.Detached;
+                var targets = Targets(n);
+                if (targets == null) return Prov.Top;
+                var r = Prov.Detached;
+                foreach (var t in targets)
+                {
+                    var mo = Callee(t);
+                    if (mo == null) continue;   // (a member of this component not summarized yet: its bottom)
+                    var rp = mo.ResultProv;
+                    r = r.Join(new Prov(rp.Keys, 0, rp.Unknown), S.Pool);
+                    for (int i = 0; i < 32; i++)
+                        if ((rp.Args & (1u << i)) != 0) r = r.Join(i < n.A.Length && Tracked(n.A[i]) ? P(n.A[i]) : Prov.Top, S.Pool);
+                }
+                return r;
+            }
+        }
+        return Prov.Top;
+    }
+
+    /// <summary>A callee's summary; null for a member of the component being solved that has none yet (its bottom).
+    /// Top for a method outside the solution.</summary>
+    MethodOwners? Callee(MethodDesc t)
+    {
+        if (F.Solved(t) is { } mo) return mo;
+        if (_solving && S.Covers(t)) return null;
+        return MethodOwners.Top;
+    }
+
+    /// <summary>The methods a call may run, every one in the solution, or null: an intrinsic, calli, a delegate, a target
+    /// outside the solution (Unknown).</summary>
+    MethodDesc[]? Targets(Node n)
+    {
+        if (n.Id < _targetsDone.Length)
+        {
+            if (_targetsDone[n.Id]) return _targets[n.Id];
+            _targetsDone[n.Id] = true;
+            return _targets[n.Id] = Targets0(n);
+        }
+        return Targets0(n);
+    }
+
+    MethodDesc[]? Targets0(Node n)
+    {
+        if (n.Op == Opc.CallI || n.X is not MethodDesc m) return null;
+        if (n.Op == Opc.NewObj)
+        {
+            if (m.OwningType.IsString || m.OwningType.IsDelegate || m.OwningType is ArrayType) return null;
+            return S.Covers(m) ? [m] : null;
+        }
+        if (!S.Covers(m) && S.LoweredInline(m)) return null;
+        if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) return null;
+        IReadOnlyList<MethodDesc> ts = (CallKind)n.Sub == CallKind.Direct ? [m] : (_held ? S.CallTargetsOf(M, n.Id) : null) ?? S.CallTargets(n);
+        if (ts.Count == 0) return [];
+        foreach (var t in ts) if (!S.Covers(t)) return null;
+        return [.. ts];
+    }
+
+    /// <summary>A call that moves an address on within the place it points into: Unsafe.Add, Subtract, AddByteOffset,
+    /// SubtractByteOffset (false), the compiler's InlineArrayElementRef and InlineArrayFirstElementRef (true); else null.</summary>
+    static bool? ElementStep(MethodDesc m)
+    {
+        if (m.OwningType is not MetadataType t) return null;
+        if (t.GetName() == "Unsafe" && t.GetNamespace() == "System.Runtime.CompilerServices" && m.GetName() is "Add" or "Subtract" or "AddByteOffset" or "SubtractByteOffset" && m.Signature.Length == 2 && m.Signature[0] is ByRefType) return false;
+        if (t.GetName() == "<PrivateImplementationDetails>" && m.GetName() is "InlineArrayElementRef" or "InlineArrayFirstElementRef") return true;
+        return null;
+    }
+
+    internal static string? RefSlotApi(MethodDesc m) =>
+        m.OwningType is MetadataType ot && ot.GetNamespace() == "System.Threading" && m.Signature.Length > 1 && m.Signature[0] is ByRefType br && OwnerFacts.Counted(br.ParameterType)
+            ? ot.GetName() == "Interlocked" && m.GetName() is "Exchange" or "CompareExchange" ? "exchange" : ot.GetName() == "Volatile" && m.GetName() == "Write" ? "write" : null
+            : null;
+
+    AccessPath Base(Node x) => x.Id < _path.Length && _path[x.Id] is { } p ? p : Own(x);
+
+    AccessPath? EvalPath(Node n, bool wide)
+    {
+        switch (n.Op)
+        {
+            case Opc.Arg: return n.Kind == VK.Ptr || n.Type is ByRefType ? null : Root(n, PathRoot.Arg, (int)n.I);
+            case Opc.LdSFld when n.X is FieldDesc sf: return Root(n, PathRoot.Static, FieldKey(sf));
+            case Opc.LdSFldA when n.X is FieldDesc af: return Root(n, PathRoot.Static, FieldKey(af));
+            case Opc.LdFld or Opc.LdFldA when n.X is FieldDesc f && n.A.Length > 0:
+                return f.IsStatic ? Root(n, PathRoot.Static, FieldKey(f)) : StepPath(n, Base(n.A[0]), new PathStep(FieldKey(f), false));
+            case Opc.LdElem or Opc.LdElemA when n.A.Length > 0 && n.A[0].Type is ArrayType at:
+                return StepPath(n, Base(n.A[0]), new PathStep(ElemKey(at.ElementType), true));
+            case Opc.LocA: return Root(n, PathRoot.Var, (int)n.I);
+            case Opc.VarLd: return Root(n, PathRoot.Var, (int)n.I);
+            case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return AddrPath(n.A[0]) ?? Own(n);
+            case Opc.CastClass or Opc.IsInst when n.A.Length > 0: return Base(n.A[0]);
+            case Opc.UnboxAny when n.Kind == VK.Ref && n.A.Length > 0: return Base(n.A[0]);
+            case Opc.Phi: case Opc.Select:
+            {
+                if (wide) return Own(n);
+                AccessPath? one = null;
+                foreach (var a in n.A)
+                {
+                    if (!Tracked(a)) continue;
+                    if (a.Op == Opc.LdNull) continue;   // (null names no object)
+                    if (a.Id >= _path.Length || !_done[a.Id]) continue;   // (not seen yet: the next pass)
+                    var ap = Base(a);
+                    if (one == null) one = ap; else if (!one.Equals(ap)) return Own(n);
+                }
+                return one ?? Own(n);
+            }
+            case Opc.Call when n.X is MethodDesc cm:
+            {
+                if (IsReinterpretValue(cm, n)) return Base(n.A[0]);
+                var targets = Targets(n);
+                if (targets is not { Length: > 0 }) return Own(n);
+                AccessPath? one = null;
+                foreach (var t in targets)
+                {
+                    var mo = Callee(t);
+                    if (mo == null) continue;
+                    if (mo.ResultPath is not { } rp) return Own(n);
+                    var sp = rp.Substitute(i => i < n.A.Length && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
+                    if (one == null) one = sp; else if (!one.Equals(sp)) return Own(n);
+                }
+                return one == null ? Own(n) : n.Id < _path.Length && one.Equals(_path[n.Id]) ? _path[n.Id] : one;
+            }
+        }
+        return n.HasValue && Tracked(n) ? Own(n) : null;
+    }
+
+    AccessPath Own(Node n) => n.Id < _own.Length ? _own[n.Id] ??= new(PathRoot.Val, n.Id, []) : new(PathRoot.Val, n.Id, []);
+
+    /// <summary>A root path, the one already there when it is the same.</summary>
+    AccessPath Root(Node n, PathRoot r, int index) => n.Id < _path.Length && _path[n.Id] is { Steps.Length: 0 } p && p.Root == r && p.Index == index ? p : new(r, index, []);
+
+    /// <summary>The base's path one step further, the one already there when made from the same base.</summary>
+    AccessPath StepPath(Node n, AccessPath bp, PathStep s)
+    {
+        if (n.Id < _path.Length && ReferenceEquals(_pathBase[n.Id], bp) && _path[n.Id] is { } old) return old;
+        var r = bp.Append(s);
+        if (n.Id < _path.Length) _pathBase[n.Id] = bp;
+        return r;
+    }
+
+    /// <summary>The path of the object an address points into the slot of (the address's own path), or null.</summary>
+    AccessPath? AddrPath(Node a)
+    {
+        if (a.Op is Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA or Opc.LocA) return a.Id < _path.Length ? _path[a.Id] : null;
+        if (a.Op == Opc.Call && a.X is MethodDesc m && m.GetName() == "As" && MethodSummary.IsReinterpret(m) && a.A.Length > 0) return AddrPath(a.A[0]);
+        return null;
+    }
+
+    /// <summary>The keys an address may name, or null when not known (a raw pointer, an address the type sets cannot
+    /// place). Frame: it names the method's own frame or a caller's (no heap slot).</summary>
+    (IdSet Keys, bool Frame)? AddrKeys(Node a, int depth = 0)
+    {
+        if (depth > 8) return null;
+        switch (a.Op)
+        {
+            case Opc.LdFldA when a.X is FieldDesc f:
+                if (!f.IsStatic && a.A.Length > 0 && a.A[0].Kind != VK.Ref && AddrKeys(a.A[0], depth + 1) is { Frame: true }) return (IdSet.Empty, true);
+                return (S.Pool.Of(FieldKey(f)), false);
+            case Opc.LdSFldA when a.X is FieldDesc sf: return (S.Pool.Of(FieldKey(sf)), false);
+            case Opc.LdElemA when a.A.Length > 0 && a.A[0].Type is ArrayType at: return (S.Pool.Of(ElemKey(at.ElementType)), false);
+            case Opc.LocA: return (IdSet.Empty, true);
+            case Opc.Arg when a.Type is ByRefType:
+            {
+                if (_held && S.AddrParamKeys(M, (int)a.I) is { } pk)
+                {
+                    var ids = pk.Where(k => k.Kind != KeyKind.Var).Select(S.Keys.Intern).ToList();
+                    return (S.Pool.Of(ids), ids.Count == 0);
+                }
+                return null;
+            }
+            // (MemoryMarshal.GetArrayDataReference<T>(T[]): the array's first element)
+            case Opc.Call when a.X is MethodDesc dm && ProgramSolution.OwnersArrayDataReference(dm) is { } et:
+                return (S.Pool.Of(ElemKey(et)), false);
+            // (Unsafe.Add and its kin moved on from an address: the same frame, or the same arrays' elements (a field's address
+            // moved on could be another field's); the compiler's InlineArrayElementRef, FirstElementRef: an [InlineArray]
+            // struct's element, the struct's one field, or the frame it lives in)
+            case Opc.Call when a.X is MethodDesc m && a.A.Length > 0 && a.A[0].Type is ByRefType && ElementStep(m) is { } inline:
+            {
+                if (AddrKeys(a.A[0], depth + 1) is not { } inner) return null;
+                if (inner.Frame) return inner;
+                var ids = new List<int>();
+                foreach (int k in inner.Keys.Items)
+                {
+                    var mk = S.Keys[k];
+                    if (mk.Kind == KeyKind.Elem) { ids.Add(k); continue; }
+                    if (!inline || mk.Kind != KeyKind.Field || mk.Target is not FieldDesc f || f.IsStatic || f.FieldType is not MetadataType { IsValueType: true, IsInlineArray: true } st) return null;
+                    FieldDesc? only = null;
+                    foreach (var x in st.GetFields()) { if (x.IsStatic) continue; if (only != null) return null; only = x; }
+                    if (only == null) return null;
+                    ids.Add(FieldKey(only));
+                }
+                return (S.Pool.Of(ids), false);
+            }
+            // (Unsafe.As, AsRef: the same place seen as another type)
+            case Opc.Call when a.X is MethodDesc m && MethodSummary.IsReinterpret(m) && a.A.Length > 0:
+                return AddrKeys(a.A[0], depth + 1);
+            case Opc.Call when a.X is MethodDesc rm && a.Type is ByRefType && S.Covers(rm) && (CallKind)a.Sub == CallKind.Direct:
+            {
+                if (S.AddrRetKeys(rm) is not { } rk) return null;
+                var ids = rk.Where(k => k.Kind != KeyKind.Var).Select(S.Keys.Intern).ToList();
+                return (S.Pool.Of(ids), ids.Count == 0);
+            }
+            case Opc.Phi:
+            {
+                var acc = IdSet.Empty; bool frame = true;
+                foreach (var x in a.A)
+                {
+                    if (x.Op == Opc.LdNull || x.Op == Opc.Const) continue;
+                    if (AddrKeys(x, depth + 1) is not { } k) return null;
+                    acc = S.Pool.Join(acc, k.Keys); frame &= k.Frame;
+                }
+                return (acc, frame && acc.IsEmpty);
+            }
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------------------------------------- classes
+
+    int Find(int x) { while (_uf[x] != x) { _uf[x] = _uf[_uf[x]]; x = _uf[x]; } return x; }
+    void Union(Node a, Node b) { int x = Find(a.Id), y = Find(b.Id); if (x != y) { if (x < y) _uf[y] = x; else _uf[x] = y; } }
+    internal int ClassOf(Node n) => n.Id < _uf.Length ? Find(n.Id) : -1;
+
+    void Classes()
+    {
+        foreach (var b in B.Blocks)
+            for (int bi = -b.Phis.Count; bi < b.Code.Count; bi++)
+            {
+                var n = bi < 0 ? b.Phis[bi + b.Phis.Count] : b.Code[bi];
+                if (!n.HasValue || !Tracked(n)) continue;
+                switch (n.Op)
+                {
+                    case Opc.Phi: case Opc.Select: foreach (var a in n.A) if (Tracked(a)) Union(n, a); break;
+                    case Opc.CastClass or Opc.IsInst or Opc.UnboxAny when n.A.Length > 0 && Tracked(n.A[0]): Union(n, n.A[0]); break;
+                    case Opc.VarLd: if (_varStores.TryGetValue((int)n.I, out var l)) foreach (var a in l) if (Tracked(a)) Union(n, a); break;
+                    case Opc.NewObj when n.X is MethodDesc ctor && ctor.OwningType.IsValueType: foreach (var a in n.A) if (Tracked(a)) Union(n, a); break;
+                    case Opc.Call when n.X is MethodDesc cm:
+                    {
+                        if (IsReinterpretValue(cm, n)) { Union(n, n.A[0]); break; }
+                        if (Targets(n) is not { } ts) break;
+                        foreach (var t in ts)
+                            if (Callee(t) is { } mo)
+                                for (int i = 0; i < 32 && i < n.A.Length; i++)
+                                    if ((mo.ResultProv.Args & (1u << i)) != 0 && Tracked(n.A[i])) Union(n, n.A[i]);
+                        break;
+                    }
+                }
+            }
+    }
+
+    /// <summary>The value at a class's definition points that make a new object (not a phi, a cast or a frame variable's
+    /// read, which carry one along): the blocks a store must loop back through to see another object.</summary>
+    static bool Carries(Node n) => n.Op is Opc.Phi or Opc.Select or Opc.CastClass or Opc.IsInst or Opc.VarLd || n.Op == Opc.UnboxAny && n.Kind == VK.Ref;
+
+    // ---------------------------------------------------------------------------------------------- stores and passes
+
+    void Event(Node value, Node site, IdSet keys, bool unknown)
+    {
+        int c = ClassOf(value);
+        if (c < 0) return;
+        if (!_events.TryGetValue(c, out var l)) _events[c] = l = [];
+        l.Add((site, keys, unknown));
+    }
+
+    void Store(Node site, int[] keys, AccessPath? container, Node? value)
+    {
+        if (value != null && (!Tracked(value) || value.Op == Opc.LdNull || Frozen(value, 0))) value = null;
+        Stores.Add(new StoreEv(site, keys, container, value, value != null ? P(value) : Prov.Detached));
+        if (value != null) Event(value, site, S.Pool.Of(keys), false);
+    }
+
+    /// <summary>2.3's frozen values: a literal, or a Persistent static's value (seen through casts), is never freed and holds
+    /// nothing the program frees: storing it is no copy (its provenance stays what it is for every other question).</summary>
+    bool Frozen(Node v, int depth) => v.Op switch
+    {
+        Opc.LdStr => true,
+        Opc.LdSFld when v.X is FieldDesc sf => S.Persistent(sf),
+        Opc.CastClass or Opc.IsInst when v.A.Length > 0 && depth < 8 => Frozen(v.A[0], depth + 1),
+        _ => false,
+    };
+
+    void Write(AccessPath? container, int key) => _writes.Add(new SlotRef((container ?? AccessPath.AnyRoot).InSummaryRoots(), key));
+
+    /// <summary>The keys a store of a value of type <paramref name="actual"/> into a slot of the key writes references to.</summary>
+    int[] Stored(int key, TypeDesc? actual) => OwnerFacts.IsStructType(actual) ? F.InnerKeys(actual!) : [key];
+
+    void Events()
+    {
+        foreach (var b in B.Blocks)
+            foreach (var n in b.Code)
+            {
+                switch (n.Op)
+                {
+                    case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1:
+                    {
+                        int k = FieldKey(f);
+                        if (f.IsStatic) { var sc = new AccessPath(PathRoot.Static, k, []); Write(sc, k); Store(n, Stored(k, f.FieldType), sc, n.A[1]); break; }
+                        var container = n.A[0].Kind == VK.Ref ? Base(n.A[0]) : AddrPath(n.A[0]);
+                        if (n.A[0].Kind != VK.Ref && AddrKeys(n.A[0]) is { Frame: true }) break;   // (a struct in a frame: no heap slot)
+                        Write(container, k);
+                        Store(n, Stored(k, f.FieldType), container, n.A[1]);
+                        break;
+                    }
+                    case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0:
+                    {
+                        int k = FieldKey(sf); var sc = new AccessPath(PathRoot.Static, k, []);
+                        Write(sc, k); Store(n, Stored(k, sf.FieldType), sc, n.A[0]);
+                        break;
+                    }
+                    case Opc.StElem when n.A.Length > 2:
+                    {
+                        if (n.A[0].Type is ArrayType at)
+                        {
+                            int k = ElemKey(at.ElementType);
+                            Write(Base(n.A[0]), k); Store(n, Stored(k, at.ElementType), Base(n.A[0]), n.A[2]);
+                        }
+                        else
+                        {
+                            int k = S.Keys.Intern(MemKey.Slot(n.A[2].Type ?? M.Context.GetWellKnownType(WellKnownType.Object)));
+                            Write(null, k); Store(n, [k], null, n.A[2]);
+                        }
+                        break;
+                    }
+                    case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], n.X as TypeDesc ?? n.A[1].Type); break;
+                    case Opc.InitObj when n.A.Length > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
+                    case Opc.CpBlk: case Opc.InitBlk: _writes.Add(new SlotRef(AccessPath.AnyRoot, -1)); break;
+                    case Opc.Ret when n.A.Length > 0 && Tracked(n.A[0]): _rets.Add(n.A[0]); break;
+                    case Opc.NewObj when n.X is MethodDesc ctor: NewObj(n, ctor); break;
+                    case Opc.Call when n.X is MethodDesc cm: Call(n, cm); break;
+                    case Opc.CallI: foreach (var a in n.A) if (Tracked(a)) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); } break;
+                }
+            }
+        DoubleStoresOf();
+    }
+
+    void AddressStore(Node site, Node addr, Node? value, TypeDesc? type)
+    {
+        var ks = AddrKeys(addr);
+        if (ks is { Frame: true }) return;
+        if (ks is { } known)
+        {
+            var c = AddrContainer(addr);
+            var keys = new List<int>();
+            foreach (int k in known.Keys.Items) { Write(c, k); keys.AddRange(Stored(k, type)); }
+            Store(site, [.. keys.Distinct()], c, value);
+            return;
+        }
+        if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { _writes.Add(new SlotRef(AccessPath.AnyRoot, -1)); if (value != null && Tracked(value)) Store(site, [], null, value); return; }
+        // (a method's [RawStores] contract, docs/TRUST-BOUNDARY.md, as the type sets read it: "frame" and "modeled" land in no
+        // heap slot the store names (a modeled method's callers are the stores), "elements" in an array's elements)
+        // (the body of a reference-slot API: its callers' calls are the stores, rule 4)
+        if (RefSlotApi(M) != null) return;
+        switch (S.OwnersRawStores(M))
+        {
+            case "frame" or "modeled": return;
+            case "elements":
+            {
+                int ek = ElemKey(type);
+                Write(null, ek);
+                Store(site, OwnerFacts.Counted(type) ? [ek] : [], null, value);
+                return;
+            }
+        }
+        int sk = S.Keys.Intern(MemKey.Slot(type));
+        Write(null, sk);
+        Store(site, OwnerFacts.Counted(type) ? [sk] : [], null, value);
+    }
+
+    /// <summary>The container of the slot an address names, in the body's paths (null: unknown).</summary>
+    AccessPath? AddrContainer(Node a) => a.Op switch
+    {
+        Opc.LdFldA when a.X is FieldDesc f => f.IsStatic ? new AccessPath(PathRoot.Static, FieldKey(f), []) : a.A.Length > 0 ? (a.A[0].Kind == VK.Ref ? Base(a.A[0]) : AddrPath(a.A[0])) : null,
+        Opc.LdSFldA when a.X is FieldDesc sf => new AccessPath(PathRoot.Static, FieldKey(sf), []),
+        Opc.LdElemA when a.A.Length > 0 => Base(a.A[0]),
+        Opc.Call when a.X is MethodDesc m && m.GetName() == "As" && MethodSummary.IsReinterpret(m) && a.A.Length > 0 => AddrContainer(a.A[0]),
+        _ => null,
+    };
+
+    void NewObj(Node n, MethodDesc ctor)
+    {
+        var t = ctor.OwningType;
+        if (t.IsDelegate)
+        {
+            // (lowering writes the delegate's fields: its target is stored in the delegate)
+            if (n.A.Length > 0 && Tracked(n.A[0]))
+            {
+                var keys = DelegateKeys(t);
+                foreach (int k in keys) Write(Own(n), k);
+                Store(n, keys, Own(n), n.A[0]);
+            }
+            return;
+        }
+        if (Targets(n) is not { } ts) { foreach (var a in n.A) if (Tracked(a)) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); } return; }
+        // (parameter 0 is the new object, a reference type's; a struct's is the address of its temporary)
+        for (int i = 0; i < n.A.Length; i++) Pass(n, ts, i + 1, n.A[i]);
+        if (!t.IsValueType) Pass(n, ts, 0, n);
+        CalleeWrites(n, ts, i => i == 0 ? (t.IsValueType ? null : Own(n)) : i - 1 < n.A.Length && n.A[i - 1].Kind == VK.Ref ? Base(n.A[i - 1]) : null);
+    }
+
+    int[] DelegateKeys(TypeDesc t)
+    {
+        var l = new List<int>();
+        for (var x = t; x != null; x = x.BaseType)
+            if (x is DefType dt)
+                foreach (var f in dt.GetFields())
+                    if (!f.IsStatic && f.FieldType.Category is TypeFlags.Class or TypeFlags.Interface) l.Add(FieldKey(f));
+        return [.. l.Distinct().OrderBy(x => x)];
+    }
+
+    void Pass(Node call, MethodDesc[] callees, int param, Node arg)
+    {
+        if (!Tracked(arg) || arg.Op == Opc.LdNull) return;
+        Passes.Add(new PassEv(call, callees, param, arg, P(arg)));
+        bool stored = false, unknown = false; var keys = IdSet.Empty;
+        foreach (var t in callees)
+        {
+            var mo = Callee(t);
+            if (mo == null) continue;
+            if (param < 32 && (mo.StoredParams & (1u << param)) != 0) { stored = true; unknown |= (mo.StoresUnknown & (1u << param)) != 0; if (param < mo.ParamKeys.Length) keys = S.Pool.Join(keys, mo.ParamKeys[param]); }
+            else if (param >= 32) { stored = true; unknown = true; }
+        }
+        if (stored) Event(arg, call, keys, unknown);
+    }
+
+    void CalleeWrites(Node call, MethodDesc[] callees, Func<int, AccessPath?> argPath)
+    {
+        foreach (var t in callees)
+            if (Callee(t) is { } mo)
+                foreach (var w in mo.Writes) _writes.Add(new SlotRef(w.Container.Substitute(argPath).InSummaryRoots(), w.Key));
+    }
+
+    void Call(Node n, MethodDesc cm)
+    {
+        if (cm.OwningType is MetadataType ot)
+        {
+            string ns = ot.GetNamespace(), name = ot.GetName(), mn = cm.GetName();
+            // (the reference-slot APIs: a store of a reference through the address, 2.3 rule 4)
+            if (RefSlotApi(cm) != null && n.A.Length > 1)
+            {
+                AddressStore(n, n.A[0], n.A[1], ((ByRefType)cm.Signature[0]).ParameterType);
+                return;
+            }
+            // (a block copy of references between live arrays, rule 3: Array.Copy, Buffer.Memmove of references, Rt.MoveRefs;
+            // the runtime's moves, Rt.MoveRange and MoveRotated, move)
+            if (ns == "System" && name == "Array" && mn is "Copy" or "ConstrainedCopy" && cm.Signature.IsStatic)
+            {
+                foreach (var a in n.A) if (a.Type is ArrayType at && OwnerFacts.Counted(at.ElementType)) foreach (int k in Stored(ElemKey(at.ElementType), at.ElementType)) Copies.Add((k, n));
+                if (n.A.Any(a => a.Kind == VK.Ref && a.Type is not ArrayType)) Copies.Add((-2, n));   // (an Array: any element key)
+            }
+            else if (ns == "System" && name == "Buffer" && mn == "Memmove" && cm.HasInstantiation && OwnerFacts.Counted(cm.Instantiation[0]) && !InsideMemmove())
+            {
+                foreach (var a in n.A.Take(2))
+                    if (AddrKeys(a) is { } ks) { if (!ks.Frame) foreach (int k in ks.Keys.Items) foreach (int sk in Stored(k, cm.Instantiation[0])) Copies.Add((sk, n)); }
+                    else Copies.Add((S.Keys.Intern(MemKey.Slot(cm.Instantiation[0])), n));
+            }
+            else if (ns == "Il2Wasm.Runtime" && name == "Rt" && mn == "MoveRefs" && !InsideMemmove()) Copies.Add((-2, n));
+        }
+        // (a call of a method whose raw store is "modeled" (Il2WasmArrays.SetBoxed: Array.SetValue): a store of its value into
+        // an element of the array, of each array type the type sets say it can be; any element when they do not know)
+        if (n.A.Length == 3 && S.OwnersRawStores(cm) == "modeled" && Tracked(n.A[2]))
+        {
+            var keys = new List<int>();
+            var exact = _held ? S.ExactTypes(M, n.A[0]) : null;
+            if (exact == null) keys.Add(ElemKey(M.Context.GetWellKnownType(WellKnownType.Object)));
+            else foreach (var t in exact) if (t is ArrayType at && OwnerFacts.Counted(at.ElementType)) keys.AddRange(Stored(ElemKey(at.ElementType), at.ElementType));
+            foreach (int k in keys) Write(Base(n.A[0]), k);
+            Store(n, [.. keys.Distinct()], Base(n.A[0]), n.A[2]);
+        }
+        var ts = Targets(n);
+        if (ts == null)
+        {
+            // (an intrinsic that writes no program key keeps nothing; any other unknown call may keep what it is given)
+            bool keeps = !(S.LoweredInline(cm) && !S.Covers(cm) && IntrinsicSignatures.Of(cm).Writes is IntrinsicWrites.None or IntrinsicWrites.Chars or IntrinsicWrites.TypeTable or IntrinsicWrites.NoReferences or IntrinsicWrites.RefSlot);
+            if (keeps) foreach (var a in n.A) if (Tracked(a) && a.Op != Opc.LdNull) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); }
+            return;
+        }
+        for (int i = 0; i < n.A.Length; i++) Pass(n, ts, i, n.A[i]);
+        CalleeWrites(n, ts, i => i < n.A.Length && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
+    }
+
+    bool InsideMemmove() => M.GetName() == "Memmove" && M.OwningType is MetadataType mo && mo.GetName() == "Buffer" && mo.GetNamespace() == "System";
+
+    /// <summary>2.3 rule 2: a class of values stored twice (two events), or once at a site that may run again for the same
+    /// object (a loop back to the store that does not pass through a definition making a new one).</summary>
+    void DoubleStoresOf()
+    {
+        foreach (var (c, evs) in _events.OrderBy(e => e.Key))
+        {
+            bool twice = evs.Count >= 2 || evs.Count == 1 && MayRepeat(c, evs[0].Site);
+            if (!twice) continue;
+            foreach (var (site, keys, _) in evs) foreach (int k in keys.Items) DoubleStores.Add((k, site));
+        }
+    }
+
+    Dictionary<int, List<Node>>? _origins;
+
+    bool MayRepeat(int cls, Node site)
+    {
+        if (_origins == null)
+        {
+            _origins = new();
+            foreach (var b in B.Blocks)
+                for (int bi = -b.Phis.Count; bi < b.Code.Count; bi++)
+                {
+                    var x = bi < 0 ? b.Phis[bi + b.Phis.Count] : b.Code[bi];
+                    if (!x.HasValue || !Tracked(x) || Carries(x)) continue;
+                    int c = ClassOf(x);
+                    if (!_origins.TryGetValue(c, out var l)) _origins[c] = l = [];
+                    l.Add(x);
+                }
+        }
+        var defs = new HashSet<Block>();
+        bool before = false;
+        if (_origins.TryGetValue(cls, out var os))
+            foreach (var x in os)
+            {
+                defs.Add(x.Block);
+                if (x.Block == site.Block && _pos[x.Id] < _pos[site.Id]) before = true;
+            }
+        if (defs.Contains(site.Block) && before) return false;
+        var seen = new HashSet<Block>();
+        var work = new Stack<Block>();
+        foreach (var s in Succs(site.Block)) work.Push(s);
+        while (work.Count > 0)
+        {
+            var b = work.Pop();
+            if (b == site.Block) return true;
+            if (defs.Contains(b) || !seen.Add(b)) continue;
+            foreach (var s in Succs(b)) work.Push(s);
+        }
+        return false;
+    }
+
+    static IEnumerable<Block> Succs(Block b) => b.Succs.Concat(Ownership.ExceptionSuccs(b));
+
+    bool Reaches(Block from, Block to)
+    {
+        if (!_reach.TryGetValue(from, out var set))
+        {
+            set = [];
+            var work = new Stack<Block>();
+            foreach (var s in Succs(from)) work.Push(s);
+            while (work.Count > 0) { var b = work.Pop(); if (set.Add(b)) foreach (var s in Succs(b)) work.Push(s); }
+            _reach[from] = set;
+        }
+        return set.Contains(to);
+    }
+
+    // ---------------------------------------------------------------------------------------------- takes (2.4)
+
+    void FindTakes()
+    {
+        foreach (var b in B.Blocks)
+            for (int i = 0; i < b.Code.Count; i++)
+            {
+                var l = b.Code[i];
+                if (l.Kind != VK.Ref || l.Op is not (Opc.LdFld or Opc.LdSFld or Opc.LdElem)) continue;
+                if (l.Op == Opc.LdElem && l.A[0].Type is not ArrayType) continue;
+                int key = LoadKey(l);
+                for (int j = i + 1; j < b.Code.Count; j++)
+                {
+                    var s = b.Code[j];
+                    if (Overwrites(l, s)) { _takes[l] = s; TakeKeys.Add(key); break; }
+                    if (!Safe(s, key)) break;
+                }
+            }
+    }
+
+    int LoadKey(Node l) => l.Op == Opc.LdElem ? ElemKey(((ArrayType)l.A[0].Type!).ElementType) : FieldKey((FieldDesc)l.X!);
+
+    static bool Overwrites(Node l, Node s) => l.Op switch
+    {
+        Opc.LdFld => s.Op == Opc.StFld && s.X == l.X && s.A.Length > 1 && s.A[0] == l.A[0],
+        Opc.LdSFld => s.Op == Opc.StSFld && s.X == l.X,
+        Opc.LdElem => s.Op == Opc.StElem && s.A.Length > 2 && s.A[0] == l.A[0] && s.A[1] == l.A[1] && s.A[2].Op == Opc.LdNull,
+        _ => false,
+    };
+
+    /// <summary>An operation between a take's load and its overwrite that cannot throw, call, release, or read or write a
+    /// slot of an aliasing key: arithmetic, constants, frame variables, a count's retain, a store into an object just made.</summary>
+    bool Safe(Node s, int key)
+    {
+        switch (s.Op)
+        {
+            case Opc.Const or Opc.LdNull or Opc.Cmp or Opc.Conv when !s.Ovf: return true;
+            case Opc.Bin when !s.Ovf && (BinOp)s.Sub is not (BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn): return true;
+            case Opc.Un or Opc.IsInst or Opc.VarLd or Opc.VarSt or Opc.Retain or Opc.LocA or Opc.LdFtn or Opc.TypeIs: return true;
+            case Opc.StFld when s.X is FieldDesc f && !f.IsStatic && s.A.Length > 1 && s.A[0].Op == Opc.NewObj && !KeysAlias(FieldKey(f), key): return true;
+        }
+        return false;
+    }
+
+    bool KeysAlias(int a, int b) => F.KeysMayAlias(a, b);
+
+    internal Node? TakeOverwrite(Node load) => _takes.GetValueOrDefault(load);
+
+    /// <summary>A node's index in its block's code (-1 for a phi); a node the flow did not see (made later): searched.</summary>
+    int Pos(Node n) => n.Id < _pos.Length && _byId[n.Id] == n ? _pos[n.Id] : n.Block.Code.IndexOf(n);
+
+    internal IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load)
+    {
+        if (load.Op is not (Opc.LdFld or Opc.LdSFld) || load.Kind != VK.Ref) yield break;
+        var b = load.Block;
+        int i = Pos(load);
+        if (i < 0) yield break;
+        int key = LoadKey(load);
+        var mine = load.Op == Opc.LdSFld ? new AccessPath(PathRoot.Static, key, []) : load.A[0].Kind == VK.Ref ? Base(load.A[0]) : AddrPath(load.A[0]);
+        if (mine == null) yield break;
+        for (int j = i + 1; j < b.Code.Count; j++)
+        {
+            var s = b.Code[j];
+            if (s.Op == Opc.Call && (CallKind)s.Sub == CallKind.Direct && s.X is MethodDesc m && F.Solved(m) is { } mo)
+            {
+                foreach (var t in mo.Takes)
+                    if (t.Key == key && t.Container.Substitute(x => x < s.A.Length && s.A[x].Kind == VK.Ref ? Base(s.A[x]) : null).Equals(mine))
+                        yield return (s, new SlotRef(mine, key));
+                yield break;
+            }
+            if (!Safe(s, key)) yield break;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------- queries
+
+    internal Prov ProvOf(Node v) => v.Id < _prov.Length && _done[v.Id] && Tracked(v) ? _prov[v.Id] : Prov.Top;
+    internal AccessPath? PathOf(Node v) => v.Id < _path.Length && _done[v.Id] ? _path[v.Id] : null;
+
+    Prov[]? ParamProv => F.Solved(M)?.ParamProv;
+
+    internal bool DetachedAt(Node v, Node use)
+    {
+        if (v.Id >= _prov.Length || !_done[v.Id] || !Tracked(v)) return false;
+        if (!F.Resolve(_prov[v.Id], ParamProv).IsDetached) return false;
+        if (!_events.TryGetValue(ClassOf(v), out var evs)) return true;
+        foreach (var (site, _, _) in evs)
+        {
+            if (site == use) continue;
+            if (site.Block == use.Block ? Pos(site) < Pos(use) || Reaches(site.Block, site.Block) : Reaches(site.Block, use.Block)) return false;
+        }
         return true;
     }
 
-    public string Dump(MethodDesc? m = null) => "owners: top (stub)";
+    Node? RootNode(PathRoot r, int index) => r switch
+    {
+        PathRoot.Val => index < _byId.Length ? _byId[index] : null,
+        PathRoot.Arg => B.Args.FirstOrDefault(a => a != null && a.I == index),
+        PathRoot.Var => _varStores.TryGetValue(index, out var l) ? l.FirstOrDefault(Tracked) : null,
+        _ => null,
+    };
+
+    internal bool SameClass(PathRoot ra, int ia, PathRoot rb, int ib)
+    {
+        var a = RootNode(ra, ia); var b = RootNode(rb, ib);
+        return a != null && b != null && ClassOf(a) == ClassOf(b);
+    }
+
+    /// <summary>A root's provenance with what the body stores it under: its resolved Prov, the keys of its class's stores,
+    /// Unknown for a store the solve cannot name (2.2 rule 3's "Prov overlap", made sound against later stores).</summary>
+    internal Prov EffProv(PathRoot r, int index)
+    {
+        if (r == PathRoot.Var && _addressedVars.Contains(index)) return Prov.Top;
+        Prov p;
+        Node? n;
+        if (r == PathRoot.Var)
+        {
+            p = Prov.Detached; n = null;
+            if (_varStores.TryGetValue(index, out var l)) foreach (var a in l) if (Tracked(a)) { p = p.Join(EffProv(PathRoot.Val, a.Id), S.Pool); }
+            return p;
+        }
+        n = RootNode(r, index);
+        if (n == null) return r == PathRoot.Arg && ParamProv is { } pp && index < pp.Length ? pp[index] : Prov.Top;
+        p = F.Resolve(ProvOf(n), ParamProv);
+        if (_events.TryGetValue(ClassOf(n), out var evs))
+            foreach (var (_, keys, unknown) in evs) p = p.Join(new Prov(keys, 0, unknown), S.Pool);
+        return p;
+    }
+
+    // ---------------------------------------------------------------------------------------------- the summary
+
+    internal MethodOwners Summarize()
+    {
+        int np = M.Signature.Length + (M.Signature.IsStatic ? 0 : 1);
+        var mo = new MethodOwners { ParamKeys = new IdSet[np] };
+        for (int i = 0; i < np; i++) mo.ParamKeys[i] = IdSet.Empty;
+        // the result: what the returned values may be, with what the body stored them under
+        var rp = Prov.Detached;
+        AccessPath? path = null; bool pathNone = false;
+        foreach (var r in _rets)
+        {
+            rp = rp.Join(ProvOf(r), S.Pool);
+            if (_events.TryGetValue(ClassOf(r), out var evs)) foreach (var (_, keys, unknown) in evs) rp = rp.Join(new Prov(keys, 0, unknown), S.Pool);
+            if (r.Op == Opc.LdNull) continue;
+            var p = PathOf(r);
+            if (p == null || p.Root is not (PathRoot.Arg or PathRoot.Static)) pathNone = true;
+            else if (path == null) path = p;
+            else if (!path.Equals(p)) pathNone = true;
+        }
+        mo.ResultProv = rp;
+        mo.ResultPath = pathNone ? null : path;
+        // the stored parameters: a parameter's class with a store event
+        foreach (var a in B.Args)
+        {
+            if (a == null || a.I is < 0 or >= 32 || a.I >= np || !Tracked(a)) continue;
+            int i = (int)a.I;
+            if (!_events.TryGetValue(ClassOf(a), out var evs)) continue;
+            mo.StoredParams |= 1u << i;
+            foreach (var (_, keys, unknown) in evs) { mo.ParamKeys[i] = S.Pool.Join(mo.ParamKeys[i], keys); if (unknown) mo.StoresUnknown |= 1u << i; }
+        }
+        // writes, capped (FinishWrites adds what Mods has beyond them once the solve is done)
+        var ws = new HashSet<SlotRef>(_writes);
+        if (ws.Count > 64) ws = new HashSet<SlotRef>(ws.Select(w => w.Key).Distinct().Select(k => new SlotRef(AccessPath.AnyRoot, k)));
+        mo.Writes = F.Sorted(ws);
+        // takes: a take of a field or static slot of the method's roots whose value it returns
+        var takes = new HashSet<SlotRef>();
+        var retClasses = new HashSet<int>(_rets.Select(ClassOf));
+        foreach (var (l, _) in _takes)
+        {
+            if (l.Op == Opc.LdElem || !retClasses.Contains(ClassOf(l))) continue;
+            int key = LoadKey(l);
+            if (_takesShared.Contains(key)) continue;
+            var c = l.Op == Opc.LdSFld ? new AccessPath(PathRoot.Static, key, []) : l.A[0].Kind == VK.Ref ? Base(l.A[0]) : AddrPath(l.A[0]);
+            if (c == null || c.Root is not (PathRoot.Arg or PathRoot.Static)) continue;
+            takes.Add(new SlotRef(c, key));
+        }
+        mo.Takes = F.Sorted(takes);
+        return mo;
+    }
 }
