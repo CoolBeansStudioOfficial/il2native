@@ -94,7 +94,10 @@ Every item below is ordinary product work, independent of the six technical shif
    - a NuGet package (`Il2Wasm.Sdk` or a package reference that brings the targets) with the compiler;
    - a prebuilt framework artifact, versioned and downloaded or restored like a runtime pack, so no user builds
      CoreLib;
-   - `dotnet new` templates (browser app, console/Node, plugin, library);
+   - `dotnet new` templates: `il2wasm-browser` (a page, the loader, `Console` to the devtools console, one export
+     called from JS, one import from a `.imports.mjs`; no DOM layer), console/Node, plugin, library. The web
+     framework is a separate product and ships its own app template later, built on il2wasm's loader and publish,
+     as Blazor's `blazorwasm` sits on .NET's plain `wasmbrowser`;
    - relax `global.json` to "11.0 with roll-forward".
 2. **Browser host and publish:**
    - one JS loader (`il2wasm.mjs`) that runs a module in a page or in Node, loads package host imports and native
