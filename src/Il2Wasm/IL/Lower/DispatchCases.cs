@@ -26,6 +26,7 @@ interface IDispatchCases
 sealed class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, WasmFunction> fnOf) : IDispatchCases
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
+    static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2WASM_DISPATCH_CASES_STATS") == "1";
 
     public IReadOnlyList<(int[] typeIds, WasmFunction fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates)
     {
@@ -46,6 +47,8 @@ sealed class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, WasmFuncti
             }
             cases[k].ids.Add(idOf(type));
         }
+        // (IL2WASM_DISPATCH_CASES_STATS=1: per stub with candidates, how many and how many cases)
+        if (s_stats && candidates.Count > 0) Console.Error.WriteLine($"dispatch cases: {candidates.Count}\t{byFn.Count}\t{cases.Count}\t{slot}");
         return cases.Select(c => (c.ids.ToArray(), c.fn)).ToList();
     }
 
