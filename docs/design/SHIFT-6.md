@@ -356,7 +356,8 @@ public interface IImportExecutor { void Run(IReadOnlyList<MethodNode> batch, Act
   and preinit make during the import, which go through the same `IFactView`); on a cache hit it takes the returned
   reads as the import's reads. `Result.Summary(m)` returns the summary the last import made (or the cached one).
   `EngineOptions.ImportConfig` (string): every switch an import depends on that is not a fact (feature switches,
-  substitutions, `Constants.Threads`, Checked), for the persisted key.
+  substitutions, `Constants.Threads`, Checked, and each plugin's path and content hash with the registration state that
+  changes an import, since plugins rewrite imports through ProgramFacts.Rewrite), for the persisted key.
 - Batches: the engine may hand all queued MethodNodes to `IImportExecutor` at once; the batch is the whole queue at
   that point (never sized by the thread count) and the results are applied in node-id order, so the module bytes do
   not depend on the executor.
@@ -370,6 +371,8 @@ public interface IImportExecutor { void Run(IReadOnlyList<MethodNode> batch, Act
   serial executor gives the same graph as the parallel one. Nothing implementing `IFactView` may write on read
   (today's RoundFacts memos `_implsText`, `_thisTypes`, `_liveImplArrays`, `_verified` and its one `Log` field go:
   `core`).
+- Done on `work/shift-6` before the pieces started (design lead, 2026-12-05): the three changes below. The pieces
+  inherit them.
 - Thread safety of import, from shift 1 piece 5's audit (work/shift-1-parallel c9a6003): `values` applies the PureCalls
   patch (`docs/design/shift-1-parallel/purecalls-threads.patch` there: memo and bodies concurrent, first writer wins;
   evaluation state per thread; counters interlocked); `needs` makes `IReachHost.LoweredInline`'s `_inline` map in
