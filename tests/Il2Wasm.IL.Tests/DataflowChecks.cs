@@ -12,7 +12,11 @@ namespace Il2Wasm.IL.Tests;
 /// when the type is never constructed;</item>
 /// <item>a fact that keeps descending is widened, so the run ends;</item>
 /// <item>the check finds a source that is not monotone;</item>
-/// <item>the same graph gives the same nodes, ids and edges twice.</item>
+/// <item>the same graph gives the same nodes, ids and edges twice;</item>
+/// <item>(core) a batch's reads are registered before its sink calls are replayed, and the order its sources run in does
+/// not change the graph; a coarse read runs its reader again only when its answer changes; a resumed run equals a run with
+/// every root from the start; each node's reads are recorded with their answers; a node no longer depended on is not live;
+/// the check sees a narrowing type set.</item>
 /// </list></summary>
 static class DataflowChecks
 {
@@ -134,5 +138,121 @@ static class DataflowChecks
             return w.ToString();
         }
         c.Eq("755 the same graph gives the same nodes, ids and edges", Graph(), Graph());
+
+        // (756: the batch order. A node's sink calls are replayed after every batch node's reads are registered: Writer
+        // and Reader are in one batch, Reader read the cell before Writer's contribution was applied, so it runs again. And
+        // the order the batch's sources run in (an executor's) does not change the graph.)
+        var batch = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("Writer"), "call"); s.Static(K("Reader"), "call"); break;
+                case "Writer": s.Contribute(Arg("v"), Val.Of(5)); break;
+                case "Reader": if (f.Value(Arg("v")) is { State: not Val.S.Top } rv) s.Static(K("Saw " + rv), "read"); break;
+            }
+            return true;
+        });
+        string BatchGraph(bool reverse, IDependencySource src, params string[] roots)
+        {
+            var g = new Engine([src], new EngineOptions { Check = true, ReverseOrder = reverse });
+            foreach (var r in roots) g.Root(K(r), "entry");
+            var res = g.Run();
+            var w = new StringWriter();
+            res.WriteGraph(w);
+            return w.ToString();
+        }
+        var eb = new Engine([batch], Checked);
+        eb.Root(K("Main"), "entry");
+        var rb = eb.Run();
+        c.True("756 a node that read a cell another node of its batch changes runs again", rb.IsMarked(K("Saw 5")) && eb.Redone >= 1);
+        c.Eq("756 the order a batch's sources run in does not change the graph (the web, the chain, the batch)",
+            BatchGraph(true, chain, "Check") + BatchGraph(true, web, "Main") + BatchGraph(true, batch, "Main"),
+            BatchGraph(false, chain, "Check") + BatchGraph(false, web, "Main") + BatchGraph(false, batch, "Main"));
+
+        // (757: coarse reads. Cutter asks whether exactly one type is constructed under Base; the set grows from none to one
+        // (the answer changes: it runs again) to two (it changes again) to three (the same answer, "many": it is not run again))
+        int cutterRuns = 0;
+        var baseCell = new Cell('c', "Base");
+        var coarse = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("Cutter"), "call"); s.Static(K("A"), "call"); break;
+                case "A": s.Add(baseCell, "T1"); s.Static(K("B"), "call"); break;
+                case "B": s.Add(baseCell, "T2"); s.Static(K("C"), "call"); break;
+                case "C": s.Add(baseCell, "T3"); break;
+                case "Cutter":
+                    cutterRuns++;
+                    var one = f.Ask(baseCell, Coarse.Single);
+                    if (one.Count == 1) s.Static(K("Exact " + one.One), "one type");
+                    if (one.Count == 2) s.Static(K("Dispatch"), "many types");
+                    break;
+            }
+            return true;
+        });
+        var ec = new Engine([coarse], new EngineOptions { Check = false });
+        ec.Root(K("Main"), "entry");
+        var rc = ec.Run();
+        c.True("757 a coarse read runs its reader again when its answer changes (none, one, many)", rc.IsMarked(K("Exact T1")) && rc.IsMarked(K("Dispatch")));
+        c.Eq("757 and not when the set grows with the same answer (a third type: still many)", cutterRuns + " runs, " + ec.Cutoffs + " cut off", "3 runs, 1 cut off");
+        c.Eq("757 the read's answer is recorded as its text", string.Join(" | ", rc.Reads(K("Cutter")).Select(r => r.ToString())), "c Base = many");
+
+        // (758: resume. Run to the fixed point, then a new root whose contribution weakens a fact an earlier node read: that
+        // node runs again, and the result is the one a run with both roots from the start gives)
+        IEnumerable<string> Facts(Result r) => r.Nodes.Select(n => n.ToString()!).OrderBy(x => x, StringComparer.Ordinal).Append("v=" + r.Value(Arg("Write")));
+        var e7 = new Engine([web], Checked);
+        e7.Root(K("Main"), "entry");
+        var r7 = e7.Run();
+        bool before = !r7.IsMarked(K("Throw"));
+        var late = new Fn((k, f, s) =>
+        {
+            if (k == "Late caller") { s.Static(K("Write"), "call"); s.Contribute(Arg("Write"), Val.Of(-1)); }
+            else web.Dependencies(K(k), f, s);
+            return true;
+        });
+        (Engine, Result) Both(bool resume)
+        {
+            var g = new Engine([late], Checked);
+            g.Root(K("Main"), "entry");
+            if (resume) g.Run();
+            g.Root(K("Late caller"), "a caller found later");
+            return (g, g.Run());
+        }
+        var (resumedEngine, resumed) = Both(true);
+        var (_, fresh) = Both(false);
+        c.True("758 a resumed run reaches what the new root makes reachable", before && resumed.IsMarked(K("Throw")) && resumedEngine.Resumes == 1);
+        c.Eq("758 a resumed run gives the same nodes and facts as one with every root from the start", string.Join(",", Facts(resumed)), string.Join(",", Facts(fresh)));
+
+        // (759: what an import read, in order, with its answers (the import cache's key); a node no longer depended on is not
+        // live; the check sees a type set that narrows)
+        var reads = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("R"), "call"); s.Contribute(Arg("R"), Val.Of(3)); s.Static(K("Folder"), "call"); break;
+                case "R": f.Value(Arg("R")); f.IsMarked(K("Main")); f.Types(new Cell('t', "R")); f.Set(new Cell('i', "S")); break;
+                // (calls Callee while its return is not known, then uses the return and drops the call)
+                case "Folder": if (f.Value(Ret("Callee")).State == Val.S.Top) s.Static(K("Callee"), "call"); break;
+                case "Callee": s.Contribute(Ret("Callee"), Val.Of(1)); break;
+            }
+            return true;
+        });
+        var e8 = new Engine([reads], new EngineOptions { Check = false });
+        e8.Root(K("Main"), "entry");
+        var r8 = e8.Run();
+        c.Eq("759 the reads of a node in order, with their answers", string.Join(" | ", r8.Reads(K("R")).Select(r => r.ToString())), "a R = 3 | m Main = 1 | t R = Top | i S = ");
+        c.True("759 a node marked earlier and no longer depended on is not live (its contributions stay)", r8.IsMarked(K("Callee")) && !r8.IsLive(K("Callee")) && r8.IsLive(K("R")) && r8.Value(Ret("Callee")).ToString() == "1");
+        var narrow = new Fn((k, f, s) =>
+        {
+            if (k == "Main") { s.Static(K("N"), "call"); s.Static(K("M"), "call"); }
+            if (k == "M") s.Contribute(Arg("x"), Val.Bottom);
+            if (k == "N") s.ContributeTypes(new Cell('t', "N"), f.Value(Arg("x")).State == Val.S.Top ? TypeSet.Bottom : TypeSet.Top);
+            return true;
+        });
+        var e9 = new Engine([narrow], Checked);
+        e9.Root(K("Main"), "entry");
+        string? err9 = null;
+        try { e9.Run(); } catch (DataflowCheckException x) { err9 = x.Message; }
+        c.True("759 the check sees a type-set contribution that narrows", err9 != null && err9.Contains("t N"));
     }
 }
