@@ -461,6 +461,8 @@ function report(cases) {
   const results = readJson(join(work, 'results.json'), {});
   const cls = readJson(join(work, 'classification.json'), {});
   const notExtracted = readJson(join(work, 'not-extracted.json'), []);
+  // (the test methods of NetWasm's harness itself, which run no program of the suite: not cases left out)
+  const notCases = readJson(join(work, 'not-cases.json'), []);
   const rows = [];
   const t = { cases: cases.length, inputs: 0, built: 0, buildFailed: 0, oracle: 0, stable: 0, unstable: 0, oracleTimeout: 0, hwDependent: 0, modes: {} };
   for (const c of cases) {
@@ -496,10 +498,10 @@ function report(cases) {
     }
     rows.push(row);
   }
-  const rep = { commit, rid, config, date: new Date().toISOString(), totals: t, notExtracted: notExtracted.length, classification: Object.fromEntries(Object.entries(cls).filter(([k, v]) => Array.isArray(v) && k !== 'acceptedDifferences' && k !== 'specDeviationsDoc').map(([k, v]) => [k, v.length])), cases: rows };
+  const rep = { commit, rid, config, date: new Date().toISOString(), totals: t, notExtracted: notExtracted.length, notCases: notCases.length, classification: Object.fromEntries(Object.entries(cls).filter(([k, v]) => Array.isArray(v) && k !== 'acceptedDifferences' && k !== 'specDeviationsDoc').map(([k, v]) => [k, v.length])), cases: rows };
   writeJson(join(work, 'report.json'), rep);
   if (opt('--json')) writeJson(resolve(opt('--json')), rep);
-  console.log(`== NetWasm ${commit.slice(0, 12)} against .NET ${rid}: ${t.cases} cases (${t.inputs} inputs), ${notExtracted.length} test methods not extracted`);
+  console.log(`== NetWasm ${commit.slice(0, 12)} against .NET ${rid}: ${t.cases} cases (${t.inputs} inputs), ${notExtracted.length} test methods not extracted (not-extracted.json), ${notCases.length} harness tests with no program (not-cases.json)`);
   console.log(`   built ${t.built}, did not build ${t.buildFailed}; oracle ran ${t.oracle}: ${t.stable} stable over ${runs} runs, ${t.unstable} unstable, ${t.oracleTimeout} timed out${t.hwDependent ? `, ${t.hwDependent} differ without hardware intrinsics` : ''}`);
   console.log(`   classification (none skipped; expected output is .NET's): ${Object.entries(rep.classification).map(([k, n]) => `${k} ${n}`).join(', ')}`);
   if (t.libraryFailsUnderDotnet || t.casesWithDotnetPns) console.log(`   under .NET: ${t.libraryFailsUnderDotnet ?? 0} library tests fail (they assert NetWasm's behaviour), ${t.casesWithDotnetPns ?? 0} cases throw PlatformNotSupportedException`);

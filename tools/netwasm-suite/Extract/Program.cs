@@ -3,7 +3,9 @@
 // and through il2wasm.
 //   dotnet run --project tools/netwasm-suite/Extract -- --checkout <netwasm checkout> --work <dir> --commit <sha>
 // Writes <work>/cases/<id>/ (the case's sources, a generated driver, a project), <work>/cases.json (the index),
-// <work>/not-extracted.json (each test method reached but not turned into a case, with why) and
+// <work>/not-extracted.json (each test method reached but not turned into a case, with why), <work>/not-cases.json
+// (the test methods of NetWasm's harness itself, which run no program of the suite: process runners, runners built
+// over test doubles, compiles that must be rejected, placeholder fixtures) and
 // <work>/classification.json (the cases that encode NetWasm's deviations from .NET). Nothing of NetWasm's harness is
 // used: only the programs its tests compile, their inputs and their options. NetWasm's stored expectations are
 // ignored; the oracle is .NET.
@@ -37,7 +39,8 @@ var files = Directory.EnumerateFiles(testRoot, "*.cs", SearchOption.AllDirectori
     .OrderBy(f => f, StringComparer.Ordinal).ToList();
 var parse = new CSharpParseOptions(LanguageVersion.Preview);
 var trees = files.Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), parse, f)).ToList();
-var ev = new Evaluator(trees) { ResourceRoot = testRoot };
+var ev = new Evaluator(trees) { ResourceRoot = testRoot, RepositoryRoot = checkout };
+var notCases = new List<JsonObject>();
 var reached = 0;
 foreach (var type in ev.AllTypes.OrderBy(t => t.SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(t => t.SpanStart))
     foreach (var m in type.Members.OfType<MethodDeclarationSyntax>())
@@ -47,6 +50,16 @@ foreach (var type in ev.AllTypes.OrderBy(t => t.SyntaxTree.FilePath, StringCompa
         if (!Has("Fact") && !Has("Theory") && !Has("SkippableFact") && !Has("SkippableTheory")) continue;
         var testName = $"{type.Identifier.ValueText}.{m.Identifier.ValueText}";
         var file = Path.GetRelativePath(checkout, m.SyntaxTree.FilePath).Replace('\\', '/');
+        // a test of NetWasm's harness itself (a process runner, a runner built over test doubles, a compile that must be
+        // rejected): where no program of the suite is reached in it, it is not a case left out
+        var harnessWhy = HarnessOnly(m, type);
+        var harnessNoted = false;
+        void Missed(string label, string reason)
+        {
+            if (harnessWhy is null) { notExtracted.Add(new JsonObject { ["test"] = label, ["file"] = file, ["reason"] = reason }); return; }
+            if (!harnessNoted) notCases.Add(new JsonObject { ["test"] = testName, ["file"] = file, ["reason"] = harnessWhy });
+            harnessNoted = true;
+        }
         // the rows of a theory: [InlineData(...)]; a theory fed otherwise runs once with its parameters unbound
         var rows = attrs.Where(a => a.Name.ToString() is "InlineData" or "Xunit.InlineData")
             .Select(a => (a.ArgumentList?.Arguments.Select(x => x.Expression).ToList() ?? []).Select(x => (Func<object?>)(() => ev.Eval(x, new Scope(null, type)))).ToList()).ToList();
@@ -66,6 +79,7 @@ foreach (var type in ev.AllTypes.OrderBy(t => t.SyntaxTree.FilePath, StringCompa
             catch (Exception e) when (e is Unsupported or InvalidCastException or FormatException or ArgumentException or KeyNotFoundException or ReturnSignal) { }
         }
         if (rows.Count == 0) rows.Add(null!);
+        var hasRunCall = HasRunCall(m, type);
         var skip = attrs.Any(a => a.ArgumentList?.Arguments.Any(x => x.NameEquals?.Name.Identifier.ValueText == "Skip") == true);
         for (var r = 0; r < rows.Count; r++)
         {
@@ -86,26 +100,35 @@ foreach (var type in ev.AllTypes.OrderBy(t => t.SyntaxTree.FilePath, StringCompa
                 var id = found > 1 ? $"{label}@{found}" : label;
                 try
                 {
-                    if (ev.Eval(arg, s) is not Obj o) throw new Unsupported("the runner's argument is not an object");
-                    Add(FromFixture(o, id, file, skip));
+                    var value = ev.Eval(arg, s);
+                    // (a compilation of the corpus compiler: its fixture is the program)
+                    if (value is Obj { Type: "CorpusCompilation" } comp) value = comp.Props["Fixture"].Get();
+                    if (value is not Obj o) throw new Unsupported("the runner's argument is not an object");
+                    var ci = FromFixture(o, id, file, skip);
+                    // a test double's fixture (its source is a placeholder such as "source", declaring no type): no
+                    // program, so not a case (the runner it feeds is the harness component under test)
+                    if (!ci.Sources.Any(src => CSharpSyntaxTree.ParseText(src.Text, parse).GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Any()))
+                    {
+                        notCases.Add(new JsonObject { ["test"] = id, ["file"] = file, ["reason"] = $"its fixture's source is a placeholder of a test double (\"{ci.Sources[0].Text[..Math.Min(40, ci.Sources[0].Text.Length)]}\"), not a program" });
+                        return;
+                    }
+                    Add(ci);
                 }
                 catch (Exception e) when (e is Unsupported or InvalidCastException or FormatException or OverflowException or ArgumentException or KeyNotFoundException or IndexOutOfRangeException)
                 {
-                    notExtracted.Add(new JsonObject { ["test"] = id, ["file"] = file, ["reason"] = e.Message });
+                    Missed(id, e.Message);
                 }
             };
             try
             {
                 if (m.ExpressionBody is not null) ev.Exec(SyntaxFactory.ExpressionStatement(m.ExpressionBody.Expression), scope);
                 else if (m.Body is not null) ev.Exec(m.Body, scope);
-                if (found == 0 && Regex.IsMatch(m.ToString(), @"[Rr]unner\.Run\(new\b|\bRun\(new\b"))
-                    notExtracted.Add(new JsonObject { ["test"] = label, ["file"] = file, ["reason"] = "no runner call reached (inside a lambda or a branch not taken)" });
+                if (found == 0 && hasRunCall) Missed(label, "no runner call reached (inside a lambda or a branch not taken)");
             }
             catch (Exception e) when (e is Unsupported or ReturnSignal or InvalidCastException or FormatException or ArgumentException or KeyNotFoundException)
             {
                 // a test method the interpreter could not walk to the end: only a problem if it held a runner call later
-                if (e is Unsupported && Regex.IsMatch(m.ToString(), @"[Rr]unner\.Run\(|\bRun\(new\b") && found == 0)
-                    notExtracted.Add(new JsonObject { ["test"] = label, ["file"] = file, ["reason"] = "method body: " + e.Message });
+                if (e is Unsupported && hasRunCall && found == 0) Missed(label, "method body: " + e.Message);
             }
         }
     }
@@ -229,6 +252,7 @@ foreach (var t in ev.TypesNamed("KnownNonBugCorpusPartitioner").OfType<TypeDecla
 foreach (var c in cases) WriteProject(c);
 var index = new JsonArray(cases.Select(c => (JsonNode?)c.ToJson()).ToArray());
 File.WriteAllText(Path.Combine(work, "cases.json"), index.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+File.WriteAllText(Path.Combine(work, "not-cases.json"), new JsonArray(notCases.Select(x => (JsonNode?)x).ToArray()).ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 File.WriteAllText(Path.Combine(work, "not-extracted.json"), new JsonArray(notExtracted.Select(x => (JsonNode?)x).ToArray()).ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 var classification = new JsonObject
 {
@@ -240,10 +264,97 @@ foreach (var tag in cases.SelectMany(c => c.Tags).Distinct().Order(StringCompare
     classification[tag] = new JsonArray(cases.Where(c => c.Tags.Contains(tag)).Select(c => (JsonNode?)c.Id).ToArray());
 File.WriteAllText(Path.Combine(work, "classification.json"), classification.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 var origins = cases.GroupBy(c => c.Origin).Select(g => $"{g.Key} {g.Count()}");
-Console.WriteLine($"extracted {cases.Count} cases ({string.Join(", ", origins)}; {cases.Sum(c => c.Aliases.Count)} duplicates folded, {reached} runner calls reached); {notExtracted.Count} not extracted");
+Console.WriteLine($"extracted {cases.Count} cases ({string.Join(", ", origins)}; {cases.Sum(c => c.Aliases.Count)} duplicates folded, {reached} runner calls reached); {notExtracted.Count} not extracted; {notCases.Count} harness tests with no program (not-cases.json)");
 return 0;
 
 // ---- helpers ----
+
+// The calls of a test method that run a program of the suite as the interpreter sees them (runner.Run(x), the semantic
+// base's Run(x)), anywhere in the method, lambdas and local functions included.
+bool HasRunCall(MethodDeclarationSyntax m, TypeDeclarationSyntax type) =>
+    m.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(i => ev.IsRunCall(i, new Scope(null, type), out _));
+
+// Why a test method runs no program of the suite, or null: every runner it calls is one it builds itself (the harness
+// component under test, over test doubles or a process), or the base class's Run checks a compile that must be rejected.
+string? HarnessOnly(MethodDeclarationSyntax m, TypeDeclarationSyntax type)
+{
+    var calls = m.DescendantNodes().OfType<InvocationExpressionSyntax>()
+        .Where(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Run" } ma
+                    && (ma.Expression is ObjectCreationExpressionSyntax || ma.Expression.ToString().Contains("runner", StringComparison.OrdinalIgnoreCase))
+                 || i.Expression is IdentifierNameSyntax { Identifier.ValueText: "Run" })
+        .ToList();
+    if (calls.Count == 0) return null;
+    var why = new SortedSet<string>(StringComparer.Ordinal);
+    foreach (var call in calls)
+    {
+        if (call.Expression is IdentifierNameSyntax)
+        {
+            // (a local function of the method named Run is not the base class's)
+            if (m.DescendantNodes().OfType<LocalFunctionStatementSyntax>().Any(l => l.Identifier.ValueText == "Run")) continue;
+            // the base class's Run: what it takes says what it does
+            var baseRun = BaseRunParameter(type);
+            if (baseRun is "CompilerRejectionCase") { why.Add("a compile NetWasm's compiler must reject (CompilerRejectionCase): nothing runs"); continue; }
+            return null;
+        }
+        var recv = ((MemberAccessExpressionSyntax)call.Expression).Expression;
+        var built = BuiltRunner(recv, m, type);
+        if (built is null) return null;
+        why.Add(built == "QualifiedProcessRunner" ? "runs a process through NetWasm's QualifiedProcessRunner, not a program of the suite" : $"tests NetWasm's {built}, which the test builds itself");
+    }
+    return why.Count == 0 ? null : string.Join("; ", why);
+}
+
+// The runner a test builds itself, from the receiver of its Run (`new T(...)`, a local made by a helper of the test, a
+// field of another type), named; or null when it is the suite's runner: the CorrectnessTestRunner the test class is
+// given, or a runner of the harness's services (GetRequiredService), which run the suite's programs.
+string? BuiltRunner(ExpressionSyntax recv, MethodDeclarationSyntax m, TypeDeclarationSyntax type)
+{
+    static string Name(ExpressionSyntax x)
+    {
+        while (x is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "Assert" } } } a && a.ArgumentList.Arguments.Count == 1)
+            x = a.ArgumentList.Arguments[0].Expression;
+        return x switch
+        {
+            ObjectCreationExpressionSyntax oc => oc.Type.ToString(),
+            InvocationExpressionSyntax inv => $"runner made by {inv.Expression}",
+            _ => x.ToString(),
+        };
+    }
+    static bool Suite(ExpressionSyntax? x) => x is not null && (x.ToString().Contains("GetRequiredService<", StringComparison.Ordinal) || x.ToString().Contains("CorrectnessTestRunner", StringComparison.Ordinal));
+    if (recv is ObjectCreationExpressionSyntax oc) return oc.Type.ToString();
+    if (recv is not IdentifierNameSyntax id) return null;
+    var name = id.Identifier.ValueText;
+    var local = m.DescendantNodes().OfType<VariableDeclaratorSyntax>().FirstOrDefault(v => v.Identifier.ValueText == name);
+    if (local is not null)
+    {
+        var init = local.Initializer?.Value;
+        if (init is null || Suite(init) || init is IdentifierNameSyntax or MemberAccessExpressionSyntax) return null;
+        return Name(init);
+    }
+    if (m.ParameterList.Parameters.Any(p => p.Identifier.ValueText == name)) return null;
+    foreach (var t in new[] { type }.Concat(ev.TypesNamed(type.Identifier.ValueText).OfType<TypeDeclarationSyntax>()))
+    {
+        if (t.ParameterList?.Parameters.FirstOrDefault(p => p.Identifier.ValueText == name) is { } pp)
+            return pp.Type?.ToString() == "CorrectnessTestRunner" ? null : pp.Type?.ToString();
+        foreach (var f in t.Members.OfType<FieldDeclarationSyntax>())
+            foreach (var v in f.Declaration.Variables.Where(v => v.Identifier.ValueText == name))
+            {
+                var ft = f.Declaration.Type.ToString();
+                if (ft == "CorrectnessTestRunner" || Suite(v.Initializer?.Value)) return null;
+                return v.Initializer?.Value is { } fi and not ImplicitObjectCreationExpressionSyntax ? Name(fi) : ft;
+            }
+    }
+    return null;
+}
+
+string? BaseRunParameter(TypeDeclarationSyntax type)
+{
+    foreach (var b in type.BaseList?.Types ?? default)
+        foreach (var bt in ev.TypesNamed(b.Type.ToString()).OfType<TypeDeclarationSyntax>())
+            foreach (var rm in bt.Members.OfType<MethodDeclarationSyntax>().Where(x => x.Identifier.ValueText == "Run" && x.ParameterList.Parameters.Count == 1))
+                return rm.ParameterList.Parameters[0].Type?.ToString();
+    return null;
+}
 
 CaseInfo FromFixture(Obj o, string test, string file, bool skipped)
 {
