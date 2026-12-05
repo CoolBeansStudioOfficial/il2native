@@ -2615,11 +2615,12 @@ namespace Il2Wasm.Runtime
         // caller: Hold before it returns, Take right after the call, which gives the count to the caller as an owned
         // base of the returned value, released at that value's last use. A take matches only the newest hold and only
         // when the returned address points into the held object, so a take after a call that held nothing takes
-        // nothing. A class of its own: its statics exist only in a module that uses it. S3: the ring must become per
-        // thread.)
+        // nothing. A class of its own: its statics exist only in a module that uses it. The ring is each thread's own:
+        // a hold and its take are on the thread that made the call, and two threads returning at once must not take
+        // each other's holds.)
         public static class ReturnKeepers
         {
-            static int s_hold0, s_hold1, s_hold2, s_hold3, s_holdN;
+            [System.ThreadStatic] static int s_hold0, s_hold1, s_hold2, s_hold3, s_holdN;
             /// <summary>Holds that pushed out an older one not taken yet (a bug: that object is then freed later than
             /// its last use; the checked build stops at it).</summary>
             public static int Overflows;
