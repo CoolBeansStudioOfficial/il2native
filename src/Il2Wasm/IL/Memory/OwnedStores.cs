@@ -28,9 +28,10 @@ namespace Il2Wasm.IL.Memory;
 //   an object's depth under the root is unique, and anything below v is deeper than v. Same window as Root.
 //
 // Root and Depth count owning in-edges only (Unique, SHIFT-2.md 2.3's first refinement), so a back edge (KeyEdge.Back) from
-// v's structure to c is not ruled out by them: they are refused while any key is Back (a part's U is uncounted and keeps
-// its protocol, but a Back key Groups does not make a part is a counted edge). Tree needs no such care: v's structure
-// holds only fresh or frozen values.
+// v's structure to c is not ruled out by them: they are refused when a Back key's slot is reachable in the type graph from
+// v's type (a part's U is uncounted and keeps its protocol, but a Back key Groups does not make a part is a counted edge;
+// a back edge elsewhere cannot close a cycle through v's structure). Tree needs no such care: v's structure holds only
+// fresh or frozen values.
 //
 // While OwnerFacts.IsTop (the core's stub, IL2WASM_NO_OWNERS=1) only the first four cases fire, exactly the old reasons'
 // sites, so the modules are the same as before. Switches: IL2WASM_NO_OWNED_STORES=1 (only the four detached cases: main's
@@ -44,23 +45,39 @@ public sealed partial class ProgramSolution
         static readonly bool s_ownedStoresBreak = Environment.GetEnvironmentVariable("IL2WASM_OWNED_STORES_BREAK") == "1";
 
         OwnerFacts? _owners;
-        bool? _anyBack;
+        readonly Dictionary<TypeDesc, bool> _backBelow = new();
 
         /// <summary>The program's ownership facts (SHIFT-2.md 3.1), solved on first use.</summary>
         OwnerFacts Owners => _owners ??= OwnerFacts.Of(S);
 
-        /// <summary>Some counted slot's key is a back edge (KeyEdge.Back): Root and Depth do not see in-edges from it.</summary>
-        bool AnyBackKey()
+        /// <summary>A slot whose key is a back edge (KeyEdge.Back) is reachable in the type graph from the types a value of
+        /// this static type can be: Root and Depth do not see in-edges from it, so a store of such a value is refused by
+        /// them. A hub's key: its field's, or its array type's element key; a box or a dependent handle counts as one.</summary>
+        bool BackBelow(TypeDesc? t)
         {
-            if (_anyBack is { } r) return r;
+            if (t == null) return true;
+            if (_backBelow.TryGetValue(t, out bool r)) return r;
             r = false;
             var o = Owners;
-            foreach (var f in _fieldHubs.Keys)
-                if (!f.IsStatic && o.Edge(S.Keys.Intern(MemKey.Field(f))) == KeyEdge.Back) { r = true; break; }
-            if (!r)
-                foreach (var at in _elemHubs.Keys)
-                    if (at is ArrayType a && o.Edge(S.Keys.Intern(MemKey.Elem(a.ElementType))) == KeyEdge.Back) { r = true; break; }
-            _anyBack = r;
+            var seen = new HashSet<int>();
+            var work = new Stack<int>(ConeIds(t));
+            while (work.Count > 0 && !r)
+            {
+                int x = work.Pop();
+                if (!seen.Add(x)) continue;
+                if (_hubOfNode[x] is { } h)
+                {
+                    int key = h.Kind switch
+                    {
+                        HubKind.Field when h.Field is { IsStatic: false } f => S.Keys.Intern(MemKey.Field(f)),
+                        HubKind.Elem when h.Type is ArrayType at => S.Keys.Intern(MemKey.Elem(at.ElementType)),
+                        _ => -1,
+                    };
+                    if (key < 0 || o.Edge(key) == KeyEdge.Back) { r = true; break; }
+                }
+                foreach (int y in _adj[x]) work.Push(y);
+            }
+            _backBelow[t] = r;
             return r;
         }
 
@@ -104,7 +121,7 @@ public sealed partial class ProgramSolution
                 if (k < 0 || o.Edge(k) == KeyEdge.Back) return OwnedBy.None;
                 var bf = BodyFacts();
                 if (TreeValue(s.N, v, o)) return OwnedBy.Tree;
-                if (G.AnyBackKey()) return OwnedBy.None;
+                if (G.BackBelow(v.Type)) return OwnedBy.None;
                 bool detached = bf.DetachedAt(v, s.N) || atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh;
                 if (detached && DetachedRoot(s.N, bo, v, o, bf, atSite)) return OwnedBy.Root;
                 if (DepthStore(s.N, bo, v, o, bf)) return OwnedBy.Depth;
