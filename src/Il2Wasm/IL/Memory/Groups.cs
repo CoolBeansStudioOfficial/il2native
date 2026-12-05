@@ -360,21 +360,13 @@ public sealed partial class ProgramSolution
             // (the set as the declared type admits it: a field's key is its typical definition's, shared by every
             // instantiation, so Entry<string, string>'s key held what every dictionary's keys hold. A slot holds only what
             // its type admits, as the reads' filter has it; IL2WASM_NO_DECLARED_FILTER=1: the set as it is)
-            if (!Groups.NoTypeSetHubs && HoldsAs(k, declared) is { } ids)
+            if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids)
             {
                 if (s_noDeclaredFilter) return SetNode(ids);
                 var cone = new HashSet<int>(ConeIds(declared));
                 return SetNode(S.Pool.Of(ids.Items.ToArray().Where(cone.Contains)));
             }
             return ConeNode(declared);
-        }
-
-        /// <summary>A key's set (shift 5's hook C, Memory/WideSets.cs): exact as solved, a wide set expanded under the declared
-        /// type, null for Top.</summary>
-        IdSet? HoldsAs(MemKey k, TypeDesc declared)
-        {
-            var (exact, wide) = S.HoldsTyped(k);
-            return exact ?? (wide != null ? S.ExpandWide(wide, declared) : null);
         }
 
         /// <summary>A struct's references, as one pass-through node: its reference fields' targets, its struct fields'.</summary>
@@ -494,8 +486,8 @@ public sealed partial class ProgramSolution
                         if (!_fieldHubs.ContainsKey(f) && !Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) && S.InitPatternField(f))
                         {
                             var hk = TypeSets_HolderKey(f, i);
-                            IdSet? hs = HoldsAs(hk, f.FieldType);
-                            if (hs is { } hsv && HoldsAs(TypeSets_HolderKey(f, int.MaxValue), f.FieldType) is { } wild) hs = S.Pool.Join(hsv, wild); else hs = null;
+                            IdSet? hs = S.HoldsIds(hk);
+                            if (hs is { } hsv && S.HoldsIds(TypeSets_HolderKey(f, int.MaxValue)) is { } wild) hs = S.Pool.Join(hsv, wild); else hs = null;
                             int ht;
                             if (hs is { } hsx) { var cone = new HashSet<int>(ConeIds(f.FieldType)); ht = SetNode(S.Pool.Of(hsx.Items.ToArray().Where(cone.Contains))); }
                             else ht = ConeNode(f.FieldType);
