@@ -417,3 +417,6 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   `delegates` and `roots` land strictly in sequence, each merged into `work/shift-5` by the design lead before the next
   session touches the file; no two sessions edit it at once. Reported at every merge: the self-compile's split check and
   its fallback share (32.4% today, 18.5% at the cut bound).
+- 20261205: shift 3's piece `tokens` adds five call lines to TypeSets.cs (into its own CloneTokens.cs) through the same
+  queue: one commit on work/shift-5's head, merged by the design lead, then merged back into shift 3's branch
+  (coord/shift-5/20261205-215539-design-lead-5.md). Queue order: first come, first served; each session asks for its turn.
