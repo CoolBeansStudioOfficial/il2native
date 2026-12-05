@@ -108,6 +108,9 @@ public sealed class MethodOwners
     public Prov[] ParamProv = [];
     public Prov ResultProv = Prov.Top;
     public AccessPath? ResultPath;
+    /// <summary>The result is fresh and its reachable slots hold only fresh or frozen values (Groups' isolated value;
+    /// shift 3's IsFreshResult, SHIFT-2.md 5.7).</summary>
+    public bool ResultIsolated;
     /// <summary>Sorted, at most 64 entries; past the cap one wild-container entry per key (today's Mods). Its projection on
     /// keys holds the method's Mods (a write the paths do not place is an entry with root Any).</summary>
     public IReadOnlyList<SlotRef> Writes = [];
@@ -220,6 +223,21 @@ public sealed partial class OwnerFacts
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
+    /// <summary>The take shape for any key, shared or not, from the whole-program solve without a plan (SHIFT-2.md 5.7,
+    /// shift 3's IOwnershipFacts.TakeAt forwards here): the same answer as BodyOwners.TakeOverwrite, for a node of the
+    /// method's held body (null for any other node).</summary>
+    public Node? TakeOverwrite(MethodDesc m, Node load)
+    {
+        EnsureSolved();
+        return !_top && _flows.TryGetValue(m, out var f) && f.Holds(load) ? f.TakeOverwrite(load) : null;
+    }
+
+    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(MethodDesc m, Node load)
+    {
+        EnsureSolved();
+        return !_top && _flows.TryGetValue(m, out var f) && f.Holds(load) ? f.CallTakes(load) : [];
+    }
+
     internal BodyOwners? HeldBody(MethodDesc m) => _flows.TryGetValue(m, out var f) ? new BodyOwners(this, f) : null;
 
     // ------------------------------------------------------------------------------------------------ keys
@@ -400,7 +418,7 @@ public sealed partial class OwnerFacts
         if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
     }
 
-    static bool SameResult(MethodOwners a, MethodOwners b) =>
+    static bool SameResult(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
         a.ResultProv.Equals(b.ResultProv) && Equals(a.ResultPath, b.ResultPath) && a.StoredParams == b.StoredParams && a.StoresUnknown == b.StoresUnknown
         && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && a.Takes.SequenceEqual(b.Takes) && a.Writes.SequenceEqual(b.Writes);
 
@@ -1476,48 +1494,164 @@ internal sealed class BodyFlow
     void FindTakes()
     {
         foreach (var b in B.Blocks)
-            for (int i = 0; i < b.Code.Count; i++)
+            foreach (var l in b.Code)
             {
-                var l = b.Code[i];
-                if (l.Kind != VK.Ref || l.Op is not (Opc.LdFld or Opc.LdSFld or Opc.LdElem)) continue;
-                if (l.Op == Opc.LdElem && l.A[0].Type is not ArrayType) continue;
-                int key = LoadKey(l);
-                for (int j = i + 1; j < b.Code.Count; j++)
-                {
-                    var s = b.Code[j];
-                    if (Overwrites(l, s)) { _takes[l] = s; TakeKeys.Add(key); break; }
-                    if (!Safe(s, key)) break;
-                }
+                if (!IsSlotLoad(l)) continue;
+                if (Window(l) is { } s) { _takes[l] = s; TakeKeys.Add(LoadKey(l)); }
             }
     }
 
     int LoadKey(Node l) => l.Op == Opc.LdElem ? ElemKey(((ArrayType)l.A[0].Type!).ElementType) : FieldKey((FieldDesc)l.X!);
 
-    static bool Overwrites(Node l, Node s) => l.Op switch
+    /// <summary>A counted load of a slot: a static (no literal, no RVA data), a field of an object, an element of a reference array.</summary>
+    static bool IsSlotLoad(Node n) => n.Kind == VK.Ref && n.Op switch
     {
-        Opc.LdFld => s.Op == Opc.StFld && s.X == l.X && s.A.Length > 1 && s.A[0] == l.A[0],
-        Opc.LdSFld => s.Op == Opc.StSFld && s.X == l.X,
-        Opc.LdElem => s.Op == Opc.StElem && s.A.Length > 2 && s.A[0] == l.A[0] && s.A[1] == l.A[1] && s.A[2].Op == Opc.LdNull,
+        Opc.LdSFld => n.X is FieldDesc f && !f.IsLiteral && !f.HasRva,
+        Opc.LdFld => n.A.Length == 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc,
+        Opc.LdElem => n.A.Length == 2 && n.A[0].Type is ArrayType,
         _ => false,
     };
 
-    /// <summary>An operation between a take's load and its overwrite that cannot throw, call, release, or read or write a
-    /// slot of an aliasing key: arithmetic, constants, frame variables, a count's retain, a store into an object just made.</summary>
-    bool Safe(Node s, int key)
+    /// <summary>The store writes the slot the load read: the same static, the same field of the same container value, the
+    /// same element (array value and index value).</summary>
+    static bool SameSlot(Node load, Node store) => load.Op switch
     {
-        switch (s.Op)
+        Opc.LdSFld => store.Op == Opc.StSFld && store.X == load.X && store.A.Length == 1,
+        Opc.LdFld => store.Op == Opc.StFld && store.X == load.X && store.A.Length == 2 && store.A[0] == load.A[0],
+        Opc.LdElem => store.Op == Opc.StElem && store.A.Length == 3 && store.A[0] == load.A[0] && SameValue(store.A[1], load.A[1]) && store.A[2].Kind == VK.Ref,
+        _ => false,
+    };
+
+    /// <summary>Two index values are equal: the same node, equal constants, or a field read that gives what the last store of
+    /// that field of the same object in its block put there (`_items[--_size]` then `_items[_size] = null`).</summary>
+    static bool SameValue(Node a, Node b) =>
+        a == b || a.Op == Opc.Const && b.Op == Opc.Const && a.Kind == b.Kind && a.I == b.I || Forwarded(b) == a || Forwarded(a) == b;
+
+    static Node? Forwarded(Node b)
+    {
+        if (b.Op != Opc.LdFld || b.Kind == VK.Ref || b.Kind == VK.Struct || b.Volatile || b.A.Length != 1 || b.Block == null) return null;
+        var code = b.Block.Code;
+        for (int k = code.IndexOf(b) - 1; k >= 0; k--)
         {
-            case Opc.Const or Opc.LdNull or Opc.Cmp or Opc.Conv when !s.Ovf: return true;
-            case Opc.Bin when !s.Ovf && (BinOp)s.Sub is not (BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn): return true;
-            case Opc.Un or Opc.IsInst or Opc.VarLd or Opc.VarSt or Opc.Retain or Opc.LocA or Opc.LdFtn or Opc.TypeIs: return true;
-            case Opc.StFld when s.X is FieldDesc f && !f.IsStatic && s.A.Length > 1 && s.A[0].Op == Opc.NewObj && !KeysAlias(FieldKey(f), key): return true;
+            var n = code[k];
+            if (n.Op == Opc.StFld && n.X == b.X) return n.A[0] == b.A[0] ? n.A[1] : null;
+            if (n.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.StInd or Opc.CpBlk or Opc.InitBlk || n.Op == Opc.InitObj && n.A[0].Op != Opc.LocA || n.Op == Opc.LdFldA && n.X == b.X) return null;
         }
+        return null;
+    }
+
+    /// <summary>The value stored is null: a null, or a variable's read whose last write before it in the window is an InitObj
+    /// of the variable's address (`default(T)` of a reference T).</summary>
+    static bool KnownNull(Node v, List<Node> before)
+    {
+        if (v.Op == Opc.LdNull || v.Op == Opc.Const && v.Kind == VK.Ref && v.I == 0) return true;
+        if (v.Op != Opc.VarLd) return false;
+        for (int k = before.Count - 1; k >= 0; k--)
+        {
+            var n = before[k];
+            if (n.Op == Opc.InitObj && n.A[0].Op == Opc.LocA && n.A[0].I == v.I) return true;
+            if (n.Op is Opc.VarSt or Opc.LocA && n.I == v.I) { if (n.Op == Opc.LocA && k + 1 < before.Count && before[k + 1].Op == Opc.InitObj && before[k + 1].A[0] == n) continue; return false; }
+        }
+        return false;
+    }
+
+    /// <summary>The operations after the load in program order along its straight line: the rest of its block, then, while the
+    /// block ends in an unconditional branch to a block it alone enters (same try region, no phi), that block.</summary>
+    static IEnumerable<Node> After(Node load)
+    {
+        var b = load.Block;
+        int k = b.Code.IndexOf(load) + 1;
+        for (int guard = 0; guard < 16; guard++)
+        {
+            for (; k < b.Code.Count; k++) yield return b.Code[k];
+            if (b.Code.Count == 0 || b.Succs.Count != 1 || b.Code[^1].Op != Opc.Br) yield break;
+            var s = b.Succs[0];
+            if (s.Preds.Count != 1 || s.Phis.Count > 0 || s.Region != b.Region || s == load.Block) yield break;
+            b = s; k = 0;
+        }
+    }
+
+    /// <summary>The operation may read the slot's key (a load or an address of the same static, field, or a reference element).</summary>
+    static bool ReadsKey(Node load, Node n) => load.Op switch
+    {
+        Opc.LdSFld => n.Op is Opc.LdSFld or Opc.LdSFldA && n.X == load.X,
+        Opc.LdFld => n.Op is Opc.LdFld or Opc.LdFldA && n.X == load.X,
+        Opc.LdElem => n.Op is Opc.LdElem or Opc.LdElemA && (n.Kind == VK.Ref || n.Op == Opc.LdElemA),
+        _ => true,
+    };
+
+    /// <summary>The operation may write the slot's key directly (a store of the same static or field, any reference element
+    /// store for an element key, any store through an address).</summary>
+    static bool WritesKey(Node load, Node n) => n.Op switch
+    {
+        Opc.StSFld => load.Op == Opc.LdSFld && n.X == load.X,
+        Opc.StFld => load.Op == Opc.LdFld && n.X == load.X,
+        Opc.StElem => load.Op == Opc.LdElem && n.A.Length == 3 && n.A[2].Kind is VK.Ref or VK.Struct,
+        Opc.InitObj => n.A.Length == 0 || n.A[0].Op != Opc.LocA,
+        Opc.StInd or Opc.CpBlk or Opc.InitBlk => true,
+        _ => false,
+    };
+
+    /// <summary>The operation cannot raise an exception and runs no code of the program's.</summary>
+    static bool CannotThrow(Node n) => n.Op switch
+    {
+        Opc.Const or Opc.Arg or Opc.Phi or Opc.Select or Opc.Cmp or Opc.Un or Opc.LdNull or Opc.LdStr or Opc.LdToken or Opc.VarLd
+            or Opc.LocA or Opc.SizeOf or Opc.Retain or Opc.LdFtn or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Unreachable => true,
+        Opc.InitObj => n.A.Length == 1 && n.A[0].Op == Opc.LocA,
+        Opc.Bin => !(n.Ovf || (BinOp)n.Sub is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && n.Kind is VK.I32 or VK.I64),
+        Opc.Conv => !n.Ovf,
+        Opc.VarSt => n.A.Length > 0 && n.A[0].Kind != VK.Ref,
+        _ => false,
+    };
+
+    /// <summary>2.4's take (amended: the window rule of impl-2-moves' Moves.cs, SHIFT-2.md 5.8): the first store of the load's
+    /// slot on its straight line, when every operation strictly between cannot throw (or is a store of the load into an object
+    /// made in this body, or a read of a field of an object already dereferenced), none reads or writes the slot's key, the
+    /// loaded value is not counted or released there, and the overwrite cannot throw (an element overwrite stores null).
+    /// Null: no take.</summary>
+    Node? Window(Node load)
+    {
+        var before = new List<Node>();
+        var deref = new HashSet<Node>();
+        foreach (var n in load.Block.Code)
+        {
+            if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.A.Length > 0) deref.Add(n.A[0]);
+            if (n == load) break;
+        }
+        foreach (var n in After(load))
+        {
+            if (SameSlot(load, n))
+            {
+                if (n.A[^1] == load) return null;
+                if (n.Op == Opc.StElem && !KnownNull(n.A[2], before)) return null;
+                return n;
+            }
+            before.Add(n);
+            if (!WindowOp(load, n, deref)) return null;
+        }
+        return null;
+    }
+
+    bool WindowOp(Node load, Node n, HashSet<Node> deref)
+    {
+        if (n.Op is Opc.Retain or Opc.Release) return n.Op == Opc.Retain && !(n.A.Length > 0 && n.A[0] == load);
+        if (ReadsKey(load, n) || WritesKey(load, n)) return false;
+        if (CannotThrow(n) && Array.IndexOf(n.A, load) < 0) return true;
+        // (a store of the load into an object made here, at a field that is not the slot's key)
+        if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.X is FieldDesc f && !f.IsStatic && !KeysAlias(FieldKey(f), LoadKey(load))) return true;
+        // (a field read of the loaded value: its null check fails only when the take moved no object)
+        if (n.Op == Opc.LdFld && n.A.Length == 1 && n.A[0] == load && n.Kind != VK.Struct) { deref.Add(load); return true; }
+        // (a number read from a field of an object already dereferenced: no check can fail, no count is taken)
+        if (n.Op == Opc.LdFld && n.Kind is not (VK.Ref or VK.Struct) && n.A.Length == 1 && n.A[0] != load && (deref.Contains(n.A[0]) || n.A[0].Op == Opc.NewObj)) return true;
         return false;
     }
 
     bool KeysAlias(int a, int b) => F.KeysMayAlias(a, b);
 
     internal Node? TakeOverwrite(Node load) => _takes.GetValueOrDefault(load);
+
+    /// <summary>The node is one of this body's (the flow saw it).</summary>
+    internal bool Holds(Node n) => n.Id < _byId.Length && _byId[n.Id] == n;
 
     /// <summary>A node's index in its block's code (-1 for a phi); a node the flow did not see (made later): searched.</summary>
     int Pos(Node n) => n.Id < _pos.Length && _byId[n.Id] == n ? _pos[n.Id] : n.Block.Code.IndexOf(n);
@@ -1531,6 +1665,8 @@ internal sealed class BodyFlow
         int key = LoadKey(load);
         var mine = load.Op == Opc.LdSFld ? new AccessPath(PathRoot.Static, key, []) : load.A[0].Kind == VK.Ref ? Base(load.A[0]) : AddrPath(load.A[0]);
         if (mine == null) yield break;
+        var deref = new HashSet<Node>();
+        for (int j = 0; j <= i; j++) if (b.Code[j].Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && b.Code[j].A.Length > 0) deref.Add(b.Code[j].A[0]);
         for (int j = i + 1; j < b.Code.Count; j++)
         {
             var s = b.Code[j];
@@ -1541,7 +1677,7 @@ internal sealed class BodyFlow
                         yield return (s, new SlotRef(mine, key));
                 yield break;
             }
-            if (!Safe(s, key)) yield break;
+            if (!WindowOp(load, s, deref)) yield break;
         }
     }
 
@@ -1602,6 +1738,20 @@ internal sealed class BodyFlow
 
     // ---------------------------------------------------------------------------------------------- the summary
 
+    /// <summary>A returned value is fresh and its slots hold only fresh or frozen values (5.7's IsFreshResult): an array or a box
+    /// made here, or the result of a direct call whose result is isolated, that nothing in this body stores into or passes on.</summary>
+    bool Isolated(Node r)
+    {
+        if (r.Op == Opc.LdNull) return true;
+        bool fresh = r.Op is Opc.NewArr or Opc.Box
+            || r.Op == Opc.Call && (CallKind)r.Sub == CallKind.Direct && r.X is MethodDesc cm && F.Solved(cm) is { ResultIsolated: true };
+        if (!fresh) return false;
+        int c = ClassOf(r);
+        foreach (var st in Stores) if (st.Container is { Root: PathRoot.Val } p && RootNode(PathRoot.Val, p.Index) is { } root && ClassOf(root) == c) return false;
+        foreach (var pe in Passes) if (ClassOf(pe.Arg) == c) return false;
+        return true;
+    }
+
     internal MethodOwners Summarize()
     {
         int np = M.Signature.Length + (M.Signature.IsStatic ? 0 : 1);
@@ -1622,6 +1772,7 @@ internal sealed class BodyFlow
         }
         mo.ResultProv = rp;
         mo.ResultPath = pathNone ? null : path;
+        mo.ResultIsolated = rp.IsDetached && _rets.Count > 0 && _rets.All(Isolated);
         // the stored parameters: a parameter's class with a store event
         foreach (var a in B.Args)
         {

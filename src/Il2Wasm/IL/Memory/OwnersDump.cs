@@ -42,7 +42,7 @@ public sealed partial class OwnerFacts
         if (!_methods.TryGetValue(m, out var mo)) return;
         sb.Append(StableKey.Of(m)).Append('\n');
         sb.Append("  params: ").Append(string.Join(" | ", mo.ParamProv.Select(ProvString))).Append('\n');
-        sb.Append("  result: ").Append(ProvString(mo.ResultProv)).Append(" path ").Append(PathString(mo.ResultPath)).Append('\n');
+        sb.Append("  result: ").Append(ProvString(mo.ResultProv)).Append(" path ").Append(PathString(mo.ResultPath)).Append(mo.ResultIsolated ? " isolated" : "").Append('\n');
         if (mo.StoredParams != 0) sb.Append("  stores params: ").Append(string.Join(" ", Enumerable.Range(0, Math.Min(32, mo.ParamKeys.Length)).Where(i => (mo.StoredParams & (1u << i)) != 0)
             .Select(i => i + ((mo.StoresUnknown & (1u << i)) != 0 ? "?" : "") + "{" + string.Join(",", mo.ParamKeys[i].Items.ToArray().Select(KeyName).OrderBy(x => x, StringComparer.Ordinal)) + "}"))).Append('\n');
         foreach (var w in mo.Writes.Select(SlotString).OrderBy(x => x, StringComparer.Ordinal)) sb.Append("  writes ").Append(w).Append('\n');
