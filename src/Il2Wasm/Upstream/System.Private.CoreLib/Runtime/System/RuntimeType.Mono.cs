@@ -2056,14 +2056,15 @@ namespace System
             return null;
         }
 
-        // il2wasm: the module's one-dimensional array type of the element (rank 0: a vector), when the program has it
+        // il2wasm: the module's array type of the element (rank 0: a vector; 1: T[*]; ...), the program's own or a made one (Boundary/DynArrays.cs)
         private static void make_array_type(QCallTypeHandle type, int rank, ObjectHandleOnStack res)
         {
             int id = Il2Wasm.Runtime.TypeInfo.Id(type);
-            int a = rank == 0 ? Il2Wasm.Runtime.DynTypes.ArrayFor(id) : -1;
+            if (rank > 32) throw Il2Wasm.Runtime.Il2WasmArrays.RankTooLarge(FromId(id), rank);
+            int a = Il2Wasm.Runtime.DynTypes.ArrayForRank(id, rank);
             // (an array type the program names but makes no arrays of: the type is the one it names, one type one id)
             if (a < 0 && rank == 0 && !Il2Wasm.Runtime.DynTypes.IsDynamic(id)) a = Il2Wasm.Runtime.TypeInfo.ArrayDeclared(id);
-            if (a < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + (rank == 0 ? "[]" : "[" + new string(',', rank - 1) + "]") + " is not an array type the program makes (no code exists for it)");
+            if (a < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + (rank == 0 ? "[]" : rank == 1 ? "[*]" : "[" + new string(',', rank - 1) + "]") + " is not an array type the program makes (no code exists for it)");
             Il2Wasm.Runtime.TypeInfo.Set(res, FromId(a));
         }
 

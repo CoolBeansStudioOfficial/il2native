@@ -424,12 +424,19 @@ public sealed partial class IlCompiler
     /// Filled when the ids are final (EmitTypeTables); the definitions are made reflectable with their instances.</summary>
     internal Blob InstancesTable => _instances ??= DataBlob(new byte[4], 4);
 
+    Blob? _mdArrays;
+    /// <summary>The table of the constructed arrays that are not vectors (TypeInfo.MdArrays, DynArrays.ProgramMdArray reads it): [count] then
+    /// [element id, rank, array id] each. Only a constructed type can be an object's header (its destroy, copies and casts exist). Filled when the
+    /// ids are final (EmitTypeTables).</summary>
+    internal Blob MdArraysTable => _mdArrays ??= DataBlob(new byte[4], 4);
+
     /// <summary>A table by type id, filled when the module's types are known.</summary>
     internal WasmFunction TypeTable(string kind) =>
         _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new FuncType([ValType.I32], [ValType.I32]));
 
     internal bool TryTypeInfo(Emitter e, string name)
     {
+        if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
         string? kind = name switch
         {
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
@@ -693,6 +700,18 @@ public sealed partial class IlCompiler
             }
             _instances.Bytes = [.. BitConverter.GetBytes(made), .. ib];
         }
+        if (_mdArrays != null)
+        {
+            var mb = new List<byte>();
+            int made = 0;
+            foreach (var t in _constructedOrder)
+            {
+                if (t is not ArrayType { IsSzArray: false } at || !_typeIds.ContainsKey(at.ElementType)) continue;
+                mb.AddRange(BitConverter.GetBytes(final(at.ElementType))); mb.AddRange(BitConverter.GetBytes(at.Rank)); mb.AddRange(BitConverter.GetBytes(final(at)));
+                made++;
+            }
+            _mdArrays.Bytes = [.. BitConverter.GetBytes(made), .. mb];
+        }
         FillAttributeData(final);
         foreach (var (kind, fn) in _typeTables)
         {
@@ -757,8 +776,9 @@ public sealed partial class IlCompiler
                 default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
             }
             e.End();
-            // (an id above the program's: a made instance, DynTypes.cs; it answers some kinds itself, the others as its template or definition does)
-            if (CanonTemplates.Count > 0)
+            // (an id above the program's: a made instance or a made array, DynTypes.cs; it answers some kinds itself, the others as its template or
+            // definition does)
+            if (_dynEntry != null)
             {
                 e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If();
                 int dk = DynKind(kind);
@@ -844,7 +864,7 @@ public sealed partial class IlCompiler
                 e.Get(tid); e.I32(final(a)); e.Op(WOp.I32Eq); e.If();
                 switch (kind)
                 {
-                    case "rank": e.I32(a.Rank); e.Op(WOp.Return); break;
+                    case "rank": e.I32(ArrayLayoutCode(a)); e.Op(WOp.Return); break;
                     case "elem_size": e.I32(es); e.Op(WOp.Return); break;
                     case "counted": e.I32(Kinds.Counted(et) ? 1 : 0); e.Op(WOp.Return); break;
                     case "copy" when _groups is { } g3 && g3.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
