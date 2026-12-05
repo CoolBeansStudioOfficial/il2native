@@ -445,6 +445,8 @@ sealed partial class FunctionLowering
             case Opc.Rethrow:
             {
                 var h = Enclosing(b.Region, RegionKind.Catch) ?? throw new InvalidProgramException("rethrow outside a catch");
+                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw)
+                if (Ir.Constants.FirstChance && C.RaiseFirstChanceFn is { } fc) { E.Get(_handlerLocals[h].obj); E.Call(fc); }
                 // il-runtime: a rethrow's first pass (Filters.cs)
                 E.Get(_handlerLocals[h].obj); E.Call(C.FirstPass);
                 E.I32(0); E.Set(_handlerLocals[h].obj); // (its count goes on with the exception)

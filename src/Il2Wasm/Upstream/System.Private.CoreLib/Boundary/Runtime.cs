@@ -991,8 +991,6 @@ namespace Il2Wasm.Runtime
         /// <summary>Whether the program can add a handler to AppDomain.FirstChanceException (a constant at the end of
         /// the build: Compiler/RuntimeGen.cs).</summary>
         [Intrinsic] public static extern bool FirstChanceWanted();
-        /// <summary>RaiseFirstChance, when the program can add a handler (its body is written at the end).</summary>
-        [Intrinsic] public static extern void FirstChance(object ex);
         /// <summary>Whether the program asks frames for their methods (a constant at the end of the build).</summary>
         [Intrinsic] public static extern bool FramesWanted();
         /// <summary>The hidden method a throw noted (Compiler/Filters.cs: ThrowSite), 0 for none; clears the note.</summary>
@@ -1001,7 +999,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int ThrowSites();
 
         /// <summary>A throw or rethrow, before any filter or catch runs: AppDomain.FirstChanceException's handlers
-        /// (compiled only for a program that reaches AppDomain.add_FirstChanceException).</summary>
+        /// (reached only when FirstChanceWanted folds to 1: a program that reaches AppContext.add_FirstChanceException,
+        /// Lower/Threads.cs; a rethrow calls it from FunctionLowering).</summary>
         public static void RaiseFirstChance(object ex)
         {
             if (ex is Exception e) AppContext.OnFirstChanceException(e, AppDomain.CurrentDomain);
@@ -7051,7 +7050,7 @@ namespace Il2Wasm.Runtime
                 e._throwSite = e._dispatching ? e._capturedSite : site;
                 e._dispatching = false;
             }
-            if (FirstChanceWanted()) FirstChance(e);
+            if (FirstChanceWanted()) RaiseFirstChance(e);
         }
 
         /// <summary>What taking a trace allocates at most (its buffer, its string, a thread's refill), with a margin.</summary>
