@@ -1302,6 +1302,14 @@ internal sealed class BodyFlow
             Store(site, [.. keys.Distinct()], c, value);
             return;
         }
+        // (a raw store of a primitive, not a native int nor in the runtime's own code: the slots and elements of its width, as
+        // the summaries read it (MethodSummary.AddressStore, rc-elision's port); no reference is stored)
+        if (type is { IsPrimitive: true } && type.Category is not (TypeFlags.IntPtr or TypeFlags.UIntPtr) && !MethodSummary.s_noRawPrimitive && addr.Type is not ByRefType
+            && M.OwningType is MetadataType ot && !(ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Wasm", StringComparison.Ordinal)))
+        {
+            foreach (var w in MethodSummary.SameWidth(type)) { var pt = type.Context.GetWellKnownType(w); Write(null, S.Keys.Intern(MemKey.Slot(pt))); Write(null, ElemKey(pt)); }
+            return;
+        }
         if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { _writes.Add(new SlotRef(AccessPath.AnyRoot, -1)); if (value != null && Tracked(value)) Store(site, [], null, value); return; }
         // (a method's [RawStores] contract, docs/TRUST-BOUNDARY.md, as the type sets read it: "frame" and "modeled" land in no
         // heap slot the store names (a modeled method's callers are the stores), "elements" in an array's elements)

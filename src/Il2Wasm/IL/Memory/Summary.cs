@@ -517,7 +517,7 @@ public sealed class MethodSummary
         WildStores = true;
     }
 
-    static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
+    internal static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
     {
         TypeFlags.Boolean or TypeFlags.SByte or TypeFlags.Byte => [WellKnownType.Boolean, WellKnownType.SByte, WellKnownType.Byte],
         TypeFlags.Char or TypeFlags.Int16 or TypeFlags.UInt16 => [WellKnownType.Char, WellKnownType.Int16, WellKnownType.UInt16],
@@ -525,5 +525,5 @@ public sealed class MethodSummary
         _ => [WellKnownType.Int64, WellKnownType.UInt64, WellKnownType.Double],
     };
 
-    static readonly bool s_noRawPrimitive = Environment.GetEnvironmentVariable("IL2WASM_NO_RAW_PRIMITIVE_STORES") == "1";
+    internal static readonly bool s_noRawPrimitive = Environment.GetEnvironmentVariable("IL2WASM_NO_RAW_PRIMITIVE_STORES") == "1";
 }
