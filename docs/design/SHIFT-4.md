@@ -365,7 +365,7 @@ when each listed commit is on main or merged together in `work/integrate`.
 | B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
 | IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
-| B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | approved, patch to impl-1-parallel |
+| B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | work/shift-1-parallel c526b932 |
 | B item 6 (UniversalLocked; the IsUniversal guard lives in B's implementation) | Lower/FunctionLowering.Threads.cs (shift 3) | B | work/shift-3-counts b0da651 |
 | B item 11 (no frame object for universal) | Memory/Plan.cs (shift 2; its owner delegated this one line to B, own commit on work/shift-4-univ) | B | B writes it |
 | B item 9 (SizeOfAny 0 for a universal value) | Lower/Runtime2.cs (piece C) | B | work/shift-4-arrays a2bfbe1b |
