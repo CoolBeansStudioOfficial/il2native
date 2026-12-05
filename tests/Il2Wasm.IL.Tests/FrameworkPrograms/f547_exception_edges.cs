@@ -1,4 +1,3 @@
-// PENDING: Exception.Source prints <unknown>: it needs the frames' methods (TargetSite), and the IL compiler folds Rt.FramesWanted/Rt.FrameMethods to 0
 // Ported from tests/Conformance/152_exception_edges.cs (the old suite): the same program.
 // Exceptions at their edges (section 6.1, 6.3): ToString with inner exceptions, AggregateException, a static
 // constructor that throws, ExceptionDispatchInfo's trace, `throw;` against `throw e;`, a throw from a finally,

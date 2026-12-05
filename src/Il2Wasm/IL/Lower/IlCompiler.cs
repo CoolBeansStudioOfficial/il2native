@@ -1321,6 +1321,10 @@ public sealed partial class IlCompiler
             case "Rt.NullRef": e.I32(0); break;
             case "Rt.Share": e.Op(WOp.Drop); break; // (one thread: nothing is shared)
             case "Rt.Rethrow": e.Call(Rt.Retain); e.Emit(WOp.Throw, 0, 0, ExceptionTag); break;
+            // (the note of a throw in a hidden method, taken: FrameMethods.cs)
+            case "Rt.TakeThrowSite" when Ir.Constants.Frames: e.GGet(ThrowSiteGlobal); e.I32(0); e.GSet(ThrowSiteGlobal); break;
+            case "Rt.FrameMethods" when Ir.Constants.Frames: e.I32Addr(FrameMethodsTable); break;
+            case "Rt.ThrowSites" when Ir.Constants.Frames: e.I32Addr(ThrowSitesTable); break;
             case "Rt.TlsBase": case "Rt.TlsSize": case "Rt.TakeThrowSite": case "Rt.FirstChanceWanted": case "Rt.FramesWanted": case "Rt.WeakAny": case "Rt.DeadlockDump":
                 e.I32(0); break;
             case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
@@ -1879,6 +1883,7 @@ public sealed partial class IlCompiler
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
         EmitDelegateMethods();
+        EmitFrameTables();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
     }

@@ -50,6 +50,7 @@ public sealed partial class IlCompiler
             Ir.Constants.Generations = AsksGeneration();
             Ir.Constants.FirstChance = RefersTo(("System", "AppDomain", "add_FirstChanceException"));
             Ir.Constants.Frames = RefersTo(FrameAskers);
+            if (s_traceThreads) Console.Error.WriteLine($"features: generations {Ir.Constants.Generations}, first-chance {Ir.Constants.FirstChance}, frames {Ir.Constants.Frames} from the program's references");
         }
         if (!_keepGenerations) { s_canonKnown = false; s_fatSigs = null; s_rdOwners = null; s_staticOwners = null; } // (a restart keeps what the compilation found)
         try

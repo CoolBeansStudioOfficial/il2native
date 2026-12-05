@@ -24,17 +24,18 @@ static class Build
         return s_coreLib;
     }
 
-    /// <summary>Compiles sources to Dir/name.dll (with its portable PDB) and returns the path.</summary>
-    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false)
+    /// <summary>Compiles sources to Dir/name.dll (or another directory's, `dir`) with its portable PDB and returns the path.</summary>
+    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null)
     {
-        Directory.CreateDirectory(Dir);
+        dir ??= Dir;
+        Directory.CreateDirectory(dir);
         var trees = sources.Select((s, i) => CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(s, System.Text.Encoding.UTF8), s_parse, path: $"{name}{i}.cs")).ToArray();
         var refs = references.Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
         var opts = new CSharpCompilationOptions(library ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication,
             allowUnsafe: true, optimizationLevel: debug ? OptimizationLevel.Debug : OptimizationLevel.Release, deterministic: true, nullableContextOptions: NullableContextOptions.Disable);
         var c = CSharpCompilation.Create(name, trees, refs, opts);
-        var dll = Path.Combine(Dir, name + ".dll");
-        var pdb = Path.Combine(Dir, name + ".pdb");
+        var dll = Path.Combine(dir, name + ".dll");
+        var pdb = Path.Combine(dir, name + ".pdb");
         using (var ds = File.Create(dll))
         using (var ps = File.Create(pdb))
         {
@@ -53,7 +54,9 @@ static class Build
     public static string Oracle(string name, params string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
-        var dll = Compile(name + ".net", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        // (the program's own name, as il2wasm's build of it has: what it prints of its assembly (Exception.Source, Assembly.GetName) and
+        // its source files' names are the same; in a directory of its own, beside il2wasm's build)
+        var dll = Compile(name, sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray(), dir: Path.Combine(Dir, "oracle"));
         var alc = new System.Runtime.Loader.AssemblyLoadContext(name, isCollectible: true);
         var asm = alc.LoadFromAssemblyPath(dll);
         var old = Console.Out;

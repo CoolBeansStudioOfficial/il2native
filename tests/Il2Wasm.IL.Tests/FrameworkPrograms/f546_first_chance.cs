@@ -1,4 +1,3 @@
-// PENDING: AppDomain.FirstChanceException is never raised: the IL compiler folds Rt.FirstChanceWanted to 0 (no reach flag, no rethrow hook), so no handler runs
 // Ported from tests/Conformance/151_first_chance.cs (the old suite): the same program.
 // AppDomain.FirstChanceException (section 6.1): raised at each throw and rethrow, before filters and catch clauses
 // run, with the exception and the domain; handlers added and removed; an exception a handler throws is its own.
