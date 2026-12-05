@@ -15,7 +15,7 @@ container on 2026-12-05. The commands are in section 1.4.
 |---|---|---|---|
 | .NET (JIT) | `dotnet build -c Release` | – | – |
 | NativeAOT-LLVM wasm | `dotnet publish tools/selfhost-naot/il2wasm-naot.csproj -c Release` (net10.0, browser-wasm, ILCompiler.LLVM 10.0.0-rc.1) | 46 MB wasm + 132 KB JS | 96 s |
-| self-hosted | il2wasm compiles itself (docs/SELFHOST-IL.md), `--max-pages 65536` | SELF_SIZE | SELF_TIME, peak SELF_PEAK (`DOTNET_GCHeapHardLimit` 11 GiB) |
+| self-hosted | il2wasm compiles itself (docs/SELFHOST-IL.md), `--max-pages 65536` | running (section 1.2) | running: round 0's reach 24 s, solve 26 s, groups 5.6 s; RSS 11.4 GB at 13 min, still lowering round 0 (`DOTNET_GCHeapHardLimit` 11 GiB) |
 
 NativeAOT-LLVM's build gives the .NET build's module byte for byte on both samples (`all the same`).
 
@@ -23,7 +23,19 @@ NativeAOT-LLVM's build gives the .NET build's module byte for byte on both sampl
 
 `node tools/selfhost-naot.mjs --self il2wasm.self.wasm tools/selfhost-il/Samples/hello.cs tools/selfhost-il/Samples/mix.cs`
 
-MEASURE_TABLE
+Measured so far (the self-compile ran beside these, so the times are on a loaded machine; they are rerun unloaded with
+the self-hosted column):
+
+| Program | Build | Time | Peak RSS | Same module |
+|---|---|---|---|---|
+| hello.cs | NativeAOT-LLVM wasm | 7.72 s | 248 MB | yes |
+| hello.cs | .NET JIT (reference) | 12.13 s | 279 MB | – |
+| mix.cs | NativeAOT-LLVM wasm | 23.40 s | 371 MB | yes |
+| mix.cs | .NET JIT (reference) | 22.10 s | 481 MB | – |
+| both | self-hosted | **not yet: the self-compile is running in this container**; posted in `shift-5` as STATUS and written here when it lands | | |
+
+The NativeAOT-LLVM linear-memory column needed the peak.cjs fix below. With it, hello.cs on NativeAOT-LLVM's build ends at
+117,178,368 bytes (112 MB) of linear memory, the same module. The full column is in the rerun.
 
 ### 1.3 Why the self-hosted compiler keeps every round: the groups of the self-compile
 
@@ -84,9 +96,11 @@ an edge carries the types that really flow there, not the declared cone):
 ### 2.1 Typed edges 1: reflection writes reach only reflectable fields
 
 Today one reachable `FieldInfo.SetValue` closes every field hub, disables constructor contexts and Persistent statics.
-A `FieldInfo` exists at run time only for a field whose metadata the module keeps for reflection (the reflection
-tables `Lower/` emits: the fields of the types whose `GetFields`/`GetField`/`TypeInfo.DeclaredFields` the reach phase
-kept). So:
+A `FieldInfo` exists at run time only for a field the module's member records list (`Lower/MemberRecords.cs`: the
+fields the reflection queries the type flow resolves can reach, `Reach/TypeFlow.cs`; a query it cannot follow keeps the
+members of the user types the program constructs). The groups run before lowering, so piece 1 computes that set from
+the same resolved queries the records are built from, before the solve's groups, and the records then assert they list
+no field outside it (a checked-build trap). So:
 
 - `ReflectionSettable(FieldDesc f)`: f is in the kept reflection field table **and** SetValue (or
   `SetValueDirect`, `FieldInfo.SetValue` overrides, `TypedReference.SetTypedReference`) is reached. Every other field
@@ -135,158 +149,218 @@ field also has other stores. Generalise:
 - The groups graph builds one hub per `(f, h)` key (today: only for init-pattern fields), so the edge from h through f
   goes only to what was stored into f of an h.
 
-### 2.4 Typed edges 4: the canonical form of shared generic code
+### 2.4 Typed edges 4: canonical code and the remaining object slots
 
-`ConditionalWeakTable<K,V>.Container` is analysed in its canonical form (`Container<__Canon,__Canon>`, printed as
-`<object,object>`), so the dependent handles of every CWT in the program are one hub, though the CWT itself got "one
-dependent hub per instantiation". The same holds for any generic class whose shared code stores into a slot of its own
-type. Rule: a slot's key in canonical code is the instantiation's key when the holder's exact type is known (the
-holder-typed keys of 2.3 give it: the holder's exact type is the instantiated type), so 2.3 subsumes this; the piece
-only has to make Canon's bodies write through the holder's instantiation, which the reach phase knows
-(`Canon.cs`).
+`ConditionalWeakTable<K,V>.Container` is analysed in its canonical form (`Container<__Canon,__Canon>`, printed
+`<object,object>`), so the dependent handles of every CWT in the program end in one set, though Groups.cs already makes
+one dependent hub per CWT instantiation. With holder keys (2.3) a store in canonical code whose receiver's exact type is
+known writes the instantiated holder's key, which is what that hub reads; the dependent-handle store itself
+(`DependentHandle.Target`/`Dependent`) is a slot of the container, so it gets the same treatment. Whatever object slots
+remain after 2.1–2.4 are named by the split check (3.4) with their TOPROOTS cause, and each becomes either a rule of
+this shift or a real edge (2.5).
 
 ### 2.5 What remains real, and the program
 
-After 2.1–2.4 any remaining path from the type system to the round is a real edge of il2wasm's own code, which .NET
-would keep too. The known candidate: `IlContext.PreinitState` (typed `object`) holds the `PreinitManager` that round 0's
-`IlCompiler.PreMgr` makes. It holds only compilation-scoped data (substitutions and a delegate over the context), so
-with typed edges it should not reach the round; if the split check (3.4) still finds it, the field gets its own type
-(`PreinitManager?`) and its lambda stops capturing anything round-made. That is a change to il2wasm's code, not to the
-compiler's rules, and it changes no output.
+After 2.1–2.4 a remaining path from the type system to the compile's working objects is a real edge of il2wasm's own
+code, which .NET keeps too. Known candidates:
 
-### 2.6 What this does not do
+- `IlContext.PreinitState` (typed `object`) holds the `PreinitManager` round 0's `IlCompiler.PreMgr` makes. It holds
+  only compilation-scoped data, so with typed edges it should not reach the round. If the split check still finds it,
+  the field gets its own type; `Types/IlContext.cs` is shift 4's (piece B), so that is asked in `shift-4`.
+- DebugInfo.cs serializes plain strings with `JsonSerializer` (reflection-based), which is what reaches
+  `FieldInfo.SetValue` in the self-compile (to be confirmed by piece 1's report). `JsonEncodedText.Encode` gives the
+  same escaping without the serializer; that removes reflection from il2wasm's own compile (and the NativeAOT-LLVM
+  build's trimming warnings) and changes no output. It is a change to the program, made by the design lead (piece 0),
+  and the general rule of 2.1 still serves every other program.
+
+### 2.6 Rounds go away (shift 6); the problem does not
+
+Shift 6 replaces the rounds with one fixed point (lead DECISION 20261205-212030). The memory problem is not about rounds:
+it is that **every object the compile makes and later lets go** (bodies, IR nodes, per-function lowering state, the
+solve's working sets) is merged at run time with the type system's arena the first time it stores a reference to a type
+or method, and so lives to the end. With rounds, that shows as "every round kept"; with one fixed point, as "every
+function's IR kept until exit". The split condition is therefore stated between the **type system** (`EcmaModule`,
+`EcmaType`, `MethodDesc`, `FieldDesc`, `IlContext`, `MetadataReader`, `PEReader` and what they hold) and the **work
+side** (`Ir.Body`, `Ir.Node`, `IlCompiler`, `FunctionLowering`, `Analyzer`, `ProgramSolution`), not about rounds, and it
+holds whichever loop drives the compile.
+
+### 2.7 What this does not do
 
 - No immortal roots for `IlContext`: strict liveness stands (the owner's ruling), and the split makes them unneeded.
 - No run-time change: `Runtime.cs`'s arena code is untouched; fewer stores reach it.
-- Not shift 2's work: ownership inference decides counts of non-group objects. This shift changes the **type graph**
-  (what can hold what), which shift 2 reads but does not own. The interface with shift 2 is `IdSet`/`HoldsIds`; a wide
-  set (2.2) is new to it, and is posted in the `lead` thread before it lands so shift 2 can read it (section 6).
+- No ownership inference: shift 2 decides counts and owned stores (`StoreReason.Owned`). This shift changes the memory
+  **type sets** (`Memory/TypeSets.cs`: what a slot can hold), which shift 2's groups piece reads. Shift 2's `Owned`
+  takes trees out of the arena store by store; the split takes a whole side out by the graph. They compose: either
+  proof makes a store not a `Link`.
 
 ## 3. Interfaces
+
+Shift 5 owns `Memory/TypeSets.cs`, `Memory/TypeSetsDump.cs` and new files. Two hooks go into shift 2's files and are
+asked in `shift-2` (lead DECISION rule 4: the file's owner writes them). Every new API ships first as a stub with
+today's behaviour, so a hook can land before or after the piece behind it and the modules stay byte-identical.
 
 ### 3.1 Reflection scope (`Memory/ReflectWrites.cs`, new)
 
 ```csharp
 public sealed partial class ProgramSolution
 {
-    /// <summary>Reflection can set the field: a FieldInfo for it can exist (the module's reflection field table keeps it)
-    /// and a field setter (FieldInfo.SetValue, SetValueDirect, ...) is reached. IL2WASM_NO_REFLECT_SCOPE=1: every field
-    /// as soon as a setter is reached (today's rule).</summary>
-    public bool ReflectionSettable(FieldDesc f);
-    /// <summary>Some field setter is reached (today's global flag, one definition instead of three copies).</summary>
+    /// <summary>Some field setter is reached (FieldInfo.SetValue and overrides, SetValueDirect,
+    /// TypedReference.SetTypedReference): today's global flag, one definition instead of the four copies.</summary>
     public bool ReflectionSetsFields { get; }
-    /// <summary>The reached setter calls' value arguments, for the type sets: (call node, method) pairs.</summary>
-    internal IReadOnlyList<(MethodDesc M, Ir.Node Call)> ReflectionSetterCalls { get; }
+    /// <summary>Reflection can set this field: a setter is reached and the field can have a FieldInfo (the member records'
+    /// rule, computed from the type flow's resolved queries before the groups). IL2WASM_NO_REFLECT_SCOPE=1: every field
+    /// as soon as a setter is reached (today). Stub: ReflectionSetsFields.</summary>
+    public bool ReflectionSettable(FieldDesc f);
+    /// <summary>The value sets of the reached setter calls, written into the settable fields' keys by the type sets.</summary>
+    internal void ReflectionWrites(Action<FieldDesc, IdSet?> write);
 }
 ```
 
-Replaces: Groups.cs:623 `_reflectionSets` and its loop closing every field hub; TypeSets.cs:789 `_ctorReflSets`;
-Solver.cs:707 and :761 `_reflectionSets`.
+Replaces: Groups.cs:623 `_reflectionSets` and the loop closing every field hub (**hook A**, shift 2 acyclic);
+Solver.cs:707 and :761 `_reflectionSets` (**hook B**, shift 2 core); TypeSets.cs:789 `_ctorReflSets` (ours).
+`Lower/MemberRecords.cs` asserts, in the checked build, that it lists no field outside `ReflectionSettable` when a setter
+is reached (one line; MemberRecords.cs is unowned: piece 1 claims it).
 
-### 3.2 Wide sets (`Memory/Facts.cs`, `IdSet` and `SetPool`)
+### 3.2 Wide sets (`Memory/WideSets.cs`, new; used by `Memory/TypeSets.cs`)
+
+The memory type sets keep their representation: `IdSet?` with null for Top (`SetPool` in Facts.cs is shift 2's and is
+not touched). A wide set is a separate value the type sets keep beside it:
 
 ```csharp
-public sealed class IdSet
-{
-    public bool IsWide { get; }            // Items are cone roots (type ids), not exact types
-    public int[] Items { get; }            // exact: the types; wide: the cone roots, sorted, at most WideCap
-}
-public sealed class SetPool
+/// <summary>A saturated memory type set as the union of at most WideCap cones (type ids of the cone roots, sorted).</summary>
+public sealed record WideSet(int[] Roots)
 {
     public const int WideCap = 8;
-    public IdSet? JoinCapped(IdSet? a, IdSet? b, int cap, Func<int, int> nearestBase, Func<int, int, bool> inCone);
-    /// <summary>Every exact type a set admits (a wide set's cones expanded, filtered by the declared cone); null: Top.</summary>
-    public IReadOnlyList<int>? Expand(IdSet? s, IReadOnlyCollection<int> declaredCone, Func<int, IReadOnlyList<int>> cone);
+}
+public sealed partial class ProgramSolution
+{
+    /// <summary>A key's set: exact (Exact != null), wide (Wide != null) or Top (both null). HoldsIds is unchanged: it
+    /// still answers null for a wide set, so every existing consumer keeps today's behaviour.</summary>
+    public (IdSet? Exact, WideSet? Wide) HoldsTyped(MemKey k);
+    /// <summary>The exact types a wide set admits under a declared type: the union of its cones, filtered.</summary>
+    public IdSet ExpandWide(WideSet w, TypeDesc declared);
 }
 ```
 
-Null stays Top everywhere. Every consumer that reads `IdSet.Items` as exact types must either call `Expand` or treat a
-wide set as Top (the safe default: a consumer that has not been taught wide sets calls `s is { IsWide: true } ? null :
-s`, through one helper `ProgramSolution.ExactOrTop(IdSet?)`). The groups graph (`TargetsNode`) expands.
+The join (in TypeSets.cs, where the cap is hit today, line 444): past the cap, the members are grouped by
+`WideSets.Root(type)` (the nearest class below `object`, `ValueType`, `Enum`; an array by its element's root; a boxed
+struct by itself; a type with no class base but `object` keeps `object`, which makes the set Top), the roots made
+minimal (a root inside another's cone is dropped), and past `WideCap` roots the set is Top. A variable's state is then
+Exact → Wide → Top, monotone. **Hook C** (shift 2 acyclic, Groups.cs `TargetsNode` and the holder-hub branch): read
+`HoldsTyped` and, for a wide set, `ExpandWide(w, declared)` where it calls `ConeNode(declared)` for Top today.
 
-### 3.3 Holder-typed keys and store summaries (`Memory/TypeSets.cs`, `Memory/Summary.cs`)
+### 3.3 Holder keys and parameter stores (`Memory/TypeSets.cs`)
 
 ```csharp
-// TypeSets.cs
-internal static MemKey HolderKey(FieldDesc f, int typeIndex);           // exists; now for every split field
-internal bool SplitByHolder(FieldDesc f);                              // replaces InitPatternField for the groups graph
-public IdSet? HoldsIds(MemKey k);                                       // unchanged: per holder key or wild key
-// Summary.cs: MethodSummary
-public (FieldDesc F, int Param)[] ParamStores;                          // replaces TypeSets.CtorInits
+internal static MemKey HolderKey(FieldDesc f, int typeIndex);   // exists
+/// <summary>The field's keys are split by the holder's exact type: a reference field (not a struct) of a class whose
+/// cone has more than one constructed type, whose address is never taken and that reflection cannot set. Replaces
+/// InitPatternField's "only constructors store it, one parameter each".</summary>
+internal bool InitPatternField(FieldDesc f);                     // same name, so Groups.cs builds its holder hubs unchanged
+/// <summary>A method's own-parameter stores into this: (field, parameter). Replaces CtorInits for every method.</summary>
+(FieldDesc F, int P)[] ParamStores(MethodDesc m);
 ```
 
-IR shape the summary matches (after SSA, any method):
+Groups.cs already builds one hub per `(field, holder type)` for every field `InitPatternField` answers true and reads
+`HoldsIds(HolderKey(f, i))` joined with the wild key, so holder keys need **no hook**: the change is all in TypeSets.cs.
+
+IR shapes:
 
 ```
-StFld f [ Arg 0 (this), Arg p (VK.Ref) ]       // one such store per (f, p), no other store of Arg p's value into f
+store:      StFld f [ x, v ]                   writes HolderKey(f, h) for h in set(x); wild key when set(x) is Top/wide
+read:       LdFld f [ x ]                      reads  HolderKey(f, h) for h in set(x), joined with the wild key
+summary:    StFld f [ Arg 0, Arg p (VK.Ref) ]  in m, the one store of Arg p into f: applied at each call of m instead
+call:       Call/NewObj m [ r, a1 .. an ]      writes HolderKey(f, h) for h in set(r) (newobj: m's type) with set(a_p)
 ```
 
-### 3.4 The split check (`Memory/Groups.cs`)
+A call that is not direct (virtual, through a delegate, reflection) applies the summary of each target it may reach;
+a method reached from a call the solve cannot see (an external caller) also applies its own store in its body, with
+the wild key.
+
+### 3.4 The split check (`Memory/GroupSplit.cs`, new; called from Groups.cs, hook D)
 
 ```
-IL2WASM_GROUPS_SPLIT=<side A names>;<side B names>   (default: MINCUT's sides)
+IL2WASM_GROUPS_SPLIT=1                     report
+IL2WASM_GROUPS_SPLIT=strict                report, and exit 3 when the sides share a component
+IL2WASM_GROUPS_SPLIT_SIDES=<A names>;<B names>   default: the type-system side and the work side of 2.6
 ```
 
-After the components: if any type of side B is reachable from side A, print `groups-split: FAIL` and, for each path's
-last three hubs, the hub, its key, why its set is what it is (`S.TopCause(key)`: exact, wide, Top and the TOPROOTS
-root cause). Else `groups-split: ok, side A in component(s) .., side B in ..`. With `IL2WASM_GROUPS_SPLIT_STRICT=1` a
-failure fails the build (exit 3), for the self-host workflow.
+```csharp
+public static class GroupSplit { public static void Check(ProgramSolution s, GroupFacts g); }   // no-op unless the switch is set
+```
+
+Reads only `GroupFacts` (public: a type's group number) and the type sets; Groups.cs calls it once after the components
+(**hook D**, one line, shift 2 acyclic). The sides are split when no type of side A and no type of side B share a cycle-capable component. On failure it prints, for the
+shared component, its size, its closing hubs by why (`GroupFacts` exposes them through `IL2WASM_GROUPS_TRACE=2` already;
+the check re-reads the trace's data through a public accessor shift 2 is asked to keep), and the TOPROOTS cause of each
+Top or wide key a type of side A holds. `IL2WASM_GROUPS_MINCUT` stays for the edge-level view.
 
 ## 4. Migration plan
 
-1. Lead's prototype on `work/shift-5` (before the pieces start): the interface stubs of 3.1–3.3 with today's behaviour
-   behind them (`ReflectionSettable` returns the global flag; `IsWide` is always false; `SplitByHolder` is
-   `InitPatternField`), so the four pieces build on the same names and land in any order. Also the measurement tools
-   and the workflow (section 5, piece 0, done by the lead).
-2. Each piece replaces its stub. Old code removed, not kept beside: `_reflectionSets` (three copies), `_ctorReflSets`,
-   `CtorInits`, `InitPatternField` (folded into `SplitByHolder`), the `delegate-field per-holder` branch in Groups.cs
-   that duplicates holder hubs.
-3. Acceptance: on the self-compile, `IL2WASM_GROUPS_SPLIT` says ok in every round; the self-hosted compiler's linear
-   memory on mix.cs and on f69's program stops growing with rounds; the .NET build's suites unchanged.
+1. Design lead, before the pieces start, on `work/shift-5`: the stubs of 3.1–3.4 with today's behaviour (byte-identical
+   modules), the call sites in TypeSets.cs (`ReflectionWrites`, the wide join, `ParamStores`) behind the stubs, and the
+   measurement tools and the workflow (piece 0). Hooks A–D asked in `shift-2` with the stub's commit.
+2. Each piece replaces its stub. Old code removed, not kept beside: `_ctorReflSets` and `CtorInits` (TypeSets.cs), and,
+   by the hooks' owner, the three `_reflectionSets` copies in Groups.cs and Solver.cs.
+3. Acceptance, in this order: (a) the suites unchanged (default, cycles, threads; shipped and checked); (b) on the
+   self-compile `IL2WASM_GROUPS_SPLIT=1` says split; (c) the self-hosted compiler's linear memory on mix.cs falls below
+   NativeAOT-LLVM's ratio of section 1.2, and f69's program compiles in 4 GiB; (d) compile time of the .NET build within
+   a few percent of main, bench-ab and frames-ab not slower.
 
 ## 5. Pieces
 
-No two pieces own the same file. Tests: each piece its own numbers inside 700–749.
+No two pieces own the same file, here or in another shift. Tests: each piece its own numbers inside 700–749.
 
 | Piece | Thread | Owns | Depends on | Tests |
 |---|---|---|---|---|
-| 0 `measure` (design lead) | `shift-5` | `tools/selfhost-naot.mjs`, `tools/selfhost-naot/**`, `tools/bench-naot-wasm/peak.cjs`, `.github/workflows/selfhost.yml`, `docs/SELFHOST-IL.md` | – | the three-way table above |
-| 1 `reflect` | `shift-5-reflect` | `Memory/ReflectWrites.cs` (new), `Memory/Solver.cs`, the reflection table query in `Lower/` it reads (read-only) | stubs | c700–c709: a program reaching SetValue on one reflected type whose other types' cycles are freed; a SetValue that writes a cycle (must be collected as a group); a reflected field set to a round object (must stay correct) |
-| 2 `wide` | `shift-5-wide` | `Memory/Facts.cs`, `Memory/TypeSetsDump.cs` (dumps print wide sets), every `ExactOrTop` call site outside TypeSets.cs and Groups.cs | stubs | c710–c719: object-typed slots holding more than 64 types of two hierarchies; a cycle through such a slot (still collected); determinism (two builds, same bytes) |
-| 3 `holder` | `shift-5-holder` | `Memory/TypeSets.cs`, `Memory/Summary.cs`, `Memory/Canon.cs` | 1's interface (stub), 2's interface (stub) | c720–c729: a base class field set by setters of several subclasses, one subclass forms a cycle and another must be plain; exception inner chains; a CWT of two instantiations |
-| 4 `groups` | `shift-5-groups` | `Memory/Groups.cs`, `tests/Il2Wasm.IL.Tests/GroupChecks.cs`, `Types/IlContext.cs`, `Lower/Preinit/Emit.cs` | 1, 2, 3 interfaces | c730–c739: the round pattern (a context, rounds that point into it and at each other, no immortal root): every round object freed before the next round; GroupChecks for the split check; f740–f745: the self-compile's split as a test (the IL tests' compile of a reduced compiler-shaped program) |
+| 0 `measure` (design lead) | `shift-5` | `tools/selfhost-naot.mjs`, `tools/selfhost-naot/**`, `tools/bench-naot-wasm/peak.cjs`, `.github/workflows/selfhost.yml`, `docs/SELFHOST-IL.md`, `Lower/DebugInfo.cs` | – | the three-way table of 1.2, rerun at every merge |
+| 1 `reflect` | `shift-5-reflect` | `Memory/ReflectWrites.cs` (new), `Lower/MemberRecords.cs` (the checked-build assert only) | stubs | c700–c707: SetValue on one reflected type while other types' cycles are freed; a SetValue that closes a cycle (collected as a group); a reflected field set to an object of a later phase (correct, kept as .NET keeps it); FieldInfo from `ldtoken` and `TypedReference` |
+| 2 `wide` | `shift-5-wide` | `Memory/WideSets.cs` (new), `Memory/TypeSetsDump.cs` | stubs | c710–c717: an object slot holding more than 64 types of two hierarchies, a cycle through one hierarchy only (collected) while the other's objects are plain; a wide set past 8 roots (Top, as today); two builds, the same bytes |
+| 3 `holder` | `shift-5-holder` | `Memory/TypeSets.cs` | 1 and 2 through the stubs | c720–c729: a base field set by setters of two subclasses, one closes a cycle and the other must stay plain; exception inner chains (`Exception._innerException` of a library exception never holding a program type it was not given); a CWT of two instantiations; a virtual setter |
+| 4 `split` | `shift-5-split` | `Memory/GroupSplit.cs` (new), `tests/Il2Wasm.IL.Tests/SplitChecks.cs` (new) | 1–3 for the self-compile; alone for the tests | c730–c739: the work pattern with no immortal root (a context that lives to the end, work objects pointing into it and at each other, let go phase by phase): every work object freed before the next phase, `live: 1` at the end; SplitChecks: the check's report on a split and an unsplit program; f740–f744: a compiler-shaped program (a type-system side, a work side, object operands, a reflection setter reached) whose sides split |
 
-Pieces 1–3 change sets and keys; piece 4 reads them and owns the check that says whether the split holds. Pieces 1, 2
-and 3 can be verified alone with the suites; the self-compile's split needs all four, and the design lead runs it as
-the pieces merge.
+Hooks asked of shift 2 (posted in `shift-2` with the stub commit): **A** Groups.cs closes `ReflectionSettable(f)` hubs
+only; **B** Solver.cs's Persistent refuses `ReflectionSettable(f)` fields only; **C** Groups.cs reads `HoldsTyped` and
+expands wide sets where it reads Top as the declared cone; **D** Groups.cs calls `GroupSplit.Check(S, facts)` after the
+components. Each is a few lines; each is byte-identical against the stub.
+
+Order: pieces 1, 2, 3 and 4 start together on the stubs. The self-compile's split needs 1–3 merged and hooks A and C;
+the design lead runs it at each merge and posts the report in `shift-5`.
 
 ## 6. Risks
 
-- **Compile time and memory.** Holder keys multiply field keys by holder types (bounded by the number of (type, field)
-  slots of the program: about 10,660 types here). Wide sets cost little (8 ints). Budget: a few percent; each piece
-  measures the self-compile's `mem:` and `groups:` lines before and after, and the IL suites' wall time.
-- **Soundness of the reflection scope**: a FieldInfo made by a path the reflection table does not cover (e.g.
-  `RuntimeFieldHandle` from `ldtoken` of a field, `TypedReference.MakeTypedReference`). Piece 1 enumerates every
-  `FieldInfo` source in CoreLib's reflection code and makes each either covered or "every field" (today's rule).
-- **Consumers of exact sets.** A wide set read as exact would be unsound. Mitigation: the stub of 3.2 makes `Items`
-  of a wide set throw in checked builds of the compiler (`IL2WASM_WIDE_CHECK=1`), and `ExactOrTop` is the default for
-  every consumer piece 2 does not teach.
-- **Shift 2 overlap.** Shift 2 rewrites ownership inference, which reads the type sets. Wide sets and holder keys
-  change what `HoldsIds` returns (more precise, never less sound). Posted to the `lead` thread with this design.
-- **It may not be enough.** If the split check still fails after the four pieces, the report names the remaining
-  hubs; a real edge of il2wasm's code is fixed in il2wasm (2.5), an imprecision gets a fifth piece. The measurement
-  of 1.2 stands either way and is the proof-3 baseline.
-- **Run time.** Fewer `Link` stores and more `Plain` ones only speed the modules up; bench-ab and frames-ab are run on
-  the merge anyway.
+- **Compile time and memory.** Holder keys multiply field keys by holder types, bounded by the (type, field) pairs of
+  the program; only fields of classes with more than one constructed type are split. Wide sets add 8 ints to a
+  saturated variable. Budget: a few percent; each piece reports the self-compile's `mem:` and `groups:` lines and the
+  IL suites' wall time before and after.
+- **The reflection scope may be wide in the self-compile itself.** If a query of il2wasm's own code cannot be
+  followed, the records keep every constructed user type's fields, which is il2wasm's whole type system. Piece 1
+  first reports which reached call is the setter's caller and which query is unresolved; piece 0's DebugInfo change
+  (2.5) removes the one known user.
+- **Soundness of the reflection scope**: a FieldInfo made by a path the records do not cover (`ldtoken` of a field,
+  `TypedReference.MakeTypedReference`, `RuntimeFieldHandle` from a made generic). Piece 1 enumerates every `FieldInfo`
+  source in CoreLib's reflection code and makes each either covered or "every field" (today's rule).
+- **Consumers of exact sets.** A wide set read as exact would be unsound. `HoldsIds` keeps answering null (Top) for a
+  wide set; only code that asks `HoldsTyped` sees one.
+- **Seams.** Shift 2 owns Groups.cs, Facts.cs, Solver.cs, Summary.cs, Canon.cs (hooks A–D above, asked in its thread);
+  shift 4 owns IlContext.cs (asked only if 2.5's PreinitState edge remains); shift 6 owns IlCompiler.cs and replaces the
+  rounds (2.6), and its `values` piece makes a new `Reach/Dataflow/TypeSets.cs` for value facts: `Memory/TypeSets.cs`
+  stays a separate file, ours (posted in the `lead` thread).
+- **It may not be enough.** If the check still fails after the pieces, its report names the remaining keys; a real
+  edge of il2wasm's code is fixed in il2wasm (2.5), an imprecision gets a fifth piece. The measurement of 1.2 stands
+  either way as the proof-3 baseline.
+- **Run time.** Fewer `Link` stores and more `Plain` ones should only speed the modules up; bench-ab and frames-ab are
+  run at the merge anyway.
 
-## 7. The workflow (piece 0)
+## 7. The workflow (piece 0, done)
 
-selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to main, never cancelled on main. Now:
+selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to main, never cancelled on main. Now
+(`.github/workflows/selfhost.yml` on `work/shift-5`):
 
-- `ubuntu-latest` (4 cores, 16 GB: the container's shape; the self-compile measured in 1.1 fits), `timeout-minutes: 75`,
-  the self-compile under `timeout 2700` and `DOTNET_GCHeapHardLimit` 11 GiB, the self-hosted runs under
-  `node tools/watch-run.mjs` limits.
-- Runs on push to main only when `src/**` changes, and a newer push to main cancels an older run (the latest main is the
-  one that matters; the integrator dispatches it by hand when it needs a specific commit).
-- Adds the NativeAOT-LLVM column (Emscripten cached as bench.yml does) and writes the three-way table to the step
-  summary, so proof 3 is measured on every self-host run.
+- `ubuntu-latest` (4 cores, 16 GB, the container's shape), `timeout-minutes: 75`, the self-compile step limited to 45
+  minutes under an 11 GiB heap cap with its `mem:`/`groups:` lines and peak RSS in the step summary, the comparison
+  step limited to 20 minutes.
+- Runs on a push to main only when the compiler, the host or the self-host tools change; a newer push cancels an
+  older run on main too (the latest main is the one to measure; a specific commit is dispatched by hand).
+- Adds the NativeAOT-LLVM column (Emscripten cached as bench.yml does) with `tools/selfhost-naot.mjs`, so proof 3 is
+  measured on every self-host run, and uploads the JSON.
