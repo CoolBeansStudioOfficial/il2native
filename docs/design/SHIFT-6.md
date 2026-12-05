@@ -114,6 +114,21 @@ greatest one, whatever the order. Every fact-guarded rewrite must keep this (a r
 fact is not allowed); the engine checks it in `IL2WASM_DATAFLOW_CHECK=1` builds (a redone import's dependencies ⊇ the
 previous ones; its contributions ⊑ the previous ones).
 
+**The one allowed loss (ruled 2026-12-05 on impl-6-core's measurement): a call replaced by its callee's value.** To
+know a callee's return the callee must be marked; once the return is known the caller may fold the call (a constant
+return, a pure call), and the caller no longer depends on the callee. That is inherent to fused returns. So:
+- the check accepts that a node processed again loses `MethodNode(c)` **only** when the node read c's return cell
+  (`'r'`, or the pure-call cell) in that processing and the cell is no longer Top; any other loss stays an error;
+- `Result.IsLive(n)`: the nodes the roots reach through each node's **last** dependencies. A node marked earlier and no
+  longer depended on is not live; its contributions stay in the cells (that only weakens facts, so it is sound);
+  lowering lowers the live set, the graph writes not-live nodes as `L` lines, size-keep ignores them;
+- folding a call away is allowed only where it is today (the callee's value is its value at every return and the call
+  has no other effect: PureCalls, constant returns of side-effect-free bodies); the engine does not widen that.
+The two other kinds impl-6-core found are not exceptions; they are sources reading Top pessimistically, fixed at the
+source (`values`): a branch whose condition is Top is not executable (the import keeps neither arm until it is
+decided), and a call on a receiver that is Top is not executable (no object yet), so a slot use never turns into a
+direct call by descending.
+
 **Ranges** need a widening to terminate: a range cell that descends more than 3 times goes to Bottom (or to the type's
 full range), as RyuJIT's assertion prop and SCCP implementations do. Because widening is order-dependent, the engine's
 order is deterministic (2.6).
