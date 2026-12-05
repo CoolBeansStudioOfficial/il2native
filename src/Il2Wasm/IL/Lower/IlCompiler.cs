@@ -154,6 +154,8 @@ public sealed partial class IlCompiler
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
+        // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
+        if (s_dataflow && _round == 0) DataflowProbe(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -198,6 +200,21 @@ public sealed partial class IlCompiler
         var one = Emit(only);
         FinalTypes = FinalTypeMap(); FinalEscape = _escape;
         return one;
+    }
+
+    static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
+
+    /// <summary>The prototype's probe (docs/design/SHIFT-6.md 4.1): a compiler of its own, whose imports read no facts, reached by
+    /// the dataflow engine from the entry and the exports.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    void DataflowProbe(MethodDesc? entry)
+    {
+        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        CarryOver(x);
+        var roots = new List<MethodDesc>();
+        if (entry != null) roots.Add(entry);
+        foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) roots.Add(m);
+        Il2Wasm.IL.Reach.Dataflow.MethodSource.Probe(x, roots);
     }
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
