@@ -18,10 +18,12 @@ constructor is interpreted at compile time when that is safe, and its statics be
   from the run-time constructor): a `throw` (so a constructor that throws is never preinitialized), a call to a native or
   intrinsic method, a delegate or any code pointer, a store into another type's statics or a read of its non-readonly ones,
   an object of another type's constructor that it would change or whose mutable fields it would read, a class with a
-  finalizer, a type in `Il2Wasm.Runtime`, explicit layout or inline arrays, a type whose own constructor is not
+  finalizer, an object of a type in `Il2Wasm.Runtime` (the runtime's own static constructors are interpreted like
+  any other's unless `IL2WASM_NO_RUNTIME_PREINIT=1`), explicit layout or inline arrays, a type whose own constructor is not
   preinitializable (nested constructors must be), a constructor longer than the limits, a `Type` object left in the data
   (RuntimeType objects are made at run time), a NaN in the data (the float store's canonicalization, SPEC 7.3, stays the
-  store's), spans (not modelled).
+  store's), spans (not modelled), a reference static that lowered code writes (the round before's facts,
+  `RoundFacts.Written`).
 - **Emission** (`Emit.cs`). A preinitialized type's static blocks are initial data in the data segment (no zeroed block, no
   init flag), each object a data blob with the runtime's header `{count -1, type id, hash 0}` and its fields or elements at
   the layout's offsets, strings the module's literals (one per text) or blobs of their own. Types are `Constructed` (so
@@ -58,6 +60,8 @@ constructor is interpreted at compile time when that is safe, and its statics be
 | `IL2WASM_NO_PREINIT=1` | nothing is preinitialized (every cctor lazy, no facts from it) |
 | `IL2WASM_NO_PREINIT_FACTS=1` | preinitialize, give the constant propagation no static or field facts from it |
 | `IL2WASM_NO_NONNULL_RETURNS=1` | no non-null return inference |
+| `IL2WASM_NO_RUNTIME_PREINIT=1` | the runtime's own classes (`Il2Wasm.Runtime`) keep their static constructors lazy |
+| `IL2WASM_NO_PREINIT_WRITTEN_CHECK=1` | preinitialize a type even when lowered code writes one of its reference statics |
 | `IL2WASM_NO_PREINIT_INLINE=1` | the IR inliner does not treat a preinitialized type's static constructor as already run |
 | `IL2WASM_PREINIT_ONLY=text` | only types whose name contains the text (bisecting) |
 | `IL2WASM_PREINIT_TRACE=file` | each type's outcome and the reason for each one left lazy (with the first frames of the interpretation) |

@@ -38,7 +38,8 @@ only shape the encoded module run in the last round alone (`PlanContext.FinalRou
 the rounds by one monotone worklist (`Lower/Worklist.cs`), and `IL2WASM_IL_SOLVE_ROUNDS=1|2` makes the early rounds
 solve-only; both are experiments. `IL2WASM_IL_ROUNDS_TRACE=1` prints each round.
 
-A round has three phases (`Lower/Phases.cs`, docs/MEMORY-IR.md 1.2):
+A round has three phases (`Lower/IlCompiler.cs`, with `ImportMethod` and `PlanMethod` in `Lower/Phases.cs`;
+docs/MEMORY-IR.md 1.2):
 
 1. **Reach** (`ReachPhase`). From the roots, every reachable method is imported (`ImportMethod`: IL to the SSA IR, the
    constant propagation, the import's facts) and summarized. Nothing is lowered. Intrinsics, P/Invokes and
@@ -64,7 +65,7 @@ Environment variables the compiler reads. The ones that change behaviour are mea
 | `IL2WASM_MEM_NAIVE=1` | The naive ownership plan (`Ir/Ownership.cs`) instead of the planner: the baseline the removal share is measured against. Not shipped. |
 | `IL2WASM_NO_IR_INLINE=1` | No IR inliner. |
 | `IL2WASM_VERIFY=1` | The pairing verifier (always on in a Debug build of the compiler). |
-| `IL2WASM_IL_CHECKED=1` | The checked build (tests; `CompileOptions.Checked`). |
+| `IL2WASM_IL_CHECKED=1` | The checked build (`Lower/Checks.cs`); read by the test harness, the compiler's switch is `CompileOptions.Checked`. |
 | `IL2WASM_NO_CANONICAL=1` | No shared canonical generics (section 4). |
 | `IL2WASM_IL_NO_OPT=1` | Skip the back end's passes. |
 | `IL2WASM_IL_BODY=name` | Print the WASM bodies of the functions whose name contains `name`. |
@@ -86,7 +87,8 @@ output is byte-identical to the switch off (hello, bench).
   form (`Dictionary<__Canon,int>`) has at least one `__Canon` and concrete other arguments; shared generic structs likewise.
 - *Exact ids*: a class template has a hidden 4-byte word after its fields holding the exact type id
   (`IlContext.HiddenIdOffset`); the header id is the template, so dispatch, destroy and static casts need no per-instance
-  tables. `rt.exact_tid(obj)` reads the exact id. Ids at or above the static count are dynamic (`Boundary/DynTypes.cs`).
+  tables. `rt.exact_tid(obj)` reads the exact id. Ids at or above the static count are dynamic
+  (`src/Il2Wasm/Upstream/System.Private.CoreLib/Boundary/DynTypes.cs`).
 - *Records*: one per (definition, arguments), interned, in raw memory; the program own instance is preferred. The
   `CanonInfo` blob lists the templates and, per definition, a type-expression spec (type parameter, constant id, instance,
   array, method parameter) for base and interfaces. The table functions `rt.type_<kind>_by_id` fall back to `DynTypes.Entry`
@@ -121,7 +123,7 @@ done.
 arguments), shared generic structs and partly canonical forms, arrays of made instances (rank 1), delegates and function
 pointers to static and generic methods, instance generic methods as delegate targets, reflection on made types and
 methods, per-thread contexts, cycles (canonical-typed values are unknown reference types). Tests: f177 to f189, f193,
-c200, t200, t201.
+f197, f198, f200, f213, c220, t201 to t204.
 
 **Not supported (a clear `PlatformNotSupportedException`, never a wrong result):** value-type arguments not known at compile
 time (as in NativeAOT); arrays of value-type elements of non-canonical structs and arrays above rank one; raw function

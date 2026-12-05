@@ -19,7 +19,7 @@ il2wasm <project | directory | assembly> -o <module.wasm> [--checked] [--framewo
 - The roots: `Main`; when the program has none, its exports, the `[UnmanagedCallersOnly(EntryPoint = ...)]` methods of
   the main assembly and of every non-framework assembly next to it (a package can carry exports). A library with
   neither is an error. `-r` adds one more assembly (its exports are roots too).
-- The project's `runtimeconfig.json` feature switches are read as before.
+- The project's `runtimeconfig.json` feature switches (`configProperties`) are read (`src/Il2Wasm/IL/Reach/Substitutions.cs`).
 
 Packages are IL like the project's own code; nothing about a package is special.
 
@@ -71,9 +71,11 @@ none). A program's own libraries come from its packages, as in section 2.
 
 ## 4. Tests
 
-`node tools/packages.mjs [native|managed|json] [--checked-only|--shipped-only]` builds the native library twice
-(WASM, and a Windows DLL for the oracle), packs it with its managed wrapper into a local feed, runs each probe under
-.NET (the oracle), compiles it with `il2wasm <project>`, and compares byte for byte, as shipped and checked.
+`node tools/packages.mjs [native|managed|json|stj|markdig|di|diopen]... [--checked-only|--shipped-only]` (default:
+`native managed`; output under `tests/out/packages`) runs each probe under .NET (the oracle), compiles it with
+`il2wasm <project> --no-build`, and compares byte for byte, as shipped and checked. For `native` it first builds the
+native library twice with Emscripten's clang (`$EMSDK`, default `C:/tools/emsdk`): WASM, and a Windows DLL for the
+oracle; and packs it with its managed wrapper into a local feed.
 
 - `native`: `tests/Packages/PInvokeProbe`: scalars, bool, char, strings, arrays, `ref`, structs by value and result,
   pointers, `LibraryImport`, a missing entry point and a missing library.

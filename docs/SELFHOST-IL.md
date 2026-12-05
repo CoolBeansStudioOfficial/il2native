@@ -3,7 +3,7 @@
 il2wasm (`src/Il2Wasm.Cli`, with its compiler assemblies) compiled by itself to WebAssembly, and run on a
 program. Its output module is compared with the .NET build's byte for byte (`tools/selfhost-il.mjs`).
 
-## Recipe (Windows, Git Bash; the numbers are from the desk machine, 24 cores, one heavy job at a time)
+## Recipe (the numbers are from a Windows desk machine, 24 cores, one heavy job at a time)
 
 1. `dotnet build -c Release src/Il2Wasm.Cli tools/selfhost-il/Csc`
 2. `node tools/build-corelib.mjs` (the framework: `artifacts/framework`; rebuilt whenever
@@ -20,10 +20,10 @@ program. Its output module is compared with the .NET build's byte for byte (`too
      12 GB heap cap, six rounds (`IL2WASM_MEM_TRACE=1` reports each phase).
    - `IL2WASM_NAMES=1` adds the function names to the module (traps then name the compiler's method); it changes
      the module, not the programs it compiles.
-4. Run it (node; the module sees the host's files under one root, `IL2WASM_FS_ROOT=C:/`, so paths are given without the
-   drive):
+4. Run it (node; the module sees the host's files under one root, `IL2WASM_FS_ROOT`, else the current directory; on
+   Windows `IL2WASM_FS_ROOT=C:/` and paths are given without the drive):
 
-       IL2WASM_FS_ROOT=C:/ node --stack-size=4000 host/run.mjs il2wasm.self.wasm main -- \
+       IL2WASM_FS_ROOT=/ node --stack-size=4000 host/run.mjs il2wasm.self.wasm main -- \
            /path/prog.dll -o /path/prog.wasm --framework /path/artifacts/framework
 
    Do not set `IL2WASM_MEM_TRACE` for this run: the trace reads `Process`, which is not available in the module.
@@ -36,7 +36,8 @@ The self-hosted module is run with `IL2WASM_PROCESSORS=1` (tools/selfhost-il.mjs
 `Parallel.For` over the functions (`WasmModule.EachFunction`) would otherwise ask the host for a thread the module cannot make
 (`__thread_entry is not a function`). The passes then run in order, to the same module.
 
-Limits for any of these: the heap cap above, a timeout and a cap on private bytes (`node tools/watch-run.mjs`), and
+Limits for any of these: the heap cap above, and a timeout and a cap on private bytes (`node tools/watch-run.mjs --gb N
+--timeout S -- command...`; the memory cap works on Windows only, elsewhere only the timeout applies).
 
 ## Roslyn (the C# compiler) as a second program
 
@@ -78,8 +79,8 @@ about twice the size of il2wasm's, and the build takes several times as long.
 - `IL2WASM_MEM_TRACE=1`: the compiler's phase and memory report (not in the self-hosted run).
 - `IL2WASM_NAMES=1`: function names in the module. `node tools/wasm-stack.mjs` and `node tools/selfstack.mjs` show where
   a module that hangs or traps is; `node tools/wasm-sections.mjs` gives its section sizes.
-- `IL2WASM_MEMSTATS=1` (read by `host/run.mjs`; threaded builds): a heap walk at each doubling of the memory, and at the
-  end the holders of each `IlCompiler` (`MsRefs`) and each drop check that walked 2,000 members or more (`MsDropNote`).
+- `IL2WASM_MEMSTATS=1` (set when compiling; the module exports `il2wasm_memstats`, which `host/run.mjs` calls at the
+  end): a heap walk at each growth of the memory, and at the end the holders of each `IlCompiler` (`MsRefs`) and each drop check that walked 2,000 members or more (`MsDropNote`).
 - The group analysis (`Memory/Groups.cs`): `IL2WASM_GROUPS_MINCUT=1` prints the minimum edge cut between the type system
   and the round, and `IL2WASM_GROUPS_LASTHOPS=1` the last hubs of the paths between them. `IL2WASM_SITE_GROUPS=1` (with
   `IL2WASM_SITE_HEAP=N`, `IL2WASM_SITE_GROUPS_REPORT` and `IL2WASM_SITE_TOKENS_TRACE`) builds an allocation-site graph.
