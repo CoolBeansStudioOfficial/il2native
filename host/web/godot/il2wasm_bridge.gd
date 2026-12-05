@@ -37,6 +37,7 @@ func _init() -> void:
 # the engine's frame: stock Godot calls the managed frame callback once a frame (CSharpLanguage::frame)
 func _process(_delta: float) -> void:
 	if active:
+		_js.frameEnd()
 		_js.frame()
 
 

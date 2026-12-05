@@ -150,7 +150,7 @@ export async function check(args) {
       console.log('check: the game answers the keyboard in the engine');
       return finish(0);
     }
-    const r = JSON.parse(await evaluate('JSON.stringify({ build: proof5.build, error: proof5.error, log: proof5.log, ran: proof5.ran, calls: proof5.calls, rounds: proof5.rounds, output: proof5.output.slice(-6000), isolated: crossOriginIsolated, cores: navigator.hardwareConcurrency })'));
+    const r = JSON.parse(await evaluate('JSON.stringify({ build: proof5.build, error: proof5.error, log: proof5.log, ran: proof5.ran, calls: proof5.calls, rounds: proof5.rounds, frames: proof5.frames, output: proof5.output.slice(-6000), isolated: crossOriginIsolated, cores: navigator.hardwareConcurrency })'));
     const stats = server.stats();
     writeFileSync(join(outDir, 'browser-output.txt'), r.output ?? '');
     if (r.error) failure += `the page failed: ${r.error}\n`;
@@ -183,6 +183,12 @@ export async function check(args) {
       const expected = readFileSync(join(project, opt.panic ? 'oracle-calls-panic.txt' : 'oracle-calls.txt'), 'utf8').replaceAll('\r\n', '\n').split('\n');
       if (expected.at(-1) === '') expected.pop();
       writeFileSync(join(outDir, 'browser-calls.txt'), r.log.join('\n') + '\n');
+      if (r.frames?.length) {
+        // the scripts' time per engine frame (host/web/godot-web.mjs): the module's own and the engine's answers
+        writeFileSync(join(outDir, 'browser-frames.json'), JSON.stringify(r.frames));
+        const st = (xs) => { const v = [...xs].sort((a, b) => a - b); const q = (p) => v[Math.min(v.length - 1, Math.floor(p * v.length))]; return `mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3)}, median ${q(0.5).toFixed(3)}, p99 ${q(0.99).toFixed(3)}, worst ${v.at(-1).toFixed(3)} ms`; };
+        console.log(`check: the scripts' time per frame over ${r.frames.length} frames: all ${st(r.frames.map((f) => f.total))}; the module's own (less the engine's answers) ${st(r.frames.map((f) => f.total - f.engine))}`);
+      }
       console.log(`check: played in the engine: ${r.log.length} log lines (${r.calls} engine calls from the module, ${r.rounds} round trips to the engine), the oracle has ${expected.length}; log at ${join(outDir, 'browser-calls.txt')}`);
       const diff = compareLogs(expected, r.log);
       if (diff) failure += `engine calls differ from stock Godot's:\n${diff}`;

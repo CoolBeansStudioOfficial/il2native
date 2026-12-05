@@ -52,7 +52,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
 3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
    mode is a measurement mode, not shipped.
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
-   tests/Godot/*/README.md). Also open: MSBuild restore in the browser.
+   tests/Godot/*/README.md). Proof 5 on the IL front end (work/proof5, 2026-12-05): the stock Godot 4.7.2 .NET project
+   compiled by il2wasm from its project and played in the stock web template in headless Chromium, its engine-call log
+   equal to stock Godot .NET's (`node tools/proof5.mjs ci`). Still open for it: the build in the browser, a speed
+   comparison with NativeAOT, the error output's stack-trace details, the module's size (24 MB); its README lists them.
+   Also open: MSBuild restore in the browser.
 5. **Finalizer thread identity (SPEC 4.4) is not implemented.** Inside an inline finalizer, `Thread.CurrentThread`
    should report a finalizer thread (ManagedThreadId 2, its own thread statics). A finalizer that would block on a lock
    the interrupted code holds, or that lets an exception escape, should be reported to the host and end the instance.

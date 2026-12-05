@@ -7,7 +7,7 @@ An il2wasm module imports its memory (`env.memory`, shared when it has threads) 
 |---|---|---|
 | Node | `run.mjs` (entry), `engine.mjs`, `fs.mjs`, `http.mjs` + `io.mjs`, `spawner.mjs` + `worker.mjs` | console, time, files (a directory of the machine as `/`), HTTP, threads |
 | Browser | `web/run-module.mjs` (page), `web/module-worker.mjs`, `web/il2wasm-web.mjs`, `web/vfs.mjs`, `web/server.mjs` | console, time, files in memory (packs), threads from a fixed pool; no HTTP yet |
-| Godot | `godot-bridge.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | the `godot.*` imports (GodotSharp's `NativeFuncs`) |
+| Godot | `godot-bridge.mjs` + `table.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | stock GodotSharp's engine functions, handed to the game's `godotsharp_game_main_init` as a table of function pointers (tests/Godot/proof5_hello2d/README.md) |
 
 ## Threads: never start a thread from a busy worker
 

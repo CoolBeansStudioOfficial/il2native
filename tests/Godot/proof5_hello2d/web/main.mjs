@@ -93,6 +93,7 @@ async function play(wasm) {
   result.log = game.log;
   result.calls = game.bridge.calls;
   result.rounds = game.backend.round;
+  result.frames = game.frames.slice(1); // (the first entry: the start, before the first frame)
   // stock Godot .NET's log of the same input (the site has a copy): the verdict on the page, for a person watching
   // (check/browser.mjs compares again on its own side)
   const oracle = await fetch(drive === 'panic' ? 'oracle-calls-panic.txt' : 'oracle-calls.txt');

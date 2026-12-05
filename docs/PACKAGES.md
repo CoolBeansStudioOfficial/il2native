@@ -104,3 +104,16 @@ the program uses next to the module and lists them in the `il2wasm.hostimports` 
 which are roots. Nothing about it is special to one package: a web framework, an engine package and a test use the
 same path, and a host that wants a module to have less supplies other functions. Check: `node tools/host-imports-check.mjs`
 (tests/Packages/HostImportProbe, shipped and checked).
+
+## A host's function table (a module with no Main)
+
+A module with no `Main` is embedded by a host that calls its exports. Such a module also exports its function table as
+`__indirect_function_table`, with no greatest size, and the heap pair `il2wasm_native_alloc(size)` /
+`il2wasm_native_free(address)` (`NativeMemory.AlignedAlloc` at 16, and its free). A function pointer of the program is
+an index into the table: the host calls one with `table.get(index)(...)` (an `[UnmanagedCallersOnly]` method's pointer,
+such as a callback table the program fills in), and hands the program its own functions as function pointers by
+putting them into the table (`host/table.mjs`: a JavaScript function wrapped by a generated module that gives it the
+exact type of the call through the pointer). A call through a `delegate* unmanaged<...>` has il2wasm's wasm signature
+for it: each parameter by its kind (integers up to 32 bits, pointers, byrefs and references as i32; 64-bit integers
+i64; float f32; double f64; a struct by address), a struct result through a buffer the caller passes last. Stock
+GodotSharp's start is the user (tests/Godot/proof5_hello2d: the engine's `NativeFuncs` table, `tools/GodotAbi`).
