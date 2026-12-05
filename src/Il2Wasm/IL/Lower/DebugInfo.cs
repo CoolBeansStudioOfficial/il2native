@@ -163,7 +163,7 @@ public sealed partial class IlCompiler
         if (def.Instantiation.Length > 0) sb.Append('[').Append(string.Join(",", Enumerable.Range(0, def.Instantiation.Length).Select(i => ((GenericParameterDesc)def.Instantiation[i]).Name))).Append(']');
         sb.Append('(');
         var sig = def.Signature;
-        var names = new string[sig.Length];
+        var names = new string?[sig.Length];
         var md = def.MetadataReader;
         foreach (var ph in md.GetMethodDefinition(def.Handle).GetParameters())
         {
@@ -174,7 +174,8 @@ public sealed partial class IlCompiler
         {
             if (i > 0) sb.Append(", ");
             sb.Append(ShortTypeName(sig[i], def));
-            sb.Append(" ").Append(names[i] ?? "");
+            // (a parameter with no Param row has no name, and .NET writes no space for it: StackTrace.ToString, ParameterInfo.Name null)
+            if (names[i] != null) sb.Append(" ").Append(names[i]);
         }
         sb.Append(')');
         return sb.ToString();
