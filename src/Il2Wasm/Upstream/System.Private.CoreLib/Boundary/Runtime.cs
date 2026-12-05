@@ -7093,20 +7093,6 @@ namespace Il2Wasm.Runtime
         /// <summary>A catch clause took the exception: its trace runs from the throw to the catching frame, as in .NET.</summary>
         public static void OnCatch(object ex) => CutTrace(ex, 1);
 
-        /// <summary>A type's static initializer failed: the runtime took the exception below the frame that touched
-        /// the type, so its trace ends at the initializer's frame (.cctor), as in .NET: it is the trace of the
-        /// TypeInitializationException thrown for it (taken first) that its own ends with, cut off.</summary>
-        public static void OnInitializerFailed(object inner, object wrapper)
-        {
-            // (the frames below the initializer are the wrapper's: the same stack, taken just after; by address, as
-            // a program that only throws has no string searching of its own)
-            var e = inner as Exception; var w = wrapper as Exception;
-            string? full = e?._fullTrace, outer = w?._fullTrace;
-            if (full == null || outer == null || outer.Length == 0) return;
-            int end = full.Length - outer.Length - 1;
-            if (end > 0 && Mem.LoadU16(StringData(full) + 2 * end) == 10) e!._stackTraceString = Prefix(full, end);
-        }
-
         static string Prefix(string s, int n)
         {
             int a = AllocString(n);
@@ -7121,17 +7107,21 @@ namespace Il2Wasm.Runtime
             if (ex is Exception e) e._asyncTop = true;
         }
 
-        static void CutTrace(object ex, int catching)
+        /// <summary>The exception's trace from the throw to the catching frame (`catching`: 1 the caller's, 0 the frame
+        /// under it); the exception (null: no Exception).</summary>
+        internal static Exception? CutTrace(object ex, int catching)
         {
-            if (ex is not Exception e || e._fullTrace == null) return;
+            if (ex is not Exception e) return null;
+            string? full = e._fullTrace;
+            if (full == null) return e;
             int keep = e._throwDepth - Engine.StackDepth() + catching;
-            string full = e._fullTrace;
-            if (keep <= 0) { e._stackTraceString = null; return; }
+            if (keep <= 0) { e._stackTraceString = null; return e; }
             // (the first `keep` lines; by hand: a program that only throws has no string searching of its own)
             int end = 0, lines = 0;
             for (int d = StringData(full); end < full.Length; end++)
                 if (Mem.LoadU16(d + 2 * end) == 10 && ++lines == keep) break;
             e._stackTraceString = end >= full.Length ? full : Prefix(full, end);
+            return e;
         }
 
         /// <summary>An item of a string.Format the compiler lowered (FormatLowering.cs): as string.Format formats it without a provider.</summary>
@@ -7488,8 +7478,12 @@ namespace Il2Wasm.Runtime
         /// <summary>A constructor Activator ran threw: the exception it passes on (wrapped, as reflection's invocations).</summary>
         public static object InvocationFailed(object inner) => new System.Reflection.TargetInvocationException(inner as System.Exception);
         /// <summary>The exception a failed static initializer leaves: thrown now and at every later access.</summary>
-        public static object TypeInitFailed(string typeName, object inner) =>
-            new System.TypeInitializationException(typeName, inner as System.Exception);
+        public static object TypeInitFailed(string typeName, object inner)
+        {
+            // (the runtime took the exception below the frame that touched the type: its trace ends at the initializer's
+            // frame, as .NET's does; the frames visible here are those of the code that touched it)
+            return new System.TypeInitializationException(typeName, Rt.CutTrace(inner, 0));
+        }
         public static void NullReference()
         {
             // (the exception is made without passing a safe point: the code that failed keeps what it borrowed)

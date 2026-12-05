@@ -650,7 +650,8 @@ sealed partial class FunctionLowering
                     E.Get(obj); E.Call(C.IsInstFn(h.CatchType)); E.If(); open = true;
                 }
                 // il-runtime: the catch took it: the exception's trace ends at this frame (DebugInfo.cs)
-                E.Get(obj); E.Call(C.OnCatchFn);
+                // (in an async method's MoveNext: it ends at an async frame, after which .NET's trace writes no "End of stack trace" line)
+                E.Get(obj); E.Call(IlCompiler.IsAsyncStateMachineMethod(_body.Method) ? C.OnAsyncCatchFn : C.OnCatchFn);
                 // il-runtime: an exception out of the handler lets the one in flight go (a rethrow hands it on)
                 {
                     int hx = E.AddLocal(ValType.ExnRef);
