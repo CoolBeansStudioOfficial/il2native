@@ -92,6 +92,9 @@ public sealed class MethodOwners
     public Prov[] ParamProv = [];
     public Prov ResultProv = Prov.Top;
     public AccessPath? ResultPath;
+    /// <summary>The result is fresh and its reachable slots hold only fresh or frozen values (Groups' isolated value;
+    /// shift 3's IsFreshResult, SHIFT-2.md 5.7).</summary>
+    public bool ResultIsolated;
     /// <summary>Sorted, at most 64 entries; past the cap one wild entry per key (today's Mods).</summary>
     public IReadOnlyList<SlotRef> Writes = [];
     /// <summary>The slots the method leaves cleared after reading them (2.4).</summary>
@@ -132,6 +135,11 @@ public sealed class OwnerFacts
     public MethodOwners Method(MethodDesc m) => MethodOwners.Top;
     public BodyOwners Body(PlanContext ctx) => BodyOwners.Top;
 
+    /// <summary>The take shape for any key, shared or not, from the whole-program solve without a plan (SHIFT-2.md 5.7,
+    /// shift 3's IOwnershipFacts.TakeAt forwards here): the same answer as BodyOwners.TakeOverwrite.</summary>
+    public Node? TakeOverwrite(MethodDesc m, Node load) => null;
+    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(MethodDesc m, Node load) => [];
+
     /// <summary>May the two paths denote the same object (2.2)?</summary>
     public bool MayAlias(AccessPath a, AccessPath b, BodyOwners where) => true;
 
@@ -143,4 +151,221 @@ public sealed class OwnerFacts
     }
 
     public string Dump(MethodDesc? m = null) => "owners: top (stub)";
+
+    static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_OWNERS_TRACE") == "1";
+
+    /// <summary>The prototype's report (Solver.Solve calls it): IL2WASM_OWNERS_TRACE=1 only.</summary>
+    internal static void TraceSolve(ProgramSolution sol)
+    {
+        if (!s_trace) return;
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        var text = new UniqueProto(sol).Run();
+        Console.Error.Write(text);
+        Console.Error.WriteLine($"owners(proto): {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms");
+    }
+}
+
+/// <summary>PROTOTYPE (design lead, docs/design/SHIFT-2.md 2.3): the per-key Unique/Shared solve with interprocedural
+/// argument and result provenance, run only for its report (IL2WASM_OWNERS_TRACE=1, from Solver.Solve). Nothing reads its
+/// answer yet; piece 1 grows it into OwnerFacts. Known gaps, each a TODO of piece 1: struct values with references are not
+/// followed (their stores are skipped), address stores (StInd) and block copies (Array.Copy, Memmove) only counted, takes
+/// not recognized (a take stored elsewhere is a copy here: conservative), VarLd joins every store of its slot.</summary>
+sealed class UniqueProto
+{
+    readonly ProgramSolution _sol;
+    readonly SetPool _pool;
+    readonly Dictionary<MethodDesc, Prov[]> _params = new();
+    readonly Dictionary<MethodDesc, Prov> _results = new();
+    readonly Dictionary<int, string> _shared = new();
+    readonly HashSet<int> _seen = [];
+    readonly HashSet<MethodDesc> _called = [];
+    int _unplaced, _copies;
+    bool _changed;
+
+    public UniqueProto(ProgramSolution sol) { _sol = sol; _pool = sol.Pool; }
+
+    static bool IsRef(Node n) => n.Kind == VK.Ref;
+
+    Prov[] ParamsOf(MethodDesc m)
+    {
+        if (!_params.TryGetValue(m, out var a))
+        {
+            a = new Prov[m.Signature.Length + (m.Signature.IsStatic ? 0 : 1)];
+            Array.Fill(a, Prov.Detached);
+            _params[m] = a;
+        }
+        return a;
+    }
+
+    void JoinParam(MethodDesc m, int i, Prov p)
+    {
+        var a = ParamsOf(m);
+        if (i >= a.Length) return;
+        var j = a[i].Join(p, _pool);
+        if (!j.Equals(a[i])) { a[i] = j; _changed = true; }
+    }
+
+    void Share(int key, string why)
+    {
+        if (_shared.TryAdd(key, why)) _changed = true;
+    }
+
+    public string Run()
+    {
+        var methods = _sol.Methods.Items.ToArray();
+        // (methods called from code the solve does not see: function pointers, finalizers, exports, the entry; any method
+        // no planned site calls is decided after the first pass)
+        for (int pass = 0; pass < 50; pass++)
+        {
+            _changed = false;
+            foreach (var m in methods)
+                if (_sol.HeldBody(m) is { } body) Scan(m, body);
+            if (pass == 0)
+                foreach (var m in methods)
+                    if (!_called.Contains(m) || m.IsFinalizer || m.IsVirtual)
+                    {
+                        var a = ParamsOf(m);
+                        for (int i = 0; i < a.Length; i++) a[i] = a[i].Join(Prov.Top, _pool);
+                        _changed = true;
+                    }
+            if (!_changed) break;
+        }
+        var sb = new System.Text.StringBuilder();
+        int uniq = _seen.Count(k => !_shared.ContainsKey(k));
+        sb.AppendLine($"owners(proto): {_seen.Count} counted keys stored, {uniq} Unique ({(_seen.Count == 0 ? 0 : 100.0 * uniq / _seen.Count):F1}%), {_shared.Count} Shared; {_unplaced} address stores and {_copies} block copies not placed (prototype)");
+        foreach (var k in _seen.OrderBy(k => _sol.Keys[k].ToString(), StringComparer.Ordinal))
+            sb.AppendLine("owners(proto):   " + (_shared.TryGetValue(k, out var w) ? "Shared  " + _sol.Keys[k] + "   <- " + w : "Unique  " + _sol.Keys[k]));
+        return sb.ToString();
+    }
+
+    void Scan(MethodDesc m, Body body)
+    {
+        var memo = new Dictionary<Node, Prov>();
+        var varStores = new Dictionary<int, List<Node>>();
+        foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.Op == Opc.VarSt && n.A.Length > 0) { if (!varStores.TryGetValue((int)n.I, out var l)) varStores[(int)n.I] = l = []; l.Add(n.A[0]); }
+        var inProgress = new HashSet<Node>();
+        Prov Of(Node n)
+        {
+            if (memo.TryGetValue(n, out var p)) return p;
+            if (!inProgress.Add(n)) return Prov.Detached; // (a phi cycle: the other inputs decide; the outer pass repeats)
+            p = Compute(n);
+            inProgress.Remove(n);
+            memo[n] = p;
+            return p;
+        }
+        Prov Compute(Node n)
+        {
+            switch (n.Op)
+            {
+                case Opc.LdNull: case Opc.LdStr: case Opc.Const: case Opc.TypeOf: case Opc.LdToken:
+                case Opc.NewObj: case Opc.NewArr: case Opc.Box: case Opc.LdFtn: case Opc.LdVirtFtn:
+                    return Prov.Detached;
+                case Opc.LdFld when n.X is FieldDesc f:
+                    return new Prov(_pool.Of([_sol.Keys.Intern(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f))]), 0, false);
+                case Opc.LdSFld when n.X is FieldDesc sf:
+                    return new Prov(_pool.Of([_sol.Keys.Intern(MemKey.Static(sf))]), 0, false);
+                case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at:
+                    return new Prov(_pool.Of([_sol.Keys.Intern(MemKey.Elem(at.ElementType))]), 0, false);
+                case Opc.CastClass: case Opc.IsInst:
+                    return n.A.Length > 0 ? Of(n.A[0]) : Prov.Top;
+                case Opc.Phi:
+                {
+                    var p = Prov.Detached;
+                    foreach (var a in n.A) p = p.Join(Of(a), _pool);
+                    return p;
+                }
+                case Opc.VarLd:
+                {
+                    var p = Prov.Detached;
+                    if (varStores.TryGetValue((int)n.I, out var l)) foreach (var v in l) p = p.Join(Of(v), _pool);
+                    return p;
+                }
+                case Opc.Arg:
+                    return n.I < 32 ? new Prov(IdSet.Empty, 1u << (int)n.I, false) : Prov.Top;
+                case Opc.Call when n.X is MethodDesc cm:
+                {
+                    if (n.A.Length == 1 && cm.GetName() == "As" && cm.OwningType is MetadataType ut && ut.GetName() == "Unsafe") return Of(n.A[0]);
+                    var p = Prov.Detached;
+                    var targets = _sol.CallTargets(n);
+                    if (targets.Count == 0) return Prov.Top;
+                    foreach (var t in targets)
+                    {
+                        if (!_sol.Covers(t) || _sol.HeldBody(t) == null) return Prov.Top;
+                        var r = _results.GetValueOrDefault(t, Prov.Detached);
+                        p = p.Join(new Prov(r.Keys, 0, r.Unknown), _pool);
+                        for (int i = 0; i < 32 && i < n.A.Length; i++) if ((r.Args & (1u << i)) != 0) p = p.Join(Of(n.A[i]), _pool);
+                    }
+                    return p;
+                }
+                default:
+                    return Prov.Top;
+            }
+        }
+        // (an Arg atom of this method: what its callers pass)
+        Prov Resolve(Prov p)
+        {
+            if (p.Args == 0) return p;
+            var r = new Prov(p.Keys, 0, p.Unknown);
+            var a = ParamsOf(m);
+            for (int i = 0; i < 32 && i < a.Length; i++) if ((p.Args & (1u << i)) != 0) r = r.Join(a[i], _pool);
+            return r;
+        }
+        var storedAt = new Dictionary<Node, int>();
+        void Store(Node site, int key, Node v)
+        {
+            _seen.Add(key);
+            if (v.Op is Opc.LdNull or Opc.LdStr) return;
+            var p = Resolve(Of(v));
+            if (p.Unknown) Share(key, "a value of unknown origin stored in " + m + " (" + v.Op + ")");
+            foreach (int k in p.Keys.Items)
+            {
+                Share(key, "a copy of " + _sol.Keys[k] + " stored in " + m);
+                Share(k, "copied into " + _sol.Keys[key] + " in " + m);
+            }
+            var root = v;
+            while (root.Op is Opc.CastClass or Opc.IsInst && root.A.Length > 0) root = root.A[0];
+            if (storedAt.TryGetValue(root, out var other)) { Share(key, "one value stored twice in " + m); Share(other, "one value stored twice in " + m); }
+            else storedAt[root] = key;
+        }
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+            {
+                switch (n.Op)
+                {
+                    case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1 && IsRef(n.A[1]):
+                        Store(n, _sol.Keys.Intern(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f)), n.A[1]);
+                        break;
+                    case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0 && IsRef(n.A[^1]):
+                        Store(n, _sol.Keys.Intern(MemKey.Static(sf)), n.A[^1]);
+                        break;
+                    case Opc.StElem when n.A.Length > 2 && n.A[0].Type is ArrayType at && IsRef(n.A[2]):
+                        Store(n, _sol.Keys.Intern(MemKey.Elem(at.ElementType)), n.A[2]);
+                        break;
+                    case Opc.StInd when n.A.Length > 1 && IsRef(n.A[1]):
+                        _unplaced++;
+                        break;
+                    case Opc.Ret when n.A.Length > 0 && IsRef(n.A[0]):
+                    {
+                        var r = _results.GetValueOrDefault(m, Prov.Detached);
+                        var j = r.Join(Of(n.A[0]), _pool);
+                        if (!j.Equals(r)) { _results[m] = j; _changed = true; }
+                        break;
+                    }
+                    case Opc.Call or Opc.NewObj when n.X is MethodDesc cm:
+                    {
+                        string name = cm.GetName();
+                        if (name is "Copy" or "Memmove" or "MoveRefs" or "ConstrainedCopy") _copies++;
+                        var targets = n.Op == Opc.NewObj ? [cm] : _sol.CallTargets(n);
+                        int shift = n.Op == Opc.NewObj ? 1 : 0; // (a constructor's this is the new object: detached)
+                        foreach (var t in targets)
+                        {
+                            _called.Add(t);
+                            for (int i = 0; i < n.A.Length; i++)
+                                if (IsRef(n.A[i])) JoinParam(t, i + shift, Resolve(Of(n.A[i])));
+                        }
+                        break;
+                    }
+                }
+            }
+    }
 }

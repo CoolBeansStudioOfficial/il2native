@@ -1,7 +1,7 @@
 # Shift 2: one ownership, uniqueness and acyclicity inference
 
-Design lead: `design-lead-2`. Thread `shift-2`, branch `work/shift-2`. Status: **DESIGN READY** (2026-12-05), waiting for
-the lead's `APPROVED` or `CHANGES`. This file is the single source of truth for the shift; implementers ask in
+Design lead: `design-lead-2`. Thread `shift-2`, branch `work/shift-2`. Status: **APPROVED** (2026-12-05, with the lead's points
+folded in: targets 1.2a, the seams 5.6 and 5.7, R5 as the next step). This file is the single source of truth for the shift; implementers ask in
 `shift-2-<piece>` and the answer lands here.
 
 Binding: docs/SPEC.md, docs/AGENTS.md section 2, docs/MEMORY-IR.md section 11 (no partial drop, the drop check
@@ -29,6 +29,12 @@ Scripts and raw outputs: `tools/rc-share.mjs` (piece 5) will make this one comma
 
 ### 1.2 Numbers (main, defd846)
 
+**Main's reference table is now piece 5's** (`node tools/rc-share.mjs`, work/shift-2-measure 99c1772, posted in
+`shift-2-measure` 2026-12-05 21:35, identical on two runs): the same executed and avoidable shares as below (frames
+strings 85.3%; frames avoidable 91.5 / 83.5 / 86.1 / 95.4 / 74.4), static shares 0.3–1.6 points different because
+"without runtime+generated" also drops the struct helpers' own sites and each frames scene is built alone. Pieces report
+against that table (`--baseline`). The table below is the design lead's first measurement, kept for the record.
+
 | Kernel | Executed share | Avoidable share | Static share (all / without runtime+generated) | What is left (executed, by category) |
 |---|---|---|---|---|
 | bench dictionary | 86.7% | 86.7% | 52.0% / 63.5% | Generic 60% (a cast's result), Unwind 26%, FlipField 13% |
@@ -49,24 +55,36 @@ Scripts and raw outputs: `tools/rc-share.mjs` (piece 5) will make this one comma
 Static share by category (bench linq module, 7,516 count sites left): Unwind 28%, Generic 18%, untagged 16%, Destroy
 11%, ArgAfterCall 7.5%, StoreOld 6%, StoreRetain 5%, Phi 3%, flips 4%.
 
+### 1.2a Targets (lead APPROVED, point 1)
+
+Every piece reports against these, measured by piece 5's `tools/rc-share.mjs` against main in the same container:
+
+- **avoidable executed share ≥ 97% on every bench kernel and frames scene** (bigdrop and collections included; main:
+  70.0% to 99.9%);
+- **static share without runtime and generated code: 75–85%** (main: 58.6% to 63.9%), reported beside the executed one;
+- **frames tree: 0 Fallback store sites**, a check (piece 4 measured it already met on main through the part list, 5.8);
+- **frames mean and worst frame times no worse than main on any scene**, and `tools/bench-ab.mjs` no slower on any
+  benchmark (AGENTS.md section 2);
+- compile time within 5% of main on the bench and the self-build (3.4).
+
 ### 1.3 Which proof removes what
 
 Each plan build with one switch off, the same naive baseline (executed / static):
 
-| Switch off | dictionary | strings |
-|---|---|---|
-| none (main) | 86.7% / 52.0% | 92.1% / 51.4% |
-| `IL2WASM_NO_SPEC_BORROWS` | **41.5% / 40.4%** | **81.0% / 40.3%** |
-| `IL2WASM_NO_HANDOVER` | 86.7% / 52.7% | 93.0% / 52.6% |
-| `IL2WASM_NO_BORROW_RETURN` | 86.7% / 51.9% | 92.1% / 51.3% |
-| `IL2WASM_NO_IR_INLINE` | 88.0% / 54.6% | 92.1% / 54.3% |
-| `IL2WASM_NO_INIT_STORES` | 86.7% / 50.5% | (running) |
-| `IL2WASM_NO_FRAME_OBJECTS` | 86.7% / 52.0% | (running) |
+| Switch off | dictionary | strings | list_sort | linq |
+|---|---|---|---|---|
+| none (main) | 86.7% / 52.0% | 92.1% / 51.4% | 88.2% / 51.5% | 90.1% / 50.9% |
+| `IL2WASM_NO_SPEC_BORROWS` | **41.5% / 40.4%** | **81.0% / 40.3%** | **83.0% / 40.7%** | **55.8% / 32.5%** |
+| `IL2WASM_NO_HANDOVER` | 86.7% / 52.7% | 93.0% / 52.6% | 87.8% / 52.0% | 90.1% / 52.2% |
+| `IL2WASM_NO_BORROW_RETURN` | 86.7% / 51.9% | 92.1% / 51.3% | 88.2% / 51.3% | 90.1% / 50.9% |
+| `IL2WASM_NO_IR_INLINE` | 88.0% / 54.6% | 92.1% / 54.3% | 88.2% / 54.8% | 90.2% / 58.5% |
+| `IL2WASM_NO_INIT_STORES` | 86.7% / 50.5% | 92.1% / 49.8% | 88.2% / 50.0% | 90.1% / 48.8% |
+| `IL2WASM_NO_FRAME_OBJECTS` | 86.7% / 52.0% | 92.1% / 51.4% | 88.2% / 51.5% | 90.1% / 50.9% |
 
 Readings:
 
-1. **The call convention (Lend parameters) gives about 40 points and speculative borrows the rest.** Every other proof
-   is worth under one point on these kernels; hand-over and inlining even cost static share (their KeepAlive retains
+1. **The call convention (Lend parameters) gives about 40 points (static) and speculative borrows the rest (5 to 45 points executed, 11 to 18 static).** Every other proof
+   is worth under two points on these kernels (init stores 1.5–2 static); hand-over and inlining even cost static share (their KeepAlive retains
    and the inliner's copies of count sites).
 2. **What is left is not one thing a local proof misses; it is the same missing fact seen from five sides:**
    - *Flips* (FlipField/Elem/Var): proof 1 decides "may this write hit my path" by the key's **type** alone. A store to
@@ -92,8 +110,9 @@ Readings:
 
 ## 2. The design
 
-One whole-program inference, `Owners` (`src/Il2Wasm/IL/Memory/Owners.cs`), solved once per round in the solve phase
-after the type sets and before signatures, groups and thread escape. Every pass that today asks a type-based alias
+One whole-program inference, `Owners` (`src/Il2Wasm/IL/Memory/Owners.cs`), solved in the solve phase after the type
+sets and before signatures, groups and thread escape (today once per round; after shift 6's engine, once after its
+fixed point and again on a resume, SHIFT-6.md 2.5). Every pass that today asks a type-based alias
 question, a freshness question or an "is this a copy" question asks `OwnerFacts` instead. It is a monotone may-analysis
 over finite lattices (sets that only grow), so it has a unique least fixed point and does not depend on worklist order
 (MEMORY-IR 3.1, 3.5). No run-time check is added anywhere.
@@ -169,7 +188,24 @@ Shared at:
 5. a store the analysis cannot place: a raw reference store through a pointer (every key Shared), reflection's
    `FieldInfo.SetValue` (every field key Shared), an address store whose targets the type sets do not record, and
    **every key written by a method that was a late import in an earlier round** (late imports are outside the
-   solution; their seeds are known from the previous round, `ProgramFacts`).
+   solution; their seeds are known from the previous round, `ProgramFacts`). After shift 6's switch there are no late
+   imports: a request outside the graph that a shipped compile serves pessimistically makes every key that method may
+   write Shared (5.6).
+
+Three refinements, found by the prototype (2.8), keep the boundary from being needlessly coarse:
+
+- **Owning in-degree only.** Uniqueness counts in-edges from Owning keys. A key is `Back` when every store
+  `x.U = y` into it stores the object whose Owning slot holds `x` (x is, or is then made, an element or field of y):
+  the generalization of the part pair, without its "one D field, fresh stores" conditions (frames tree:
+  `e.Parent = parent; parent.Children.Add(e)` and the reparent `moved.Parent = to; to.Children.Add(moved)`). A write
+  to a Back slot can never free an object on an owned path (the old target is still held by its own owner), so Back
+  stores do not make the target Shared. Whether a Back slot is counted or uses the part protocol stays Groups'
+  decision.
+- **Frozen values.** A value from a Persistent static, a preinitialized object, a literal or a static's immortal empty
+  array (`List<T>.s_emptyArray`) is never freed and holds nothing the program can free: storing it is no violation.
+- **Takes count as detached.** A take (2.4) is detached *for 2.3*: `next = n.Next; n.Next = prev` (the in-place
+  reversal) and `it.Next = s_world; s_world = it` (bigdrop) do not copy. So takes are computed by the core
+  (`BodyOwners.TakeOverwrite`), and piece 3 only plans them.
 
 Locals never matter: an extra count held by a local is not a heap slot. Uniqueness is about heap in-degree, never
 about counts, so a borrow or a flip changes nothing here.
@@ -192,7 +228,10 @@ on any path. Then:
   is detached and whose callee stores the parameter get an owned variant regardless of the size rule's estimate.
 
 The churn compaction (`p = a[i]; if (alive) a[w++] = p;` then `RemoveRange`) is a move only with an index relation
-(`w ≤ i`, the old slot overwritten later); it is **out of scope** for this shift (risk R5) and stays counted.
+(`w ≤ i`, the old slot overwritten later); it is **out of scope** for this shift (risk R5, accepted by the lead) and
+stays counted. It is the **next step after this shift**: speed-churn measured the churn update loop at 100 us against
+NativeAOT's 70, and NativeAOT with the same two count updates written by hand at 117 us, so the whole remaining churn
+gap is the count on that store.
 
 ### 2.5 Acyclicity
 
@@ -229,6 +268,15 @@ no partial drop: MEMORY-IR 11). Back edges (parts) keep their protocol; Owners o
 
 Each replaced rule keeps its switch until its port is measured equal or better, then the switch is removed with the
 old code, in the same piece.
+
+### 2.8 Prototype result (design lead, `work/shift-2`, `IL2WASM_OWNERS_TRACE=1`)
+
+`UniqueProto` in `Memory/Owners.cs`: the per-key solve with interprocedural argument and result provenance, phis,
+casts, frame variables; no takes, back edges, frozen values or struct values yet. On the frames build it marks 76 of
+208 stored counted keys Unique (36.5%) in 55 ms; on linked_list 63 of 186. The reasons it gives for the keys that
+matter are exactly the three refinements above: `Entity.Children` and `Item.Data` are Unique; `Elem(Entity)` is
+Shared only by `Entity.Parent` (a back edge); `List<T>._items` only by `s_emptyArray` (a frozen value);
+`ListNode.Next` and `Item.Next` only by the reversal and the push-front (takes). Piece 1 starts from this code.
 
 ---
 
@@ -269,6 +317,7 @@ public sealed class MethodOwners
     public Prov[] ParamProv = [];
     public Prov ResultProv;
     public AccessPath? ResultPath;
+    public bool ResultIsolated;                     // fresh and holding only fresh or frozen values (5.7)
     public IReadOnlyList<SlotRef> Writes = [];      // sorted, capped (2.7); Wild entry when capped
     public IReadOnlyList<SlotRef> Takes = [];
 }
@@ -352,14 +401,16 @@ No two pieces own the same file. "Tests" are IL test programs in the piece's ran
 | 1 | **core** (`shift-2-core`) | `Memory/Owners.cs` (new), `Memory/OwnersDump.cs` (new), `Memory/Facts.cs`, `Memory/Summary.cs`, `Memory/Solver.cs` | — | 550–557 |
 | 2 | **borrows** (`shift-2-borrows`) | `Memory/Borrows.cs`, `Memory/RedundantLoads.cs`, `Memory/Idioms.cs` | 1's API (the stub on `work/shift-2` from day one) | 558–565 |
 | 3 | **moves** (`shift-2-moves`) | `Memory/Plan.cs`, `Memory/Signatures.cs`, `Memory/Canon.cs`, `Memory/InitStores.cs`, `Memory/Verify.cs`, `Lower/FunctionLowering.Plan.cs` | 1's API | 566–573 |
-| 4 | **acyclic** (`shift-2-acyclic`) | `Memory/Groups.cs`, `Memory/StoreKinds.cs`, `Lower/Groups.cs`, `Lower/Parts.cs` | 1's API | 574–583 (cycles: `c574`–`c583`) |
+| 4 | **acyclic** (`shift-2-acyclic`) | `Memory/Groups.cs`, `Memory/StoreKinds.cs`, `Memory/OwnedStores.cs` (new), `Lower/Groups.cs`, `Lower/Parts.cs` | 1's API | 574–583 (cycles: `c574`–`c583`) |
 | 5 | **measure** (`shift-2-measure`) | `tools/rc-share.mjs` (new), `tools/il-rcstats.mjs`, `Lower/RcStats.cs` | — | the tool's own check (below) |
 
 Range 584–599 stays with the design lead for regressions found while merging.
 
 ### 5.1 Piece 1: core
 
-Implements 2.1–2.4's facts and 3.1's API: `Prov` and `Path` per value, `ParamProv`, `ResultProv`, `ResultPath`,
+Starts from the prototype (2.8). Implements 2.1–2.4's facts and 3.1's API, including takes and the three
+refinements of 2.3 (back edges, frozen values, takes as detached), struct values with references (`Dictionary.Entry`),
+address stores placed through the type sets, and block copies (rule 3): `Prov` and `Path` per value, `ParamProv`, `ResultProv`, `ResultPath`,
 `Writes`, `Takes`, `Unique(k)` with 2.3's boundary, `MayAlias` and `Conflicts`. Ports rc-elision's
 `Solver.HeldTypes` exact element sets and the raw primitive store width (7b81133, Summary/Solver parts) since they sit
 in its files. Adds `RcCategory.Take/Move`, `LoadKind.Take`, `StoreKind.InitAfterTake` (Facts.cs) in its first commit,
@@ -426,6 +477,47 @@ the final facts; the helpers the plan picks become roots and the engine resumes.
 2.3 rule 5 (late imports' keys Shared) becomes "every store of a marked node is seen", and a late request served with
 Bottom facts in a shipped compile makes every key it may write Shared. `Memory/TypeSets.cs` is not shift 2's: shift 6's
 `values` piece may move it into `Reach/Dataflow/TypeSets.cs`.
+
+### 5.7 The seam with shift 3 (lead DECISION: one take analysis, owned by shift 2; agreed with design-lead-3)
+
+1. The take shape (a load, then an overwrite of the same slot on every path, no read of the slot or call that may read
+   or free it in between) is computed by the core for **every key, shared or not**, from the whole-program solve,
+   without a plan: `OwnerFacts.TakeOverwrite(MethodDesc m, Node load)` and `OwnerFacts.CallTakes(MethodDesc m, Node load)`
+   (in the stub). `BodyOwners.TakeOverwrite` / `CallTakes` read the same memo. Shift 3's `IOwnershipFacts.TakeAt(m, load)`
+   forwards to `OwnerFacts.TakeOverwrite(m, load)`; its interim detector in `Memory/Handoff.cs` is deleted when piece 1
+   lands.
+2. Piece 3 plans a take (`LoadKind.Take`, `StoreKind.InitAfterTake`) when the key is not shared, **or** when shift 3's
+   `IThreadFacts.HandoffAt(m, load) == HandoffOp.Take`. The planner does not decide sharing; it asks `IThreadFacts`
+   (today's `KeyMayBeShared` is `ClassOf(key) == Shared`). This replaces R3's "takes on a shared slot are not takes".
+3. Lowering: piece 3 lowers `LoadKind.Take`/`InitAfterTake` as a plain load and nothing for unshared keys; for a load
+   where `HandoffAt == Take` it calls `FunctionLowering.EmitTakeLoad(addr)` (shift 3's piece counts, in
+   `FunctionLowering.Threads.cs`), which emits the exchange, and the `InitAfterTake` store emits nothing. A move store
+   into a handoff key calls `EmitPutStore(addr, value)` → old.
+4. `Verify.cs` check 10 holds unchanged for both kinds.
+
+The rest of `IOwnershipFacts`: `ConsumesParam` = `Signatures.Of(m).Params[index] == HandOver`; `UniqueLastUse` = the
+argument is at its last use and `BodyOwners.DetachedAt(arg, call)`; `IsFreshResult` =
+`MethodOwners.ResultProv.IsDetached && MethodOwners.ResultIsolated` (the result's reachable slots hold only fresh or
+frozen values).
+
+### 5.8 Answers to implementers
+
+- **borrows, path length (2026-12-05):** `BorrowPath.MaxSteps` is 6 (capacity) and `BorrowPath.DefaultSteps` is 3
+  (today's limit) on `work/shift-2`; `Then(step, limit)` extends up to a limit. Every existing caller keeps three steps
+  (modules unchanged). Borrows asks for six through `Then(s, 6)` when `!OwnerFacts.IsTop` and `IL2WASM_NO_PATH_ALIAS`
+  is off. The `BorrowPath.DefaultSteps` uses in Borrows.cs (line ~509) and Signatures.cs (~482) were edited by the
+  design lead in the same commit: merge `work/shift-2` before touching those lines. Refining (old type test AND
+  `Conflicts`) is the right reading of 5.2.
+- **acyclic, target (2026-12-05):** the implementer measured `Entity` out of the arena on main through the part list
+  (`Entity::Children <- Entity::Parent: taken`, 0 sites in capable components). Piece 4's targets are now: (1) `Owned`
+  subsumes Fresh, FreshParameter, Construction and Iso with equal or better coverage on the suites' programs and the
+  bench (per-reason counts), old reasons removed; detached-root and depth rules with steps once the core answers;
+  (2) sites in capable components for the bench, the frames and the self-build modules reported before and after (the
+  self-build's are shift 5's input); (3) c230–c232 ported with speed-tree's FreshBelow fix (a correctness fix) as is.
+  The TypeSets.cs half of speed-tree is shift 5's file (lead DECISION) and not ported here. Piece 4 may add
+  `Memory/OwnedStores.cs` (a partial of GroupBuilder); new files of a piece are its own without listing. Target 1.2a's
+  "0 Fallback sites" stands as a check, not a goal. The "untagged 28%" of frames tree is to be attributed by piece 4
+  (part-list protocol or arena) with il-rcstats.
 
 ## 6. Risks
 
