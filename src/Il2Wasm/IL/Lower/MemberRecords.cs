@@ -188,6 +188,7 @@ public sealed partial class IlCompiler
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
         if (s_noMemberRecords || ProgramFacts.Off || !hasMeta && _instances == null) return made;
         var queries = ResolveMemberQueries();
@@ -287,6 +288,18 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
+
+    /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs, docs/design/SHIFT-5.md 2.1): a field
+    /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
+    /// by the call before this one, and the loop that calls this drained the queue), made another round
+    /// necessary, so this round is never encoded.</summary>
+    void CheckReflectionScope()
+    {
+        if (!Checked || Solution is not { ReflectionScoped: true } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
+        foreach (var (f, thunk) in _fieldThunks)
+            if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
+                throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
+    }
 
     /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>
     List<TypeDesc> NestedOf(TypeDesc t, List<MemberQuery> qs)
