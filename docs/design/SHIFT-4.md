@@ -308,6 +308,9 @@ piece B adds `bool TryLowerUniversal(Node n)` in its own `Lower/UniversalLowerin
 in another shift's file is written by that file's owner); asked in `shift-1`'s thread. Until it lands, B tests through
 a local, uncommitted line and never pushes a change to `FunctionLowering.cs`.
 
+Spec-language tags (one registry; new tags are allocated here): 0 type parameter, 1 constant id, 2 instance, 3 SZ
+array, 4 unused (reserved), 5 method parameter, **6 md-array `[rank, expression]`** (piece C, ruled 2026-12-05).
+
 Spec blob (`CanonInfo`): gains, per canonical owner, its dictionary layout (slot kind, spec expression, extra), so
 `DynDict.Of` builds made instances' dictionaries from the same expressions the compiler used.
 
