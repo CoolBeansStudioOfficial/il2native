@@ -141,6 +141,10 @@ public sealed class GroupFacts
     internal readonly Dictionary<FieldDesc, (FieldDesc Up, TypeDesc ListType)> PartLists = new();
     internal readonly HashSet<FieldDesc> ListUps = new();
     internal readonly HashSet<TypeDesc> PartListTypes = new();
+    /// <summary>Each hub of a cycle-capable component that still closes a cycle after every proof: its group (as
+    /// <see cref="SccOf"/> numbers it), its name as the trace prints it, why it closes, and its proven and total stores. Only
+    /// recorded; shift 5's split check reads it (GroupSplit.cs, IL2WASM_GROUPS_SPLIT).</summary>
+    public readonly List<(int Group, string Hub, string? Why, int Proven, int Stores)> ClosingHubs = new();
     /// <summary>Kind queries for a method the analysis did not see (a late import): answered conservatively.</summary>
     public int Late;
     public long Ms;
@@ -2485,6 +2489,8 @@ public sealed partial class ProgramSolution
             foreach (var h in _hubs)
             {
                 if (!HubCapable(h)) continue;
+                // (shift 5's split check reads the closing hubs, GroupSplit.cs)
+                if (h.Closing && number.TryGetValue(_comp[h.Node], out int gn)) facts.ClosingHubs.Add((gn, h.Name, h.Why, h.Proven, h.Stores));
                 if (h.Kind == HubKind.Field) facts.CyclicFieldSet.Add(h.Field!);
                 else if (h.Kind is HubKind.Elem or HubKind.MdElem) facts.CyclicElementSet.Add(((ArrayType)h.Type!).ElementType);
                 else if (h.Kind == HubKind.Box) facts.CyclicBoxSet.Add(h.Type!);
@@ -2516,6 +2522,8 @@ public sealed partial class ProgramSolution
             foreach (var m in S_Analyzed) facts.Analyzed.Add(m);
             foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
             if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs) + $"groups: {PartUp.Count} part pairs ({string.Join(", ", PartUp.Select(kv => StableKey.Of(kv.Key) + " <- " + StableKey.Of(kv.Value)))})\n";
+            // (shift 5's hook D: the split check, a no-op unless IL2WASM_GROUPS_SPLIT is set)
+            GroupSplit.Check(S, facts);
             return facts;
         }
 
