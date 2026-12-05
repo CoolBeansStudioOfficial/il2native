@@ -25,27 +25,52 @@ container on 2026-12-05. The commands are in section 1.4.
 |---|---|---|---|
 | .NET (JIT) | `dotnet build -c Release` | – | – |
 | NativeAOT-LLVM wasm | `dotnet publish tools/selfhost-naot/il2wasm-naot.csproj -c Release` (net10.0, browser-wasm, ILCompiler.LLVM 10.0.0-rc.1) | 46 MB wasm + 132 KB JS | 96 s |
-| self-hosted | il2wasm compiles itself (docs/SELFHOST-IL.md), `--max-pages 65536` | running (section 1.2) | running: round 0's reach 24 s, solve 26 s, groups 5.6 s; RSS 11.4 GB at 13 min, still lowering round 0 (`DOTNET_GCHeapHardLimit` 11 GiB) |
+| self-hosted | il2wasm compiles itself (docs/SELFHOST-IL.md), `--max-pages 65536`, `DOTNET_GCHeapHardLimit` 12.5 GiB | 20.9 MB | 909-931 s, 8 rounds, peak RSS 8.65-8.74 GB (4 cores, 15 GB; section 8) |
 
-NativeAOT-LLVM's build gives the .NET build's module byte for byte on both samples (`all the same`).
+NativeAOT-LLVM's build gives the .NET build's module byte for byte on both samples (`all the same`). The rows below use
+builds from one source: work/shift-5 c0bcfd5, plus shift 2's Ownership.cs fix ed51edc9 for the self-hosted module and
+its .NET reference (`DIFFERS` in the tool's output for that run came from comparing against a .NET build without the
+fix; against the same-source .NET build both modules are byte-identical).
 
 ### 1.2 Compile time and peak memory, same inputs, same Node (SPEC proof 3)
 
 `node tools/selfhost-naot.mjs --self il2wasm.self.wasm tools/selfhost-il/Samples/hello.cs tools/selfhost-il/Samples/mix.cs`
+(20261205, machine quiet, load about 2):
 
-Measured so far (the self-compile ran beside these, so the times are on a loaded machine; they are rerun unloaded with
-the self-hosted column):
+| Program | Build | Time | Peak RSS | Linear memory | Same module |
+|---|---|---|---|---|---|
+| hello.cs | NativeAOT-LLVM wasm | 7.59 s | 245 MB | 111 MB | yes |
+| hello.cs | self-hosted | 190.93 s (25.2x) | 924 MB (3.77x) | 328 MB (2.95x) | yes (same source) |
+| hello.cs | .NET JIT (reference) | 11.30 s | 273 MB | – | – |
+| mix.cs | NativeAOT-LLVM wasm | 24.41 s | 367 MB | 231 MB | yes |
+| mix.cs | self-hosted | 546.91 s (22.4x) | 1,445 MB (3.94x) | 947 MB (4.11x) | yes (same source) |
+| mix.cs | .NET JIT (reference) | 21.73 s | 488 MB | – | – |
 
-| Program | Build | Time | Peak RSS | Same module |
+Before shift 2's fix, the self-hosted module failed on both programs (ArgumentNullException in Groups.cs BuildGraph):
+a miscompile on main of byref-like local keeps after IR inlining (repro f586 in shift 2's range, fixed in Ir/Ownership.cs).
+The self-hosted compiler is 22-25 times slower than NativeAOT-LLVM's build and holds 3-4 times its memory. That gap is
+proof 3's open item; the memory part is what this shift's split addresses, the time part needs its own profile (1.2a, by phase, below).
+
+### 1.2a Where the self-hosted compiler's time goes (hello.cs, IL2WASM_IL_PHASES=1)
+
+Self-hosted against the .NET build of the same source, both with one processor. NativeAOT-LLVM's build takes about 0.65
+times .NET's time in total; its JavaScript glue does not pass the environment through, so it has no phase log.
+
+| Phase (all rounds) | self-hosted | share | .NET | ratio |
 |---|---|---|---|---|
-| hello.cs | NativeAOT-LLVM wasm | 7.72 s | 248 MB | yes |
-| hello.cs | .NET JIT (reference) | 12.13 s | 279 MB | – |
-| mix.cs | NativeAOT-LLVM wasm | 23.40 s | 371 MB | yes |
-| mix.cs | .NET JIT (reference) | 22.10 s | 481 MB | – |
-| both | self-hosted | **not yet: the self-compile is running in this container**; posted in `shift-5` as STATUS and written here when it lands | | |
+| lower | 101.5 s | 54.6% | 5.7 s | 17.8x |
+| reach | 42.0 s | 22.6% | 2.6 s | 16.1x |
+| encode | 12.9 s | 6.9% | 1.4 s | 9.3x |
+| signatures | 9.7 s | 5.2% | 0.9 s | 11.4x |
+| released | 8.7 s | 4.7% | 0.4 s | 21.4x |
+| type sets | 6.2 s | 3.3% | 0.5 s | 12.6x |
+| groups | 3.9 s | 2.1% | 0.3 s | 12.6x |
+| total | 186.0 s | | 11.9 s | 15.6x |
 
-The NativeAOT-LLVM linear-memory column needed the peak.cjs fix below. With it, hello.cs on NativeAOT-LLVM's build ends at
-117,178,368 bytes (112 MB) of linear memory, the same module. The full column is in the rerun.
+Every phase is 9-21 times slower: no single algorithm causes the gap; it is the per-operation cost of il2wasm's own output
+(counts, arena links, dispatch, checks). "released" (freeing a round) is the worst ratio, which is what the split reduces;
+the rest belongs to the shifts that own code quality (shift 2's counts share, shift 1's compile time). A function-level
+profile (a self-hosted module with IL2WASM_NAMES=1 under `node --cpu-prof`) follows.
 
 ### 1.3 Why the self-hosted compiler keeps every round: the groups of the self-compile
 
@@ -433,3 +458,17 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   - The split check reports whether those unions undo the split. If they do on the self-compile, shift 5's remedy is a
     run-time type id per (D, component), which reads as D for GetType, casts and equality. That remedy would be a new
     design section, put up for approval before any code.
+- 20261205 (shift 1, coord/shift-5/20261205-221459-impl-1-parallel.md): parallel lowering reads TypeSets after the solve
+  from several threads. Piece holder adds FreezeReads():
+  - after the round's last solve, every alias list is brought up to date once;
+  - after that, HoldsSet and its relatives look up existing variables read only, compute keys that are not variables
+    through a pure InitOf(Var) and the frozen SlotLike, and memoise them in a concurrent map whose values do not depend
+    on timing.
+  Modules stay byte-identical.
+- 20261205 (piece reflect): ReflectionWrites(Action) is dropped and FieldThunkValue(thunk) takes its place. TypeSets.cs
+  reads a record field thunk's element 0 of parameter 1 as SetValueInternal's parameter 2 (a fixed-point read). It
+  falls back to Top when the thunk is reachable any other way.
+- 20261205 (measured): the hours-long selfhost.yml runs come from DebugInfo.cs's JsonSerializer (577868d, Dec 3), which
+  reaches FieldInfo.SetValue. On main's input, round 0's lowering did not finish in 977 s at 12.2 GB peak RSS. With
+  piece 0's JsonEncodedText change it takes 28 s, and each round about 100 s. From here on, the split check and the
+  fallback share are reported on the encoded round.
