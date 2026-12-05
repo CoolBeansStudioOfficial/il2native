@@ -320,7 +320,7 @@ public sealed class Solver
         Il2Wasm.IL.Lower.PhaseLog.Mark("   released");
         // (shift 2's ownership facts, Memory/Owners.cs: solved here when a dump or a trace asks for them, otherwise by the
         // first consumer; nothing reads them yet)
-        if (OwnerFacts.Eager) { OwnerFacts.Of(sol); Il2Wasm.IL.Lower.PhaseLog.Mark("   owners"); }
+        if (OwnerFacts.Eager) { var of = OwnerFacts.Of(sol); if (OwnerFacts.KeepLast) OwnerFacts.Last = of; Il2Wasm.IL.Lower.PhaseLog.Mark("   owners"); }
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
         return sol;

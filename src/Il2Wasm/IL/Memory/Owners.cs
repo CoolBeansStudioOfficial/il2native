@@ -133,7 +133,11 @@ public sealed partial class OwnerFacts
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2WASM_OWNERS_DUMP");
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_OWNERS_TRACE") == "1";
     /// <summary>The solve phase solves the facts itself (a dump or a trace was asked for); otherwise the first consumer does.</summary>
-    internal static bool Eager => !Off && (s_trace || !string.IsNullOrEmpty(s_dump));
+    internal static bool Eager => !Off && (s_trace || !string.IsNullOrEmpty(s_dump) || KeepLast);
+
+    /// <summary>For the tests ("// owners:" lines, EndToEnd): solve every round's facts and keep the last round's in Last.</summary>
+    public static bool KeepLast;
+    public static OwnerFacts? Last;
 
     static readonly ConditionalWeakTable<ProgramSolution, OwnerFacts> s_of = new();
     readonly ProgramSolution _sol;
@@ -183,6 +187,7 @@ public sealed partial class OwnerFacts
         EnsureSolved();
         if (_top) return false;
         if (Break) return true;
+        key = CanonKey(key);
         return key >= 0 && (key >= _sharedWhy.Length ? !NewKeyShared(key) : _sharedWhy[key] == null);
     }
 
@@ -191,7 +196,7 @@ public sealed partial class OwnerFacts
     bool NewKeyShared(int key) => !IsInlineKey(_sol.Keys[key]);
 
     /// <summary>Why the key is Shared (the first site the solve found), or null.</summary>
-    public string? SharedWhy(int key) => _top ? "top" : key >= 0 && key < _sharedWhy.Length ? _sharedWhy[key] : "interned after the solve";
+    public string? SharedWhy(int key) { if (_top) return "top"; key = CanonKey(key); return key >= 0 && key < _sharedWhy.Length ? _sharedWhy[key] : "interned after the solve"; }
 
     public KeyEdge Edge(int key)
     {
@@ -306,7 +311,21 @@ public sealed partial class OwnerFacts
     {
         if (a == b) return true;
         if (a < 0 || b < 0) return true;
-        return _sol.OwnersKeysMayAlias(_sol.Keys[a], _sol.Keys[b]);
+        return _sol.OwnersKeysMayAlias(CanonKey(_sol.Keys[a]), CanonKey(_sol.Keys[b]));
+    }
+
+    /// <summary>A field's or a static's key as the summaries and this solve name it, by its typical definition: TypeSets and
+    /// Groups key a field of an instantiated type (and a holder's field, HolderKey) by the instantiated field, the same slots.</summary>
+    internal static MemKey CanonKey(MemKey k) => k.Target is FieldDesc f && (k.Kind == KeyKind.Field && (k.Index != 0 || !ReferenceEquals(f, f.GetTypicalFieldDefinition())) || k.Kind == KeyKind.Static && !ReferenceEquals(f, f.GetTypicalFieldDefinition()))
+        ? (k.Kind == KeyKind.Static ? MemKey.Static(f) : MemKey.Field(f)) : k;
+
+    /// <summary>The id of the key's canonical form (itself for every key but an instantiated field's or a holder's).</summary>
+    internal int CanonKey(int k)
+    {
+        if (k < 0 || k >= _sol.Keys.Count) return k;
+        var mk = _sol.Keys[k];
+        var c = CanonKey(mk);
+        return c == mk ? k : _sol.Keys.Intern(c);
     }
 
     readonly Dictionary<int, int[]> _aliasesOfSlot = new();
@@ -568,7 +587,7 @@ public sealed partial class OwnerFacts
                 if (k.Kind == KeyKind.Var || KeyType(k) is { } kt && !OwnerFacts.Counted(kt) && !IsStructType(kt)) continue;
                 if (k.Kind == KeyKind.Slot && (into is "frame" or "modeled" || BodyFlow.RefSlotApi(m) != null)) continue;   // (a reference-slot API: its callers store)
                 if (k.Kind == KeyKind.Slot && into == "elements" && KeyType(k) is { } et) k = MemKey.Elem(et);
-                ShareStored(S.Keys.Intern(k), reason);
+                ShareStored(S.Keys.Intern(CanonKey(k)), reason);
             }
         }
         // (every key interned by now has an entry)
@@ -1101,7 +1120,7 @@ internal sealed class BodyFlow
             {
                 if (_held && S.AddrParamKeys(M, (int)a.I) is { } pk)
                 {
-                    var ids = pk.Where(k => k.Kind != KeyKind.Var).Select(S.Keys.Intern).ToList();
+                    var ids = pk.Where(k => k.Kind != KeyKind.Var).Select(k => S.Keys.Intern(OwnerFacts.CanonKey(k))).Distinct().ToList();
                     return (S.Pool.Of(ids), ids.Count == 0);
                 }
                 return null;
@@ -1135,7 +1154,7 @@ internal sealed class BodyFlow
             case Opc.Call when a.X is MethodDesc rm && a.Type is ByRefType && S.Covers(rm) && (CallKind)a.Sub == CallKind.Direct:
             {
                 if (S.AddrRetKeys(rm) is not { } rk) return null;
-                var ids = rk.Where(k => k.Kind != KeyKind.Var).Select(S.Keys.Intern).ToList();
+                var ids = rk.Where(k => k.Kind != KeyKind.Var).Select(k => S.Keys.Intern(OwnerFacts.CanonKey(k))).Distinct().ToList();
                 return (S.Pool.Of(ids), ids.Count == 0);
             }
             case Opc.Phi:

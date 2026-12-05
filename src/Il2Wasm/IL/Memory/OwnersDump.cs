@@ -30,7 +30,7 @@ public sealed partial class OwnerFacts
         {
             if (k >= _sharedWhy.Length) continue;
             var mk = _sol.Keys[k];
-            if (mk.Kind is KeyKind.Var or KeyKind.Private) continue;
+            if (mk.Kind is KeyKind.Var or KeyKind.Private || CanonKey(mk) != mk) continue;   // (an instantiated field's key: its typical one answers)
             sb.Append(mk).Append(" : ").Append(_sharedWhy[k] == null ? "Unique" : "Shared (" + _sharedWhy[k] + ")").Append('\n');
         }
         foreach (int id in _sol.Methods.StableOrder(StableKey.Of)) DumpMethod(sb, _sol.Methods[id]);
@@ -47,5 +47,31 @@ public sealed partial class OwnerFacts
             .Select(i => i + ((mo.StoresUnknown & (1u << i)) != 0 ? "?" : "") + "{" + string.Join(",", mo.ParamKeys[i].Items.ToArray().Select(KeyName).OrderBy(x => x, StringComparer.Ordinal)) + "}"))).Append('\n');
         foreach (var w in mo.Writes.Select(SlotString).OrderBy(x => x, StringComparer.Ordinal)) sb.Append("  writes ").Append(w).Append('\n');
         foreach (var t in mo.Takes.Select(SlotString).OrderBy(x => x, StringComparer.Ordinal)) sb.Append("  takes ").Append(t).Append('\n');
+    }
+
+    /// <summary>The tests' question (EndToEnd's "// owners: shared|unique Name" lines): whether the key a name gives is Unique.
+    /// "Type.field" names a field or a static of a type by its simple name (nested types by their own name), "Type[]" the
+    /// elements of an array of that type; a type of the program module first. Null: no such key, or the facts are Top.</summary>
+    public bool? UniqueByName(string name, object? programModule)
+    {
+        EnsureSolved();
+        if (_top) return null;
+        bool elem = name.EndsWith("[]", StringComparison.Ordinal);
+        int dot = name.LastIndexOf('.');
+        string tn = elem ? name[..^2] : dot > 0 ? name[..dot] : name, fn = elem || dot < 0 ? "" : name[(dot + 1)..];
+        static bool Named(TypeDesc? t, string n) => t is MetadataType mt && mt.GetName() == n;
+        static bool Mine(TypeDesc? t, object? mod) => mod != null && t?.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, mod);
+        int best = -1; bool bestMine = false;
+        for (int k = 0; k < _sharedWhy.Length && k < _sol.Keys.Count; k++)
+        {
+            var mk = _sol.Keys[k];
+            if (CanonKey(mk) != mk) continue;
+            TypeDesc? owner;
+            if (elem) { if (mk.Kind != KeyKind.Elem || mk.Target is not TypeDesc et || !Named(et, tn)) continue; owner = et; }
+            else { if (mk.Kind is not (KeyKind.Field or KeyKind.Static) || mk.Target is not FieldDesc f || f.GetName() != fn || !Named(f.OwningType, tn)) continue; owner = f.OwningType; }
+            bool mine = Mine(owner, programModule);
+            if (best < 0 || mine && !bestMine) { best = k; bestMine = mine; }
+        }
+        return best < 0 ? null : _sharedWhy[best] == null;
     }
 }
