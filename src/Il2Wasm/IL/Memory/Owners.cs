@@ -135,6 +135,11 @@ public sealed class OwnerFacts
     public MethodOwners Method(MethodDesc m) => MethodOwners.Top;
     public BodyOwners Body(PlanContext ctx) => BodyOwners.Top;
 
+    /// <summary>The take shape for any key, shared or not, from the whole-program solve without a plan (SHIFT-2.md 5.7,
+    /// shift 3's IOwnershipFacts.TakeAt forwards here): the same answer as BodyOwners.TakeOverwrite.</summary>
+    public Node? TakeOverwrite(MethodDesc m, Node load) => null;
+    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(MethodDesc m, Node load) => [];
+
     /// <summary>May the two paths denote the same object (2.2)?</summary>
     public bool MayAlias(AccessPath a, AccessPath b, BodyOwners where) => true;
 
