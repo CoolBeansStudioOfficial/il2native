@@ -555,10 +555,11 @@ frozen values).
 - **Ir/Ownership.cs (lead DECISION 22:33):** shift 2's file, assigned to piece 3 (moves), whose Plan.cs reads its bases
   and naive liveness. The LINQ-in-a-loop miscompile (a readonly receiver taken for a write of a span local) was fixed
   ahead of the pieces by design-lead-2 (ed51edc9, f586/f587), sent to main on its own.
-- **ConditionalWeakTable leak (lead DECISION 22:15), open:** c584/c585 in my range. Root cause: a failed drop check's
+- **ConditionalWeakTable leak (lead DECISION 22:15):** c584/c585 in my range. Root cause: a failed drop check's
   outside number is not lowered for references that turn inside (a member adopted under the top after the check) or
-  for the hold an ownerless member gives back; a patch fixes both, but a drop check run at that adoption traps under
-  IL2WASM_IL_CHECKED=1 (a count of a freed object), so the patch waits on that case (reverted on work/shift-2, 49d83b8d).
+  for the hold an ownerless member gives back (Runtime.cs AdoptedUnderNote, HoldNote). A checked-build trap on the way
+  was a dependent released at count zero by OnDestroy after it died in the same ArenaDestroyPlain (ObjectMarks
+  ReleaseDependent, as arena.clear's rt.release_live). Being verified; sent to main on its own after the LINQ fix.
 
 ## 6. Risks
 
