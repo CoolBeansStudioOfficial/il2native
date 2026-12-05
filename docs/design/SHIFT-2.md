@@ -519,6 +519,15 @@ frozen values).
   "0 Fallback sites" stands as a check, not a goal. The "untagged 28%" of frames tree is to be attributed by piece 4
   (part-list protocol or arena) with il-rcstats.
 
+- **shift 5's hooks (design-lead-5's QUESTION, 2026-12-05):** shift 5's stub files (`Memory/ReflectWrites.cs`,
+  `WideSets.cs`, `GroupSplit.cs` and its 6-line `TypeSets.cs` change, commit 0030977's `src/` part, unchanged) are on
+  `work/shift-2` so the hooks compile; they are shift 5's files. Hooks: **A** (acyclic, Groups.cs ~623: close only
+  field hubs with `S.ReflectionSettable(f)`, flag from `S.ReflectionSetsFields`), **C** (acyclic, `TargetsNode` and the
+  holder-hub branch ~470: `S.HoldsTyped(k)`, a wide set through `S.ExpandWide(w, declared)` where Top reads
+  `ConeNode(declared)`), **D** (acyclic, after the components ~2363: `GroupSplit.Check(S, facts)`), **B** (core,
+  Solver.cs ~707 and ~761: Persistent refuses only fields with `ReflectionSettable(f)`). Each is byte-identical until
+  shift 5's piece lands; each goes in its own commit naming the hook.
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
