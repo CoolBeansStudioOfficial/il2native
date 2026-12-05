@@ -47,8 +47,9 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    - Cases that need native libraries.
 
    `node tools/netwasm-triage.mjs` sorts the failures of the last run.
-2. **Port the rest of tests/Conformance** into the IL tests. 208 of 233 programs are not ported yet (see
-   tests/Conformance/README.md).
+2. **Ported old-suite programs that fail.** 231 of tests/Conformance's 233 programs are ported into the IL tests
+   (072_http and 145_size_hello are not). 24 of the ports are parked in tests/Il2Wasm.IL.Tests/PendingPrograms, which no
+   suite runs, each with its cause in a PENDING line: make one pass, then move it to its suite's directory.
 3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
    mode is a measurement mode, not shipped.
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
@@ -131,12 +132,11 @@ Every suite runs on GitHub; the desk runs single programs only.
 
 ## Unmerged work kept on branches
 
-On 2026-12-05 every branch was checked against main before it was pruned. Four hold work that is not on main and may be
+On 2026-12-05 every branch was checked against main before it was pruned. Three hold work that is not on main and may be
 worth picking up. Each one is based on an older main, so rebase or port it rather than merging it as it is.
 
 | Branch | What it holds |
 |---|---|
-| `claude/nw-sidemodule` | System.IO.Compression.Brotli built from its Unix sources over libbrotli, as a side module on native/libc (BuildCoreLib's NativeLibs step, `tools/native.mjs framework`, f213 on that branch). Main still has Brotli as PlatformNotSupported. This bears on the NetWasm native-library failures. |
 | `claude/csc-lv` | A CsvHelper package probe (`tests/Packages/CsvProbe`) compared with .NET's output. |
 | `claude/churn-phases` | Free by size class (`rt.free<size>`, a speed experiment), churn split into frame scenes, and `IL2WASM_MEMSTATS=1` in netwasm-suite.mjs to keep each case's heap report (a leak audit). |
 | `claude/compile-speed` | Compile-time experiments: a rounds trace, a cap on the cast memo, per-section memory marks, and a converge mode (`IL2WASM_IL_CONVERGE`). |
