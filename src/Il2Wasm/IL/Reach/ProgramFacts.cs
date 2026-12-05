@@ -95,14 +95,14 @@ public sealed class ProgramFacts : ISccpOracle
         var body = Imported(m, il);
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
-        if (log != null) Previous!.Log = log;
+        if (log != null) Previous!.SetLog(log);
         try { if (!Off && !NoIdioms) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
-        finally { if (log != null) Previous!.Log = null; }
+        finally { if (log != null) Previous!.SetLog(null); }
         if (Off) { summary = Il2Wasm.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
-        if (log != null) Previous!.Log = log;
+        if (log != null) Previous!.SetLog(log);
         Sccp s;
         try { s = Sccp.Solve(body, this); }
-        finally { if (log != null) Previous!.Log = null; }
+        finally { if (log != null) Previous!.SetLog(null); }
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
@@ -110,9 +110,9 @@ public sealed class ProgramFacts : ISccpOracle
         if (facts != null)
         {
             final = Imported(m, il, facts);
-            if (log != null) Previous!.Log = log;
+            if (log != null) Previous!.SetLog(log);
             try { if (!NoIdioms) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
-            finally { if (log != null) Previous!.Log = null; }
+            finally { if (log != null) Previous!.SetLog(null); }
         }
         summary.AddEdges(final, host);
         if (log != null) Cache!.Put(m, log, facts, summary);
@@ -318,7 +318,7 @@ public sealed class ProgramFacts : ISccpOracle
         {
             // (the live view: the exact type's implementation counts once the slot's dispatch has found it, so that a receiver
             // that later loses its exact type reads the same implementations plus more: the value only descends)
-            if (Previous is { Optimistic: true } && Array.IndexOf(Previous.Impls(m)!, one) < 0) return Val.Top;
+            if (Previous is { Optimistic: true } && !Previous.Implements(m, one)) return Val.Top;
             return ValueOf(one, args);
         }
         // otherwise every implementation over the types the round before constructed, with the same value
@@ -401,7 +401,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (Previous != null && PreinitStatic != null && !NoPreinitFacts && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
         {
             var pv = PreinitStatic(f);
-            Previous.Log?.Add(('p', f, 0, pv?.ToString() ?? "-"));
+            Previous.LogRead('p', f, 0, pv?.ToString() ?? "-");
             if (pv is { } known && !Previous.Written(f)) return known;
         }
         // an unwritten static: its default (a field with data in the image, or a literal, is not one)
