@@ -64,6 +64,7 @@ sealed partial class FunctionLowering
         _frameSize = (_frameSize + 15) & ~15;
         if (body.UsesLocAlloc && _frameSize == 0) _frameSize = 16;
         if (_frameSize > 0) { _fb = E.AddLocal(ValType.I32); _spEntry = E.AddLocal(ValType.I32); }
+        if (body.UsesLocAlloc && _frameSize > 0) _spLive = E.AddLocal(ValType.I32);
         // (no frame, but handlers: the stack pointer at entry, which a catch puts back, RestoreFrame)
         else if (body.Regions.Count > 1 && !NoSpAtCatch) _spEntry = E.AddLocal(ValType.I32);
     }
@@ -84,6 +85,9 @@ sealed partial class FunctionLowering
     bool _frameBaseEscapes;
     /// <summary>The stack pointer on entry (a frame, or handlers): the frame is given back by setting it again.</summary>
     int _spEntry = -1;
+    /// <summary>A function with stackalloc: the stack pointer below its last one, which a catch puts back (the memory
+    /// stackalloc gave lives until the method returns, ECMA-335 III.3.47, a catch included).</summary>
+    int _spLive = -1;
 
     readonly Dictionary<Node, int> _slot = new();
     readonly Dictionary<(Node, int), int> _argSlot = new();
@@ -238,6 +242,7 @@ sealed partial class FunctionLowering
             // (the shape the back end's frame promotion knows: Wasm/FrameSlots.cs)
             E.GGet(C.StackPointer); E.Tee(_spEntry); E.I32(_frameSize); E.Op(WOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
             E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Emit(WOp.MemoryFill);
+            if (_spLive >= 0) { E.Get(_fb); E.Set(_spLive); }
         }
         else if (_spEntry >= 0) { E.GGet(C.StackPointer); E.Set(_spEntry); }
         // (pre-create the locals of the reference values: the cleanup below names them all)
@@ -683,7 +688,8 @@ sealed partial class FunctionLowering
     void RestoreFrame()
     {
         if (SpAtCatchBreak) return;
-        if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
+        if (_spLive >= 0) { E.Get(_spLive); E.GSet(C.StackPointer); }
+        else if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
         else if (_spEntry >= 0) { E.Get(_spEntry); E.GSet(C.StackPointer); }
     }
 
@@ -789,6 +795,7 @@ sealed partial class FunctionLowering
                 int sz = Temp(ValType.I32);
                 Get(n.A[0]); E.I32(15); E.Op(WOp.I32Add); E.I32(-16); E.Op(WOp.I32And); E.Set(sz);
                 E.GGet(C.StackPointer); E.Get(sz); E.Op(WOp.I32Sub); E.GSet(C.StackPointer);
+                if (_spLive >= 0) { E.GGet(C.StackPointer); E.Set(_spLive); }
                 E.GGet(C.StackPointer); E.I32(0); E.Get(sz); E.Emit(WOp.MemoryFill);
                 E.GGet(C.StackPointer); Set(n);
                 return;
