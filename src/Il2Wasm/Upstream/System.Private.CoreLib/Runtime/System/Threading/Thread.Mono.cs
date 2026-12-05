@@ -243,7 +243,7 @@ namespace System.Threading
         private static Thread InitializeCurrentThread()
         {
             // (inside an inline finalizer the thread statics are the finalizer thread's, and so is the current thread:
-            // .NET's, id 2, a background thread with no name; Il2Wasm.Runtime.FinalizerThread)
+            // .NET 11's, id 1, a background thread with no name; Il2Wasm.Runtime.FinalizerThread)
             if (FinalizerThread.Running())
             {
                 var fin = new Thread(FinalizerThread.Id);
@@ -251,7 +251,7 @@ namespace System.Threading
                 t_currentThread = fin;
                 return fin;
             }
-            t_currentThread = new Thread(Rt.ThreadId());
+            t_currentThread = new Thread(FinalizerThread.ManagedId(Rt.ThreadId()));
             return t_currentThread;
         }
 
