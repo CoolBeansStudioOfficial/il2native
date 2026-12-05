@@ -7569,7 +7569,7 @@ namespace Il2Wasm.Runtime
         public static void InvalidCast(object o, string target)
         {
             // (the exception is made without passing a safe point: the code that failed keeps what it borrowed)
-            Rt.HoldEpoch(); var e = new InvalidCastException("Unable to cast object of type '" + Rt.TypeName(o) + "' to type '" + target + "'."); Rt.ReleaseEpoch();
+            Rt.HoldEpoch(); var e = new InvalidCastException("Unable to cast object of type '" + (Rt.TypeId(o) is int tid && tid != Mem.LoadI32(Rt.AddressOf(o) + 4) ? TypeInfo.FullName(tid) : Rt.TypeName(o)) + "' to type '" + target + "'."); // (a made object, its exact id not its header's: shift 4 piece C) Rt.ReleaseEpoch();
             throw e;
         }
         public static void ArgumentOutOfRange(string name)
