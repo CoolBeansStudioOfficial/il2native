@@ -1,7 +1,8 @@
 // The code that exact instances of generics over reference types still duplicate (docs/design/SHIFT-4.md 1.2): the
 // functions of a module built with IL2WASM_NAMES=1 grouped by name with every match of a regex (the reference-type
 // arguments) replaced by one placeholder; "removable" is the bytes of every group above its largest member. A shared
-// body ("shared X") counts as X, a stub as a member (its few bytes are what sharing costs).
+// body ("shared X") counts as X, a stub as a member (its few bytes are what sharing costs). The program's own functions
+// are named by their frames (no type arguments): a generic one's instances are the functions of one such name.
 // usage: node tools/generic-dups.mjs m.wasm '<regex of the argument names>' [top groups to list]
 import { readFileSync } from 'node:fs';
 
@@ -40,8 +41,12 @@ const rows = functionSizes(file);
 let total = 0; for (const [s] of rows) total += s;
 const g = new Map();
 for (const [s, n0] of rows) {
-  const n = n0.replace(/^shared /, ''), k = n.replace(re, 'R');
-  if (k === n) continue;
+  const n = n0.replace(/^shared /, '');
+  // (the program's own code is named by its frame, which has no type arguments: Program.Use[T](Func`2 mk, ...): the
+  // instances of a generic definition there are the functions of one name)
+  const k = !n.startsWith('[') && /`\d|\[[A-Za-z_,]+\]\(/.test(n) ? n : n.replace(re, 'R');
+  if (k === n && n.startsWith('[')) continue;
+  if (k === n && !/`\d|\[[A-Za-z_,]+\]\(/.test(n)) continue;
   const e = g.get(k) ?? { c: 0, b: 0, max: 0, sizes: [] }; e.c++; e.b += s; e.max = Math.max(e.max, s); e.sizes.push(s); g.set(k, e);
 }
 let dup = 0, dupFns = 0, inst = 0;

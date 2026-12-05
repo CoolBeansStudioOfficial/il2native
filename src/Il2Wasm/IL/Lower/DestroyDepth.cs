@@ -163,12 +163,14 @@ public sealed partial class IlCompiler
         return cls;
     }
 
-    static bool SameBody(Instr[] a, Instr[] b)
+    /// <summary>Two bodies of the same instructions (the same constants, callees, branches, positions and inlined
+    /// frames). Also DispatchCases'.</summary>
+    internal static bool SameBody(IReadOnlyList<Instr> a, IReadOnlyList<Instr> b)
     {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++)
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
         {
-            ref var x = ref a[i]; ref var y = ref b[i];
+            var x = a[i]; var y = b[i];
             if (x.Op != y.Op || x.Imm != y.Imm || x.Imm2 != y.Imm2 || x.Pos != y.Pos || x.Inl != y.Inl) return false;
             if (ReferenceEquals(x.Ref, y.Ref)) continue;
             if (x.Ref is int[] xa && y.Ref is int[] ya) { if (!xa.AsSpan().SequenceEqual(ya)) return false; continue; }
