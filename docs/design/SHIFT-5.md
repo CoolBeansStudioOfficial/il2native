@@ -51,6 +51,27 @@ a miscompile on main of byref-like local keeps after IR inlining (repro f586 in 
 The self-hosted compiler is 22-25 times slower than NativeAOT-LLVM's build and holds 3-4 times its memory. That gap is
 proof 3's open item; the memory part is what this shift's split addresses, the time part needs its own profile (1.2a, by phase, below).
 
+### 1.2a Where the self-hosted compiler's time goes (hello.cs, IL2WASM_IL_PHASES=1)
+
+Self-hosted against the .NET build of the same source, both with one processor. NativeAOT-LLVM's build takes about 0.65
+times .NET's time in total; its JavaScript glue does not pass the environment through, so it has no phase log.
+
+| Phase (all rounds) | self-hosted | share | .NET | ratio |
+|---|---|---|---|---|
+| lower | 101.5 s | 54.6% | 5.7 s | 17.8x |
+| reach | 42.0 s | 22.6% | 2.6 s | 16.1x |
+| encode | 12.9 s | 6.9% | 1.4 s | 9.3x |
+| signatures | 9.7 s | 5.2% | 0.9 s | 11.4x |
+| released | 8.7 s | 4.7% | 0.4 s | 21.4x |
+| type sets | 6.2 s | 3.3% | 0.5 s | 12.6x |
+| groups | 3.9 s | 2.1% | 0.3 s | 12.6x |
+| total | 186.0 s | | 11.9 s | 15.6x |
+
+Every phase is 9-21 times slower: no single algorithm causes the gap; it is the per-operation cost of il2wasm's own output
+(counts, arena links, dispatch, checks). "released" (freeing a round) is the worst ratio, which is what the split reduces;
+the rest belongs to the shifts that own code quality (shift 2's counts share, shift 1's compile time). A function-level
+profile (a self-hosted module with IL2WASM_NAMES=1 under `node --cpu-prof`) follows.
+
 ### 1.3 Why the self-hosted compiler keeps every round: the groups of the self-compile
 
 From the self-compile's own groups trace (`IL2WASM_GROUPS_TRACE=1 IL2WASM_GROUPS_MINCUT=1`, round 0):
