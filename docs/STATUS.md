@@ -56,8 +56,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    should report a finalizer thread (ManagedThreadId 2, its own thread statics). A finalizer that would block on a lock
    the interrupted code holds, or that lets an exception escape, should be reported to the host and end the instance.
    None of this exists yet (docs/MEMORY-IR.md 6.9).
-6. **Known flake:** c127 sometimes reports a leak because the heap check sees a LifoBlockerNode while threads are
-   still running at exit.
+6. **Known flake in the exit heap check:** a thread program (c127, t035 on CI's threads job) sometimes reports a
+   `LowLevelLifoSemaphore+LifoBlockerNode` as unreachable while thread-pool workers are still running. The node lives in
+   a waiting worker's thread statics (`t_blockerNode`) and on the semaphore's `_blockerStack`, both of which the check
+   (`Rt.MsReach` in Boundary/Runtime.cs) should see, so a worker's statics are being skipped in some exit race. Not yet
+   diagnosed; it can turn CI's `suites` job red on a run where nothing else is wrong.
 
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
