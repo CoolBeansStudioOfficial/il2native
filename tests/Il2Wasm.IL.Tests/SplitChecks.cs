@@ -148,7 +148,8 @@ static class SplitChecks
             if (src.Split('\n').FirstOrDefault(l => l.StartsWith("// split: ", StringComparison.Ordinal)) is not { } line) continue;
             var name = Path.GetFileNameWithoutExtension(file);
             var sides = line["// split: ".Length..].Trim();
-            var (sol, g) = SolveOnFramework(fw, name, src);
+            // (its own assembly name: EndToEnd compiles the same program under its file name in this process and directory)
+            var (sol, g) = SolveOnFramework(fw, name + "_split", src);
             if (g == null) { c.True($"{name}: the groups were computed", false); continue; }
             var r = GroupSplit.Analyze(sol!, g, sides);
             c.Info($"{name}: " + r.Text.TrimEnd().Replace("\n", "\n   "));
