@@ -226,7 +226,21 @@ static class EndToEnd
             try
             {
                 Il2Wasm.IL.Lower.ConsoleIdiom.Reset();
+                // ("// owners: shared A.f, B[]" and "// owners: unique C.g": shift 2's uniqueness for keys by name, Memory/Owners.cs)
+                Il2Wasm.IL.Memory.OwnerFacts.KeepLast = lines.Any(l => l.StartsWith("// owners: "));
+                Il2Wasm.IL.Memory.OwnerFacts.Last = null;
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
+                Il2Wasm.IL.Memory.OwnerFacts.KeepLast = false;
+                foreach (var ol in lines.Where(l => l.StartsWith("// owners: ")))
+                {
+                    var words = ol[11..].Split(' ', 2);
+                    foreach (var kn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        bool? unique = Il2Wasm.IL.Memory.OwnerFacts.Last?.UniqueByName(kn, info.Program);
+                        c.True($"{name}: {kn} is {words[0]} (the owners solve says {(unique == null ? "nothing" : unique.Value ? "unique" : "shared")})", unique == (words[0] == "unique"));
+                    }
+                }
+                Il2Wasm.IL.Memory.OwnerFacts.Last = null;
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
