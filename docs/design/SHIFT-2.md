@@ -546,6 +546,12 @@ frozen values).
   rules, piece 4; Solver.cs: both Persistent checks, piece 1). Parts and part lists are refused per field: a candidate
   is refused when any of its fields is `ReflectionSettable`. Byte-identical against shift 5's stub.
 
+- **parallel lowering, shift 1 (22:16):** the solution is frozen when the solve ends and lowering only reads it.
+  Whole-program answers come from one `ProgramSolution.Freeze()` (piece 1), called last in the solve, which also
+  builds OwnerFacts. Per-key memos are `ConcurrentDictionary.GetOrAdd` of a pure function of the key (BodyOwners per
+  method, GroupFactsAdapter, SimpleGroups). Counters are Interlocked (piece 4). Serial bytes stay the same.
+  ThreadEscape's caches are shift 3's.
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
