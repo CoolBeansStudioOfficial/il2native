@@ -295,10 +295,16 @@ public sealed partial class IlCompiler
     /// necessary, so this round is never encoded.</summary>
     void CheckReflectionScope()
     {
-        if (!Checked || Solution is not { ReflectionScoped: true } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
-        foreach (var (f, thunk) in _fieldThunks)
-            if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
-                throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
+        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
+        if (sol.ReflectionScoped)
+            foreach (var (f, thunk) in _fieldThunks)
+                if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
+                    throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
+        // (FieldThunkValue's guard: the records are a field thunk's only holder, so SetValueInternal is its one caller with
+        // arguments; a thunk the IR names, late imports included, must have been refused the modelled value)
+        foreach (var t in Il2Wasm.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateMethods.Select(m => solver.SummaryOf(m))))
+            if (sol.FieldThunkValue(t) != null)
+                throw new InvalidOperationException($"reflection scope: {t} is named by code imported late, after the solve gave its read of args[0] SetValueInternal's value (Memory/ReflectWrites.cs FieldThunkValue)");
     }
 
     /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>

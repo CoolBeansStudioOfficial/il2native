@@ -92,8 +92,31 @@ public sealed partial class ProgramSolution
     /// none, and the thunk then reads). The type sets give the thunk's read of args[0] that parameter's set, a fixed-point
     /// edge, instead of the unknown set of an externally called method's argument. Null for any other method, or when no
     /// setter is reached (the thunk then never stores).</summary>
+    /// The guard: a thunk the IR names (a call, an ldftn, a delegate) has other callers, whose arguments are not known: null
+    /// for it (its argument stays unknown).
     public (MethodDesc Method, int Param)? FieldThunkValue(MethodDesc thunk) =>
-        thunk is ReflectionThunk { What: ReflectionThunk.Kind.Field } && ReflectionValueParam is { } p ? p : null;
+        thunk is ReflectionThunk { What: ReflectionThunk.Kind.Field } && ReflectionValueParam is { } p && !ThunksNamedInIr().Contains(thunk) ? p : null;
+
+    HashSet<MethodDesc>? _thunksNamed;
+
+    /// <summary>The reflection thunks some covered body names (calls, call targets, function pointers, delegate targets):
+    /// none in a program the compiler made them for, since only the records hold them.</summary>
+    HashSet<MethodDesc> ThunksNamedInIr() => _thunksNamed ??= ThunksNamedBy(Methods.Items.Select(m => Summary(m)));
+
+    /// <summary>The reflection thunks these summaries name (the guard of FieldThunkValue, and MemberRecords.cs's assert).</summary>
+    internal static HashSet<MethodDesc> ThunksNamedBy(IEnumerable<MethodSummary?> summaries)
+    {
+        var r = new HashSet<MethodDesc>();
+        foreach (var su in summaries)
+        {
+            if (su == null) continue;
+            foreach (var c in su.Calls) if (c is ReflectionThunk) r.Add(c);
+            foreach (var c in su.CallTargets) if (c is ReflectionThunk) r.Add(c);
+            foreach (var c in su.FunctionPointers) if (c is ReflectionThunk) r.Add(c);
+            foreach (var d in su.Delegates) if (d.Target is ReflectionThunk) r.Add(d.Target);
+        }
+        return r;
+    }
 
     /// <summary>IL2WASM_REFLECT_TRACE=1: the setters reached and a chain of callers from the program's own code to each,
     /// and the settable fields by assembly.</summary>
