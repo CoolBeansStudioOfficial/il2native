@@ -252,6 +252,36 @@ public static int NewMdArray(int arrayId, int[] lengths, int[]? lowerBounds);
 public static int MdAddress(int arr, int elemSize, int i0, int i1 /*, ... */);
 ```
 
+### 3.1 The seam with shift 6 (reach and the round loop's replacement)
+
+Shift 6 replaces the rounds with one optimistic fixed point and owns `Lower/IlCompiler.cs`, the node kinds and
+`IInstantiationSource` (docs/design/SHIFT-6.md 3.1, 3.5; lead DECISION 2026-12-05 point 5). Shift 4 implements the
+source and never edits shift 6's files. What shift 4 declares through it:
+
+```csharp
+// shift 6's interface (3.5), implemented by shift 4 in new Reach/Dataflow/Instantiation.cs (piece A owns the file)
+void Dependencies(MethodDesc exactOrCanonical, IFactView facts, IDepSink sink);
+//  - canonical/universal method: one Static dependency per dictionary slot target (the exact type's ConstructedNode
+//    for AllocateObject, InitNode for StaticBase, MethodNode for MethodEntry, GeneratedNode(Dictionary, owner)),
+//    as NativeAOT's GenericLookupResult dependencies;
+//  - universal method: GeneratedNode(UnivDescriptor, T) per value type with a Type object (Conditional on the
+//    template being constructed) and GeneratedNode(UnivAdapter, (slot, impl)) per marked SlotUseNode the template can
+//    implement (Dynamic: asked again when new slots are marked).
+```
+
+Asked of shift 6 (in the lead thread, 2026-12-05), three additions:
+
+1. `GenKind` gains `Dictionary`, `UnivDescriptor`, `UnivAdapter`.
+2. A trigger for templates: the reflection piece (shift 6 `reflect`, TypeFlow) calls
+   `IInstantiationSource.OpenDefinition(TypeDesc? def, IFactView, IDepSink)` and
+   `OpenMethodDefinition(MethodDesc? def, IFactView, IDepSink)` when it marks an unfollowed `MakeGenericType` /
+   `MakeGenericMethod` (null: the definition itself is unknown). Shift 4 answers with the template ConstructedNodes
+   (`__Canon` and `__UniversalCanon`), the rule of IL-FRONTEND section 4, which today sits in `OpenGenerics.cs`.
+3. A dispatch-case hook in shift 6's dispatch writer:
+   `interface IDispatchCases { IReadOnlyList<(int[] typeIds, WasmFunction fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates); }`,
+   implemented by shift 4 in `Lower/DispatchCases.cs`: it merges candidates whose implementation shares one body
+   (piece D) and adds universal templates' adapter cases (piece B). Default: one case per candidate, as today.
+
 Spec blob (`CanonInfo`): gains, per canonical owner, its dictionary layout (slot kind, spec expression, extra), so
 `DynDict.Of` builds made instances' dictionaries from the same expressions the compiler used.
 
@@ -276,10 +306,10 @@ byte-identical with the switches on and off (hello, bench), except D's merges, w
 
 | Piece | Thread / branch | Owns (no file in two pieces) | Depends on | Tests |
 |---|---|---|---|---|
-| **A. dict**: generic dictionaries | `shift-4-dict`, `work/shift-4-dict` | new `Lower/Dictionaries.cs`, new `Boundary/DynDict.cs`, `Lower/CanonicalLookups.cs`, `Lower/CanonicalSpecs.cs` | none | f650–f657: every lookup kind of f177–f189 through dictionaries, made and program instances, per thread; checked mode; a speed check of a shared method called in a loop (old vs new) |
+| **A. dict**: generic dictionaries | `shift-4-dict`, `work/shift-4-dict` | new `Lower/Dictionaries.cs`, new `Boundary/DynDict.cs`, `Lower/CanonicalLookups.cs`, `Lower/CanonicalSpecs.cs`, new `Reach/Dataflow/Instantiation.cs` (the `IInstantiationSource` of 3.1; until shift 6's engine lands, the dependencies stay where the rounds ask for them today) | none | f650–f657: every lookup kind of f177–f189 through dictionaries, made and program instances, per thread; checked mode; a speed check of a shared method called in a loop (old vs new) |
 | **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Ir.cs` (the flag) | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
 | **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Array.CreateInstance` path in the Upstream boundary, new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
-| **D. share**: exact instances share code | `shift-4-share`, `work/shift-4-share` | `Wasm/ShareConstants.cs`, `Wasm/WasmModule.cs` (the sharing call site), `Lower/DestroyDepth.cs` and the dispatch-case emission in `Lower/IlCompiler.cs` (`DispatchFor` and its writer only), new `tools/generic-dups.mjs`; phase 2: new `Lower/InstanceSharing.cs` | none for phase 1; A for phase 2 | f685–f694: p3 and variants print the same; trace frames of shared instances name the exact instance (`Environment.StackTrace`, exception `StackTrace`) as .NET does; size table in this file for p3, bench, hello, the DI tests and the self-build; bench-ab and frames-ab against main |
+| **D. share**: exact instances share code | `shift-4-share`, `work/shift-4-share` | `Wasm/ShareConstants.cs`, `Wasm/WasmModule.cs` (the sharing call site), `Lower/DestroyDepth.cs`, new `Lower/DispatchCases.cs` (the `IDispatchCases` hook of section 3.1, called from shift 6's dispatch writer in `Lower/IlCompiler.cs`, which shift 4 does not edit), new `tools/generic-dups.mjs`; phase 2: new `Lower/InstanceSharing.cs` | none for phase 1; A for phase 2 | f685–f694: p3 and variants print the same; trace frames of shared instances name the exact instance (`Environment.StackTrace`, exception `StackTrace`) as .NET does; size table in this file for p3, bench, hello, the DI tests and the self-build; bench-ab and frames-ab against main |
 
 The design lead keeps 695–699 for integration tests across pieces.
 
@@ -298,6 +328,9 @@ container; `bench-ab` and `frames-ab` before and after; the determinism check (`
   template is byte-identical.
 - **Frame names** (D): .NET prints the exact instance in traces; merging must keep that (a per-stub name, not a body
   per name). This is the likely reason ShareConstants keeps the families apart today.
+- **Shift 6's engine** replaces the rounds while this shift is built. Pieces code against `IInstantiationSource` and
+  `IDispatchCases` (3.1); until shift 6 lands, A's source is called from where `CanonicalLookups`/`CanonicalSpecs`
+  declare needs today, so no piece waits on shift 6.
 - **Overlap with shift 2** (one ownership inference): D's phase-2 fingerprint is a stand-in for shift 2's
   per-argument summary. Overlap with shift 6 (trimming dataflow): which definitions get templates is the flow's
   `OpenDefs`; shift 6 owns making that flow precise, shift 4 consumes it.
