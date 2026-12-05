@@ -252,6 +252,11 @@ public interface IOwnershipFacts
    for the `InitAfterTake` store. A move store into a handoff key calls `EmitPutStore(addr, value) -> old`.
 4. Verify.cs check 10 holds unchanged for both kinds.
 
+**Freeze (DECISION, coord/shift-3-handoff 22:16, for shift 1's parallel lowering):** `ThreadEscape.Freeze()`
+(piece `handoff`) computes the closures, classes, handoff keys, worker statics and empty-array statics; shift 2's
+`ProgramSolution.Freeze()` calls it after OwnerFacts. Nothing in ThreadEscape is filled during lowering afterwards;
+`NoteGroupLocal` (a report for the tests) is a ConcurrentDictionary. Serial bytes unchanged.
+
 IR shapes: none new. A take is an existing `LdElem`/`LdFld` node plus the following `StElem`/`StFld` of null; lowering
 asks `HandoffAt` and `TakeClear`. A put is the existing store node. Monitor elision is an `[Intrinsic] bool
 Rt.LocalLock(object o)` in `Monitor.Mono.cs`'s fast paths, folded per inlined site by lowering from `MonitorLocal`.
