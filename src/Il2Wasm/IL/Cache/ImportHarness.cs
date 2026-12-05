@@ -26,7 +26,7 @@ public static class ImportHarness
 
     /// <summary>Compiles with <paramref name="compile"/>, keeping the compiler of the encoded round and the methods it lowered
     /// (FunctionLowering.Observer), then checks their imports.</summary>
-    public static Result Check(Func<byte[]> compile, int workers, int repeats = 1)
+    public static Result Check(Func<byte[]> compile, int workers, int repeats = 1, Action<MethodDesc[]>? lowered = null)
     {
         IlCompiler? last = null;
         var methods = new List<MethodDesc>();
@@ -39,6 +39,7 @@ public static class ImportHarness
         try { compile(); }
         finally { FunctionLowering.Observer = null; }
         if (last == null) throw new InvalidOperationException("nothing was lowered");
+        lowered?.Invoke(methods.ToArray());
         return Check(last, methods.ToArray(), workers, repeats);
     }
 
@@ -70,6 +71,81 @@ public static class ImportHarness
         finally { c.Facts.Cache = keep; }
     }
 
+    /// <summary>The cold pass: the methods mapped into two fresh compilers of the same inputs (fresh type systems, so nothing
+    /// is loaded, resolved, substituted or evaluated yet), imported with no facts (a first round's imports), in one
+    /// through the executor first and in the other serially; the two results compared. This is the state shift 6's
+    /// engine starts its first batch in, and the one in which lazy loading (IlContext.Load, Substitutions.Load) and
+    /// the PureCalls memo are filled by whichever thread comes first. Methods the mapper cannot name in another context
+    /// (compiler-made methods) are skipped and counted.</summary>
+    public static (Result Result, int Skipped) CheckCold(MethodDesc[] methods, Func<IlCompiler> fresh, int workers)
+    {
+        var cp = fresh(); var cs = fresh();
+        var mp = new List<MethodDesc>(); var ms = new List<MethodDesc>();
+        int skipped = 0;
+        foreach (var m in methods)
+        {
+            var a = Map(m, cp.Context); var b = Map(m, cs.Context);
+            if (a == null || b == null) { skipped++; continue; }
+            mp.Add(a); ms.Add(b);
+        }
+        var hp = (IReachHost)cp; var hs = (IReachHost)cs;
+        var par = new string?[mp.Count]; var ser = new string?[ms.Count];
+        var sw = Stopwatch.StartNew();
+        using (var ex = new ParallelImportExecutor(workers))
+            ex.Run(Enumerable.Range(0, mp.Count).ToArray(), i => par[i] = Text(hp.Import(mp[i])));
+        double parMs = sw.Elapsed.TotalMilliseconds;
+        sw.Restart();
+        SerialImportExecutor.Instance.Run(Enumerable.Range(0, ms.Count).ToArray(), i => ser[i] = Text(hs.Import(ms[i])));
+        double serMs = sw.Elapsed.TotalMilliseconds;
+        var diffs = new List<string>();
+        for (int i = 0; i < mp.Count; i++) if (par[i] != ser[i]) diffs.Add($"{ms[i]}: {FirstDifference(ser[i], par[i])}");
+        return (new Result(mp.Count, workers, serMs, parMs, diffs), skipped);
+    }
+
+    /// <summary>A method of one type system named in another of the same inputs (module + token, instantiations mapped), or
+    /// null for one with no metadata identity.</summary>
+    static MethodDesc? Map(MethodDesc m, TypeSystemContext to)
+    {
+        switch (m)
+        {
+            case Internal.TypeSystem.Ecma.EcmaMethod em:
+                return ModuleIn(em.Module, to)?.GetMethod(em.Handle);
+            case InstantiatedMethod im:
+                return Map(im.GetMethodDefinition(), to) is { } def && MapInst(im.Instantiation, to) is { } inst ? to.GetInstantiatedMethod(def, inst) : null;
+            case MethodForInstantiatedType mt:
+                return Map(mt.GetTypicalMethodDefinition(), to) is { } td && Map(mt.OwningType, to) is InstantiatedType it ? to.GetMethodForInstantiatedType(td, it) : null;
+            default:
+                return null;
+        }
+    }
+
+    static Internal.TypeSystem.Ecma.EcmaModule? ModuleIn(Internal.TypeSystem.Ecma.EcmaModule m, TypeSystemContext to) =>
+        to is Il2Wasm.IL.Types.IlContext ic && m.Assembly.GetName().Name is { } n ? ic.Load(n, throwIfNotFound: false) : null;
+
+    static Instantiation? MapInst(Instantiation inst, TypeSystemContext to)
+    {
+        var a = new TypeDesc[inst.Length];
+        for (int i = 0; i < a.Length; i++) if ((a[i] = Map(inst[i], to)!) == null) return null;
+        return new Instantiation(a);
+    }
+
+    static TypeDesc? Map(TypeDesc t, TypeSystemContext to)
+    {
+        switch (t)
+        {
+            case Internal.TypeSystem.Ecma.EcmaType et: return ModuleIn(et.Module, to)?.GetType(et.Handle);
+            case InstantiatedType it: return Map(it.GetTypeDefinition(), to) is MetadataType d && MapInst(it.Instantiation, to) is { } inst ? to.GetInstantiatedType(d, inst) : null;
+            case ArrayType at: return Map(at.ElementType, to) is { } e ? (at.IsSzArray ? to.GetArrayType(e) : to.GetArrayType(e, at.Rank)) : null;
+            case ByRefType bt: return Map(bt.ParameterType, to) is { } p ? to.GetByRefType(p) : null;
+            case PointerType pt: return Map(pt.ParameterType, to) is { } q ? to.GetPointerType(q) : null;
+            case CanonType: return to.CanonType;
+            case UniversalCanonType: return to.UniversalCanonType;
+            case SignatureTypeVariable sv: return to.GetSignatureVariable(sv.Index, false);
+            case SignatureMethodVariable smv: return to.GetSignatureVariable(smv.Index, true);
+            default: return null;
+        }
+    }
+
     static string FirstDifference(string? a, string? b)
     {
         a ??= "(null)"; b ??= "(null)";
@@ -88,7 +164,14 @@ public static class ImportHarness
         sb.Append("substituted ").Append(u.Substituted).Append('\n');
         if (u.Error != null) sb.Append("error ").Append(u.ErrorBeforeImport).Append(' ').Append(u.Error.SourceException.GetType().FullName).Append(": ").Append(u.Error.SourceException.Message)
             .Append(" at ").Append(string.Join(" < ", (u.Error.SourceException.StackTrace ?? "").Split('\n').Take(6).Select(l => l.Trim()))).Append('\n');
-        if (u.Body != null) sb.Append(u.Body.Dump()).Append('\n');
+        if (u.Body != null)
+        {
+            sb.Append(u.Body.Dump()).Append('\n');
+            // (every node's I, which the dump shows only for constants and variables: a shared-code node's is an RdRegistry
+            // index, numbered in first-registration order)
+            foreach (var b in u.Body.Blocks) foreach (var n in b.Code) if (n.I != 0) sb.Append('v').Append(n.Id).Append(".I=").Append(n.I).Append(' ');
+            sb.Append('\n');
+        }
         sb.Append("facts ");
         Dump(sb, u.Facts, 0, new HashSet<object>(ReferenceEqualityComparer.Instance));
         sb.Append("\nsummary ");

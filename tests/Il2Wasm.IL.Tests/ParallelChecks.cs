@@ -1,3 +1,4 @@
+using Internal.TypeSystem;
 using Il2Wasm.IL.Cache;
 using Il2Wasm.IL.Lower;
 using Il2Wasm.IL.Types;
@@ -17,13 +18,13 @@ static class ParallelChecks
         if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs): 541-542 skipped"); return; }
         int workers = Math.Max(2, ParallelImportExecutor.Workers());
         c.Section("parallel: hello's imports, serial vs parallel (541)");
-        Imports(c, fw, "p541_hello", File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "hello42.cs")), workers);
+        Imports(c, fw, "p541_hello", File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "hello42.cs")), workers, "p543");
         if (Environment.GetEnvironmentVariable("IL2WASM_PARALLEL_BENCH") != "0")
         {
             c.Section("parallel: the bench's imports, serial vs parallel (542)");
             var bench = File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "bench", "Programs.cs"))
                 + "\nstatic class IlMain { static void Main() => Bench.RunAll(); }\n";
-            Imports(c, fw, "p542_bench", bench, workers);
+            Imports(c, fw, "p542_bench", bench, workers, "p544");
         }
     }
 
@@ -55,19 +56,30 @@ static class ParallelChecks
         c.Eq("540e the serial executor stops at the first failure", ran, 4);
     }
 
-    static void Imports(Checks c, string fw, string name, string source, int workers)
+    static void Imports(Checks c, string fw, string name, string source, int workers, string coldId)
     {
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new IlContext();
-        ctx.AddAssemblies(refs.Append(dll));
-        ctx.SetCoreLib();
-        var comp = new IlCompiler(ctx) { Checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1" };
-        if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+        IlCompiler Fresh(out IlContext ctx)
+        {
+            ctx = new IlContext();
+            ctx.AddAssemblies(refs.Append(dll));
+            ctx.SetCoreLib();
+            var comp = new IlCompiler(ctx) { Checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1" };
+            if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+            return comp;
+        }
+        var comp = Fresh(out var ctx);
         int repeats = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_PARALLEL_REPEATS"), out int r) ? r : 2;
-        var res = ImportHarness.Check(() => comp.Compile(ctx.Load(name).EntryPoint!), workers, repeats);
+        MethodDesc[]? lowered = null;
+        var res = ImportHarness.Check(() => comp.Compile(ctx.Load(name).EntryPoint!), workers, repeats, m => lowered = m);
         c.Info($"{res.Methods} methods; serial {res.SerialMs:F0} ms, {res.Workers} workers {res.ParallelMs:F0} ms (best of {repeats}): x{res.SerialMs / Math.Max(1, res.ParallelMs):F2}");
         foreach (var d in res.Differences.Take(10)) c.Info("differs: " + d);
-        c.Eq($"{name[..4]} every import the same serially and in parallel ({repeats} parallel runs)", res.Differences.Count, 0);
+        c.Eq($"{name[..4]} every import the same serially and in parallel, after the compile ({repeats} parallel runs)", res.Differences.Count, 0);
+        // the cold pass: two fresh compilers, one imported in parallel first, the other serially
+        var (cold, skipped) = ImportHarness.CheckCold(lowered!, () => Fresh(out _), workers);
+        c.Info($"cold: {cold.Methods} methods ({skipped} compiler-made skipped); serial {cold.SerialMs:F0} ms, {cold.Workers} workers {cold.ParallelMs:F0} ms: x{cold.SerialMs / Math.Max(1, cold.ParallelMs):F2}");
+        foreach (var d in cold.Differences.Take(10)) c.Info("differs: " + d);
+        c.Eq($"{coldId} cold: every import the same serially and in parallel in fresh type systems", cold.Differences.Count, 0);
     }
 }
