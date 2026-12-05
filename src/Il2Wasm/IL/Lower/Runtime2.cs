@@ -830,6 +830,8 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noSameArrayMove = Environment.GetEnvironmentVariable("IL2WASM_NO_SAME_ARRAY_MOVE") == "1";
     readonly Dictionary<string, WasmFunction> _arrayFns = new();
+    /// <summary>IL2WASM_NO_CLEAR_IN_ORDER=1: Array.Clear of references releases them all before the zeros (as before).</summary>
+    static readonly bool s_noClearInOrder = Environment.GetEnvironmentVariable("IL2WASM_NO_CLEAR_IN_ORDER") == "1";
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear.</summary>
     internal WasmFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
@@ -922,6 +924,11 @@ public sealed partial class IlCompiler
                             Elem(e, 2, 3, es, ArrayDataOffset(a)); e.Get(4); e.Call(Rt.Range(et, false));
                         }
                         Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
+                        e.Op(WOp.Return);
+                        break;
+                    case "clear" when Kinds.Of(et) == VK.Ref && !s_noClearInOrder:
+                        // (each slot null before its reference is released: Rt.ClearRange)
+                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(2); e.Call(Rt.ClearRange(et));
                         e.Op(WOp.Return);
                         break;
                     case "clear":

@@ -20,7 +20,8 @@ namespace Il2Wasm.IL.Memory;
 /// the set at a block the loads every predecessor has made (the same node); a block with a predecessor not seen yet (a loop's head,
 /// whose back edge comes later), in another exception region, or with none starts with nothing. Inlining leaves such pairs where one
 /// callee's `this` reads meet another's (List's `Count`, then its indexer's `_size` and `_items`), and with one load the null
-/// checks and bounds of the second are those of the first (NullFacts). Volatile loads, struct values and thread statics are left;
+/// checks and bounds of the second are those of the first (NullFacts). Volatile loads, struct values, thread statics and the
+/// fields of a class with explicit layout (fields that overlap) are left;
 /// a program that can start a thread is left alone. A release the plan puts between two loads may run a finalizer that writes the
 /// field: not a write here, as .NET's JIT does not take it for one (a finalizer runs when it likes). Returns the number of loads
 /// taken out; the plan of the body is then stale. IL2WASM_NO_REDUNDANT_LOADS=1: none.
@@ -91,7 +92,10 @@ public static class RedundantLoads
                 switch (n.Op)
                 {
                     case Opc.LdFld or Opc.LdSFld when n.X is FieldDesc f && n.Kind != VK.Struct && !n.Volatile && !(s_skipAddressed && addressed.Contains(f)) && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral
-                        && (n.Op == Opc.LdSFld ? f.IsStatic : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
+                        // (a field of a class with explicit layout may share bytes with its others: a store of another field is a
+                        // write of it that its key does not show)
+                        && f.OwningType is not MetadataType { IsExplicitLayout: true }
+                        &&(n.Op == Opc.LdSFld ? f.IsStatic : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
                     {
                         var key = new LKey(n.Op, f, n.Op == Opc.LdFld ? n.A[0] : null);
                         if (avail.TryGetValue(key, out var earlier) && earlier.Kind == n.Kind && (s_limit < 0 || System.Threading.Interlocked.Increment(ref s_taken) <= s_limit))
