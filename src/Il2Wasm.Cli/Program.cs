@@ -23,6 +23,7 @@
 //   --no-build             a project's output as the last build left it
 //   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
 //   --state-exports        export the program's state (docs/SNAPSHOT.md)
+//   --web-binding <name>   the Web API binding backend (docs/WEB-BINDINGS.md): js (the default)
 //   --source-map-url <url> name the source map in the module's sourceMappingURL section (the map itself is always
 //                          written beside the module as <module>.map)
 //   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
@@ -35,7 +36,7 @@ if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
 string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK"), configuration = "Release";
 bool isChecked = false, noBuild = false, stateExports = false;
-string? sourceMapUrl = null;
+string? sourceMapUrl = null, webBinding = "js";
 int maxPages = 0;
 var properties = new List<string>();
 var extra = new List<string>();
@@ -58,6 +59,7 @@ for (int i = 0; i < args.Length; i++)
         case "--no-build": noBuild = true; break;
         case "--keep-metadata": keepMetadata.Add(args[++i]); break;
         case "--source-map-url": sourceMapUrl = args[++i]; break;
+        case "--web-binding": webBinding = args[++i]; break;
         case "": break;   // (an empty word: the suite's {checked} in the shipped build)
         default:
             if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
@@ -68,7 +70,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--source-map-url <url>]");
+    Console.Error.WriteLine("usage: il2wasm <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--source-map-url <url>]");
     return 2;
 }
 framework ??= FindFramework();
@@ -86,7 +88,7 @@ try
     var result = Il2Wasm.IL.Il2WasmCompiler.Compile(new Il2Wasm.IL.CompileOptions
     {
         MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
-        StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl,
+        StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl, WebBinding = webBinding!,
     });
     foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
     if (!result.Success) return 1;
@@ -99,6 +101,7 @@ try
         var to = Path.Combine(outDir, Path.GetFileName(f));
         if (!string.Equals(Path.GetFullPath(f), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
     }
+    foreach (var (name, content) in result.GeneratedFiles) File.WriteAllBytes(Path.Combine(outDir, name), content);
     return 0;
 }
 catch (Exception e)

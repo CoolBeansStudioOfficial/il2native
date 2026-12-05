@@ -122,6 +122,9 @@ for (let n = +(process.env.IL2WASM_REPEAT || 1), i = 1; i <= n; i++) {
   if (n > 1) process.stderr.write(`[host] call ${i} of ${entry}: ${(performance.now() - t).toFixed(0)} ms
 `);
 }
+// (output after the entry returned, from a callback of the host such as a settled promise of a Web API binding, is
+// written through: nothing flushes it later)
+threaded = true;
 // (an IL front-end main returns the exit code: an int Main's result or Environment.ExitCode, as .NET's process ends)
 if (entry === 'main' && !failed && typeof r === 'number' && r !== 0 && process.exitCode === undefined) process.exitCode = r;
 const tReturned = performance.now();

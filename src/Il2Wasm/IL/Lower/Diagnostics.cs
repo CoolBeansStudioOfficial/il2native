@@ -41,6 +41,7 @@ namespace Il2Wasm.IL
         public const string EntryPointMissing = "IL2W1003";
         public const string EntryPointSignature = "IL2W1004";
         public const string MarshallingUnsupported = "IL2W1005";
+        public const string WebBindingUnsupported = "IL2W1006";
         // reflection and metadata (SPEC 6.6)
         public const string ReflectionUnfollowed = "IL2W2001";
         public const string AttributeNotKept = "IL2W2002";

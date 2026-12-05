@@ -69,7 +69,7 @@ static extern void SetAttribute(JSHandle self, string name, string value);
 
 A string result is a new string the glue writes into the module's memory. Spans, arrays and delegates are parameters
 only. A null string is `null`; `undefined` from the host is null too. Anything else (a class, a struct other than
-`JSHandle`, `char`, `ref`) is a build warning (IL2W1004) and the member throws `NotSupportedException`, as an unsupported
+`JSHandle`, `char`, `ref`) is a build warning (IL2W1006) and the member throws `NotSupportedException`, as an unsupported
 P/Invoke does.
 
 ### The escape hatch: `[JSBody]`
