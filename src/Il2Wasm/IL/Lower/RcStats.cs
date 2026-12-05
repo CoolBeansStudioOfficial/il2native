@@ -339,8 +339,14 @@ public sealed class RcStats
         if (owner is "generated" or "helper")
         {
             if (f.Name == "rt.destroy" || f.Name.StartsWith("destroy", StringComparison.Ordinal)) return ("destroy", "Destroy");
+            // (the generated range helpers: an array range's elements counted one by one, for Array.Copy, Clear and the
+            // collections' bulk moves; the arena's generated links)
+            if (f.Name.StartsWith("rt.retain_range", StringComparison.Ordinal) || f.Name.StartsWith("rt.release_range", StringComparison.Ordinal)) return ("range", "Range");
+            if (IsArenaFn(f.Name)) return ("arena", "Arena");
             return (owner == "helper" ? "struct" : "runtime", "untagged");
         }
+        // (the runtime's C#: the arena's and the part pairs' bookkeeping, MEMORY-IR section 11, else the runtime's own)
+        if (owner == "runtime") return (IsArenaFn(f.Name) ? "arena" : FromContext(f, b, i), IsArenaFn(f.Name) ? "Arena" : "Runtime");
         string role = first switch
         {
             "ReleaseVars" => "local",
@@ -352,6 +358,17 @@ public sealed class RcStats
             _ => FromContext(f, b, i),
         };
         return (role, "untagged");
+    }
+
+    /// <summary>The arena's code (cycle-capable groups, MEMORY-IR section 11): the generated arena.* functions and
+    /// rt.copy_assign_linked, and the runtime's Rt.Arena*, Rt.Part*, Rt.UpStore.</summary>
+    static bool IsArenaFn(string name)
+    {
+        if (name.StartsWith("arena.", StringComparison.Ordinal) || name.StartsWith("rt.copy_assign_linked", StringComparison.Ordinal)) return true;
+        int at = name.IndexOf("Il2Wasm.Runtime.Rt.", StringComparison.Ordinal);
+        if (at < 0) return false;
+        var m = name.AsSpan(at + "Il2Wasm.Runtime.Rt.".Length);
+        return m.StartsWith("Arena") || m.StartsWith("Part") || m.StartsWith("UpStore");
     }
 
     /// <summary>A store's release of the old value comes after the store; its retain of the new one before it.</summary>
