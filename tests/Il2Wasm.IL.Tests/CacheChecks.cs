@@ -38,6 +38,7 @@ static class CacheChecks
         var root = Path.Combine(Build.Dir, "cache-store");
         c.Section("cache: the store (505-509)");
         StoreAcrossCompiles(c, Path.Combine(root, "a"));
+        ReadOnlyBases(c, Path.Combine(root, "f"));
         TwoWriters(c, Path.Combine(root, "b"));
         TornSegments(c, Path.Combine(root, "c"));
         SizeCap(c, Path.Combine(root, "d"));
@@ -365,6 +366,62 @@ static class CacheChecks
                 && Enumerable.Range(0, 5000).All(i => Get(st, QueryKind.Import, Tier.Program, "k" + i) == "v" + i));
     }
 
+    static Dictionary<string, string> Snapshot(string dir) =>
+        Directory.GetFiles(dir, "*", SearchOption.AllDirectories).ToDictionary(f => f, f => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(f))));
+
+    static void ReadOnlyBases(Checks c, string root)
+    {
+        var b1 = Path.Combine(root, "base1"); var b2 = Path.Combine(root, "base2"); var ov = Path.Combine(root, "overlay");
+        using (var st = CacheStore.Open(b1, Key(), On())!)
+        {
+            st.Put(QueryKind.Import, Tier.Framework, B("m1"), B("m1 from base1"));
+            st.Put(QueryKind.Import, Tier.Framework, B("both"), B("both from base1"));
+            st.Put(QueryKind.Import, Tier.Program, B("p1"), B("p1 from base1"));
+        }
+        using (var st = CacheStore.Open(b2, Key(), On())!)
+        {
+            st.Put(QueryKind.Import, Tier.Framework, B("m2"), B("m2 from base2"));
+            st.Put(QueryKind.Import, Tier.Framework, B("both"), B("both from base2"));
+            st.Put(QueryKind.Import, Tier.Framework, B("over"), B("over from base2"));
+        }
+        using (var st = CacheStore.Open(ov, Key(), On())!) st.Put(QueryKind.Import, Tier.Framework, B("over"), B("over from the overlay"));
+        var before1 = Snapshot(b1); var before2 = Snapshot(b2);
+        string[] bases = [Path.Combine(root, "missing"), b1, b2, Path.Combine(root, "afile")];
+        File.WriteAllText(Path.Combine(root, "afile"), "not a directory");
+        using (var st = CacheStore.Open(bases, ov, Key(), On(cap: 1))!)
+        {
+            c.True("505 lookups find the bases' entries; a missing base, or a file, is skipped silently",
+                Get(st, QueryKind.Import, Tier.Framework, "m1") == "m1 from base1" && Get(st, QueryKind.Import, Tier.Framework, "m2") == "m2 from base2"
+                && Get(st, QueryKind.Import, Tier.Program, "p1") == "p1 from base1" && st.Stats.BaseSegmentsLoaded == 3 && st.Stats.SegmentsIgnored == 0);
+            c.True("505 the overlay comes first, then the bases in order",
+                Get(st, QueryKind.Import, Tier.Framework, "over") == "over from the overlay" && Get(st, QueryKind.Import, Tier.Framework, "both") == "both from base1");
+            st.Put(QueryKind.Import, Tier.Framework, B("m1"), B("m1 from base1"));
+            st.Put(QueryKind.Import, Tier.Framework, B("new"), B("new in the overlay"));
+            st.Put(QueryKind.Lowered, Tier.Program, B("newp"), B("new program entry"));
+            c.Eq("505 an entry a base has is not written again", st.Stats.Duplicates, 1L);
+        }
+        // (the cap of 1 byte: every old overlay segment goes, the bases stay whole)
+        c.True("505 Put and the cap never touch a base", Snapshot(b1).SequenceEqual(before1) && Snapshot(b2).SequenceEqual(before2));
+        using (var st = CacheStore.Open(ov, Key(), On())!)
+            c.True("505 what a compile over bases adds is in its overlay alone",
+                Get(st, QueryKind.Import, Tier.Framework, "new") == "new in the overlay" && Get(st, QueryKind.Lowered, Tier.Program, "newp") == "new program entry"
+                && Get(st, QueryKind.Import, Tier.Framework, "m1") == null);
+        var fw = Path.Combine(root, "fw"); Directory.CreateDirectory(fw);
+        bool none = CacheSettings.DefaultBases(fw).Count == 0;
+        Directory.CreateDirectory(Path.Combine(fw, "il2wasm-cache"));
+        c.True("505 the default base is the framework's il2wasm-cache, when it has one", none && CacheSettings.DefaultBases(fw).SequenceEqual([Path.Combine(fw, "il2wasm-cache")]));
+        var oldDir = Environment.GetEnvironmentVariable("IL2WASM_CACHE_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("IL2WASM_CACHE_DIR", Path.Combine(root, "envoverlay"));
+            using (var st = CacheStore.OpenDefault(fw, Key(), CacheSettings.FromEnvironment() with { Mode = CacheMode.On })!) st.Put(QueryKind.Import, Tier.Framework, B("d"), B("d"));
+            c.True("505 OpenDefault writes to IL2WASM_CACHE_DIR, never beside the framework",
+                Directory.GetFiles(Path.Combine(root, "envoverlay"), "*.seg", SearchOption.AllDirectories).Length == 1
+                && Directory.GetFiles(fw, "*", SearchOption.AllDirectories).Length == 0);
+        }
+        finally { Environment.SetEnvironmentVariable("IL2WASM_CACHE_DIR", oldDir); }
+    }
+
     // (506: the child processes. The test binary runs as one when IL2WASM_CACHECHECKS_CHILD is set, before Main.)
     [ModuleInitializer]
     internal static void ChildMode()
@@ -490,7 +547,16 @@ static class CacheChecks
         c.True("509 the compiler's build is stable within a process", ConfigKey.CompilerBuild() == ConfigKey.CompilerBuild() && ConfigKey.CompilerBuild() != Guid.Empty);
         var fw = EndToEnd.FrameworkDir();
         if (fw != null) c.True("509 the framework hash is stable and covers framework.txt", ConfigKey.FrameworkHashOf(fw) == ConfigKey.FrameworkHashOf(fw) && ConfigKey.FrameworkHashOf(fw).Length == 32);
-        c.True("509 the default store sits beside the framework directory", CacheSettings.DefaultDir("/x/y/framework") == Path.Combine("/x/y", "il2wasm-cache")
-            && CacheSettings.DefaultDir("/x/y/framework/") == Path.Combine("/x/y", "il2wasm-cache"));
+        var overlay = CacheSettings.DefaultOverlay();
+        c.True("509 the default writable store is the user's cache directory, not beside the framework",
+            (OperatingSystem.IsWindows() ? overlay.EndsWith(Path.Combine("il2wasm", "cache")) : overlay.EndsWith(Path.DirectorySeparatorChar + "il2wasm"))
+            && CacheSettings.DefaultDir("/x/y/framework") == overlay);
+        var oldFw = Environment.GetEnvironmentVariable("IL2WASM_FRAMEWORK");
+        Environment.SetEnvironmentVariable("IL2WASM_FRAMEWORK", "/one/machine/framework");
+        var k1 = ConfigKey.SwitchesFromEnvironment(("MaxPages", "0"));
+        Environment.SetEnvironmentVariable("IL2WASM_FRAMEWORK", @"D:\another\framework");
+        var k2 = ConfigKey.SwitchesFromEnvironment(("MaxPages", "0"));
+        Environment.SetEnvironmentVariable("IL2WASM_FRAMEWORK", oldFw);
+        c.True("509 the key is the same whatever path IL2WASM_FRAMEWORK names", k1 == k2 && !k1.Contains("IL2WASM_FRAMEWORK"));
     }
 }

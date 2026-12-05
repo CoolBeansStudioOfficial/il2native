@@ -17,9 +17,10 @@ public sealed class CacheStats
 {
     /// <summary>Uncacheable: computations a codec refused (CacheUnsupportedException), counted by the caller.</summary>
     /// <summary>DamagedValues: values whose own checksum failed when read (each a miss).</summary>
-    public long Hits, Misses, Puts, Duplicates, Uncacheable, BytesRead, BytesWritten, SegmentsLoaded, SegmentsIgnored, SegmentsWritten, SegmentsDropped, DamagedValues;
+    /// <summary>BaseSegmentsLoaded: of SegmentsLoaded, those from a read-only base.</summary>
+    public long Hits, Misses, Puts, Duplicates, Uncacheable, BytesRead, BytesWritten, SegmentsLoaded, BaseSegmentsLoaded, SegmentsIgnored, SegmentsWritten, SegmentsDropped, DamagedValues;
     public override string ToString() =>
-        $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there), {Uncacheable} uncacheable; read {BytesRead} bytes from {SegmentsLoaded} segments ({SegmentsIgnored} ignored, {DamagedValues} damaged values), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
+        $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there), {Uncacheable} uncacheable; read {BytesRead} bytes from {SegmentsLoaded} segments ({BaseSegmentsLoaded} of a read-only base, {SegmentsIgnored} ignored, {DamagedValues} damaged values), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
 }
 
 /// <summary>The persistent store (docs/design/SHIFT-1.md 3.3, 4.5): byte keys to byte values, per query kind and tier.
@@ -43,6 +44,8 @@ public sealed class CacheStore : IDisposable
     const int TrailerSize = 8 + 4 + 8 + 8;
 
     readonly string _root, _configDir;
+    /// <summary>The read-only bases' configuration directories, in lookup order after the overlay (_configDir).</summary>
+    readonly string[] _baseConfigDirs;
     readonly ConfigKey _config;
     readonly CacheSettings _settings;
     readonly TierData?[] _tiers = new TierData?[2];
@@ -76,22 +79,40 @@ public sealed class CacheStore : IDisposable
         public override int GetHashCode() => _hash;
     }
 
-    CacheStore(string root, ConfigKey config, CacheSettings settings)
+    CacheStore(IReadOnlyList<string> bases, string root, ConfigKey config, CacheSettings settings)
     {
         _root = root; _config = config; _settings = settings;
         _configDir = Path.Combine(root, config.ConfigDirName);
+        var full = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        _baseConfigDirs = bases.Where(b => !string.IsNullOrEmpty(b) && !string.Equals(Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), full, StringComparison.Ordinal))
+            .Select(b => Path.Combine(b, config.ConfigDirName)).ToArray();
     }
 
     /// <summary>The store for a configuration; null when caching is off (IL2WASM_CACHE=off, the default for now).
-    /// <paramref name="dir"/>: the store's root (null: IL2WASM_CACHE_DIR, else <see cref="CacheSettings.DefaultDir"/>
-    /// with no framework directory known).</summary>
+    /// <paramref name="dir"/>: the store's root, written and read (null: IL2WASM_CACHE_DIR, else
+    /// <see cref="CacheSettings.DefaultOverlay"/>). No read-only base: see <see cref="OpenDefault"/>.</summary>
     public static CacheStore? Open(string? dir, ConfigKey config) => Open(dir, config, CacheSettings.FromEnvironment());
 
-    public static CacheStore? Open(string? dir, ConfigKey config, CacheSettings settings)
+    public static CacheStore? Open(string? dir, ConfigKey config, CacheSettings settings) => Open([], dir, config, settings);
+
+    /// <summary>The store a compile uses: the shipped read-only cache beside the framework as the base
+    /// (<see cref="CacheSettings.DefaultBases"/>), under the user's writable overlay (IL2WASM_CACHE_DIR, else
+    /// <see cref="CacheSettings.DefaultOverlay"/>). Nothing is ever written beside the framework.</summary>
+    public static CacheStore? OpenDefault(string? frameworkDir, ConfigKey config, CacheSettings settings) =>
+        Open(CacheSettings.DefaultBases(frameworkDir), settings.Dir, config, settings);
+
+    /// <summary>A store over read-only bases (design-lead-1, shift-1-store 222710): a lookup tries the writable root
+    /// (the overlay) first, then each base in order; Put and the size cap touch only the overlay. A base that does not
+    /// exist or cannot be read is skipped silently. <paramref name="writableRoot"/> null: IL2WASM_CACHE_DIR, else
+    /// <see cref="CacheSettings.DefaultOverlay"/>.</summary>
+    public static CacheStore? Open(IReadOnlyList<string> readOnlyBases, string? writableRoot, ConfigKey config) =>
+        Open(readOnlyBases, writableRoot, config, CacheSettings.FromEnvironment());
+
+    public static CacheStore? Open(IReadOnlyList<string> readOnlyBases, string? writableRoot, ConfigKey config, CacheSettings settings)
     {
         if (settings.Mode == CacheMode.Off) return null;
-        var root = dir ?? settings.Dir ?? CacheSettings.DefaultDir(null);
-        var s = new CacheStore(root, config, settings);
+        var root = writableRoot ?? settings.Dir ?? CacheSettings.DefaultOverlay();
+        var s = new CacheStore(readOnlyBases, root, config, settings);
         try
         {
             Directory.CreateDirectory(s._configDir);
@@ -111,18 +132,24 @@ public sealed class CacheStore : IDisposable
     public CacheSettings Settings => _settings;
     public CacheStats Stats { get; } = new();
 
-    string TierDir(Tier t) => Path.Combine(_configDir, (t == Tier.Framework ? "fw-" : "prog-") + _config.TierHash(t));
+    string TierDir(Tier t) => TierDir(_configDir, t);
+    string TierDir(string configDir, Tier t) => Path.Combine(configDir, (t == Tier.Framework ? "fw-" : "prog-") + _config.TierHash(t));
 
     TierData Load(Tier t)
     {
         if (_tiers[(int)t] is { } d) return d;
         d = new TierData();
-        var dir = TierDir(t);
-        if (Directory.Exists(dir))
+        // (the overlay, then each base: on a repeated key the first wins, and every writer of one key wrote the same
+        // bytes, since the value is a function of the key; within a directory, ordinal name order, the same index
+        // whatever order the directory lists)
+        for (int di = 0; di <= _baseConfigDirs.Length; di++)
         {
-            // (ordinal name order: the same index whatever order the directory lists; on a repeated key the first wins,
-            // and every writer of one key wrote the same bytes, since the value is a function of the key)
-            foreach (var f in Directory.GetFiles(dir, "*.seg").OrderBy(f => f, StringComparer.Ordinal))
+            bool isBase = di > 0;
+            var dir = TierDir(isBase ? _baseConfigDirs[di - 1] : _configDir, t);
+            string[] segFiles;
+            try { segFiles = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.seg") : []; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { segFiles = []; }   // (a base that cannot be read: skipped)
+            foreach (var f in segFiles.OrderBy(f => f, StringComparer.Ordinal))
             {
                 FileStream fs;
                 try { fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.RandomAccess); }
@@ -133,6 +160,7 @@ public sealed class CacheStore : IDisposable
                 if (read < 0) { fs.Dispose(); Stats.SegmentsIgnored++; continue; }
                 d.Files.Add(fs);
                 Stats.SegmentsLoaded++;
+                if (isBase) Stats.BaseSegmentsLoaded++;
                 Stats.BytesRead += read;
             }
         }
