@@ -20,11 +20,13 @@ namespace Il2Wasm.IL.Lower;
 ///
 /// Until piece handoff lands (IThreadFacts.MonitorLocal and the per-token classes) this answers false everywhere, and
 /// the elided path is unreachable code that the importer keeps but nothing runs.
-/// IL2WASM_EXPERIMENT_MONITOR_LOCAL=Name (a measurement and the elision's test, unsound in general): every site in a
-/// method whose name contains Name is elided.</summary>
+/// IL2WASM_EXPERIMENT_MONITOR_LOCAL=1 (a measurement and the elided path's test, unsound in general): every site of the
+/// program is elided, CoreLib's included, so only for a program whose every locked object stays on the thread that made it
+/// (t638). Per method it would be unsound even there: a Monitor call that is not inlined (Wait) is a site of its own, and
+/// eliding the Enter but not the Wait is exactly the split the rule above forbids.</summary>
 static class MonitorElision
 {
-    static readonly string? s_experiment = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_MONITOR_LOCAL") is { Length: > 0 } x ? x : null;
+    static readonly bool s_experiment = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_MONITOR_LOCAL") == "1";
 
     /// <summary>Whether the object a Monitor call in the method gets is local to the calling thread at every Monitor site
     /// that may see it (the condition above).</summary>
@@ -32,7 +34,7 @@ static class MonitorElision
     {
         if (!IlCompiler.ThreadBuild) return true; // (no other thread: never asked, the old monitor is compiled)
         if (lateMethod) return false; // (a method the analysis did not see: everything is shared)
-        if (s_experiment != null && m.ToString()!.Contains(s_experiment)) return true;
+        if (s_experiment) return true;
         // (IThreadFacts.MonitorLocal with the whole-program condition: piece handoff's classes)
         return false;
     }

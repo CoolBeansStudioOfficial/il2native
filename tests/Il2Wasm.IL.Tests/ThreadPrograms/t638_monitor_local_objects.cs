@@ -1,7 +1,7 @@
 // live: 0
 // Locks on objects no other thread ever reaches (once the thread escape knows them Local, lock elision takes the
-// thread's own table, Lower/MonitorElision.cs; IL2WASM_EXPERIMENT_MONITOR_LOCAL=Local forces it for the methods named
-// Local*): the same rules as any lock, reentrancy, IsEntered, the exception for an exit too many, a Wait that times out
+// thread's own table, Lower/MonitorElision.cs; IL2WASM_EXPERIMENT_MONITOR_LOCAL=1 forces it for every site,
+// which is sound here): the same rules as any lock, reentrancy, IsEntered, the exception for an exit too many, a Wait that times out
 // with nobody to pulse and keeps the depth, Pulse with no waiter; and a thread that does the same on its own objects.
 using System;
 using System.Threading;
