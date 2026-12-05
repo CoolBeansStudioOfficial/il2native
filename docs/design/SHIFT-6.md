@@ -114,7 +114,7 @@ greatest one, whatever the order. Every fact-guarded rewrite must keep this (a r
 fact is not allowed); the engine checks it in `IL2WASM_DATAFLOW_CHECK=1` builds (a redone import's dependencies ⊇ the
 previous ones; its contributions ⊑ the previous ones).
 
-**The one allowed loss (ruled 2026-12-05 on impl-6-core's measurement): a call replaced by its callee's value.** To
+**The first allowed loss (ruled 2026-12-05 on impl-6-core's measurement): a call replaced by its callee's value.** To
 know a callee's return the callee must be marked; once the return is known the caller may fold the call (a constant
 return, a pure call), and the caller no longer depends on the callee. That is inherent to fused returns. So:
 - the check accepts that a node processed again loses `MethodNode(c)` **only** when the node read c's return cell
@@ -124,6 +124,20 @@ return, a pure call), and the caller no longer depends on the callee. That is in
   lowering lowers the live set, the graph writes not-live nodes as `L` lines, size-keep ignores them;
 - folding a call away is allowed only where it is today (the callee's value is its value at every return and the call
   has no other effect: PureCalls, constant returns of side-effect-free bodies); the engine does not widen that.
+**The second allowed loss (ruled 2026-12-05 on impl-6-idioms' ask): a fact-guarded replacement whose guard fails.** A
+rule "call c becomes helper h while guard G holds" (the console encoder and UTF-8 decoder idioms, format lowering and
+typed holes) depends on h under G and on c under not-G. G must itself be monotone: true at Top, and once false never true
+again as facts descend; so each replacement flips at most once, from h to c, never back. Then:
+- the source declares h through `IDepSink.Replacement(DepNode target, string reason)` (Static plus the permission);
+  the idioms record the helpers they introduced in an ambient per-import list, which `MethodSource` maps to
+  `Replacement` (core's files);
+- the check accepts that a node processed again loses a target its previous processing declared as a Replacement, only
+  when this processing read a cell that changed since; any other loss stays an error;
+- h stays marked, drops out of `Result.IsLive`, and lowering does not lower it. Declaring h always instead would lower
+  it in every program whose guard fails (a size regression), so the loss is the right shape.
+The idioms run inside the engine always (no `NoIdioms`) once this is in: measured on hello, 895 → 434 methods marked and
+1.8 → 0.8 s.
+
 The two other kinds impl-6-core found are not exceptions; they are sources reading Top pessimistically, fixed at the
 source (`values`): a branch whose condition is Top is not executable (the import keeps neither arm until it is
 decided), and a call on a receiver that is Top is not executable (no object yet), so a slot use never turns into a
@@ -149,7 +163,8 @@ order is deterministic (2.6).
 ### 2.4 What lowering needs, declared up front
 
 Every request lowering makes today without the IR showing it becomes a dependency declared by the node whose
-lowering makes it, computed from the same inputs lowering uses (the import, the type, the final facts). The
+lowering makes it, computed from the same inputs lowering uses (the import, the type, the final facts). A method's own calls are those of its **final** import (the body lowering emits) in the blocks that import's SCCP
+found executable; the first import (without facts) never decides what is skipped (ruled 2026-12-05, test 785). The
 inventory (from `NeedLog` callers and the 879 late imports of hello's worklist build):
 
 - generated parts: dispatch stubs and shared dispatch cases, destroy/retain/release/copy functions, delegate invoke
@@ -287,6 +302,28 @@ cutoff: fewer redone imports, fewer cache misses).
 
 The engine keeps, per (reader, cell), the derived answers it gave; when the cell changes it recomputes each and
 requeues the reader only if one differs. The full-set accessors stay for readers that use the set.
+
+**Several sources per node (ruled 2026-12-05 when needs and reflect started).** The engine calls *every* source whose
+`Handles(n)` is true, in the order the sources were given (MethodSource first), with one context: their dependencies,
+reads and contributions are one processing for the check. A source that needs a method's import (the IR and summary
+the fixed point made) does not import again; it registers an **import facet** on MethodSource:
+
+```csharp
+public interface IImportFacet            // Reach/Dataflow/Cells.cs (core); called on the import's thread, before the body is dropped
+{
+    void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink);
+}
+// MethodSource.Facets: IReadOnlyList<IImportFacet>, in a fixed order: needs (lowering's dependencies from the IR shape),
+// reflect (the method's Type flow), shift 4's instantiation dependencies.
+```
+
+Node kinds of a piece's own live in its own files (DepNode is open: reflect's `FlowNode`, `GenericDamNode`). Cell kind
+`'u'`: a method reached other than by a call an import saw (MethodSource contributes Bottom); readers such as reflect
+read it instead of hooking MethodSource. An instantiated generic virtual slot is a `GvmUseNode(definition, inst)`,
+not a `SlotUseNode` (core changes MethodSource; reflect's Generics.cs resolves it and adds each implementation to
+`Cell('i', slot)`). `IInstantiationSource` is declared in reflect's `Generics.cs` (as 3.5 writes it); shift 4 implements
+it and deletes its own declaration; the instance comes through `partial void MakeInstantiationSource(ref
+IInstantiationSource? source)` in IlCompiler.cs (needs adds it), null meaning no generic dictionaries declared.
 
 "Dynamic" dependencies (2.1) need no API of their own: a source reads a set cell (a slot's implementations, the types
 constructed under a base, the Type values at a place), and the engine processes it again when the set grows.
