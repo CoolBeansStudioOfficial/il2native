@@ -715,10 +715,18 @@ sealed partial class FunctionLowering
         return null;
     }
 
+    /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
+    partial void LowerUniversal(Node n, ref bool done);
+
     void EmitOp(Node n)
     {
         if (_gcRegions.Count > 0) RegisterGcRegion(n);
         if (n.I != 0 && TryRdOp(n)) return;
+        // (shift 4's universal shared code, docs/design/SHIFT-4.md 3.1: Lower/UniversalLowering.cs implements the hook; without it
+        // the call compiles away)
+        bool universal = false;
+        LowerUniversal(n, ref universal);
+        if (universal) return;
         if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null))
         {
             E.I32Addr(C.StringLiteral(unsupported));
