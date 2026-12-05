@@ -203,8 +203,14 @@ public interface IThreadFacts
     HandoffOp HandoffAt(MethodDesc m, Node site);           // None, Take, Put, MoveTake (2.3)
     Node? TakeClear(MethodDesc m, Node take);               // the clearing store lowering drops
     bool CountWithoutLoop(MethodDesc m, Node v);            // 2.4.2: never a part, member or group-local type
-    bool MonitorLocal(MethodDesc m, Node lockArg);          // 2.4.1: lock elision
+    bool MonitorLocal(MethodDesc m, Node lockArg);          // 2.4.1: lock elision (rule below)
+    IdSet? TokensOf(MethodDesc m, Node v);                  // the node's site tokens (null: Top); for monitor's rule
+    ThreadClass OfToken(int token);
 }
+// Lock elision's rule (agreed with impl-3-monitor): a Monitor site is elided only if every token of its argument is
+// Local AND every Monitor site (Enter, Exit, TryEnter, IsEntered, Wait, Pulse, inlined or not) whose argument holds
+// any of those tokens holds only Local tokens; otherwise an elided Enter could meet a table-based Exit. Count
+// decisions may skip immortal tokens (SiteTokens.IsImmortalToken: literals, count -1); slot-sharing decisions may not.
 public enum HandoffOp : byte { None, Take, Put, MoveTake }
 
 // Memory/Handoff.cs (piece handoff): the proof's input from the ownership side (shift 2 implements it later).
@@ -245,6 +251,11 @@ public interface IOwnershipFacts
    `FunctionLowering.EmitTakeLoad(addr)` (piece `counts`, FunctionLowering.Threads.cs: the exchange) and emits nothing
    for the `InitAfterTake` store. A move store into a handoff key calls `EmitPutStore(addr, value) -> old`.
 4. Verify.cs check 10 holds unchanged for both kinds.
+
+**Freeze (DECISION, coord/shift-3-handoff 22:16, for shift 1's parallel lowering):** `ThreadEscape.Freeze()`
+(piece `handoff`) computes the closures, classes, handoff keys, worker statics and empty-array statics; shift 2's
+`ProgramSolution.Freeze()` calls it after OwnerFacts. Nothing in ThreadEscape is filled during lowering afterwards;
+`NoteGroupLocal` (a report for the tests) is a ConcurrentDictionary. Serial bytes unchanged.
 
 IR shapes: none new. A take is an existing `LdElem`/`LdFld` node plus the following `StElem`/`StFld` of null; lowering
 asks `HandoffAt` and `TakeClear`. A put is the existing store node. Monitor elision is an `[Intrinsic] bool

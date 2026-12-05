@@ -7,6 +7,41 @@ using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Memory;
 
+/// <summary>What a thread may do with an object (docs/design/SHIFT-3.md 2.1), a may-lattice per allocation-site token: Local (only
+/// the thread that made it reaches it), Sendable (at every moment reachable from one thread; it moves between threads only through a
+/// handoff slot, by an atomic exchange: its counts and its own slots are plain), Shared (two threads may hold it at once: atomic
+/// counts, the shared-slot protocol). The order is the join: a token reached two ways has the larger class.</summary>
+public enum ThreadClass : byte { Local = 0, Sendable = 1, Shared = 2 }
+
+/// <summary>What lowering does at a load, store or block move of a handoff key (SHIFT-3.md 2.3): nothing special (None), a take (an
+/// atomic exchange with null that replaces the load and the clearing store after it), a put (an atomic exchange that moves the value
+/// in and hands the old one to the putter), a block move out of a handoff array that is dropped right after (per element: take, then
+/// put).</summary>
+public enum HandoffOp : byte { None, Take, Put, MoveTake }
+
+/// <summary>The thread escape's answers by class (SHIFT-3.md 2.5). ThreadEscape implements it; the booleans MayShareNode,
+/// MayShareField, MayShareElements and KeyMayBeShared are its `!= Local` until every caller asks for the class (a Sendable object is
+/// then counted as a shared one: correct, and as slow as before).</summary>
+public interface IThreadFacts
+{
+    /// <summary>The join of the classes of the node's tokens (by type when the token solve has no set for it).</summary>
+    ThreadClass OfNode(MethodDesc m, Node v);
+    /// <summary>The class of the objects that have this field (the join over them).</summary>
+    ThreadClass OfContainersOf(FieldDesc f);
+    /// <summary>The class of the arrays of this type (exact: of exactly that type; else every array type that casts to it).</summary>
+    ThreadClass OfElementsContainer(TypeDesc arrayType, bool exact);
+    /// <summary>Take at a load (LdFld, LdElem), Put at a store (StFld, StElem), MoveTake at a call that moves a block out of a handoff
+    /// array; None elsewhere, and where every container of the site is unshared (a plain load and store do).</summary>
+    HandoffOp HandoffAt(MethodDesc m, Node site);
+    /// <summary>The clearing store of a take (HandoffAt == Take), which lowering drops: the exchange leaves null.</summary>
+    Node? TakeClear(MethodDesc m, Node take);
+    /// <summary>SHIFT-3.md 2.4.2: the value's objects are never a part, an arena member or of a group-local type (piece counts' fact,
+    /// through <see cref="ThreadEscape.CountWithoutLoopHook"/>).</summary>
+    bool CountWithoutLoop(MethodDesc m, Node v);
+    /// <summary>SHIFT-3.md 2.4.1: the lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
+    bool MonitorLocal(MethodDesc m, Node lockArg);
+}
+
 /// <summary>Thread escape (docs/MEMORY-IR.md 2.4, 6.2; slice S3), by type: the constructed types whose objects another
 /// thread than the one that made them may reach, and the statics worker code touches. A count of an object of no such
 /// type is plain (rt.retain_plain), and a slot of an object of no such type, or a static no worker touches, is read and
@@ -29,7 +64,7 @@ namespace Il2Wasm.IL.Memory;
 /// solved type sets (the first round) every object may be shared. Context-insensitive and by type (6.3's allocation
 /// sites with context are a refinement this does not make yet). IL2WASM_NO_THREAD_ESCAPE=1: every object may be shared
 /// (the threaded build's conservative start).</para></summary>
-public sealed class ThreadEscape
+public sealed class ThreadEscape : IThreadFacts
 {
     static readonly bool s_nothing = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_NOTHING_SHARED") == "1";
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_ESCAPE") == "1";
@@ -417,27 +452,49 @@ public sealed class ThreadEscape
     /// which the field and element queries use. IL2WASM_NO_SITE_TOKENS=1: the type-level answer.</summary>
     void SolveTokens(TypeDesc? thread, List<TypeDesc> takes, List<Site> sites, HashSet<int> invokable)
     {
-        var shared = new HashSet<int>();
+        // (every token reached, with its class: Sendable through a handoff slot or a Sendable object's slot, Shared otherwise;
+        // SHIFT-3.md 2.1, 2.3. The tokens reached are those of the closure without classes: only the classes are new)
+        var cls = new Dictionary<int, ThreadClass>();
         var work = new Queue<int>();
-        var structs = new HashSet<TypeDesc>();
+        var structs = new HashSet<(TypeDesc, ThreadClass)>();
         var sharedStructs = new HashSet<TypeDesc>();
+        if (!Handoff.Off) _handoff = new Handoff(_sol);
         string cause = ""; bool saidString = false;
-        bool Share(int t) { if (!shared.Add(t)) return false; if (!saidString && s_trace && !_sol.IsSiteToken(t) && _sol.TokenType(t).IsString) { saidString = true; Trace("the unknown string is shared by " + cause); } if (s_trace && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") is { Length: > 0 } sw && _sol.TokenName(t).Contains(sw)) Trace("token " + _sol.TokenName(t) + " is shared by " + cause); work.Enqueue(t); return true; }
+        bool Raise(int t, ThreadClass c)
+        {
+            bool known = cls.TryGetValue(t, out var cur);
+            if (known && c <= cur) return false;
+            cls[t] = c;
+            if (!known && !saidString && s_trace && !_sol.IsSiteToken(t) && _sol.TokenType(t).IsString) { saidString = true; Trace("the unknown string is shared by " + cause); }
+            if (s_trace && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") is { Length: > 0 } sw && _sol.TokenName(t).Contains(sw)) Trace("token " + _sol.TokenName(t) + " is " + (c == ThreadClass.Shared ? "shared" : "sendable") + " by " + cause);
+            work.Enqueue(t);
+            return true;
+        }
+        bool Share(int t) => Raise(t, ThreadClass.Shared);
         void ShareSet(IdSet? set, TypeDesc? declared)
         {
             if (set is not { } ids) { if (declared != null) foreach (int c in _sol.TokenCone(declared)) Share(c); return; }
             foreach (int i in ids.Items) if (declared == null || _sol.TokenType(i).CanCastTo(declared)) Share(i);
         }
-        void ShareStruct(TypeDesc st)
+        // (what a slot holds: Shared in a Shared container's ordinary slot; in a handoff slot, or in a Sendable container's slot, a
+        // token whose every store is unique is Sendable, any other Shared)
+        void SlotSet(IdSet? set, TypeDesc? declared, ThreadClass container, bool handoff)
+        {
+            if (_handoff == null || container == ThreadClass.Shared && !handoff || set is not { } ids) { ShareSet(set, declared); return; }
+            foreach (int i in ids.Items)
+                if (declared == null || _sol.TokenType(i).CanCastTo(declared))
+                    Raise(i, _handoff.UniquelyStored(i) ? ThreadClass.Sendable : ThreadClass.Shared);
+        }
+        void ShareStruct(TypeDesc st, ThreadClass container = ThreadClass.Shared)
         {
             var def = st.GetTypeDefinition();
-            if (!structs.Add(st)) return;
+            if (!structs.Add((st, container))) return;
             sharedStructs.Add(def);
             foreach (var f in st.GetFields())
             {
                 if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                if (Kinds.Of(f.FieldType) == VK.Ref) ShareSet(_sol.TokFieldHolds(f), f.FieldType);
-                else ShareStruct(f.FieldType);
+                if (Kinds.Of(f.FieldType) == VK.Ref) SlotSet(_sol.TokFieldHolds(f), f.FieldType, container, false);
+                else ShareStruct(f.FieldType, container);
             }
         }
         if (thread != null) foreach (int c in _sol.TokenCone(thread)) Share(c);
@@ -455,7 +512,7 @@ public sealed class ThreadEscape
             {
                 if (!s_noImmortalEmpty) continue;
                 // (counted by every thread, but with no elements to share: its tokens are shared for their counts only)
-                foreach (int c in _sol.TokFieldHolds(f)?.Items.ToArray() ?? _sol.TokenCone(f.FieldType)) shared.Add(c);
+                foreach (int c in _sol.TokFieldHolds(f)?.Items.ToArray() ?? _sol.TokenCone(f.FieldType)) cls.TryAdd(c, ThreadClass.Shared);
                 continue;
             }
             cause = "worker static " + f;
@@ -465,14 +522,19 @@ public sealed class ThreadEscape
         while (work.Count > 0)
         {
             int tok = work.Dequeue();
-            cause = "a slot of shared " + _sol.TokenType(tok) + (_sol.IsSiteToken(tok) ? " (site token)" : " (unknown)");
+            var tc = cls[tok];
+            cause = "a slot of " + (tc == ThreadClass.Shared ? "shared " : "sendable ") + _sol.TokenType(tok) + (_sol.IsSiteToken(tok) ? " (site token)" : " (unknown)");
             var t = _sol.TokenType(tok);
             if (t is ArrayType at)
             {
                 var et = at.ElementType;
                 if (!Kinds.Counted(et)) continue;
-                if (Kinds.Of(et) == VK.Ref) { if (_sol.TokSlotHolds(tok, MemKey.Elem(et), out var eh)) ShareSet(eh, et); else ShareSet(_sol.TokElementsHoldExact(et), et); }
-                else ShareStruct(et);
+                if (Kinds.Of(et) == VK.Ref)
+                {
+                    var eh = _sol.TokSlotHolds(tok, MemKey.Elem(et), out var sh) ? sh : _sol.TokElementsHoldExact(et);
+                    SlotSet(eh, et, tc, tc == ThreadClass.Shared && _handoff != null && _handoff.IsHandoff(tok, MemKey.Elem(et)));
+                }
+                else ShareStruct(et, tc);
                 continue;
             }
             if (t.IsDelegate)
@@ -488,17 +550,33 @@ public sealed class ThreadEscape
                         foreach (int x in _sol.TokensOfType(ci)) Share(x);
                 continue;
             }
-            if (t.IsValueType) { ShareStruct(t); continue; }
+            if (t.IsValueType) { ShareStruct(t, tc); continue; }
             for (var c = t; c != null; c = c.BaseType)
             {
                 if (c is MetadataType mt && mt.GetNamespace() == "System" && mt.GetName() is "Delegate" or "MulticastDelegate") break;
                 foreach (var f in c.GetFields())
                 {
                     if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                    if (Kinds.Of(f.FieldType) == VK.Ref) { cause = "field " + f + " of shared " + _sol.TokenType(tok) + " " + _sol.TokenName(tok); var fh = _sol.TokSlotHolds(tok, new MemKey(KeyKind.Field, f), out var sh) ? sh : _sol.TokFieldHolds(f); if (f.FieldType.IsString && s_trace && f.GetName() == "_message" && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") != null) Trace("slot " + f + " of " + _sol.TokenName(tok) + ": " + (fh == null ? "TOP" : fh.Value.Items.Length + " tokens") + (ReferenceEquals(sh, null) ? "" : " (site)")); if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t); ShareSet(fh, f.FieldType); }
-                    else ShareStruct(f.FieldType);
+                    if (Kinds.Of(f.FieldType) == VK.Ref)
+                    {
+                        cause = "field " + f + " of " + (tc == ThreadClass.Shared ? "shared " : "sendable ") + _sol.TokenType(tok) + " " + _sol.TokenName(tok);
+                        var key = new MemKey(KeyKind.Field, f);
+                        var fh = _sol.TokSlotHolds(tok, key, out var sh) ? sh : _sol.TokFieldHolds(f);
+                        if (f.FieldType.IsString && s_trace && f.GetName() == "_message" && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") != null) Trace("slot " + f + " of " + _sol.TokenName(tok) + ": " + (fh == null ? "TOP" : fh.Value.Items.Length + " tokens") + (ReferenceEquals(sh, null) ? "" : " (site)"));
+                        if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t);
+                        SlotSet(fh, f.FieldType, tc, tc == ThreadClass.Shared && _handoff != null && _handoff.IsHandoff(tok, key));
+                    }
+                    else ShareStruct(f.FieldType, tc);
                 }
             }
+        }
+        var shared = new HashSet<int>(cls.Keys);
+        var sendable = new HashSet<int>(cls.Where(kv => kv.Value == ThreadClass.Sendable).Select(kv => kv.Key));
+        _sendable = sendable.Count > 0 ? sendable : null;
+        if (s_trace && _handoff != null)
+        {
+            Trace($"handoff: {_handoff.KeyCount} handoff keys, {sendable.Count} sendable tokens of {shared.Count}");
+            foreach (var n in sendable.Select(i => _handoff.Name(i)).OrderBy(x => x, StringComparer.Ordinal)) Trace("  sendable " + n);
         }
         // (the types with a shared token, and the structs in a shared slot: the refined type-level answer)
         var types = new HashSet<TypeDesc>();
@@ -510,6 +588,106 @@ public sealed class ThreadEscape
         _sharedStructs.Clear();
         foreach (var d in sharedStructs) _sharedStructs.Add(d);
         Trace($"site tokens: {shared.Count} shared of {_sol.SiteTokenTime.Tokens} sites and {_constructed.Length} types; shared types {before} -> {_shared.Count}");
+    }
+
+    // ---- the classes (SHIFT-3.md 2.1, 2.5)
+
+    /// <summary>The Sendable tokens (a subset of _sharedTokens, which holds every token of class Sendable or Shared: the booleans'
+    /// answer is `!= Local`); null: none (no closure over tokens, or IL2WASM_NO_HANDOFF=1).</summary>
+    HashSet<int>? _sendable;
+    /// <summary>The handoff proof of this solve (null: none made).</summary>
+    Handoff? _handoff;
+    /// <summary>Piece counts' fact for <see cref="CountWithoutLoop"/> (SHIFT-3.md 2.4.2), set by lowering; null: false.</summary>
+    public static Func<MethodDesc, Node, bool>? CountWithoutLoopHook;
+    readonly Dictionary<FieldDesc, ThreadClass> _fieldClass = new();
+    readonly Dictionary<(TypeDesc, bool), ThreadClass> _elemClass = new();
+
+    ThreadClass ClassOfToken(int t) => _sharedTokens == null || !_sharedTokens.Contains(t) ? ThreadClass.Local : _sendable != null && _sendable.Contains(t) ? ThreadClass.Sendable : ThreadClass.Shared;
+
+    /// <summary>The class of one token (for the handoff proof and the tests).</summary>
+    internal ThreadClass TokenClass(int t) => !_sol.Threaded || s_nothing ? ThreadClass.Local : All ? ThreadClass.Shared : ClassOfToken(t);
+
+    ThreadClass JoinOf(IdSet ids, TypeDesc? declared)
+    {
+        var c = ThreadClass.Local;
+        foreach (int i in ids.Items)
+        {
+            if (declared != null && !_sol.TokenType(i).CanCastTo(declared)) continue;
+            var k = ClassOfToken(i);
+            if (k > c) { c = k; if (c == ThreadClass.Shared) break; }
+        }
+        return c;
+    }
+
+    public ThreadClass OfNode(MethodDesc m, Node v)
+    {
+        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (s_expLocalIn != null && m.ToString()!.Contains(s_expLocalIn)) return ThreadClass.Local;
+        if (All) return ThreadClass.Shared;
+        if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids) return JoinOf(ids, v.Type);
+        return MayShareNode(m, v) ? ThreadClass.Shared : ThreadClass.Local;
+    }
+
+    public ThreadClass OfContainersOf(FieldDesc f)
+    {
+        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (All) return ThreadClass.Shared;
+        if (_fieldClass.TryGetValue(f, out var known)) return known;
+        var c = KeyMayBeShared(new MemKey(KeyKind.Field, f)) ? ThreadClass.Shared : ThreadClass.Local;
+        if (c != ThreadClass.Local && _sharedTokens != null && f.OwningType is { IsValueType: false })
+        {
+            // (the join over the tokens of the classes that have the field)
+            var def = f.OwningType.GetTypeDefinition();
+            c = ThreadClass.Local;
+            foreach (int t in _sharedTokens)
+            {
+                bool has = false;
+                for (var x = _sol.TokenType(t); x != null && !has; x = x.BaseType) has = x.GetTypeDefinition() == def;
+                if (has && ClassOfToken(t) > c) { c = ClassOfToken(t); if (c == ThreadClass.Shared) break; }
+            }
+        }
+        return _fieldClass[f] = c;
+    }
+
+    public ThreadClass OfElementsContainer(TypeDesc arrayType, bool exact)
+    {
+        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (All) return ThreadClass.Shared;
+        if (_elemClass.TryGetValue((arrayType, exact), out var known)) return known;
+        ThreadClass c;
+        if (_sharedTokens == null) c = MayShare(exact ? [arrayType] : null, arrayType) ? ThreadClass.Shared : ThreadClass.Local;
+        else
+        {
+            c = ThreadClass.Local;
+            foreach (int t in _sharedTokens)
+            {
+                var tt = _sol.TokenType(t);
+                if (tt is not ArrayType || !(exact ? tt == arrayType : tt.CanCastTo(arrayType))) continue;
+                if (ClassOfToken(t) > c) { c = ClassOfToken(t); if (c == ThreadClass.Shared) break; }
+            }
+        }
+        return _elemClass[(arrayType, exact)] = c;
+    }
+
+    public HandoffOp HandoffAt(MethodDesc m, Node site) => _handoff == null || !_sol.Threaded || s_nothing || All ? HandoffOp.None : _handoff.OpAt(m, site, ClassOfToken);
+
+    public Node? TakeClear(MethodDesc m, Node take) => HandoffAt(m, take) == HandoffOp.Take ? _handoff!.ClearOf(m, take) : null;
+
+    public bool CountWithoutLoop(MethodDesc m, Node v) => CountWithoutLoopHook?.Invoke(m, v) ?? false;
+
+    public bool MonitorLocal(MethodDesc m, Node lockArg) => OfNode(m, lockArg) == ThreadClass.Local;
+
+    /// <summary>For the tests: the class of the program's class by its tokens (the join over its site tokens; Local when it has none
+    /// that another thread reaches).</summary>
+    public ThreadClass ClassReport(TypeDesc def)
+    {
+        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (All) return ThreadClass.Shared;
+        var (_, ids) = _sol.SiteTokensOfDefinition(def);
+        if (_sharedTokens == null) return MayShare(null, def) ? ThreadClass.Shared : ThreadClass.Local;
+        var c = ThreadClass.Local;
+        foreach (int i in ids) if (ClassOfToken(i) > c) c = ClassOfToken(i);
+        return c;
     }
 
     /// <summary>The site tokens of a class (by definition) that may be shared and how many it has, for the tests: (shared, total).</summary>
