@@ -39,12 +39,14 @@ static class EndToEnd
     /// <summary>IL2WASM_IL_CHECKED=1: every program compiled as the checked build (Lower/Checks.cs), as framework mode does.</summary>
     internal static readonly bool s_checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1";
 
-    public static string Run(byte[] wasm, string name, bool live = true)
+    /// <summary>noBlock: the host of a browser page's main thread (host/run.mjs --no-block: the host's event loop drives the
+    /// module, Boundary/EventLoop.cs).</summary>
+    public static string Run(byte[] wasm, string name, bool live = true, bool noBlock = false)
     {
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
         // (UTF-8 both ways: the host writes UTF-8, and a program's text beyond ASCII is compared as the oracle has it)
-        var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
+        var psi = new ProcessStartInfo("node", noBlock ? [Path.Combine(RepoRoot, "host", "run.mjs"), file, "--no-block"] : [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         if (live) { psi.Environment["IL2WASM_PRINT_LIVE"] = "1"; psi.Environment["IL2WASM_PRINT_LIVE_TYPES"] = "1"; }
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
@@ -160,7 +162,8 @@ static class EndToEnd
         if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1");
         byte[] bytes;
         // ("// no-threads": the build has one thread, as IL2WASM_NO_THREADS=1: timers and the pool's work run when it waits)
-        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal);
+        // ("// no-block": the same build, run on the host of a page's main thread, whose event loop drives it: RunPrograms)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
         bool oldNoThreads = IlCompiler.NoThreads;
         if (noThreads) IlCompiler.NoThreads = true;
         // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
@@ -232,7 +235,7 @@ static class EndToEnd
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
-                actual = Run(wasm, name);
+                actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
                 LeakCheck(c, name);
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
                 // classes, by name: shared types may be reached by two threads, local ones by no more than one)

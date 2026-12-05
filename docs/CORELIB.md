@@ -197,7 +197,7 @@ BrowserWebSocketInterop.cs`), whose members have the same names and types:
 
 So a program sees what it sees under .NET's browser build: the same exceptions, states and messages, for example a
 cancelled WebSocket receive is an `OperationCanceledException` that leaves the socket `Aborted` (desktop .NET's
-managed WebSocket throws `TaskCanceledException`; tests f240 to f242).
+managed WebSocket throws `TaskCanceledException`; tests f240 to f243).
 
 **Completions.** A module with threads takes them on a background thread (HostOps's pump, through
 `host_next_completion`). A module with one thread driven by the host's event loop (a page's main thread; `host/run.mjs

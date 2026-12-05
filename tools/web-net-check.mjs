@@ -5,6 +5,9 @@
 //   - each module (built from a network program, e.g. tests/Il2Wasm.IL.Tests/FrameworkPrograms/f240_http_client.cs with
 //     `Il2Wasm.IL.Tests framework artifacts/framework <program.cs> <out.wasm>`) runs in the page's workers, and its output
 //     must equal the same module's under the Node host (host/run.mjs);
+//   - a module with one thread (`IL2WASM_NO_THREADS=1`, no export __thread_entry) runs on the page's own thread instead
+//     (run-page.mjs: the page's event loop drives it, its network is pageNet's), and its output must equal the same
+//     module's under host/run.mjs --no-block;
 //   - the page-thread path (pageNet: a module on the page's own thread, which may not block) is driven through its
 //     imports by the page's script: a GET and a WebSocket echo, whose completions come from the page's loop through the
 //     module's export il2wasm_host_complete (here the script's own function).
@@ -28,13 +31,23 @@ const api = `http://127.0.0.1:${port}`;
 // the site: the browser host and the modules
 const site = mkdtempSync(join(tmpdir(), 'il2wasm-web-net-'));
 mkdirSync(join(site, 'host', 'web'), { recursive: true });
-cpSync(join(root, 'host', 'io-core.mjs'), join(site, 'host', 'io-core.mjs'));
-for (const f of ['il2wasm-web.mjs', 'debuginfo.mjs', 'module-worker.mjs', 'run-module.mjs', 'vfs.mjs', 'io-worker.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
+for (const f of ['io-core.mjs', 'natives.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
+for (const f of ['il2wasm-web.mjs', 'debuginfo.mjs', 'module-worker.mjs', 'run-module.mjs', 'run-page.mjs', 'vfs.mjs', 'io-worker.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
 modules.forEach((m, i) => cpSync(m, join(site, `m${i}.wasm`)));
 writeFileSync(join(site, 'index.html'), `<!DOCTYPE html><meta charset="utf-8"><title>net check</title><script type="module">
 import { runModule } from './host/web/run-module.mjs';
 import { pageNet } from './host/web/il2wasm-web.mjs';
+import { runOnPage } from './host/web/run-page.mjs';
 window.runIt = async (url, api) => { const r = await runModule({ module: url, env: { IL2WASM_TEST_SERVER: api }, pool: 8 }); return { exit: r.exit, output: r.output }; };
+// (a module with one thread, on the page's own thread: its exit code once Main's task has ended and the page's loop has run on)
+window.runOnPageIt = async (url, api) => {
+  let output = '';
+  const r = await runOnPage({ module: url, env: { IL2WASM_TEST_SERVER: api }, onOutput: (t) => { output += t; } });
+  const exit = await r.mainDone;
+  await new Promise((done) => setTimeout(done, 100));
+  r.end();
+  return { exit, output };
+};
 // the page-thread path, driven through the imports as a module would call them
 window.pageThread = async (api) => {
   const memory = new WebAssembly.Memory({ initial: 2 });
@@ -91,11 +104,12 @@ try {
   await page.goto(web.url + 'index.html');
   await page.waitForFunction(() => window.ready === true);
   for (let i = 0; i < modules.length; i++) {
-    const node = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), modules[i]], { env: { ...process.env, IL2WASM_TEST_SERVER: api }, encoding: 'utf8' });
+    const oneThread = !WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(modules[i]))).some((x) => x.name === '__thread_entry');
+    const node = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), modules[i], ...(oneThread ? ['--no-block'] : [])], { env: { ...process.env, IL2WASM_TEST_SERVER: api }, encoding: 'utf8' });
     const want = (node.stdout + node.stderr).replace(/\r\n/g, '\n');
-    const got = await page.evaluate(([u, a]) => window.runIt(u, a), [`m${i}.wasm`, api]);
+    const got = await page.evaluate(([f, u, a]) => window[f](u, a), [oneThread ? 'runOnPageIt' : 'runIt', `m${i}.wasm`, api]);
     const same = got.output === want && got.exit === node.status;
-    console.log(`${same ? 'ok  ' : 'FAIL'} ${basename(modules[i])}: the browser host's output ${same ? 'equals' : 'differs from'} the Node host's (exit ${got.exit})`);
+    console.log(`${same ? 'ok  ' : 'FAIL'} ${basename(modules[i])}: ${oneThread ? 'on the page\'s own thread' : 'in the page\'s workers'}, the browser host's output ${same ? 'equals' : 'differs from'} the Node host's${oneThread ? ' (--no-block)' : ''} (exit ${got.exit})`);
     if (!same) { failed++; console.log('  node:\n' + want.replace(/^/gm, '    | ') + '\n  browser:\n' + got.output.replace(/^/gm, '    | ')); }
   }
   const want = ['fetch 0', 'op 1 ok status 200', 'body hello from the test server', 'ws_open 0', 'open 3 ok state 1', 'ws_send 1', 'received hi type 0 end 1'].join('\n');

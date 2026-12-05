@@ -7,6 +7,7 @@ An il2wasm module imports its memory (`env.memory`, shared when it has threads) 
 |---|---|---|
 | Node | `run.mjs` (entry), `engine.mjs`, `fs.mjs`, `http.mjs` + `io.mjs` (+ `io-core.mjs`), `spawner.mjs` + `worker.mjs` | console, time, files (a directory of the machine as `/`), HTTP and WebSockets (Node's fetch and WebSocket), threads |
 | Browser | `web/run-module.mjs` (page), `web/module-worker.mjs`, `web/il2wasm-web.mjs`, `web/io-worker.mjs` (+ `io-core.mjs`), `web/vfs.mjs`, `web/server.mjs` | console, time, files in memory (packs), threads from a fixed pool, HTTP and WebSockets (the page's fetch and WebSocket; for a module on the page's own thread, see below) |
+| Browser page's main thread | `web/run-page.mjs`, `web/il2wasm-web.mjs` | a module with one thread driven by the page's event loop (below); console, time, the packages' host imports, HTTP and WebSockets (the page's fetch and WebSocket, `pageNet`) |
 | Godot | `godot-bridge.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | the `godot.*` imports (GodotSharp's `NativeFuncs`) |
 
 ## Threads: never start a thread from a busy worker
@@ -47,14 +48,67 @@ cookies, mixed content).
   --no-block` in Node; Boundary/EventLoop.cs): no pump. Node counts the operations started and, while any is pending,
   takes the I/O worker's completions from its own loop and calls the module's export `il2wasm_host_complete` (`http.mjs`'s
   `hostDrivenCompletions`). On a page, `pageNet(getMemory, getExports)` from `web/il2wasm-web.mjs` gives the imports
-  (pass them as `webImports`' `options.net`), which run the fetches and sockets on the page itself and call that export
+  (`webImports` makes them itself for such a module, as `run-page.mjs` runs it; or pass them as `options.net`), which run the fetches and sockets on the page itself and call that export
   from the page's loop. Once an async Main has ended, an operation still pending (a cancelled WebSocket receive, whose
   promise the browser runtime leaves pending) and a timer still set (HttpClient's timeout) no longer keep `run.mjs`
   alive, as in .NET.
 
 `IL2WASM_NET_LOG=1` (Node): the browser runtime's warnings (a socket's error event and the like) go to stderr; a
-browser shows them in its console. `tools/net-test-server.mjs` is the local server of the tests (f240 to f242), and
-`tools/web-net-check.mjs <module.wasm>...` runs modules in a headless browser and compares their output with Node's.
+browser shows them in its console. `tools/net-test-server.mjs` is the local server of the tests (f240 to f243), and
+`tools/web-net-check.mjs <module.wasm>...` runs modules in a headless browser and compares their output with Node's (a
+module with one thread on the page's own thread, `run-page.mjs`, against `run.mjs --no-block`).
+
+## A page's main thread: the host's event loop drives the module
+
+A module with one thread (`il2wasm --no-threads`, `Il2WasmNoThreads`, `IL2WASM_NO_THREADS=1`) on a host whose main thread
+must not block (`main_can_block` answers 0) runs as .NET's single-threaded browser build does: the host's own event loop
+drives it (`src/Il2Wasm/Upstream/System.Private.CoreLib/Boundary/EventLoop.cs`). This is how a web framework's page runs
+its C# (its Web API bindings are `[WasmImportLinkage]` host imports, its events `[UnmanagedCallersOnly]` exports:
+docs/PACKAGES.md). On a host whose main thread may block (Node) the same module runs its timers and its pool's work
+inside its waits instead, and a module with threads keeps its timer thread, workers and pump: neither changes.
+
+The protocol, beyond the imports every host gives (`engine.mjs` lists them):
+
+| Direction | Name | Meaning |
+|---|---|---|
+| import | `schedule_timer(ms)` | call `il2wasm_timers` after `ms` milliseconds, in place of the call asked for before (one at a time: TimerQueue.Browser's `ReplaceNextTimer`) |
+| export | `il2wasm_timers()` | fires the due timers on this call (as TimerQueue.Browser's `TimerHandler`) and asks for the next |
+| import | `schedule_work()` | call `il2wasm_work` soon from the loop, as a macrotask (`setTimeout(…, 0)`, as .NET's browser runtime schedules its background job); asked again only after that call |
+| export | `il2wasm_work()` | runs the thread pool's queue: task continuations, `Task.Run`, `ThreadPool.QueueUserWorkItem` (ThreadPool.Browser's `BackgroundJobHandler`; it yields after 30 ms and asks again) |
+| export | `il2wasm_host_complete(op, result, messageLength)` | a host operation (`HostOps.cs`: fetch) has ended. `messageLength` -1: it succeeded with `result`; otherwise it failed, and the runtime reads the message (UTF-16, `messageLength` chars) at once through the import `host_completion_message(op, buffer, length)` and faults the task with `HostOperationException`. A completion for an operation that is not pending is ignored. Call it from the loop, never inside a call into the module. This replaces the pump thread's `host_next_completion`. |
+| import | `main_async()` | `Main` is async: `main` returns at the first `await` that does not complete at once (its result is no exit code) |
+| import | `main_finished(exitCode)` | the async `Main`'s task has ended with this exit code (an `int` result, else `Environment.ExitCode`). An exception that ended it was reported first through `report_exception`, as for a synchronous `Main`. |
+
+Every export may be called from the loop at any time after `main` (a package's events, these three). Each runs with the
+whole runtime: an exception that escapes it is reported through `report_exception`, and its heap state stays as .NET's
+would. What it queues (a `TaskCompletionSource` it completes, with continuations to run) runs from the host's next
+`il2wasm_work`, not inside the export.
+
+**Waits.** `RuntimeFeature.IsMultithreadingSupported` is false, so .NET 11's own single-threaded paths apply: a wait that
+would block throws `PlatformNotSupportedException` ("Operation is not supported on this platform.": `Task.Wait`, `Result`
+and `GetAwaiter().GetResult()` on a task not done, `Task.WaitAll`, `Task.WaitAny`, `ManualResetEventSlim.Wait`,
+`SemaphoreSlim.Wait`, `Monitor.Wait`, `Thread.Start`, `ThreadPool.RegisterWaitForSingleObject`); a wait with a timeout of
+0 answers at once; a wait on what is already done returns. What still waits (`Thread.Sleep`, a `WaitHandle`) holds the
+page for its time and runs nothing meanwhile (no timer fires during a `Thread.Sleep`), as the browser build's does; a
+wait for what only the loop could bring never ends, as there. `Environment.ProcessorCount` is 1, the pool reports one
+thread. The compiler's IL2W4001 notice marks the waits it sees on the main thread.
+
+**The end.** The program ends when its host ends the instance; nothing in the program ends it (`Environment.Exit` is not
+supported). `host/run.mjs --no-block` ends it when nothing is left to run (Node's loop is empty: no timer, no work, no
+host operation pending), or at the first unhandled exception (an exception that escapes `Main`, an async `Main`'s task, an
+export, a timer or a work item), after which it calls nothing more, as the process would have ended. A page ends it when
+it is done with it (`run-page.mjs`: `end()`), or at an unhandled exception. A timer still pending when `Main` returns keeps
+running on a page, as in .NET's browser build (in .NET's console host the process would end). **The exit heap check**
+(the end-of-run reports: `IL2WASM_PRINT_LIVE`, the tests' heap report) is made when the host ends the instance, not when
+`Main` returns: what is live then must be reachable from the statics, the scheduled timers included (they are held by
+the timer queue's statics).
+
+**Hosts.** `host/run.mjs --no-block` emulates the page under Node (the tests: `// no-block` in the IL tests, the page
+variant of `tools/host-imports-check.mjs`). `web/run-page.mjs` runs such a module on a real page's main thread
+(`runOnPage({ module, args, env, onOutput })` resolves after `main` with its exports, `mainDone` and `end()`), with the
+packages' `<module>.imports.mjs` loaded from beside the module; `tools/page-check.mjs` runs the probe's page variant in
+Chromium. Another embedder supplies the four imports and calls the three exports the same way
+(`web/il2wasm-web.mjs`'s `webImports` with `exports`, `ended`, `onMainAsync` and `onMainFinished`).
 
 ## A module's state kept between processes
 
