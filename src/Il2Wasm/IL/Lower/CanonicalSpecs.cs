@@ -57,7 +57,7 @@ public sealed partial class IlCompiler
         get
         {
             if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
-            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod)) s_canonKnown = true;
+            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) s_canonKnown = true;
             return s_canonKnown;
         }
     }
@@ -134,7 +134,7 @@ public sealed partial class IlCompiler
         }
         // (a generic method made over __Canon: the argument ids of its entry name __Canon)
         if ((Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod) && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
-        if (_canonTemplateList.Count == 0) return any;
+        if (_canonTemplateList.Count == 0 && !MadeArraysWanted()) return any;
         if (_dynEntry == null)
         {
             _dynEntry = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Entry"));
@@ -209,6 +209,7 @@ public sealed partial class IlCompiler
         if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
         {
             if (t is ArrayType { IsSzArray: true } at) { o.Add(3); Expr(at.ElementType, o, consts); return; }
+            if (t is ArrayType { IsSzArray: false } mat) { o.Add(6); o.Add(mat.Rank); Expr(mat.ElementType, o, consts); return; }
             if (t is MetadataType { HasInstantiation: true } mt)
             {
                 var def = mt.GetTypeDefinition();
@@ -274,6 +275,7 @@ public sealed partial class IlCompiler
         if (t.IsRuntimeDeterminedSubtype)
         {
             if (t is ArrayType { IsSzArray: true } at) { o.Add(3); return RdExpr(at.ElementType, o, consts); }
+            if (t is ArrayType { IsSzArray: false } mat) { o.Add(6); o.Add(mat.Rank); return RdExpr(mat.ElementType, o, consts); }
             if (t is not MetadataType { HasInstantiation: true } mt) return false;
             var def = mt.GetTypeDefinition();
             NoteSpecDef(def);
@@ -387,6 +389,7 @@ public sealed partial class IlCompiler
             case 0: case 1: return p + 4;
             case 2: { p += 4; int n = System.BitConverter.ToInt32(b.ToArray(), p); p += 4; for (int i = 0; i < n; i++) p = SkipExprBytes(b, p); return p; }
             case 3: return SkipExprBytes(b, p);
+            case 6: return SkipExprBytes(b, p + 4);
             default: return p;
         }
     }
@@ -503,13 +506,16 @@ public sealed partial class IlCompiler
             e.Get(0); e.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Op(WOp.Return);
             e.End();
         }
+        bool arraysDone = false;
+        EmitMadeArrayExactTidHook(e, tid, final, ref arraysDone);
         // (a made array: its exact id is the word after its elements)
-        foreach (var (cat, es) in CanonArrayTemplates())
-        {
-            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
-            e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
-            e.End();
-        }
+        if (!arraysDone)
+            foreach (var (cat, es) in CanonArrayTemplates())
+            {
+                e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
+                e.End();
+            }
         e.Get(tid);
     }
 
@@ -584,7 +590,20 @@ public sealed partial class IlCompiler
     {
         if (_canonArrayType is ArrayType ca && _typeIds.ContainsKey(ca)) yield return (ca, 4);
         foreach (var at in _canonStructArrays) if (_typeIds.ContainsKey(at)) yield return (at, SizeOfAny(at.ElementType));
+        var md = new List<ArrayType>();
+        MdTemplatesHook(md);
+        foreach (var at in md) yield return (at, 4);
     }
+
+    // ---- piece C's hooks (Lower/CanonicalArrays.cs implements them; without it nothing changes)
+
+    /// <summary>The made-type machinery is on for an array creator over an unfollowed element too (C: MadeArraysWanted).</summary>
+    partial void MadeArraysWantedHook(ref bool wanted);
+    bool MadeArraysWanted() { bool w = false; MadeArraysWantedHook(ref w); return w; }
+    /// <summary>rt.exact_tid's made-array cases (C: every template array, md templates included); sets emitted, else the SZ cases above are emitted here.</summary>
+    partial void EmitMadeArrayExactTidHook(Emitter e, int tid, System.Func<TypeDesc, int> final, ref bool emitted);
+    /// <summary>The md-array templates (__Canon[,], ...), whose objects the cast tests send to DynTypes.IsInstance (C: MdTemplates).</summary>
+    partial void MdTemplatesHook(List<ArrayType> into);
     WasmFunction? _arrayStore;
 
     /// <summary>Wraps Rt.StoreCheck: a store into a made array is checked against its exact element type.</summary>

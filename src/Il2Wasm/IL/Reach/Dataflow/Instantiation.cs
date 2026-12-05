@@ -63,13 +63,14 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     public static bool ReadsContextGlobal(MethodDesc m) => m.Signature.IsStatic && IlContext.IsCanonTemplate(m.OwningType) || IsGenericCtx(m) || IsStructCtx(m);
 
     /// <summary>A runtime-determined type has an expression over the instance's arguments (the spec language of DynTypes: a
-    /// parameter, a constant, an instance of a definition, an SZ array). Lowering's own test is CanonicalSpecs' RdExpression,
+    /// parameter, a constant, an instance of a definition, an SZ or md array). Lowering's own test is CanonicalSpecs' RdExpression,
     /// which makes the expression too; both answer the same.</summary>
     public static bool Expressible(TypeDesc t)
     {
         if (t is RuntimeDeterminedType) return true;
         if (!t.IsRuntimeDeterminedSubtype) return true;
         if (t is ArrayType { IsSzArray: true } at) return Expressible(at.ElementType);
+        if (t is ArrayType { IsSzArray: false } mat) return Expressible(mat.ElementType);
         if (t is not MetadataType { HasInstantiation: true } mt) return false;
         for (int i = 0; i < mt.Instantiation.Length; i++) if (!Expressible(mt.Instantiation[i])) return false;
         return true;
@@ -271,7 +272,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         if (t is RuntimeDeterminedType) return;
         if (t.IsRuntimeDeterminedSubtype)
         {
-            if (t is ArrayType { IsSzArray: true } at) { ExpressionNeeds(at.ElementType, sink, why); return; }
+            if (t is ArrayType at) { ExpressionNeeds(at.ElementType, sink, why); return; }
             if (t is not MetadataType { HasInstantiation: true } mt) return;
             var def = mt.GetTypeDefinition();
             sink.Static(Record(def), why);
@@ -288,7 +289,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         if (t is GenericParameterDesc { Kind: GenericParameterKind.Type } or SignatureTypeVariable or SignatureMethodVariable) return;
         if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
         {
-            if (t is ArrayType { IsSzArray: true } at) { SpecExpressionNeeds(at.ElementType, sink, why); return; }
+            if (t is ArrayType at) { SpecExpressionNeeds(at.ElementType, sink, why); return; }
             if (t is MetadataType { HasInstantiation: true } mt)
             {
                 var def = mt.GetTypeDefinition();
