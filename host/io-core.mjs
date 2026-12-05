@@ -17,9 +17,9 @@
 //   a synchronous call into it over shared memory (`ioCaller`: a request slot, Atomics.wait for the answer; the worker
 //   reads and writes the module's memory itself, `serveIo`). A completion goes into a shared ring; the module's pump
 //   thread (HostOps) takes them through host_next_completion.
-// - a module on a page's main thread, which may not block (`inlineNet`): the handlers run on the page itself and the
-//   completions wait in a queue until the module's event loop takes them (the seam of the export-driven completion
-//   path: `onCompletion` is told when one is queued, `take()` hands the next over).
+// - a module on a page's main thread, which may not block (`inlineNet`): the handlers run on the page itself, and each
+//   completion is handed to the module from the page's loop through the export il2wasm_host_complete (the host-driven
+//   event loop of a build with one thread: Boundary/EventLoop.cs).
 //
 // The control block (Int32 words): [0] request count (the worker waits on it), [1] completions written,
 // [2] completions read, [16..) the completion ring (op, result, message length), [SLOTS..) the request slots
@@ -149,16 +149,31 @@ export async function serveIo(memory, ctlBuffer, options = {}) {
   }
 }
 
-/** The network on a page's main thread, which may not block: the handlers run inline, and the completions are queued
- * until the module's event loop takes them. options: { warn, onCompletion() (one was queued) }. Returns { imports,
- * take() (the next completion { op, result, message } or undefined), pending() (how many are queued) }. */
+/** The network on a page's main thread, which may not block: the handlers run inline, and each completion is handed
+ * to the module from the page's own loop (never inside a call into the module), as the host-driven event loop takes
+ * it (Boundary/HostOps.cs, EventLoop.cs): options.deliver(op, result, messageLength), normally a call of the export
+ * il2wasm_host_complete; a failure's message is then read through host_completion_message. Without deliver the
+ * completions wait in a queue (take()). options: { warn, deliver }. Returns { imports, take() (the next completion
+ * { op, result, message }, or undefined), pending() (how many are queued) }. */
 export function inlineNet(getMemory, options = {}) {
-  const queue = [];
-  const handlers = netHandlers(getMemory, (op, result, message) => { queue.push({ op, result, message }); options.onCompletion?.(); }, options);
+  const queue = [], messages = new Map();
+  let scheduled = false;
+  const drain = () => {
+    scheduled = false;
+    while (queue.length) {
+      const c = queue.shift();
+      if (c.message !== undefined) messages.set(c.op, c.message);
+      options.deliver(c.op, c.result, c.message === undefined ? -1 : c.message.length);
+    }
+  };
+  const handlers = netHandlers(getMemory, (op, result, message) => {
+    queue.push({ op, result, message });
+    if (options.deliver && !scheduled) { scheduled = true; setTimeout(drain, 0); }
+  }, options);
   const imports = netImports((fn, ...args) => handlers[fn](...args) | 0);
-  // (no pump thread can wait here: a module built with threads that asks for one is answered when it calls again)
-  imports.host_next_completion = () => { throw new Error('il2wasm: host_next_completion on a thread that may not block (the completions are taken through the event loop)'); };
-  imports.host_completion_message = () => { throw new Error('il2wasm: host_completion_message on a thread that may not block'); };
+  // (no pump thread waits here: the completions come through the loop)
+  imports.host_next_completion = () => { throw new Error('il2wasm: host_next_completion on a thread that may not block (the completions come through the event loop)'); };
+  imports.host_completion_message = (op, buf, len) => { const s = messages.get(op) ?? ''; messages.delete(op); writeChars(getMemory, s, buf, len); };
   return { imports, take: () => queue.shift(), pending: () => queue.length };
 }
 

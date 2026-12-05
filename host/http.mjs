@@ -32,3 +32,40 @@ export function httpImports(getMemory) {
     host_completion_message: (op, buf, len) => { call(IO.message, op, buf, len); },
   };
 }
+
+/** A module driven by the host's event loop (host/run.mjs --no-block; Boundary/HostOps.cs): no pump thread waits for the
+ * completions. Each import that starts an operation counts it (one completion each: OPS says which, and when the
+ * import's answer means none, as a WebSocket call resolved at once or a fetch that threw); while any is pending this loop
+ * looks at the ring every millisecond (which keeps the process alive, until mainDone() says an async Main has ended: then, as in
+ * .NET, an operation still pending does not, e.g. a WebSocket receive that was cancelled, whose promise the browser runtime
+ * leaves pending) and hands each completion to complete(op, result, messageLength), the export il2wasm_host_complete, from the
+ * host's own loop. */
+export function hostDrivenCompletions(imports, complete, ended, mainDone = () => false) {
+  if (!imports.http_fetch && !imports.ws_create) return;
+  let pending = 0, polling = null;
+  const poll = () => {
+    polling = null;
+    const c = new Int32Array(ioShared().ctl);
+    while (!ended() && c[2] !== Atomics.load(c, 1)) {
+      const r = c[2], e = IO.RING + 3 * (r % IO.RING_SIZE);
+      const op = c[e], result = c[e + 1], length = c[e + 2];
+      Atomics.store(c, 2, r + 1);
+      pending--;
+      complete(op, result, length);
+    }
+    if (pending > 0 && !ended()) later();
+  };
+  const later = () => { polling = setTimeout(poll, 1); if (mainDone()) polling.unref(); };
+  for (const [name, starts] of Object.entries(OPS)) {
+    const f = imports[name];
+    if (!f) continue;
+    imports[name] = (...a) => { const r = f(...a); if (starts(r)) { pending++; if (!polling) later(); } return r; };
+  }
+}
+
+// the imports that start an operation, and whether an answer means its completion will come (io-core.mjs)
+const always = () => true, ifPending = (r) => r === 0;
+const OPS = {
+  http_fetch: ifPending, http_body_length: always, http_stream_read: always, http_stream_write: always, http_stream_close: always,
+  ws_open: always, ws_send: ifPending, ws_receive: ifPending, ws_close: ifPending,
+};

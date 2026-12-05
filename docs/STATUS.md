@@ -63,12 +63,13 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    (`Rt.MsReach` in Boundary/Runtime.cs) should see, so a worker's statics are being skipped in some exit race. Not yet
    diagnosed; it can turn CI's `suites` job red on a run where nothing else is wrong.
 
-7. **The network on a page's main thread.** HttpClient and ClientWebSocket work on every host for a module with
-   threads (.NET's browser builds over the host's fetch and WebSocket: docs/CORELIB.md 5.1, host/README.md "HTTP and
-   WebSockets"; tests f240 to f242, `tools/web-net-check.mjs` in a headless browser). A module that may not block and
-   has no threads (on a page's own thread, or a build with one thread) has no completion pump: its host queues the
-   completions (`pageNet`), and the export-driven completion path that hands them to `HostOps.Deliver` is the
-   `work/web-eventloop` branch's to build. Until then such a module's request starts but its task never completes.
+7. **The network in a build with one thread whose main thread may block.** HttpClient and ClientWebSocket work on every
+   host for a module with threads and for a module with one thread driven by the host's event loop (a page's own
+   thread, `host/run.mjs --no-block`): .NET's browser builds over the host's fetch and WebSocket (docs/CORELIB.md 5.1,
+   host/README.md "HTTP and WebSockets"; tests f240 to f242, `tools/web-net-check.mjs` in a headless browser, which also
+   drives the page-thread path `pageNet`). A one-thread build run where the main thread may block (plain Node without
+   `--no-block`) has no completion path: the pump thread cannot start, so its first request throws
+   `PlatformNotSupportedException`. Serving it would mean polling the completions inside EventLoop.Wait32's pump.
 
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.

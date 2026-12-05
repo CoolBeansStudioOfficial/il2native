@@ -200,10 +200,14 @@ cancelled WebSocket receive is an `OperationCanceledException` that leaves the s
 managed WebSocket throws `TaskCanceledException`; tests f240 to f242).
 
 **Completions.** A module with threads takes them on a background thread (HostOps's pump, through
-`host_next_completion`). A module that may not block and has no threads (a page's main thread, a build with one
-thread) has no pump: its host queues the completions (`pageNet` in `host/web/il2wasm-web.mjs`) for the module's event
-loop to hand to `HostOps.Deliver(op, result, message)`. That export-driven path is not built yet (the `work/web-eventloop`
-branch): until then such a module can start a request, but its task does not complete.
+`host_next_completion`). A module with one thread driven by the host's event loop (a page's main thread; `host/run.mjs
+--no-block`; Boundary/EventLoop.cs) has no pump: its host calls the export `il2wasm_host_complete(op, result,
+messageLength)` from its own loop, and HostOps hands the completion to `HostOps.Deliver(op, result, message)` (`pageNet`
+in `host/web/il2wasm-web.mjs`, `hostDrivenCompletions` in `host/http.mjs`). The pool's work in such a build runs from
+the host's callback without hill climbing (`ThreadPool.Unix.cs`'s `NotifyWorkItemComplete` is true, as in the
+single-threaded browser and WASI builds), which would otherwise try to start a worker thread. A build with one thread on
+a host whose main thread may block (plain Node) has neither path: its first request throws the
+`PlatformNotSupportedException` of the pump thread it cannot start.
 
 ## 6. Hello world's reach
 

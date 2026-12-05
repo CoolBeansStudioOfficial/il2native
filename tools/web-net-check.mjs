@@ -6,7 +6,8 @@
 //     `Il2Wasm.IL.Tests framework artifacts/framework <program.cs> <out.wasm>`) runs in the page's workers, and its output
 //     must equal the same module's under the Node host (host/run.mjs);
 //   - the page-thread path (pageNet: a module on the page's own thread, which may not block) is driven through its
-//     imports by the page's script: a GET and a WebSocket echo, whose completions arrive in its queue.
+//     imports by the page's script: a GET and a WebSocket echo, whose completions come from the page's loop through the
+//     module's export il2wasm_host_complete (here the script's own function).
 // Exit code 0 when everything agrees.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, cpSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -38,10 +39,17 @@ window.runIt = async (url, api) => { const r = await runModule({ module: url, en
 window.pageThread = async (api) => {
   const memory = new WebAssembly.Memory({ initial: 2 });
   let wake = null;
-  const net = pageNet(() => memory, { onCompletion: () => wake?.() });
-  const next = async () => { for (;;) { const c = net.take(); if (c) return c; await new Promise((r) => { wake = r; }); } };
   const u16 = (at, s) => { const v = new DataView(memory.buffer); for (let i = 0; i < s.length; i++) v.setUint16(at + 2 * i, s.charCodeAt(i), true); return s.length; };
   const str = (at, n) => { const v = new DataView(memory.buffer); let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(v.getUint16(at + 2 * i, true)); return s; };
+  // (the module's export, as the host-driven event loop has it: a failure's message read through the import)
+  const done = [];
+  const exports = { il2wasm_host_complete: (op, result, length) => {
+    let message;
+    if (length >= 0) { net.imports.host_completion_message(op, 20000, length); message = str(20000, length); }
+    done.push({ op, result, message }); wake?.();
+  } };
+  const net = pageNet(() => memory, () => exports);
+  const next = async () => { for (;;) { const c = done.shift(); if (c) return c; await new Promise((r) => { wake = r; }); } };
   const out = [];
   // GET /text: the block of no headers and no options is [2, 1,'0', 1,'0']
   const h = net.imports.http_create_controller();

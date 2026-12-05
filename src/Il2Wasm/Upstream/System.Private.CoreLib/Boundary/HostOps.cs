@@ -1,13 +1,14 @@
 // il2wasm: asynchronous operations of the host (its fetch and WebSocket: SPEC sections 8 and 9). An operation is started
-// through an import with the id Begin gives; the host reports its end as a completion, which is turned into the result
-// of the operation's task by Deliver.
-//
-// Who calls Deliver: on a module with threads, the pump (a background thread, started with the first operation) waits
-// for the next completion through the import host_next_completion (host/http.mjs: the completions come from the host's
-// I/O worker). A module that may not block (a page's main thread, a build with one thread) has no pump: its host hands
-// completions over when the module's event loop gets control, through the same Deliver (the seam the export-driven
-// completion path uses; host/io-core.mjs keeps them queued until then). (The host's own work never waits for a thread
-// of the module.)
+// through an import with the id Begin gives; the host reports its end as a completion, which becomes the result of the
+// operation's task (completed with RunContinuationsAsynchronously: what awaits it runs from the thread pool), by Deliver.
+// Two ways the completion comes:
+// - a build with threads, or a host whose main thread may block: the pump (a background thread, started with the first
+//   operation) waits for it through the import host_next_completion (the host's own work never waits for a thread of the
+//   module: host/io-core.mjs);
+// - a build with one thread driven by the host's event loop (a browser page, EventLoop.cs): the host calls the export
+//   il2wasm_host_complete(op, result, messageLength) when the operation has ended, from its own loop, never inside a call
+//   into the module. messageLength -1: the operation succeeded with result; else it failed, and the runtime reads the
+//   message (UTF-16, that many chars) at once with the import host_completion_message(op, buffer, length).
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -49,7 +50,8 @@ namespace Il2Wasm.Runtime
                 p = new Pending(++s_next, error);
                 p.Source = new TaskCompletionSource<int>(p, TaskCreationOptions.RunContinuationsAsynchronously);
                 s_pending[p.Id] = p;
-                if (s_pump == null && !Rt.SingleThreaded())
+                if (EventLoop.HostDriven) EventLoop.RegisterCompletions(static (op, result, length) => Complete(op, result, length));
+                else if (s_pump == null)
                 {
                     s_pump = new Thread(Pump) { IsBackground = true, Name = ".NET Host Operations" };
                     s_pump.Start();
@@ -57,13 +59,6 @@ namespace Il2Wasm.Runtime
             }
             task = p.Source.Task;
             return p.Id;
-        }
-
-        /// <summary>Whether the task is an operation's that has not completed.</summary>
-        public static bool IsPending(Task task)
-        {
-            if (task.AsyncState is not Pending p) return false;
-            lock (s_pending) return s_pending.ContainsKey(p.Id);
         }
 
         /// <summary>Ends a pending operation's task now, as failed with the message (its completion, when it comes, is
@@ -98,14 +93,21 @@ namespace Il2Wasm.Runtime
             {
                 int result, length;
                 int op = Host.NextCompletion(&result, &length);
-                string? message = null;
-                if (length >= 0)
-                {
-                    message = new string('\0', length);
-                    fixed (char* p = message) Host.CompletionMessage(op, p, length);
-                }
-                Deliver(op, result, message);
+                Complete(op, result, length);
             }
+        }
+
+        /// <summary>An operation's end: its task completed with the result, or faulted with the host's message (length chars,
+        /// read now; -1: none). An operation that is not pending (ended before) is ignored.</summary>
+        static void Complete(int op, int result, int length)
+        {
+            string? message = null;
+            if (length >= 0)
+            {
+                message = new string('\0', length);
+                fixed (char* p = message) Host.CompletionMessage(op, p, length);
+            }
+            Deliver(op, result, message);
         }
     }
 

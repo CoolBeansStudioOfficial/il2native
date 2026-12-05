@@ -6,15 +6,14 @@
 import { debugInfo } from './debuginfo.mjs';
 import { inlineNet } from '../io-core.mjs';
 
-/** The network for a module run on the page's own thread, which may not block: the http_* and ws_* imports run the
- * fetches and sockets on the page itself, and their completions wait in a queue until the module's event loop takes
- * them. options: { warn, onCompletion() (a completion was queued: the embedder lets the module's loop run) }. Returns
- * { imports (pass as webImports' options.net), take() (the next completion { op, result, message }, or undefined),
- * pending() }. The module delivers a completion with Il2Wasm.Runtime.HostOps.Deliver(op, result, message), the seam of
- * the export-driven completion path; until a module exports that, a call on the page's thread is answered but the
- * completion stays queued. */
-export function pageNet(getMemory, options = {}) {
-  return inlineNet(getMemory, { warn: (text) => console.warn(text), ...options });
+/** The network for a module run on the page's own thread, which may not block (a build with one thread, driven by the
+ * page's event loop: Boundary/EventLoop.cs): the http_* and ws_* imports run the fetches and sockets on the page, and
+ * each completion is handed to the module from the page's loop through its export il2wasm_host_complete.
+ * getExports: () => the instance's exports (the imports are made before the instance). Returns { imports (pass them as
+ * webImports' options.net), take(), pending() } (io-core.mjs's inlineNet; options.deliver replaces the export call). */
+export function pageNet(getMemory, getExports, options = {}) {
+  const deliver = getExports ? (op, result, length) => getExports().il2wasm_host_complete(op, result, length) : undefined;
+  return inlineNet(getMemory, { warn: (text) => console.warn(text), deliver, ...options });
 }
 
 // (the ABI check of host/engine.mjs, for the browser: the module's il2wasm.version section)

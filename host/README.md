@@ -43,12 +43,14 @@ cookies, mixed content).
   synchronous call into it over shared memory; a settled operation goes into a ring that the module's pump thread
   (`Il2Wasm.Runtime.HostOps`) reads through `host_next_completion`. `run-module.mjs` starts the I/O worker only for a
   module that imports the network.
-- **A module on a page's own thread**, which may not block: `pageNet(getMemory, { onCompletion })` from
-  `web/il2wasm-web.mjs` gives the imports (pass them as `webImports`' `options.net`), which run the fetches and sockets on
-  the page; their completions wait in its queue (`take()`) until the module's event loop hands them to
-  `HostOps.Deliver`. That export is the export-driven completion path (branch `work/web-eventloop`), not built yet: until
-  it is, such a module can start a request but its task does not complete. A module with threads on the page's thread
-  is not affected (its pump is a worker).
+- **A module with one thread driven by the host's event loop** (a page's own thread, which may not block; `host/run.mjs
+  --no-block` in Node; Boundary/EventLoop.cs): no pump. Node counts the operations started and, while any is pending,
+  takes the I/O worker's completions from its own loop and calls the module's export `il2wasm_host_complete` (`http.mjs`'s
+  `hostDrivenCompletions`). On a page, `pageNet(getMemory, getExports)` from `web/il2wasm-web.mjs` gives the imports
+  (pass them as `webImports`' `options.net`), which run the fetches and sockets on the page itself and call that export
+  from the page's loop. Once an async Main has ended, an operation still pending (a cancelled WebSocket receive, whose
+  promise the browser runtime leaves pending) and a timer still set (HttpClient's timeout) no longer keep `run.mjs`
+  alive, as in .NET.
 
 `IL2WASM_NET_LOG=1` (Node): the browser runtime's warnings (a socket's error event and the like) go to stderr; a
 browser shows them in its console. `tools/net-test-server.mjs` is the local server of the tests (f240 to f242), and
