@@ -140,8 +140,16 @@ foreach (var manifest in Directory.EnumerateFiles(fixturesDir, "*.case.json", Se
     var rel = Path.GetRelativePath(checkout, manifest).Replace('\\', '/');
     var j = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
     var caseId = (string?)j["caseId"] ?? Path.GetFileName(manifest);
-    if ((string?)j["inputKind"] != "CSharp") { notExtracted.Add(new JsonObject { ["test"] = "fixture:" + caseId, ["file"] = rel, ["reason"] = $"input kind {(string?)j["inputKind"]} (IL emitted by the harness, no C# source)" }); continue; }
-    var sources = j["sourceFiles"]!.AsArray().Select(s => (string)s!).Select(s => (Name: Path.GetFileName(s).Replace(".cs.txt", ".cs"), Text: File.ReadAllText(Path.Combine(fixturesDir, s)))).ToList();
+    var kind = (string?)j["inputKind"];
+    EmittedProgram? emitted = null;
+    if (kind == "Emitted")
+    {
+        // IL a builder of the tests emits: the builder its test method constructs, run here (Emit.cs)
+        try { emitted = Emitter.Build(ev, (string?)j["testMethod"] ?? throw new Unsupported("no test method")); }
+        catch (Unsupported e) { notExtracted.Add(new JsonObject { ["test"] = "fixture:" + caseId, ["file"] = rel, ["reason"] = "emitted: " + e.Message }); continue; }
+    }
+    else if (kind != "CSharp") { notExtracted.Add(new JsonObject { ["test"] = "fixture:" + caseId, ["file"] = rel, ["reason"] = $"input kind {kind}" }); continue; }
+    var sources = emitted?.Sources ?? j["sourceFiles"]!.AsArray().Select(s => (string)s!).Select(s => (Name: Path.GetFileName(s).Replace(".cs.txt", ".cs"), Text: File.ReadAllText(Path.Combine(fixturesDir, s)))).ToList();
     var ci = new CaseInfo
     {
         Id = "fixture:" + caseId,
@@ -160,6 +168,7 @@ foreach (var manifest in Directory.EnumerateFiles(fixturesDir, "*.case.json", Se
         NetWasmReferences = (j["referencePaths"] as JsonArray)?.Count > 0,
         ReferenceAliases = j["referenceAssemblyAliases"] is JsonObject al && al.Count > 0,
         CaseId = caseId,
+        Emitted = emitted,
     };
     Add(ci);
 }
@@ -481,6 +490,36 @@ void WriteProject(CaseInfo c)
             sb.Append("    <StartupObject>Il2WasmSuite.CaseMain</StartupObject>\n");
         }
     }
+    else if (c.Emitted is { } em)
+    {
+        // the emitted assembly, referenced; the builder's sources (emit/) are not part of the case's program
+        File.WriteAllBytes(Path.Combine(dir, em.AssemblyName + ".dll"), em.Image);
+        var sig = Emitter.Analyze(em.Image, c.Namespace, c.Entry);
+        c.DriverProblem = sig.Problem;
+        if (sig.Problem is null)
+        {
+            File.WriteAllText(Path.Combine(dir, "Il2WasmCaseMain.cs"), Driver.Generate(c, sig));
+            sb.Append("    <StartupObject>Il2WasmSuite.CaseMain</StartupObject>\n");
+        }
+        sb.Append("    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n");
+        sb.Append("  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include=\"Il2WasmCaseMain.cs\" />\n");
+        sb.Append("    <Reference Include=\"").Append(em.AssemblyName).Append("\"><HintPath>").Append(em.AssemblyName).Append(".dll</HintPath><Private>true</Private></Reference>\n  </ItemGroup>\n");
+        // the emitted IL references System.Private.CoreLib itself (the builder's core assembly is typeof(object)'s), which
+        // the reference assemblies cannot unify with: the driver compiles against the runtime's own assemblies instead
+        // (the same framework at run time; only what the compiler reads changes)
+        sb.Append("""
+              <Target Name="Il2WasmImplementationReferences" AfterTargets="ResolveTargetingPackAssets">
+                <PropertyGroup><Il2WasmShared>$(NetCoreTargetingPackRoot)/../shared/Microsoft.NETCore.App/$(BundledNETCoreAppPackageVersion)</Il2WasmShared></PropertyGroup>
+                <ItemGroup>
+                  <Reference Remove="@(Reference)" Condition="'%(Reference.FrameworkReferenceName)' == 'Microsoft.NETCore.App'" />
+                  <Reference Include="$(Il2WasmShared)/System.*.dll;$(Il2WasmShared)/mscorlib.dll;$(Il2WasmShared)/netstandard.dll" Exclude="$(Il2WasmShared)/*.Native.dll" Private="false" />
+                </ItemGroup>
+              </Target>
+              <PropertyGroup>
+
+            """);
+        c.HasTrace = sig.Trace; c.HasTypedTrace = sig.TypedTrace;
+    }
     else if (c.Origin != "sut")
     {
         var sig = Driver.Analyze(c);
@@ -513,6 +552,7 @@ sealed class CaseInfo
     public List<(string, string)> Packages = [];
     public bool AllowUnsafe, UsesTypedTrace, CallbackEntry, CollectsAtEveryAllocation, NetWasmReferences, ReferenceAliases, Skipped, HasTrace, HasTypedTrace;
     public string? OracleMode, Capabilities, CaseId, DriverProblem;
+    public EmittedProgram? Emitted;
     public List<string> Aliases = [];
     public SortedSet<string> Tags = new(StringComparer.Ordinal);
     public JsonObject ToJson() => new()
@@ -524,6 +564,7 @@ sealed class CaseInfo
         ["trace"] = HasTrace, ["typedTrace"] = HasTypedTrace, ["callbackEntry"] = CallbackEntry,
         ["oracleMode"] = OracleMode, ["capabilities"] = Capabilities, ["caseId"] = CaseId,
         ["driverProblem"] = DriverProblem,
+        ["emitted"] = Emitted?.AssemblyName,
         ["tags"] = new JsonArray(Tags.Select(t => (JsonNode?)t).ToArray()),
         ["aliases"] = new JsonArray(Aliases.Select(a => (JsonNode?)a).ToArray()),
     };
