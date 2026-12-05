@@ -413,3 +413,7 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   roots of the 12 object slots. With both classes cut, the split check passes on the self-compile (upper bound by
   `IL2WASM_GROUPS_CUT`). TypeSets.cs: `delegates` and `roots` each write one isolated call-site commit there, merged
   by the design lead before impl-5-holder goes on (the exception granted to `wide` in shift-5-wide, extended).
+- 20261205 (lead, coord/shift-5/20261205-215237-lead.md): re-scope APPROVED. TypeSets.cs call-site commits from
+  `delegates` and `roots` land strictly in sequence, each merged into `work/shift-5` by the design lead before the next
+  session touches the file; no two sessions edit it at once. Reported at every merge: the self-compile's split check and
+  its fallback share (32.4% today, 18.5% at the cut bound).
