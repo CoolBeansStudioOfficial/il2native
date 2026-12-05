@@ -87,8 +87,24 @@ public static class Ownership
         {
             int slot = ByRefLikeLocal(body, n.A[k]);
             if (slot < 0) continue;
+            // (the receiver of a method that cannot write it: `span.CopyTo(dest)`, `span.Slice(i)`. The span's own
+            // address is how such a method reads it, and what the other operands are is not put in it. Taken as a
+            // write until 2026-12-05, `CopyTo(new Span(arr))` made arr a base of the span local for all its reads,
+            // and in a loop the array stayed live across the phi that took it: it was let go before the phi's copy
+            // and LINQ read a freed source (test f586; the self-hosted Groups.cs BuildGraph))
+            if (k == 0 && ReceiverReadOnly(n)) continue;
             for (int j = 0; j < n.A.Length; j++) if (j != k) yield return (slot, n.A[j]);
         }
+    }
+
+    /// <summary>An instance call (not a constructor) whose receiver it cannot write: a method of a readonly struct
+    /// (Span, ReadOnlySpan) or a readonly member ([IsReadOnly] on the method).</summary>
+    internal static bool ReceiverReadOnly(Node n)
+    {
+        if (n.Op != Opc.Call || n.X is not Internal.TypeSystem.MethodDesc m || m.Signature.IsStatic || m.IsConstructor) return false;
+        var def = m.GetTypicalMethodDefinition();
+        if (def is Internal.TypeSystem.Ecma.EcmaMethod em && em.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute")) return true;
+        return def.OwningType is Internal.TypeSystem.Ecma.EcmaType et && et.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute");
     }
 
     /// <summary>The bases of each derived address, in definition order (an address of an address has its bases).
