@@ -89,3 +89,28 @@ export function httpImports(getMemory) {
     host_completion_message: (op, buf, len) => { call(IO.message, op, buf, len); },
   };
 }
+
+/** A module driven by the host's event loop (host/run.mjs --no-block; Boundary/HostOps.cs): no pump thread waits for the
+ * completions. Each import that starts an operation (a fetch, a body, a stream read: one completion each) counts it; while
+ * any is pending this loop looks at the ring every millisecond (which keeps the process alive) and hands each completion
+ * to complete(op, result, messageLength), the export il2wasm_host_complete, from the host's own loop. */
+export function hostDrivenCompletions(imports, complete, ended) {
+  if (!imports.http_fetch) return;
+  let pending = 0, polling = null;
+  const poll = () => {
+    polling = null;
+    const c = new Int32Array(ioShared().ctl);
+    while (!ended() && c[2] !== Atomics.load(c, 1)) {
+      const r = c[2], e = IO.RING + 3 * (r % IO.RING_SIZE);
+      const op = c[e], result = c[e + 1], length = c[e + 2];
+      Atomics.store(c, 2, r + 1);
+      pending--;
+      complete(op, result, length);
+    }
+    if (pending > 0 && !ended()) polling = setTimeout(poll, 1);
+  };
+  for (const name of ['http_fetch', 'http_body_length', 'http_stream_read']) {
+    const f = imports[name];
+    imports[name] = (...a) => { const r = f(...a); pending++; polling ??= setTimeout(poll, 1); return r; };
+  }
+}

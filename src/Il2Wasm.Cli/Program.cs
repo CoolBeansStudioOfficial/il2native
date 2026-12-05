@@ -16,6 +16,8 @@
 //   --checked              the checked build (freed memory poisoned, never reused; counts verified)
 //   --max-pages <n>        the module's largest memory in 64 KiB pages (default 16384, 1 GiB; at most 65536)
 //   --gc-stress            GC.CollectionCount counts each allocation as a collection (a counter, no collector; NetWasm's stress cases)
+//   --no-threads           a module with one thread (as IL2WASM_NO_THREADS=1): timers and the pool's work run on it; on a host
+//                          whose main thread must not block (a browser page) the host's event loop drives it (host/README.md)
 //   --framework <dir>      the framework directory
 //   -c <configuration>     the configuration a project is built in (default Release)
 //   -p:<name>=<value>      an MSBuild property for the project's build (repeatable)
@@ -51,6 +53,7 @@ for (int i = 0; i < args.Length; i++)
         case "--max-pages": maxPages = int.Parse(args[++i]); break;
         // (collection stress: GC.CollectionCount counts each allocation as a collection, a counter and no collector: Rt.GcStress)
         case "--gc-stress": Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1"); break;
+        case "--no-threads": Il2Wasm.IL.Lower.IlCompiler.NoThreads = true; break;
         case "--framework": framework = args[++i]; break;
         case "--plugin": plugins.Add(args[++i]); break;   // (docs/PLUGINS.md: a .NET library, loaded in-process)
         case "--state-exports": stateExports = true; break;   // (docs/SNAPSHOT.md)

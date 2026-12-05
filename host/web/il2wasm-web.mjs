@@ -37,7 +37,9 @@ export function memoryLimits(bytes) {
 
 /** out: { write(text), error(type, message, stack), mainCanBlock }; options: { args: [string], env: { name: value },
  * epoch (performance.timeOrigin of the page, so every thread's clock is one clock), fs (vfs imports),
- * threads ({ processor_count, thread_spawn }) }. */
+ * threads ({ processor_count, thread_spawn }), and for a module with one thread on the page's own thread (mainCanBlock false:
+ * this page's event loop drives it, run-page.mjs, Boundary/EventLoop.cs): exports() (the instance's exports once it exists),
+ * ended() (true once the program has ended: no more calls), onMainAsync(), onMainFinished(exitCode) }. */
 export function webImports(module, getMemory, out, options = {}) {
   checkAbi(module);
   let infoCache = null;
@@ -65,6 +67,10 @@ export function webImports(module, getMemory, out, options = {}) {
     return result;
   };
   const epoch = options.epoch ?? performance.timeOrigin;
+  // (the page's event loop, for a module with one thread on the page's thread: the export calls it makes run from the loop, one at
+  // a time, never inside a call into the module; setTimeout 0 as .NET's browser runtime schedules its background job)
+  let hostTimer = null;
+  const callExport = (name) => { if (!options.ended?.()) options.exports()[name](); };
   const imports = {
     write: (ptr, len) => out.write(str(ptr, len)),
     write_utf8: (ptr, len) => out.write(utf8(ptr, len)),
@@ -82,6 +88,10 @@ export function webImports(module, getMemory, out, options = {}) {
     },
     report_exception: (tp, tl, mp, ml, sp, sl) => out.error(str(tp, tl), str(mp, ml), str(sp, sl)),
     main_can_block: () => (out.mainCanBlock ? 1 : 0),
+    schedule_timer: (ms) => { clearTimeout(hostTimer); hostTimer = setTimeout(() => { hostTimer = null; callExport('il2wasm_timers'); }, ms); },
+    schedule_work: () => { setTimeout(() => callExport('il2wasm_work'), 0); },
+    main_async: () => options.onMainAsync?.(),
+    main_finished: (code) => options.onMainFinished?.(code),
     now_ms: () => Date.now(),
     monotonic_ns: () => BigInt(Math.round((performance.timeOrigin - epoch + performance.now()) * 1e6)),
     // the CPU time (Environment.CpuUsage): a page has no CPU clock, so its time since the page started is user time
