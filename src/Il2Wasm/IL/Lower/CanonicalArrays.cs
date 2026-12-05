@@ -39,7 +39,7 @@ public sealed partial class IlCompiler
         bool any = false;
         foreach (var m in ArrayCreators())
         {
-            if (!_functions.ContainsKey(m)) continue;
+            if (!_functions.ContainsKey(m) && !_why.ContainsKey(m)) continue; // (compiled: plain or as a variant)
             var sig = m.Signature;
             if (m.GetName() == "MakeArrayType") { if (sig.Length == 1) any = true; continue; }
             // (CreateInstance(Type, int, int) and (Type, int, int, int): their rank; the others take lengths as arrays (any rank, and rank 1
@@ -78,20 +78,20 @@ public sealed partial class IlCompiler
             Constructed(at); Reflectable(at);
             made = true;
         }
-        if (CanonActive)
-        {
-            // (a made array of any element: every rank the program can ask for)
-            var all = any ? Enumerable.Range(1, MaxArrayRank) : ranks;
-            foreach (int r in all) Make(_ctx.CanonType.MakeArrayType(r));
-            return made;
-        }
         if (ranks.Count == 0 && !any) return false;
-        // (without made instances: the exact arrays of the elements the program names; an overload whose rank is not fixed: the ranks .NET's
-        // own programs use, 1 (T[*], lower bounds) to 3)
+        bool canon = CanonActive;
+        // (a made array of a reference element: every rank the program can ask for)
+        if (canon)
+            foreach (int r in any ? Enumerable.Range(1, MaxArrayRank) : ranks) Make(_ctx.CanonType.MakeArrayType(r));
+        // (the exact arrays of the elements the program names, those of value types always (no template holds them); an overload whose rank is
+        // not fixed: the ranks .NET's own programs use, 1 (T[*], lower bounds) to 3)
         var exact = new SortedSet<int>(ranks);
         if (any) { exact.Add(1); exact.Add(2); exact.Add(3); }
         foreach (var t in elements.ToList())
+        {
+            if (canon && !t.IsValueType) continue;
             foreach (int r in exact) Make(t.MakeArrayType(r));
+        }
         return made;
     }
 

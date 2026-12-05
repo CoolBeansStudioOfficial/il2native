@@ -223,7 +223,8 @@ namespace Il2Wasm.Runtime
         }
 
         /// <summary>An element type's integral kind with signedness dropped (I1 for I1 and U1, ..., I for I and U), an enum's its underlying type's;
-        /// 0 for any other type. bool counts as a one-byte integer and char as a two-byte one (CoreCLR: bool[] is byte[], char[] is ushort[]); float and double keep their own kinds.</summary>
+        /// 0 for any other type. bool, char, float and double keep their own kinds: CoreCLR's typeof(byte[]).IsAssignableFrom(typeof(bool[])) and
+        /// typeof(ushort[]).IsAssignableFrom(typeof(char[])) are false (f678).</summary>
         static int NormalizedIntegral(int id)
         {
             int k = Il2WasmArrays.PrimitiveKind(id);
@@ -234,9 +235,7 @@ namespace Il2Wasm.Runtime
                 case 0x08: case 0x09: return 0x08;
                 case 0x0A: case 0x0B: return 0x0A;
                 case 0x18: case 0x19: return 0x18;
-                case 0x02: return 0x04;
-                case 0x03: return 0x06;
-                default: return k is 0x0C or 0x0D ? k : 0;
+                default: return k is 0x02 or 0x03 or 0x0C or 0x0D ? k : 0;
             }
         }
 

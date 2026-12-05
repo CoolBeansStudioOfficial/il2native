@@ -56,6 +56,10 @@ namespace Il2Wasm.Runtime
             return Mem.LoadI32(Rt.AddressOf(a) + 16 + 4 * rank + 4 * dimension);
         }
 
+        /// <summary>CoreCLR's error for an element Array.Copy cannot store (its cast helper's message, both types by their exact names).</summary>
+        internal static InvalidCastException ElementCast(object o, int to)
+            => new InvalidCastException("Unable to cast object of type '" + TypeInfo.FullName(Rt.TypeId(o)) + "' to type '" + TypeInfo.FullName(to) + "'.");
+
         static void NoDimension() => throw new IndexOutOfRangeException(SR.IndexOutOfRange_ArrayRankIndex);
 
         /// <summary>CoreCLR's TypeLoadException for an array type of a rank above 32 (the element's name with the rank's commas).</summary>

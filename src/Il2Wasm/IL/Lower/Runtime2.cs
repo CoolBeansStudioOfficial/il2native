@@ -493,7 +493,7 @@ public sealed partial class IlCompiler
 
     static string ShortName(TypeDesc t) => t switch
     {
-        ArrayType a => ShortName(a.ElementType) + (a.IsSzArray ? "[]" : "[" + new string(',', a.Rank - 1) + "]"),
+        ArrayType a => ShortName(a.ElementType) + (a.IsSzArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]"),
         PointerType p => ShortName(p.ParameterType) + "*",
         ByRefType r => ShortName(r.ParameterType) + "&",
         MetadataType m => m.GetName(),

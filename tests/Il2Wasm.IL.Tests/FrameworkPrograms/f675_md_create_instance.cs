@@ -57,6 +57,12 @@ static class Program
         Show(c3);
         Console.WriteLine(c3.GetValue(1, 0, 1) + " same " + ReferenceEquals(c3.GetValue(1, 0, 1), a3.GetValue(1, 0, 1)));
 
+        // (rank 5, from the int[] overload)
+        var a5 = Array.CreateInstance(t, new[] { 2, 1, 2, 1, 2 });
+        Show(a5);
+        a5.SetValue(new Apple { N = 5 }, 1, 0, 1, 0, 1);
+        Console.WriteLine(a5.GetValue(1, 0, 1, 0, 1) + " " + (a5.GetValue(0, 0, 0, 0, 0) ?? "null") + " " + (a5 is object[,,,,]));
+
         // (lower bounds)
         var b = Array.CreateInstance(t, new[] { 3, 2 }, new[] { 1, -5 });
         Show(b);
