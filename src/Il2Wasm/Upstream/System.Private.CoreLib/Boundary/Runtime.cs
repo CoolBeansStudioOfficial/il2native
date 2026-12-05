@@ -3351,6 +3351,10 @@ namespace Il2Wasm.Runtime
 
         /// <summary>A member without an owner whose reference a container still holds counted: that container owns it
         /// from now on (unless the member is above it).</summary>
+        /// <summary>IL2WASM_NO_HELD_ADOPT=1 (at compile time): Adopt makes a member that code refers to the property of
+        /// its waiting container too.</summary>
+        [Intrinsic] static extern bool NoHeldAdopt();
+
         static void Adopt(int v)
         {
             int p = PLW(v);
@@ -3358,6 +3362,12 @@ namespace Il2Wasm.Runtime
             if (p == 0 || (p & 1) != 0 || (PL(v, 24) & Dying) != 0) return;
             PSW(v, 0);
             if (Mem.LoadI32(p) >= -1 || (PL(p, 24) & Dying) != 0) return;
+            // (a member that code still refers to stays a top, as FinRevive leaves one: made the property of the
+            // container, which can be below it, a structure's root in a static was owned by a child that referred to
+            // it, then by the next child at the first one's destruction, and the check at the drop of that child's
+            // garbage failed by the root that code holds, test 247. It is checked as a top when code lets it go,
+            // ArenaRelease)
+            if (Mem.LoadI32(v) < -2 && !NoHeldAdopt()) return;
             // (as the first container to hold it would have: the ownership turns round where the member owns
             // what is above the container, a parent it referred to before it was in the parent's list)
             TakeOwnership(v, p);
@@ -5355,8 +5365,11 @@ namespace Il2Wasm.Runtime
                 // third of the group.)
                 if (n != 0 || co != -2) OwnerLetGo(old, container);
                 // (a container replaced by another in the same slot, a list's array by a larger one: what it owned is
-                // the new one's from here on)
-                if (owned && n > 0 && slot != 0) { Handover(old, Mem.LoadI32(slot), container); n = PL(old, 4); }
+                // the new one's from here on. Also when nothing is left that refers to the old one (n = 0, no item holds
+                // it): it is destroyed below, and without the handover each item it owned went to its waiting
+                // container, which can be below it: a node whose child refers back to it, owned by that child, the
+                // child by the node's own list, an ownership round no check at the drop could end, test 247)
+                if (owned && slot != 0) { Handover(old, Mem.LoadI32(slot), container); n = PL(old, 4); }
                 // (let go by its owner and by the code, kept by the holds of its own items alone: ShedHolds)
                 if (n > 0 && co == -2 && (PL(old, 24) & (Owned | Dying)) == 0) { ShedHolds(old); n = PL(old, 4); }
                 bool gone = false;
