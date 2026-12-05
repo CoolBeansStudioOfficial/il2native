@@ -26,8 +26,9 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 | IL tests `threads` | 132 passed, 1 failed. The failure was t023_concurrent, a false report from the heap check, fixed in finish-frontend-3. |
 | IL tests `plugins` | 21 passed, 0 failed |
 | NetWasm suite (`tools/netwasm-suite.mjs`, shipped mode) | 445 of 470 stable cases pass. The bar is every case (see "Open"). |
-| bench.mjs vs NativeAOT-LLVM wasm | time geometric mean 1.01x; peak memory 16.0 MB vs 71.3 MB; size 500.8 KB vs 1328.4 KB plus 170 KB of JavaScript |
-| frames.mjs | worst frames 5 to 10 times better than NativeAOT (no spikes); mean near parity |
+| bench.mjs vs NativeAOT-LLVM wasm (GitHub baseline, bench.yml run 47549098189, 2026-12-05) | time geometric mean 1.02x (slowest: linked_list 1.30x, tree 1.28x; fastest: linq 0.70x, list_sort 0.79x); peak memory 16.0 MB vs 71.3 MB; size 500.5 KB vs 1328.4 KB plus 170 KB of JavaScript |
+| frames.mjs (same run) | mean frame 0.84x NativeAOT's (geometric mean), medians 1.21x; worst frames 0.16x to 0.83x of NativeAOT's (no spikes) |
+| frames-threads.mjs (same run) | threads scale 1.8x on 2 threads; pchurn/ptree at 4 and 8 threads spike (19 to 60 ms worst) on the 4-core runner, where arithmetic alone scales 2.85x/3.38x; the tree's replace part is 10x NativeAOT's |
 | Self-hosting | il2wasm compiles itself to a 13 MB module, and the self-hosted build's output matches the .NET build's byte for byte (docs/SELFHOST-IL.md) |
 | Determinism | the same module bytes on every run and machine (tools/determinism.sh; SPEC 7) |
 
