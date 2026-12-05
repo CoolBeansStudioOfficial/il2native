@@ -146,6 +146,14 @@ inventory (from `NeedLog` callers and the 879 late imports of hello's worklist b
   calls under the final facts);
 - idioms' helpers (`Utf8Encoder`, `Utf8Decoder`, `FormatHole`, `string.Concat` from format lowering).
 
+Measured on the prototype (hello42, `IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_GRAPH=g.txt`, compared with the rounds'
+`IL2WASM_IL_REACH` list): 198 of the module's 427 methods are not marked by the probe. By kind: runtime helpers (`Rt`,
+`Engine`, object marks, return keepers) 29; P/Invoke servers (`Il2Wasm.Runtime.Natives`, `Interop+Sys`) 11; throw
+helpers 6 and the exception constructors they call 19; idiom helpers (`Utf8Encoder`, `Utf8Decoder`) 6; and 127 library
+methods reached through those, or through objects that preinitialized statics leave (`CultureInfo`, `CultureData`,
+`NumberFormatInfo`: types constructed at compile time that the probe does not mark yet). That list is `needs`' and
+`core`'s (preinit) to drive to zero; regenerate it with the commands in section 8.
+
 **After the fixed point lowering runs once**, and every request it makes is checked against the result (NativeAOT
 compares codegen with the scanner). A request for an unmarked node is a compiler bug: under
 `IL2WASM_DATAFLOW_CHECK=1` (on in the test runner) it fails the compile naming the request and its requester; in a
@@ -488,3 +496,17 @@ blocks the others only through its interfaces, which the prototype fixes. Parity
 - **Shift 2 (ownership inference) and the memory solver** read the marked set and the final facts; they do not change
   (2.5). If shift 2 makes the solver's helper choices depend on new facts, they are dependencies of the same nodes.
 - **Base branch.** size-hello is merged into `work/shift-6` (lead, 2026-12-05); `idioms` ports its rules into the engine.
+
+## 8. How to measure
+
+```bash
+F=artifacts/framework   # node tools/build-corelib.mjs
+T="dotnet tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.dll framework $F tools/hello42.cs"
+IL2WASM_NAMES=1 IL2WASM_IL_REACH=def.reach IL2WASM_SIZES_FILE=def.sizes $T def.wasm   # the rounds (default)
+node tools/il-reach.mjs def.reach def.sizes --tree 1500                                # first-reach tree, upper bounds
+IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_GRAPH=g.txt IL2WASM_IL_ROUNDS=1 $T q.wasm          # the engine (prints "dataflow: ...")
+grep -P '^N\t' g.txt | sed -n 's/^N\t[0-9]*\tmethod //p' | sort > probe.methods
+awk -F'\t' '$1=="M"{print $2}' def.reach | sort > round.methods
+comm -13 probe.methods round.methods                                                    # in the module, not marked
+IL2WASM_IL_ROUNDS_TRACE=1 $T x.wasm                                                     # each round's reach and time
+```
