@@ -43,7 +43,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A method's parameters as a record lists them: the names, the types' words (by-ref, out and in bits: Meta.ByRef,
     /// ParamOut, ParamIn), the default values.</summary>
-    sealed record ParamInfo(string[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
+    sealed record ParamInfo(string?[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
     {
         /// <summary>The attributes of each parameter an attribute query can ask for (null: none has any).</summary>
         public List<(TypeDesc Type, WasmFunction Factory)>[]? Attrs;
@@ -702,11 +702,11 @@ public sealed partial class IlCompiler
     static ParamInfo ParamInfoOf(MethodDesc m)
     {
         int n = m.Signature.Length;
-        var names = new string[n];
+        // (a parameter with no Param row has no name: ParameterInfo.Name is null, as in .NET; a row with no name string is "")
+        var names = new string?[n];
         var bits = new int[n];
         var defaults = new (int, long, string?)[n];
         var types = new TypeDesc[n];
-        Array.Fill(names, "");
         for (int i = 0; i < n; i++)
         {
             var p = OpenOf(m, RecordedSignature(m)[i]);
@@ -721,7 +721,7 @@ public sealed partial class IlCompiler
                 var p = md.GetParameter(ph);
                 if (p.SequenceNumber < 1 || p.SequenceNumber > n) continue;
                 int i = p.SequenceNumber - 1;
-                if (!p.Name.IsNil) names[i] = md.GetString(p.Name);
+                names[i] = p.Name.IsNil ? "" : md.GetString(p.Name);
                 if ((p.Attributes & System.Reflection.ParameterAttributes.Out) != 0 && (bits[i] & MetaByRef) != 0) bits[i] |= MetaParamOut;
                 if ((p.Attributes & System.Reflection.ParameterAttributes.In) != 0 && (bits[i] & MetaByRef) != 0) bits[i] |= MetaParamIn;
                 if ((p.Attributes & System.Reflection.ParameterAttributes.HasDefault) != 0 && !p.GetDefaultValue().IsNil)
@@ -868,7 +868,7 @@ public sealed partial class IlCompiler
         if (n == 0) return;
         relocs.Add((at + typesWord * 4, DataBlob([.. Enumerable.Range(0, n).Select(i => final(pi.Types[i]) | pi.Bits[i]).SelectMany(BitConverter.GetBytes)], 4)));
         relocs.Add((at + namesWord * 4, DataBlob([.. Enumerable.Range(0, n).SelectMany(_ => BitConverter.GetBytes(0))], 4,
-            Enumerable.Range(0, n).Select(i => (i * 4, (IAddress)StringLiteral(pi.Names[i]))).ToList())));
+            Enumerable.Range(0, n).Where(i => pi.Names[i] != null).Select(i => (i * 4, (IAddress)StringLiteral(pi.Names[i]!))).ToList())));
     }
 
     IAddress? DefaultsBlob(ParamInfo pi)
