@@ -718,7 +718,8 @@ namespace Il2Wasm.Runtime
             int header = IsDynamic(tid) ? Forward(tid) : tid;
 
             EnsureStatics(tid);
-            int o = Rt.AllocObject(TypeInfo.Size(tid), header);
+            // (a made instance of a universal template: its size is its run-time layout's)
+            int o = Rt.AllocObject(header != tid && IsUniversalInstance(tid) ? DynLayout.InstanceSize(tid) : TypeInfo.Size(tid), header);
             if (header != tid) Mem.StoreI32(o + HiddenOffset(header), tid);
             return o;
         }

@@ -26,7 +26,7 @@ namespace Il2Wasm.Runtime
         //   then the universal definitions' count m, then m (definition id, fixed base, field count, field blob address, flags 1 value type),
         //   a field blob being, per instance field in metadata order, its type as a spec expression (DynTypes' language) then its
         //   field flags (1 the field is a reference whatever its type).
-        [System.Runtime.CompilerServices.Intrinsic] public static extern int Info();
+        [Intrinsic] public static extern int Info();
 
         static int s_lock, s_cache, s_cacheCap, s_cacheCount, s_universalId1;
 
@@ -218,6 +218,116 @@ namespace Il2Wasm.Runtime
         {
             int lay = LayoutOf(exactId);
             if (lay != 0) ReleaseRefs(obj, Mem.LoadI32(lay + LDesc));
+        }
+
+        // ---- the entry points universal lowering calls (Lower/UniversalLowering.cs)
+
+        /// <summary>The references of the value at the address retained (rt.retain_struct's counts, by descriptor).</summary>
+        public static void RetainAt(int addr, int desc) { if ((Flags(desc) & (FRef | FHasRefs)) != 0) RetainRefs(addr, desc); }
+
+        /// <summary>The references of the value at the address released and their words zeroed (rt.release_struct's counts, by descriptor).</summary>
+        public static void ReleaseAt(int addr, int desc) { if ((Flags(desc) & (FRef | FHasRefs)) != 0) ReleaseRefs(addr, desc); }
+
+        /// <summary>The instance of the definition the exact type is (it, or the base of it that is one).</summary>
+        static int InstanceOf(int exact, int ownerDef)
+        {
+            for (int x = exact; x >= 0; x = TypeInfo.BaseId(x))
+                if (DynTypes.DefinitionOf(x) == ownerDef || !DynTypes.IsDynamic(x) && DefOfProgram(x) == ownerDef) return x;
+            throw new PlatformNotSupportedException("universal code: " + TypeInfo.FullName(exact) + " is no instance of " + TypeInfo.FullName(ownerDef));
+        }
+
+        static int DefOfProgram(int id)
+        {
+            int t = TypeInfo.Instances(), n = Mem.LoadI32(t), p = t + 4;
+            for (int i = 0; i < n; i++)
+            {
+                if (Mem.LoadI32(p + 4) == id) return Mem.LoadI32(p);
+                p += 12 + 4 * Mem.LoadI32(p + 8);
+            }
+            return -1;
+        }
+
+        /// <summary>The descriptor of type argument k of the instance of ownerDef an exact type is (a universal method's entry).</summary>
+        public static int ArgDescOfId(int exact, int ownerDef, int k)
+        {
+            int x = InstanceOf(exact, ownerDef), ga = TypeInfo.GenericArgs(x);
+            return DescOf(Mem.LoadI32(ga + 4 + 4 * k));
+        }
+
+        /// <summary>ArgDescOfId over an object's exact type.</summary>
+        public static int ArgDescOf(object o, int ownerDef, int k)
+        {
+            int a = Rt.AddressOf(o);
+            return ArgDescOfId(DynTypes.ExactTypeId(o), ownerDef, k);
+        }
+
+        /// <summary>The address of instance field `field` of ownerDef's instance in the object (its made layout's offset).</summary>
+        public static int FieldAddress(object o, int ownerDef, int field)
+        {
+            int x = InstanceOf(DynTypes.ExactTypeId(o), ownerDef);
+            int lay = LayoutOf(x);
+            if (lay == 0) throw new PlatformNotSupportedException("universal code: " + TypeInfo.FullName(x) + " has no made layout");
+            return Rt.AddressOf(o) + Mem.LoadI32(lay + LOffsets + 4 * field);
+        }
+
+        /// <summary>rt.univ_box: counts != 0, the box's references are counted anew; 0, the value's own move into it (the caller zeroes the value).</summary>
+        public static int BoxValue(int src, int desc, int counts)
+        {
+            int f = Flags(desc);
+            if ((f & FRef) != 0)
+            {
+                int o = Mem.LoadI32(src);
+                if (o != 0 && counts != 0) Rt.Retain(Rt.Borrow<object>(o));
+                return o;
+            }
+            if ((f & FNullable) != 0)
+            {
+                if (Mem.LoadU8(src) == 0) { if (counts == 0) ReleaseAt(src, desc); return 0; }
+                int under = DescOfBoxed(desc);
+                return BoxValue(src + NullableValueOffset(under), under, counts);
+            }
+            int boxed = Mem.LoadI32(desc + OBoxedId);
+            int at = TypeInfo.BoxOffset(boxed);
+            int box = Rt.AllocObject(at + Math.Max(4, Size(desc)), boxed);
+            Mem.Copy(box + at, src, Size(desc));
+            if (counts != 0) RetainAt(box + at, desc);
+            return box;
+        }
+
+        /// <summary>rt.univ_unbox (unbox.any T): .NET's checks and exceptions; the copy's references are retained when counts != 0.</summary>
+        public static void UnboxValue(object? o, int dst, int desc, int counts)
+        {
+            int f = Flags(desc);
+            if ((f & FRef) != 0)
+            {
+                if (o != null && !TypeInfo.IsAssignable(Mem.LoadI32(desc + OTypeId), DynTypes.ExactTypeId(o))) DynTypes.CastFailed(o, Mem.LoadI32(desc + OTypeId));
+                int a = o == null ? 0 : Rt.AddressOf(o);
+                if (a != 0 && counts != 0) Rt.Retain(o!);
+                Mem.StoreI32(dst, a);
+                return;
+            }
+            if ((f & FNullable) != 0)
+            {
+                Mem.Fill(dst, 0, Size(desc));
+                if (o == null) return;
+                int under = DescOfBoxed(desc);
+                UnboxValue(o, dst + NullableValueOffset(under), under, counts);
+                Mem.StoreU8(dst, 1);
+                return;
+            }
+            if (o == null) throw new NullReferenceException();
+            int boxed = Mem.LoadI32(desc + OBoxedId);
+            int exact = DynTypes.ExactTypeId(o);
+            if (exact != boxed && !SameUnboxShape(exact, boxed)) DynTypes.CastFailed(o, boxed);
+            Mem.Copy(dst, Rt.AddressOf(o) + TypeInfo.BoxOffset(exact), Size(desc));
+            if (counts != 0) RetainAt(dst, desc);
+        }
+
+        /// <summary>The references of a universal template's object's fields retained (a clone's counts).</summary>
+        public static void RetainFields(int obj, int exactId)
+        {
+            int lay = LayoutOf(exactId);
+            if (lay != 0) RetainRefs(obj, Mem.LoadI32(lay + LDesc));
         }
 
         /// <summary>A universal value zeroed (initobj, default(T)).</summary>

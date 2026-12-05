@@ -65,7 +65,7 @@ public sealed class IlContext : MetadataTypeSystemContext
         Load(name.Name!, throwIfNotFound);
 
     public override FieldLayoutAlgorithm GetLayoutAlgorithmForType(DefType type) =>
-        type == UniversalCanonType ? UniversalCanonLayoutAlgorithm.Instance : _layout;
+        type == UniversalCanonType ? UniversalLayout.Instance : _layout;
 
     // (a T[]'s interfaces: NativeAOT's CoreLib declares them on Array<T>; the IL CoreLib (Mono's) has no Array<T>, and
     // its arrays implement Array's interfaces and IEnumerable<T>, ICollection<T>, IList<T>, IReadOnlyList<T> and
@@ -128,7 +128,8 @@ public sealed class IlContext : MetadataTypeSystemContext
     }
 
     /// <summary>Where a canonical template's objects keep the id of their exact type.</summary>
-    public static int HiddenIdOffset(DefType t) => t.InstanceByteCountUnaligned.AsInt - 4;
+    /// (A universal template's: the word after the fields of its first base whose layout is fixed; its own fields follow it at run time.)
+    public static int HiddenIdOffset(DefType t) => IsUniversalTemplate(t) ? Lower.IlCompiler.UniversalHiddenOffset(t) : t.InstanceByteCountUnaligned.AsInt - 4;
 
     public override bool SupportsCanon => true;
     public override bool SupportsUniversalCanon => UniversalEnabled;
@@ -158,6 +159,9 @@ public sealed class IlContext : MetadataTypeSystemContext
         return any;
     }
 
+    /// <summary>A __Canon template or a universal one (the code made instances run on).</summary>
+    public static bool IsAnyTemplate(TypeDesc t) => IsCanonTemplate(t) || IsUniversalTemplate(t);
+
     /// <summary>The type holds __UniversalCanon anywhere in it (its layout, or a value of it, is known at run time only).</summary>
     public static bool HasUniversal(TypeDesc t) => UniversalEnabled && t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
@@ -166,7 +170,11 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static int FieldOffset(FieldDesc f) => f.Offset.AsInt;
 
     /// <summary>The bytes an object of this class takes, header included; a value type's size.</summary>
-    public static int InstanceSize(DefType t) => t.IsValueType ? t.InstanceFieldSize.AsInt : t.InstanceByteCount.AsInt;
+    /// (A universal template's objects: the fixed part, up to and with the hidden word; a made instance's size is its run-time layout's, DynLayout.InstanceSize.)
+    public static int InstanceSize(DefType t) =>
+        IsUniversalTemplate(t) && !t.IsValueType ? Lower.IlCompiler.UniversalHiddenOffset(t) + 4
+        : HasUniversal(t) && t.IsValueType ? 0
+        : t.IsValueType ? t.InstanceFieldSize.AsInt : t.InstanceByteCount.AsInt;
 }
 
 /// <summary>NativeAOT's metadata field layout, with statics in plain blocks (no MethodTable pointer before the GC
@@ -225,4 +233,20 @@ sealed class Il2WasmFieldLayout : MetadataFieldLayoutAlgorithm
         }
         return layout;
     }
+}
+
+/// <summary>__UniversalCanon's layout: indeterminate, as NativeAOT's UniversalCanonLayoutAlgorithm has it, with the shape questions answered
+/// conservatively instead of refused: a universal value may hold references (counted: its descriptor says which at run time), holds no
+/// byref (a byref-like argument is never made universal) and is no unsafe value type.</summary>
+sealed class UniversalLayout : FieldLayoutAlgorithm
+{
+    public static readonly UniversalLayout Instance = new();
+    public override bool ComputeContainsGCPointers(DefType type) => true;
+    public override bool ComputeContainsByRefs(DefType type) => false;
+    public override bool ComputeIsUnsafeValueType(DefType type) => false;
+    public override ComputedInstanceFieldLayout ComputeInstanceLayout(DefType type, InstanceLayoutKind layoutKind) =>
+        UniversalCanonLayoutAlgorithm.Instance.ComputeInstanceLayout(type, layoutKind);
+    public override ComputedStaticFieldLayout ComputeStaticFieldLayout(DefType type, StaticLayoutKind layoutKind) =>
+        UniversalCanonLayoutAlgorithm.Instance.ComputeStaticFieldLayout(type, layoutKind);
+    public override ValueTypeShapeCharacteristics ComputeValueTypeShapeCharacteristics(DefType type) => ValueTypeShapeCharacteristics.None;
 }

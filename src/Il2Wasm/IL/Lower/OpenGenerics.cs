@@ -223,8 +223,8 @@ public sealed partial class IlCompiler
     /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
     internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
 
-    /// <summary>Not a canonical subtype, or the template itself (the compiler's code for the shared instances).</summary>
-    internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t);
+    /// <summary>Not a canonical subtype, or a template itself (the compiler's code for the shared instances: __Canon's, or universal).</summary>
+    internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t) || IlContext.IsUniversalTemplate(t);
 
     /// <summary>Whether the definition's base or one of its interfaces is an instance of a generic definition that a type the program names is an instance of.</summary>
     static bool NamesSupertypeDefinition(MetadataType md, HashSet<TypeDesc> named)
