@@ -62,6 +62,7 @@ const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, share
 let buf = '';
 const flush = () => { if (buf) { writeSync(1, buf); buf = ''; } };
 let threaded = process.env.IL2WASM_UNBUFFERED === "1"; // once a worker exists (or IL2WASM_UNBUFFERED=1), output is written through at once so it interleaves in order
+// (--no-block, set below: through at once too, as a package's JavaScript writes its own and calls the module from its own loop)
 // (the host's event loop, --no-block: the export calls it makes run one at a time from Node's loop, never inside a call into
 // the module; after an unhandled exception it makes none, as the process would have ended)
 let ended = false, mainPending = false, hostTimer = null, instance = null;
@@ -82,6 +83,7 @@ const out = {
     if (noBlock) { ended = true; if (hostTimer) clearTimeout(hostTimer); hostTimer = null; }
   },
 };
+if (noBlock) threaded = true;
 const spawned = () => { threadsStarted = true; if (!threaded) { flush(); threaded = true; } };
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, spawned) } };
 // the native libraries the module links (host/natives.mjs), from the module's directory
@@ -102,7 +104,9 @@ if (noBlock) hostDrivenCompletions(imports.il2wasm, (op, result, length) => call
 if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
 const t0 = performance.now();
 instance = new WebAssembly.Instance(module, imports);
-bindNatives(instance.exports); // (the libraries' allocator is the module's: host/natives.mjs)
+// (the libraries' allocator is the module's, and a package's JavaScript calls the exports: host/natives.mjs; --no-block, once the
+// program has ended at an unhandled exception those calls do nothing, as the page's host would have ended the instance)
+bindNatives(noBlock ? Object.fromEntries(Object.entries(instance.exports).map(([k, v]) => [k, typeof v === 'function' ? (...a) => (ended ? undefined : v(...a)) : v])) : instance.exports);
 // (a module built by the IL front end with IL2WASM_COUNT_RC=1, Lower/RcStats.cs: its count sites' table written at
 // exit, however the program ends: to IL2WASM_RCSTATS_OUT as JSON for tools/il-rcstats.mjs; with IL2WASM_RCSTATS_PRINT=1
 // a summary on stderr; nothing otherwise, as the test harnesses read stderr)
