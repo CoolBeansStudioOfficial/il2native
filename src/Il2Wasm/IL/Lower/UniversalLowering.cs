@@ -35,6 +35,18 @@ public sealed partial class IlCompiler
     /// <summary>DynLayout.Info's blob (made when universal code first needs it; filled by FillUnivInfo).</summary>
     internal Blob UnivInfoTable => _univInfo ??= DataBlob(new byte[8], 4);
 
+    readonly Dictionary<TypeDesc, (WasmGlobal, WasmGlobal)> _univCtx = new();
+
+    /// <summary>A universal template's context cache: the exact id its thread's last universal method ran for, and that id's made layout.</summary>
+    internal (WasmGlobal Exact, WasmGlobal Layout) UnivCtxGlobals(TypeDesc template)
+    {
+        if (_univCtx.TryGetValue(template, out var g)) return g;
+        g = (new WasmGlobal("univ.exact " + template, ValType.I32, true, -1), new WasmGlobal("univ.layout " + template, ValType.I32, true, 0));
+        Module.Globals.Add(g.Item1); Module.Globals.Add(g.Item2);
+        _univCtx[template] = g;
+        return g;
+    }
+
     readonly WasmFunction?[] _univLocked = new WasmFunction?[3];
 
     /// <summary>Threads.cs's rt.store_struct_locked / rt.store_struct_moved / rt.load_struct_locked over a descriptor: (dst, src, desc). A
@@ -83,7 +95,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Boundary/DynLayout.cs's descriptor words (ORefCount, ORefs).</summary>
-    const int DescRefCount = 20, DescRefs = 24;
+    internal const int DescRefCount = 20, DescRefs = 24, DescFRef = 1, DescFHasRefs = 2;
 
     /// <summary>A universal template joins the program: its definition's field specs and the descriptors of the value types it may run over.</summary>
     internal void NoteUniversalTemplate(TypeDesc t)
@@ -386,9 +398,15 @@ sealed partial class FunctionLowering
 
     partial void UniversalCounts(TypeDesc t, bool retain, ref bool done)
     {
-        // (the address is on the stack: each reference of the value retained or released, as rt.retain_struct / rt.release_struct do)
-        PushUnivDesc(t);
+        // (the address is on the stack: each reference of the value retained or released, as rt.retain_struct / rt.release_struct do; a value
+        // with no references (the descriptor's flags) makes no call)
+        int a = E.AddLocal(ValType.I32);
+        E.Set(a);
+        PushUnivDesc(t); E.Load(WOp.I32Load, 8); E.I32(IlCompiler.DescFRef | IlCompiler.DescFHasRefs); E.Op(WOp.I32And);
+        E.If();
+        E.Get(a); PushUnivDesc(t);
         E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", retain ? "RetainAt" : "ReleaseAt")));
+        E.End();
         done = true;
     }
 
@@ -423,10 +441,31 @@ sealed partial class FunctionLowering
         var def = owner.GetTypeDefinition();
         C.Reflectable(def);
         _univDesc = E.AddLocal(ValType.I32); _univSize = E.AddLocal(ValType.I32);
-        // (the exact instance: `this`'s for an instance method (a reflection thunk's target, its first argument), the context global's for a static one)
-        if (_body.Method.Signature.IsStatic && _body.Method is not ReflectionThunk) { E.GGet(C.CanonCtxGlobal()); E.Tid(C.TypeId(def)); E.I32(k); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "ArgDescOfId"))); }
-        else { E.Get(0); E.Tid(C.TypeId(def)); E.I32(k); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "ArgDescOf"))); }
-        E.Set(_univDesc);
+        bool isStatic = _body.Method.Signature.IsStatic && _body.Method is not ReflectionThunk;
+        if (owner.IsValueType)
+        {
+            // (a universal struct's method: its context is the global's; `this` is the value's address)
+            E.GGet(C.CanonCtxGlobal()); E.Tid(C.TypeId(def)); E.I32(k); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "ArgDescOfId")));
+            E.Set(_univDesc);
+        }
+        else
+        {
+            // (the exact instance: `this`'s hidden word for an instance method (a reflection thunk's target, its first argument), the context
+            // global for a static one; its made layout, which holds the argument's descriptor and the fields' offsets, comes from this thread's
+            // last one for the template (two globals: a wasm global is the thread's own) or from DynLayout.CtxLayout)
+            var (ge, gl) = C.UnivCtxGlobals(owner);
+            _univExact = E.AddLocal(ValType.I32); _univLay = E.AddLocal(ValType.I32);
+            if (isStatic) E.GGet(C.CanonCtxGlobal()); else { E.Get(0); E.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)owner)); }
+            E.Set(_univExact);
+            E.Get(_univExact); E.GGet(ge); E.Op(WOp.I32Ne);
+            E.If();
+            E.Get(_univExact); E.Tid(C.TypeId(def)); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "CtxLayout"))); E.GSet(gl);
+            E.Get(_univExact); E.GSet(ge);
+            E.End();
+            E.GGet(gl); E.Set(_univLay);
+            _univFieldCount = ((MetadataType)def).GetFields().Count(f => !f.IsStatic);
+            E.Get(_univLay); E.Load(WOp.I32Load, 16 + 8 * _univFieldCount + 4 + 4 * k); E.Set(_univDesc);
+        }
         E.Get(_univDesc); E.Load(WOp.I32Load); E.Set(_univSize);
         if (_univSlots.Count == 0) return;
         // (the frame moves down by the universal storage, n slots of the size rounded to 8: [fb, fb+frame) fixed, then the values)
@@ -461,10 +500,26 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>The address of a universal template's field of the object on the stack.</summary>
+    int _univExact = -1, _univLay = -1, _univFieldCount;
+
     void UnivFieldAddr(FieldDesc f)
     {
         var def = f.OwningType.GetTypeDefinition();
         C.Reflectable(def);
+        if (_univLay >= 0 && UniversalOwner is { } owner && f.OwningType == owner)
+        {
+            // (an object of the method's own exact type, the usual case: the offset from the layout the entry holds; any other, DynLayout's)
+            int o = E.AddLocal(ValType.I32);
+            E.Set(o);
+            E.Get(o); E.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)owner)); E.Get(_univExact); E.Op(WOp.I32Eq);
+            E.If(ValType.I32);
+            E.Get(o); E.Get(_univLay); E.Load(WOp.I32Load, 16 + 4 * UnivFieldIndex(f)); E.Op(WOp.I32Add);
+            E.Else();
+            E.Get(o); E.Tid(C.TypeId(def)); E.I32(UnivFieldIndex(f));
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "FieldAddress")));
+            E.End();
+            return;
+        }
         E.Tid(C.TypeId(def)); E.I32(UnivFieldIndex(f));
         E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "FieldAddress")));
     }

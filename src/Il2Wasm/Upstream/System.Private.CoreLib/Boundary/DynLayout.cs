@@ -190,9 +190,12 @@ namespace Il2Wasm.Runtime
             }
             int flags = value ? 0 : FRef;
             int boxed = exactId;
-            int lay = Rt.Alloc(LOffsets + 8 * k);
+            // (then the type arguments' descriptors: a universal method's entry reads its argument's from here, LayoutArgDescs)
+            int lay = Rt.Alloc(LOffsets + 8 * k + 4 + 4 * args.Length);
             Mem.StoreI32(lay + LSize, total); Mem.StoreI32(lay + LAlign, maxAlign); Mem.StoreI32(lay + LCount, k);
             for (int i = 0; i < k; i++) { Mem.StoreI32(lay + LOffsets + 4 * i, offsets[i]); Mem.StoreI32(lay + LOffsets + 4 * k + 4 * i, types[i]); }
+            Mem.StoreI32(lay + LOffsets + 8 * k, args.Length);
+            for (int i = 0; i < args.Length; i++) Mem.StoreI32(lay + LOffsets + 8 * k + 4 + 4 * i, DescOf(args[i]));
             Mem.StoreI32(lay + LDesc, Make(value ? total : 4, value ? maxAlign : 4, flags, exactId, boxed, refs.ToArray()));
             // (another thread may have made it meanwhile: the first one stays, both are equal)
             Lock();
@@ -252,6 +255,15 @@ namespace Il2Wasm.Runtime
         {
             int x = InstanceOf(exact, ownerDef), ga = TypeInfo.GenericArgs(x);
             return DescOf(Mem.LoadI32(ga + 4 + 4 * k));
+        }
+
+        /// <summary>A universal method's context (its entry, when the exact type is not the one its thread saw last): the made layout of the
+        /// instance of ownerDef the exact type is, which holds its fields' offsets and its type arguments' descriptors.</summary>
+        public static int CtxLayout(int exact, int ownerDef)
+        {
+            int x = InstanceOf(exact, ownerDef), lay = LayoutOf(x);
+            if (lay == 0) throw new PlatformNotSupportedException("universal code: " + TypeInfo.FullName(x) + " has no made layout");
+            return lay;
         }
 
         /// <summary>ArgDescOfId over an object's exact type.</summary>
