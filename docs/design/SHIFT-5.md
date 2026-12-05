@@ -433,3 +433,17 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   - The split check reports whether those unions undo the split. If they do on the self-compile, shift 5's remedy is a
     run-time type id per (D, component), which reads as D for GetType, casts and equality. That remedy would be a new
     design section, put up for approval before any code.
+- 20261205 (shift 1, coord/shift-5/20261205-221459-impl-1-parallel.md): parallel lowering reads TypeSets after the solve
+  from several threads. Piece holder adds FreezeReads():
+  - after the round's last solve, every alias list is brought up to date once;
+  - after that, HoldsSet and its relatives look up existing variables read only, compute keys that are not variables
+    through a pure InitOf(Var) and the frozen SlotLike, and memoise them in a concurrent map whose values do not depend
+    on timing.
+  Modules stay byte-identical.
+- 20261205 (piece reflect): ReflectionWrites(Action) is dropped and FieldThunkValue(thunk) takes its place. TypeSets.cs
+  reads a record field thunk's element 0 of parameter 1 as SetValueInternal's parameter 2 (a fixed-point read). It
+  falls back to Top when the thunk is reachable any other way.
+- 20261205 (measured): the hours-long selfhost.yml runs come from DebugInfo.cs's JsonSerializer (577868d, Dec 3), which
+  reaches FieldInfo.SetValue. On main's input, round 0's lowering did not finish in 977 s at 12.2 GB peak RSS. With
+  piece 0's JsonEncodedText change it takes 28 s, and each round about 100 s. From here on, the split check and the
+  fallback share are reported on the encoded round.
