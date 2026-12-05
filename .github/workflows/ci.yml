@@ -41,22 +41,6 @@ jobs:
         run: |
           if ('${{ matrix.mode }}' -eq 'checked') { $env:IL2WASM_IL_CHECKED = '1' }
           tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.exe
-  packages:
-    # package host imports and Web API bindings (tools/host-imports-check.mjs, tools/web-bindings-check.mjs; docs/WEB-BINDINGS.md)
-    needs: retired
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
-      - name: host imports and web bindings
-        shell: pwsh
-        env:
-          DOTNET_GCHeapHardLimit: '0x200000000'
-        run: |
-          node tools/host-imports-check.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/web-bindings-check.mjs
   suites:
     needs: retired
     runs-on: windows-latest

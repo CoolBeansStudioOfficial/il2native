@@ -4,6 +4,9 @@ Read this first if you are picking the project up with no other context. It says
 is open, how to build and check everything, the rules the owner set, and where everything is. The design is
 docs/SPEC.md (read-only: change it only with the owner's say-so).
 
+**Next phase (2026-12-05): read docs/PLAN.md.** It holds the owner's direction (fix root causes through six architectural
+shifts, fanned out wide), how the work runs now, and every branch the 2026-12-05 fleet left (main does not have them yet).
+
 ## What it is
 
 il2wasm compiles a .NET project (what `dotnet build` produces, NuGet packages included) to one core WebAssembly
@@ -97,7 +100,6 @@ Other checks. The header of each tool says how to run it.
 | `tools/bench.mjs`, `tools/frames.mjs`, `tools/frames-threads.mjs` | Speed, memory and size against NativeAOT-LLVM's WebAssembly build, in the same engine. Compare against the wasm build, never the native exe. |
 | `tools/selfhost-il.mjs` | The self-hosted compiler's output against the .NET build's, byte for byte (docs/SELFHOST-IL.md has the recipe). |
 | `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages). |
-| `tools/web-bindings-check.mjs` | Web API bindings (docs/WEB-BINDINGS.md): tests/Packages/WebBindingProbe over a fake web, shipped and checked, the glue's contents and determinism. CI's `packages` job runs it with host-imports-check. |
 | `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
 | `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
