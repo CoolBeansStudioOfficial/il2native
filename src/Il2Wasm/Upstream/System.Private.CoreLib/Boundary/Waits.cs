@@ -59,7 +59,7 @@ namespace Il2Wasm.Runtime
 
         /// <summary>How many times a waiter looks at its word before it sleeps: a hand-over between two threads that each
         /// do a little work (a queue's producer and consumer) then costs no sleep and no wake, which are system calls.</summary>
-        public const int SpinLooks = 4000;
+        public const int SpinLooks = 40000;
 
         /// <summary>Waits until the word (a waiter's own, 0 at first) is 1, at most ns nanoseconds (-1: no limit): it looks
         /// a while, then marks the word asleep (2) and sleeps, so the hand-over wakes it only then (Hand). True when
