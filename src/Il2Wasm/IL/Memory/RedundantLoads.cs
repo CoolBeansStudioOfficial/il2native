@@ -91,7 +91,7 @@ public static class RedundantLoads
                 switch (n.Op)
                 {
                     case Opc.LdFld or Opc.LdSFld when n.X is FieldDesc f && n.Kind != VK.Struct && !n.Volatile && !(s_skipAddressed && addressed.Contains(f)) && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral
-                        && (n.Op == Opc.LdSFld ? f.IsStatic : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
+                        && (n.Op == Opc.LdSFld ? f.IsStatic && !IsRuntimeState(f) : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
                     {
                         var key = new LKey(n.Op, f, n.Op == Opc.LdFld ? n.A[0] : null);
                         if (avail.TryGetValue(key, out var earlier) && earlier.Kind == n.Kind && (s_limit < 0 || System.Threading.Interlocked.Increment(ref s_taken) <= s_limit))
@@ -134,6 +134,17 @@ public static class RedundantLoads
         }
         System.Threading.Interlocked.Add(ref Total, removed);
         return removed;
+    }
+
+    /// <summary>A static of Il2Wasm.Runtime.Rt (or a class nested in it): the allocator's own state (the bytes allocated, the
+    /// collection-stress count, the generation table), which every allocation writes. An allocation is a NewObj, NewArr or Box
+    /// here, not a call whose effects this pass sees, so a load of such a static is never merged: inlined, two GC.CollectionCount
+    /// or GC.GetAllocatedBytesForCurrentThread reads around a `new` were one value (NetWasm's collects-at-every-allocation probe).</summary>
+    static bool IsRuntimeState(FieldDesc f)
+    {
+        if (f.OwningType is not MetadataType t || t.Module != t.Context.SystemModule) return false;
+        while (t.ContainingType is MetadataType ct) t = ct;
+        return t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime";
     }
 
     static List<Block> ReversePostOrder(Body body)
