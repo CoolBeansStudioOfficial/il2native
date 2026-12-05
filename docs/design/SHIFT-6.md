@@ -1,7 +1,7 @@
 # Shift 6: size through one optimistic whole-program dataflow
 
 Design lead: `design-lead-6`. Branch: `work/shift-6`. Thread: `shift-6`. Tests: 750–799.
-Status: **design, waiting for approval** (2026-12-05).
+Status: **design, waiting for approval** (2026-12-05). Prototype on this branch: the engine core (`src/Il2Wasm/IL/Reach/Dataflow/`) and its checks (`tests/Il2Wasm.IL.Tests/DataflowChecks.cs`, group `dataflow`, 750–755).
 
 This file is the single source of truth for the shift. Implementers read all of it, then their piece (section 6).
 
@@ -203,64 +203,64 @@ the console and UTF-8 idioms, substitutions and feature switches) stay; they mov
 Namespace `Il2Wasm.IL.Reach.Dataflow`, new folder `src/Il2Wasm/IL/Reach/Dataflow/`. The prototype on `work/shift-6`
 holds these as compiling stubs before any piece starts.
 
-### 3.1 Nodes and dependencies
+### 3.1 Nodes, cells and sources (as built: `Reach/Dataflow/Nodes.cs`, `Cells.cs`)
+
+Nodes are records (equal keys are the same node), named `DepNode` because `Il2Wasm.IL.Ir.Node` is the IR's node:
 
 ```csharp
-public abstract class Node            // interned by the engine: one instance per key; Id assigned at first mark
-{
-    public int Id { get; internal set; }
-    public abstract override string ToString();       // stable text, used in the why-graph and diagnostics
-}
-public sealed class MethodNode(MethodDesc method) : Node { public MethodDesc Method = method; }
-public sealed class ConstructedNode(TypeDesc type) : Node { public TypeDesc Type = type; }
-public sealed class SlotUseNode(MethodDesc slot) : Node { public MethodDesc Slot = slot; }
-public sealed class GvmUseNode(MethodDesc slot, Instantiation inst) : Node { … }
-public sealed class InitNode(TypeDesc type) : Node { … }
-public sealed class ReflectedNode(TypeDesc type, MemberKinds members) : Node { … }
+public abstract record DepNode;
+public sealed record MethodNode(MethodDesc Method) : DepNode;
+public sealed record ConstructedNode(TypeDesc Type) : DepNode;
+public sealed record SlotUseNode(MethodDesc Slot) : DepNode;
+public sealed record GvmUseNode(MethodDesc Slot, Instantiation Inst) : DepNode;
+public sealed record InitNode(TypeDesc Type) : DepNode;
+public sealed record ReflectedNode(TypeDesc Type, int Members, string? Name = null) : DepNode;
 public enum GenKind : byte { Dispatch, Destroy, Retain, Release, Copy, DelegateInvoke, ReverseThunk, ReflectionRecord,
     Attribute, Marshal, Statics, Export, UnsafeAccessor, FrameMethod }
-public sealed class GeneratedNode(GenKind kind, object key) : Node { … }
-public sealed class RuntimeHelperNode(MethodDesc helper) : Node { … }
+public sealed record GeneratedNode(GenKind Kind, object Key) : DepNode;
+public sealed record RuntimeHelperNode(MethodDesc Helper) : DepNode;
+public sealed record RootNode(string Name) : DepNode;
+public sealed record KeyNode(string Key) : DepNode;          // plugin parts, the engine's checks
 
+public readonly record struct Cell(char Kind, object Key, int Index = 0);
+    // 'a' arg (method, index), 'r' return, 'f' field value, 'w' static written, 't' value types of a place,
+    // 'i' slot implementations, 'c' constructed under a base, 'y' Type values (FlowLoc), 'm' a node is marked, 'x' other
+public readonly struct TypeSet { Top; Bottom; Of(t); Meet(o); IsExact(out t); Types; }   // ≤ 4 exact types
+
+public interface IFactView
+{
+    Val Value(Cell c);                                 // value cells (Val.Meet)
+    TypeSet Types(Cell c);                             // type-set cells
+    IReadOnlyCollection<object> Set(Cell c);           // grow-only set cells, in insertion order
+    bool IsMarked(DepNode n);
+    Val Arg(MethodDesc m, int i); Val Return(MethodDesc m); Val Field(FieldDesc f); bool Written(FieldDesc f);
+    bool Reached(MethodDesc m);                        // defaults over the four above
+}
 public interface IDepSink
 {
-    void Static(Node target, string reason);
-    void Conditional(Node condition, Node target, string reason);
-    void Dynamic(Node owner);                          // the engine calls owner's source again when the graph grows
-    void Contribute(Cell cell, Val value);             // a meet into a fact cell
-    void ContributeTypes(Cell cell, TypeSet types);
+    void Static(DepNode target, string reason);
+    void Conditional(DepNode condition, DepNode target, string reason);
+    void Contribute(Cell c, Val v);
+    void ContributeTypes(Cell c, TypeSet t);
+    void Add(Cell c, object member);
 }
-
 public interface IDependencySource
 {
-    bool Handles(Node n);
-    void Static(Node n, IFactView facts, IDepSink sink);   // reads facts only through facts (recorded per node)
-    void Dynamic(Node n, IFactView facts, IDepSink sink) { }
+    bool Handles(DepNode n);
+    void Dependencies(DepNode n, IFactView facts, IDepSink sink);   // called at first mark and again when a fact it read descends
 }
 ```
+
+"Dynamic" dependencies (2.1) need no API of their own: a source reads a set cell (a slot's implementations, the types
+constructed under a base, the Type values at a place), and the engine processes it again when the set grows.
+
+**The rule every source keeps (monotone in what it reads): Top means "no contribution yet" and is read as the
+optimistic end** — an argument that is Top satisfies every guard (nothing negative, nothing null, the one type); a
+source never adds code because a value is Top. A source that does (for example "error unless the return is 7", read
+while the return is still Top) marks code the fixed point does not need, and the check reports it when the fact later
+settles. Prototype test 751 was first written that way and failed; it is the mistake to expect.
 
 ### 3.2 Facts
-
-```csharp
-public readonly record struct Cell(char Kind, object Key, int Index);  // 'a' arg, 'r' return, 'f' field, 'w' static
-                                                                       // written, 't' type set, 'i' slot impls, 'c' constructed, 'y' Type values
-public readonly struct TypeSet { public static TypeSet Top, Bottom; public static TypeSet Of(TypeDesc t);
-    public TypeSet Meet(TypeSet o); public bool IsExact(out TypeDesc t); public ReadOnlySpan<TypeDesc> Types; }
-
-public interface IFactView                      // what RoundFacts answers today, read live and recorded per reader
-{
-    Val Arg(MethodDesc m, int i);
-    Val Return(MethodDesc m);
-    Val Field(FieldDesc f);
-    bool Written(FieldDesc f);
-    TypeSet Types(Cell at);
-    IReadOnlyList<MethodDesc> Implementations(MethodDesc slot);
-    IReadOnlyCollection<TypeDesc> Constructed(TypeDesc baseType);
-    TypeDesc? ThisType(MethodDesc m);
-    bool Reached(MethodDesc m);
-    Val? PreinitValue(FieldDesc f);
-}
-```
 
 `RoundFacts` becomes the final, read-only `IFactView` (`Result.Facts`); `ProgramFacts` keeps the meet logic and
 becomes the cell store. The importer and SCCP already read facts only through `RoundFacts` accessors (`ISccpOracle`);
@@ -269,25 +269,23 @@ they are switched to `IFactView` with no change of meaning.
 ### 3.3 The engine
 
 ```csharp
-public sealed class EngineOptions { public bool Check; public string? GraphFile; public int RangeWidening = 3; }
-public sealed class Engine
+public sealed class EngineOptions { public bool Check; public int RangeWidening = 3; public bool Trace; }
+public sealed class Engine                                // as built in the prototype (Reach/Dataflow/Engine.cs)
 {
-    public Engine(IReachHost host, IReadOnlyList<IDependencySource> sources, EngineOptions options);
-    public void Root(Node n, string reason);
-    public Result Run();                                  // to the fixed point; callable again after more Root()s
+    public Engine(IReadOnlyList<IDependencySource> sources, EngineOptions? options = null);
+    public void Root(DepNode n, string reason);
+    public Result Run();                                  // to the fixed point; callable again after more Root()s (resume)
 }
-public sealed class Result
+public sealed class Result : IFactView                    // the final facts, read-only
 {
-    public IFactView Facts { get; }
-    public bool IsMarked(Node n);
-    public IEnumerable<MethodNode> Methods { get; }       // in Id order
-    public IEnumerable<ConstructedNode> Constructed { get; }
-    public MethodSummary Summary(MethodDesc m);           // the import the fixed point last made (lowering lowers it)
-    public void WriteGraph(TextWriter w);                 // every edge with its reason: IL2WASM_DATAFLOW_GRAPH=file
+    public IEnumerable<DepNode> Nodes { get; }            // in id order
+    public IEnumerable<T> NodesOf<T>() where T : DepNode;
+    public void WriteGraph(TextWriter w);                 // every node, every edge with its reason: IL2WASM_DATAFLOW_GRAPH=file
+    // added by `core`: public MethodSummary Summary(MethodDesc m);  the import the fixed point last made (lowering lowers it)
 }
 ```
 
-Lowering's check: `IlCompiler.Require(Node n)` replaces `Needs.Method` / `Needs.Type`: marked → nothing; unmarked →
+Lowering's check: `IlCompiler.Require(DepNode n)` replaces `Needs.Method` / `Needs.Type`: marked → nothing; unmarked →
 the 2.4 rule.
 
 ### 3.4 Measurement: what keeps each byte
