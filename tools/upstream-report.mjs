@@ -1,6 +1,6 @@
 // What il2wasm changes of the upstream sources it compiles (SPEC 9), written to
 // docs/UPSTREAM.md so the boundary can be audited:
-//   - per library, the exact edits and the replaced files its manifest lists (src/Il2Wasm/Upstream/<Library>/
+//   - per library built from source (CoreLib and tools/BuildCoreLib's ExtraLibs), the exact edits and the replaced files its manifest lists (src/Il2Wasm/Upstream/<Library>/
 //     manifest.txt), each with the reason tools/CoreLibManifest gives for it (the comment above the line that writes it);
 //   - System.Private.CoreLib's runtime half (Mono's, src/mono/System.Private.CoreLib/src in dotnet/runtime), which
 //     il2wasm supplies against its own runtime: each file the same as upstream, changed (how many lines, and the
@@ -45,9 +45,19 @@ w('for il2wasm\'s features, as the IL trimmer fixes them), and the files under `
 w();
 w('## Exact edits and replaced files, by library');
 w();
+// the libraries tools/BuildCoreLib builds from source: CoreLib and ExtraLibs.Libraries; every other library is the
+// runtime pack's stock IL, whatever its manifest says
+const extra = lf(readFileSync(join(root, 'tools', 'BuildCoreLib', 'Extra.cs'), 'utf8')).match(/string\[\] Libraries = \[([^\]]*)\]/);
+const built = new Set(['System.Private.CoreLib', ...[...extra[1].matchAll(/"([^"]+)"/g)].map((x) => x[1])]);
+const unbuilt = [];
 for (const lib of readdirSync(upstream).sort()) {
   const m = join(upstream, lib, 'manifest.txt');
   if (!existsSync(m)) continue;
+  if (!built.has(lib)) {
+    const t = lf(readFileSync(m, 'utf8'));
+    if (/^(edit\t|replaced )/m.test(t)) unbuilt.push(lib);
+    continue;
+  }
   const lines = lf(readFileSync(m, 'utf8')).split('\n');
   const edits = lines.filter((l) => l.startsWith('edit\t'));
   const replaced = lines.filter((l) => l.startsWith('replaced '));
@@ -69,6 +79,11 @@ for (const lib of readdirSync(upstream).sort()) {
     if (why) w(`  - why: ${why}`);
     else if (why === null) w('  - (not written by tools/CoreLibManifest: only in the manifest)');
   }
+  w();
+}
+
+if (unbuilt.length) {
+  w(`Not built (their manifests list edits, but the framework has the runtime pack's stock IL for them): ${unbuilt.map((l) => '`' + l + '`').join(', ')}.`);
   w();
 }
 

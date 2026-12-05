@@ -2,13 +2,15 @@
 
 Part of docs/CORELIB.md. The core library (src/Il2Wasm/Upstream/System.Private.CoreLib) declares some methods with no
 IL body, and the compiler lowers each call by name. This file lists them. The code is the authority: the lowering is
-`IlCompiler.TryIntrinsic` (src/Il2Wasm/IL/Lower/IlCompiler.cs), `IlCompiler.TryUpstreamIntrinsic` (Runtime2.cs) and
-Activation.cs (`RuntimeType.CreateInstanceOfT` and friends), and the memory model's contract for each one is the hand
-table `Memory/IntrinsicSignatures.cs` (what it writes, whether it releases, whether it returns). A method that is
-marked but missing from that table counts as writing anything and running anything, which is sound and slow.
+`IlCompiler.TryIntrinsic` (src/Il2Wasm/IL/Lower/IlCompiler.cs, with the cycle groups' cases in `TryGroupIntrinsic`,
+Groups.cs, and the thread cases in Threads.cs), `IlCompiler.TryUpstreamIntrinsic` (Runtime2.cs) and Activation.cs
+(`RuntimeType.CreateInstanceOfT` and friends), and the memory model's contract for each one is the hand table
+`Memory/IntrinsicSignatures.cs` (what it writes, whether it releases, whether it returns). A method that is marked
+but missing from that table counts as writing anything and running anything, which is sound and slow.
 
 The signatures below are read from the built CoreLib (`dotnet tools/BuildCoreLib/bin/Release/net11.0/BuildCoreLib.dll
-natives`, which prints them by kind). The comment above each declaration (Boundary/, mostly Runtime.cs) says what it is for.
+natives`, which prints them by kind). The comment above each declaration (in Boundary/, mostly Runtime.cs) says what
+it is for.
 
 ## Counts
 
@@ -474,5 +476,5 @@ builds CoreLib and the five libraries of docs/CORELIB.md section 1, and the fram
 their declarations reach no module. host/http.mjs still provides the `http_*` imports.
 
 Two other routes lead to a call without IL. Library methods marked `[Il2Wasm.Runtime.MissingCapability(...)]`
-(Boundary/MissingCapability.cs) throw `PlatformNotSupportedException` where reached, and the build warns (IL2W3001). P/Invokes and internal calls go through the binding
-table of docs/CORELIB.md section 7.
+(Boundary/MissingCapability.cs) throw `PlatformNotSupportedException` where reached, and the build warns (IL2W3001).
+P/Invokes and internal calls go through the binding table of docs/CORELIB.md section 7.

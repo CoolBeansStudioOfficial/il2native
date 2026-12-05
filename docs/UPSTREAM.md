@@ -7,16 +7,6 @@ for il2wasm's features, as the IL trimmer fixes them), and the files under `Boun
 
 ## Exact edits and replaced files, by library
 
-### System.Linq.Expressions
-
-- edit: `src/libraries/System.Linq.Expressions/src/System/Dynamic/Utils/TypeUtils.cs`: `throw new NotSupportedException(Strings.LiftingInExpressionRequiresDynamicCode(type));` becomes `return GetNullableType(type); // il2wasm: the Nullable instances the program makes exist (MakeGenericType)`
-  - why: lifting a struct: the Nullable instances the program makes exist (MakeGenericType)
-
-### System.Net.Http
-
-- replaced: `src/libraries/System.Net.Http/src/System/Net/Http/BrowserHttpHandler/BrowserHttpInterop.cs`
-  - why: the browser runtime's JavaScript interop: the host's fetch, through imports (Boundary/BrowserHttpInterop.cs)
-
 ### System.Private.CoreLib
 
 - replaced: `src/libraries/System.Private.CoreLib/src/System/Threading/ThreadPool.Browser.Threads.cs`
@@ -106,12 +96,7 @@ for il2wasm's features, as the IL trimmer fixes them), and the files under `Boun
 - edit: `src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/Vector64.cs`: `sum = Scalar<T>.Add(sum, vector.GetElementUnsafe(index));` becomes `sum = il2wasmFirst ? vector.GetElementUnsafe(index) : Scalar<T>.Add(sum, vector.GetElementUnsafe(index)); i...`
   - (not written by tools/CoreLibManifest: only in the manifest)
 
-### System.Private.Xml.Linq
-
-- edit: `src/libraries/System.Private.Xml.Linq/src/System/Xml/Linq/XNamespace.cs`: `refNamespace = s_namespaces.Add(new WeakReference<XNamespace>(new XNamespace(namespaceName.Substring(index,...` becomes `var made = new XNamespace(namespaceName.Substring(index, count)); refNamespace = s_namespaces.Add(new WeakR...`
-  - why: a cache of weak references assumes a collector (an object only a weak reference refers to lives until one): with counting it dies at once, so the code that makes a namespace keeps it while it hands it out
-- edit: `src/libraries/System.Private.Xml.Linq/src/System/Xml/Linq/XNamespace.cs`: `Interlocked.CompareExchange(ref refNmsp, new WeakReference<XNamespace>(new XNamespace(namespaceName)), refO...` becomes `var made = new XNamespace(namespaceName); if (Interlocked.CompareExchange(ref refNmsp, new WeakReference<XN...`
-  - why: a cache of weak references assumes a collector (an object only a weak reference refers to lives until one): with counting it dies at once, so the code that makes a namespace keeps it while it hands it out
+Not built (their manifests list edits, but the framework has the runtime pack's stock IL for them): `System.Linq.Expressions`, `System.Net.Http`, `System.Private.Xml.Linq`.
 
 ## System.Private.CoreLib: the runtime half
 
