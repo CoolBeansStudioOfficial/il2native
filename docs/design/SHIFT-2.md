@@ -524,7 +524,7 @@ frozen values).
   `work/shift-2` so the hooks compile; they are shift 5's files. Hooks: **A** (acyclic, Groups.cs ~623: close only
   field hubs with `S.ReflectionSettable(f)`, flag from `S.ReflectionSetsFields`), **C** (acyclic, `TargetsNode` and the
   holder-hub branch ~470: `S.HoldsTyped(k)`, a wide set through `S.ExpandWide(w, declared)` where Top reads
-  `ConeNode(declared)`), **D** (acyclic, after the components ~2363: `GroupSplit.Check(S, facts)`), **B** (core,
+  `ConeNode(declared)`), **D** (acyclic, after the components ~2363: `GroupSplit.Check(S, facts)`, in the same commit as `GroupFacts.ClosingHubs` for impl-5-split: `List<(int Group, string Hub, string? Why, int Proven, int Stores)>`, filled in the capable-hub loop after the numbering), **B** (core,
   Solver.cs ~707 and ~761: Persistent refuses only fields with `ReflectionSettable(f)`). Each is byte-identical until
   shift 5's piece lands; each goes in its own commit naming the hook.
 
