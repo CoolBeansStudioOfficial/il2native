@@ -525,13 +525,11 @@ public static class Plan
         {
             foreach (var (l, s2) in _slotTakes.OrderBy(p => p.Key.Id))
             {
-                var code = l.Block.Code;
-                int i = code.IndexOf(l), j = code.IndexOf(s2);
-                if (i < 0 || j <= i) continue;
-                var moved = new List<Node>();
-                for (int k = j - 1; k > i; k--)
-                    if (code[k].Op == Opc.Release) { moved.Insert(0, code[k]); code.RemoveAt(k); }
-                if (moved.Count > 0) code.InsertRange(code.IndexOf(s2) + 1, moved);
+                var moved = Moves.After(l).TakeWhile(n => n != s2).Where(n => n.Op == Opc.Release).ToList();
+                foreach (var r in moved) r.Block.Code.Remove(r);
+                var code = s2.Block.Code;
+                code.InsertRange(code.IndexOf(s2) + 1, moved);
+                foreach (var r in moved) r.Block = s2.Block;
             }
         }
 
