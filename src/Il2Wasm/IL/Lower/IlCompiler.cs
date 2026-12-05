@@ -1229,12 +1229,17 @@ public sealed partial class IlCompiler
             case MetadataType m:
             {
                 var def = (MetadataType)m.GetTypeDefinition();
-                var name = def.ContainingType != null ? TypeName(def.ContainingType) + "+" + def.GetName() : (def.GetNamespace().Length > 0 ? def.GetNamespace() + "." : "") + def.GetName();
+                // (a nested type's name has its containing types' names without arguments, the arguments last, as
+                // .NET's "X`1+In[System.Int32]": a nested type of a generic type has the containing type's parameters)
+                var name = DefinitionName(def);
                 if (m.HasInstantiation) name += "[" + string.Join(",", Enumerable.Range(0, m.Instantiation.Length).Select(i => TypeName(m.Instantiation[i]))) + "]";
                 return name;
             }
             default: return t.ToString()!;
         }
+        static string DefinitionName(MetadataType def) => def.ContainingType is MetadataType ct
+            ? DefinitionName((MetadataType)ct.GetTypeDefinition()) + "+" + def.GetName()
+            : (def.GetNamespace().Length > 0 ? def.GetNamespace() + "." : "") + def.GetName();
     }
 
     // ------------------------------------------------------------------ intrinsics
