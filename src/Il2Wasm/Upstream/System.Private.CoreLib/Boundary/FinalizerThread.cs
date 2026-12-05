@@ -8,11 +8,11 @@ namespace Il2Wasm.Runtime
     /// as .NET's finalizer thread: the generated code calls Enter before it and Leave after it. Inside, the thread
     /// statics of the program and the libraries are the finalizer thread's own (Rt.FinSwap exchanges them with a block of
     /// its own in the statics, kept from one finalizer to the next as a thread's are), so Thread.CurrentThread is the
-    /// finalizer thread (ManagedThreadId 2, Name null, IsBackground true: Thread.InitializeCurrentThread), with its own
+    /// finalizer thread (ManagedThreadId 1, Name null, IsBackground true: Thread.InitializeCurrentThread), with its own
     /// ExecutionContext (AsyncLocal) and [ThreadStatic] values. The runtime's own thread statics (Il2Wasm.Runtime's)
     /// stay the real thread's: the code the finalizer interrupted is still under way there.
     /// There is one finalizer thread, as in .NET: with threads, a thread whose release runs a finalizer while another
-    /// thread runs one waits for it. Monitor and Lock see the finalizer as an owner of its own (id 2), so the locks the
+    /// thread runs one waits for it. Monitor and Lock see the finalizer as an owner of its own (id 1), so the locks the
     /// interrupted code holds are not its own: a finalizer that would block on one can never go on (the code that holds
     /// it waits for the finalizer to return), which is reported to the host and ends the instance (CheckBlock), as an
     /// exception that escapes a finalizer does (Escaped; under .NET it ends the process).</summary>
@@ -25,9 +25,16 @@ namespace Il2Wasm.Runtime
 
     public static class FinalizerThread
     {
-        /// <summary>The finalizer thread's managed id (.NET's: the main thread is 1, the finalizer thread 2; a thread
+        /// <summary>The finalizer thread's managed id (.NET 11's: the finalizer thread is 1, the main thread 2; a thread
         /// the program starts is 3 or more, Threads.NewId).</summary>
-        public const int Id = 2;
+        public const int Id = 1;
+
+        /// <summary>The main thread's managed id (.NET 11's). Its engine thread id (Rt.ThreadId) is 1; a worker's engine id is its
+        /// managed id (Threads.NewId, 3 or more).</summary>
+        public const int MainId = 2;
+
+        /// <summary>The managed id of the engine thread <paramref name="threadId"/> (Rt.ThreadId).</summary>
+        public static int ManagedId(int threadId) => threadId == 1 ? MainId : threadId;
 
         // The real thread (its Rt.ThreadId) that runs the finalizer thread's code now, 0 when none does, and how deep
         // finalizers nest there (a finalizer's release that runs another finalizer).
@@ -77,7 +84,7 @@ namespace Il2Wasm.Runtime
         public static bool Running() => s_host != 0 && Atomic.Load32(ref s_host) == Rt.ThreadId();
 
         /// <summary>The owner id Monitor records for the current thread: the finalizer thread's inside a finalizer.</summary>
-        public static int MonitorOwner() => Running() ? Id : Rt.ThreadId();
+        public static int MonitorOwner() => Running() ? Id : ManagedId(Rt.ThreadId());
 
         /// <summary>The current thread is about to wait for a lock that the thread of this owner id holds (Monitor: its
         /// record's owner; Lock: its owning managed id, which is the thread id). A finalizer waiting for the thread
@@ -86,7 +93,7 @@ namespace Il2Wasm.Runtime
         public static void CheckBlock(int owner)
         {
             if (owner == 0) return;
-            bool forever = Rt.SingleThreaded() ? owner != MonitorOwner() : Running() && owner == Rt.ThreadId();
+            bool forever = Rt.SingleThreaded() ? owner != MonitorOwner() : Running() && owner == ManagedId(Rt.ThreadId());
             if (!forever) return;
             var ex = new InvalidOperationException(Running()
                 ? "A finalizer would block on a lock that the code it interrupted holds (the finalizer runs inline, at the release that freed its object)."

@@ -7263,7 +7263,8 @@ namespace Il2Wasm.Runtime
         public static void LockTimeout(int owner) =>
             throw new System.InvalidOperationException("deadlock dump: thread " + Rt.ThreadId() + " waited for the runtime lock, held by thread " + owner);
         internal const int StackSize = 1 << 20;
-        // (2 is the finalizer thread's, FinalizerThread.Id: a thread the program starts is 3 or more, as under .NET)
+        // (1 is the finalizer thread's and 2 the main thread's, as under .NET 11: a thread the program starts is 3 or more,
+        // as under .NET with no JIT thread taking an id)
         static int s_nextId = 2;
         static int s_spawned;
         /// <summary>True once a worker exists: waits use real time and wake on s_generation.</summary>

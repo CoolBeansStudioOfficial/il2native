@@ -735,8 +735,10 @@ on a lock the interrupted code holds is reported to the host and ends the instan
 - An exception that escapes a finalizer is reported to the host and ends the instance (`FinalizerThread.Escaped`: the
   report, then a trap; host/run.mjs ends quietly on a trap after a report).
 
-.NET 11's own ids differ from SPEC 4.4's: under .NET 11 the finalizer thread is 1 and the main thread 2 (measured
-2026-12-05); il2wasm follows the spec (main 1, finalizer 2). Tests f660-f664 and t660.
+Ids as under .NET 11 (measured 2026-12-05; the owner's ruling the same day: match .NET over SPEC 4.4's "2"): the
+finalizer thread is 1, the main thread 2 (its engine thread id stays 1: `FinalizerThread.ManagedId`), a thread the
+program starts 3 or more. CoreCLR's tiered-compilation thread takes 3 when it has started, so the first program thread
+there is 3 or 4 depending on timing; il2wasm has no JIT thread. Tests f660-f664 and t660.
 
 ---
 
