@@ -35,17 +35,20 @@ public sealed class SerialImportExecutor : IImportExecutor
 /// next batch; the calling thread works too. Exceptions are kept per item and the earliest is rethrown.</summary>
 public sealed class ParallelImportExecutor : IImportExecutor, IDisposable
 {
-    /// <summary>IL2WASM_PARALLEL: 0 serial, 1 (or unset) one worker per core (at most 16), n that many.</summary>
-    public static int Workers()
+    /// <summary>The workers IL2WASM_PARALLEL asks for: 0 serial, 1 one per core (at most 16), n that many; unset or not a
+    /// number: serial (the default until piece 4 shows every suite byte-identical, docs/design/SHIFT-1.md 3.4). Read per
+    /// compile by the caller (RULE 20261205-215248), never into a static.</summary>
+    public static int Workers(string? value)
     {
-        var v = Environment.GetEnvironmentVariable("IL2WASM_PARALLEL");
         int cores = Math.Min(Environment.ProcessorCount, 16);
-        if (string.IsNullOrEmpty(v) || v == "1") return cores;
-        return int.TryParse(v, out int n) && n >= 0 ? n : cores;
+        if (value == "1") return cores;
+        return int.TryParse(value, out int n) && n > 1 ? n : 0;
     }
 
-    /// <summary>The executor the switch asks for: serial for 0 or 1 worker.</summary>
-    public static IImportExecutor FromEnvironment() => Workers() is var w && w > 1 ? new ParallelImportExecutor(w) : SerialImportExecutor.Instance;
+    public static int Workers() => Workers(Environment.GetEnvironmentVariable("IL2WASM_PARALLEL"));
+
+    /// <summary>The executor for that many workers: serial for 0 or 1.</summary>
+    public static IImportExecutor For(int workers) => workers > 1 ? new ParallelImportExecutor(workers) : SerialImportExecutor.Instance;
 
     /// <summary>Below this many items a batch runs on the calling thread: waking the workers costs more than it saves.</summary>
     public int ParallelFrom = 4;

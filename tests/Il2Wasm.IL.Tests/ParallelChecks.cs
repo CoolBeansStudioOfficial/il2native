@@ -16,7 +16,7 @@ static class ParallelChecks
         Executor(c);
         var fw = EndToEnd.FrameworkDir();
         if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs): 541-542 skipped"); return; }
-        int workers = Math.Max(2, ParallelImportExecutor.Workers());
+        int workers = Math.Max(2, ParallelImportExecutor.Workers() is > 1 and var w ? w : Math.Min(Environment.ProcessorCount, 16));
         c.Section("parallel: hello's imports, serial vs parallel (541)");
         Imports(c, fw, "p541_hello", File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "hello42.cs")), workers, "p543");
         if (Environment.GetEnvironmentVariable("IL2WASM_PARALLEL_BENCH") != "0")
@@ -54,6 +54,9 @@ static class ParallelChecks
         int ran = 0;
         try { SerialImportExecutor.Instance.Run(items, i => { ran++; if (i == 3) throw new Exception(); }); } catch { }
         c.Eq("540e the serial executor stops at the first failure", ran, 4);
+        // the switch: unset and 0 serial, 1 one per core, n that many
+        c.True("540f IL2WASM_PARALLEL: unset/0 serial, 1 the cores, n that many", ParallelImportExecutor.Workers(null) == 0 && ParallelImportExecutor.Workers("0") == 0
+            && ParallelImportExecutor.Workers("1") == Math.Min(Environment.ProcessorCount, 16) && ParallelImportExecutor.Workers("3") == 3 && ParallelImportExecutor.For(0) is SerialImportExecutor);
     }
 
     static void Imports(Checks c, string fw, string name, string source, int workers, string coldId)
