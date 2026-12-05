@@ -1,27 +1,70 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 
 // The whole-program fixed point (docs/design/SHIFT-6.md 2): NativeAOT's DependencyAnalyzer marking loop (static and
 // conditional dependencies, a mark stack, the reason of every edge; dotnet/runtime
 // src/coreclr/tools/aot/ILCompiler.DependencyAnalysisFramework/DependencyAnalyzer.cs, MIT, (c) .NET Foundation and
 // Contributors) with the program's facts as lattice cells in the same loop, each read recorded so that a node is processed
-// again, and only that node, when a fact it read descends. il2wasm's code, written to that design.
+// again, and only that node, when a fact it read descends (or, for a coarse read, when its answer changes). il2wasm's
+// code, written to that design.
+//
+// The order (SHIFT-6.md 3.7, shift 1's audit): the queue is taken whole as a batch. Each node of the batch runs its source
+// with a buffering context: its reads are answered from the cells as they stand at the batch's start and logged, its sink
+// calls recorded, not applied. Then, serially, every batch node's reads are registered (ascending id) and every node's sink
+// calls replayed (ascending id). Node ids are interned only in the replay. So the result, including where widening falls,
+// is the same whichever executor imports the batch (serial or parallel).
 namespace Il2Wasm.IL.Reach.Dataflow;
 
 public sealed class EngineOptions
 {
-    /// <summary>IL2WASM_DATAFLOW_CHECK=1: a node processed again must keep every dependency and give no stronger contribution.</summary>
-    public bool Check = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") == "1";
+    /// <summary>IL2WASM_DATAFLOW_CHECK=1: a node processed again must keep every dependency and set member and give no
+    /// stronger contribution (a source must be monotone in what it reads).</summary>
+    public bool Check = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") is "1" or "log";
+    /// <summary>IL2WASM_DATAFLOW_CHECK=log: every violation is printed and counted (Engine.Violations), and the run goes on, so
+    /// one compile lists all of them.</summary>
+    public bool CheckLog = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") == "log";
+    /// <summary>With CheckLog: each violation printed (else only counted, Engine.Violations and ViolationsOf).</summary>
+    public bool CheckPrint = true;
     /// <summary>A range cell that descends more than this many times goes to Bottom (widening: termination).</summary>
     public int RangeWidening = 3;
+    /// <summary>IL2WASM_DATAFLOW_TRACE=1: each batch, each resume, the totals.</summary>
     public bool Trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1";
+    /// <summary>Who runs a batch's MethodNodes (shift 1 piece 5 supplies a parallel one); null: one after the other.</summary>
+    public IImportExecutor? Executor;
+    /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
+    /// plugins' paths and content hashes): the persisted import cache's key names it (SHIFT-6.md 3.7).</summary>
+    public string ImportConfig = "";
+    /// <summary>(tests) Each batch's nodes run their sources in reverse order: what an executor's order may be. The result
+    /// must not change (the sink calls are replayed in id order whatever the order they were made in).</summary>
+    public bool ReverseOrder;
+}
+
+/// <summary>Runs a batch's imports (SHIFT-6.md 3.7). The batch is the whole queue's MethodNodes at that point, never sized
+/// by the thread count; importOne may run on any thread, in any order: its results are applied in node-id order after.</summary>
+public interface IImportExecutor
+{
+    void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne);
+}
+
+/// <summary>The default executor: one import after the other, in the batch's order.</summary>
+public sealed class SerialExecutor : IImportExecutor
+{
+    public static readonly SerialExecutor Instance = new();
+    public void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne) { foreach (var n in batch) importOne(n); }
 }
 
 /// <summary>A monotonicity violation found by the check: a source is not monotone in the facts it reads.</summary>
 public sealed class DataflowCheckException(string message) : Exception(message);
+
+/// <summary>What a source of the engine can also give: the summary the last import of a method made (Result.Summary).</summary>
+public interface ISummarySource
+{
+    Il2Wasm.IL.Memory.MethodSummary? Summary(Internal.TypeSystem.MethodDesc m);
+}
 
 public sealed class Engine
 {
@@ -31,22 +74,37 @@ public sealed class Engine
     // the graph: interned nodes with ids in first-mark order, the edges with their reasons
     readonly Dictionary<DepNode, int> _ids = new();
     readonly List<DepNode> _nodes = [];
-    readonly List<(int From, int To, string Reason)> _edges = [];
     readonly Dictionary<DepNode, List<(DepNode Target, int From, string Reason)>> _pending = new();
+    readonly List<(int From, DepNode Condition, DepNode Target, string Reason)> _conditionals = [];
 
-    // the facts: cells, who read each, and each node's last dependencies (for the check)
+    // the facts: cells, who read each (plainly, or by a coarse question with the answer it got)
     readonly Dictionary<Cell, Val> _values = new();
     readonly Dictionary<Cell, TypeSet> _types = new();
     readonly Dictionary<Cell, HashSet<object>> _sets = new();
     readonly Dictionary<Cell, List<object>> _setOrder = new();
     readonly Dictionary<Cell, int> _descents = new();
     readonly Dictionary<Cell, HashSet<int>> _readers = new();
-    readonly Dictionary<int, HashSet<DepNode>>? _depsOf;
-    readonly Dictionary<(int, Cell), object>? _contribOf;
+    readonly Dictionary<Cell, Dictionary<int, List<Asked>>> _askers = new();
+    readonly Dictionary<int, List<Cell>> _readCells = new();
+    readonly Dictionary<int, Read[]> _readsOf = new();
+    // each node's dependencies as its last processing declared them (static targets; conditionals with their condition)
+    readonly Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
+    readonly List<(DepNode Node, string Reason)> _roots = [];
 
-    // the queue: node ids to process, in order; a node is in it at most once
+    // the check: each node's last dependencies, set members and contributions
+    readonly Dictionary<int, HashSet<object>>? _depsOf;
+    readonly Dictionary<int, Dictionary<Cell, object>>? _contribOf;
+
+    // the queue: node ids to process; a node is in it at most once
     readonly SortedSet<int> _queue = new();
-    public int Processed, Redone;
+    public int Processed, Redone, Batches, Resumes, Cutoffs, Violations;
+    /// <summary>The nodes the check found not monotone (CheckLog), each once, in the order found.</summary>
+    public readonly List<string> ViolationsOf = [];
+    readonly HashSet<int> _violators = [];
+    public long Ticks;
+    int _runs;
+
+    sealed record Asked(Func<IReadOnlyCollection<object>, object?> Question, object? Answer);
 
     public Engine(IReadOnlyList<IDependencySource> sources, EngineOptions? options = null)
     {
@@ -55,10 +113,13 @@ public sealed class Engine
         if (_o.Check) { _depsOf = new(); _contribOf = new(); }
     }
 
+    public EngineOptions Options => _o;
     public int NodeCount => _nodes.Count;
+    internal IReadOnlyList<IDependencySource> Sources => _sources;
 
-    /// <summary>A root of the graph (callable again after Run, to resume: the facts only descend and the marked set only grows).</summary>
-    public void Root(DepNode n, string reason) => Mark(n, -1, reason);
+    /// <summary>A root of the graph. Callable again after Run, to resume: the facts only descend and the marked set only
+    /// grows, so a resumed run reaches the same fixed point as one that had the root from the start.</summary>
+    public void Root(DepNode n, string reason) { if (!_roots.Any(r => r.Node.Equals(n))) _roots.Add((n, reason)); Mark(n, -1, reason); }
 
     void Mark(DepNode n, int from, string reason)
     {
@@ -72,67 +133,250 @@ public sealed class Engine
             if (_pending.Remove(n, out var waiting)) foreach (var (t, f, r) in waiting) Mark(t, f, r);
             Changed(new Cell('m', n));
         }
-        _edges.Add((from, id, reason));
     }
 
-    /// <summary>Process the queue to the fixed point. The order is the ids' (lowest first), so the result, including where
-    /// widening falls, is the same on every run.</summary>
+    /// <summary>Processes the queue to the fixed point (again after more roots: a resume).</summary>
     public Result Run()
     {
-        while (_queue.Count > 0)
-        {
-            int id = _queue.Min;
-            _queue.Remove(id);
-            Process(id);
-        }
+        var sw = Stopwatch.StartNew();
+        if (_runs++ > 0) Resumes++;
+        int before = _nodes.Count;
+        while (_queue.Count > 0) RunBatch();
+        sw.Stop();
+        Ticks += sw.ElapsedTicks;
+        if (_o.Trace) Console.Error.WriteLine($"dataflow: run {_runs}: {_nodes.Count - before} nodes marked, {_nodes.Count} in all; {Batches} batches, {Processed} processed, {Redone} redone, {Cutoffs} cut off; {sw.ElapsedMilliseconds} ms");
         return new Result(this);
     }
 
-    void Process(int id)
+    void RunBatch()
+    {
+        Batches++;
+        var ids = _queue.ToArray();
+        _queue.Clear();
+        var ctxs = new Ctx[ids.Length];
+        var methods = new List<MethodNode>();
+        var at = new Dictionary<DepNode, int>();
+        // (everything but the imports runs here, one after the other; the imports by the executor)
+        for (int j = 0; j < ids.Length; j++)
+        {
+            int k = _o.ReverseOrder ? ids.Length - 1 - j : j;
+            var n = _nodes[ids[k]];
+            if (n is MethodNode mn) { methods.Add(mn); at[mn] = k; continue; }
+            ctxs[k] = Buffered(ids[k]);
+        }
+        if (methods.Count > 0)
+        {
+            if (_o.ReverseOrder) methods.Reverse();
+            var ex = _o.Executor ?? SerialExecutor.Instance;
+            ex.Run(methods, mn => { int k = at[mn]; ctxs[k] = Buffered(ids[k]); });
+        }
+        // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
+        for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
+        for (int k = 0; k < ids.Length; k++) Replay(ids[k], ctxs[k]);
+        if (_o.Trace && Batches % 50 == 0) Console.Error.WriteLine($"dataflow: batch {Batches}: {ids.Length} nodes ({methods.Count} imports), {_nodes.Count} marked, {_queue.Count} queued");
+    }
+
+    /// <summary>One node's source run against the cells as they stand, its reads and sink calls recorded.</summary>
+    Ctx Buffered(int id)
     {
         var n = _nodes[id];
-        var src = _sources.FirstOrDefault(s => s.Handles(n));
-        Processed++;
-        if (src == null) return;
         var ctx = new Ctx(this, id);
-        src.Dependencies(n, ctx, ctx);
-        if (_depsOf != null)
-        {
-            if (_depsOf.TryGetValue(id, out var before))
+        Interlocked.Increment(ref Processed);
+        foreach (var s in _sources)
+            if (s.Handles(n)) { s.Dependencies(n, ctx, ctx); break; }
+        return ctx;
+    }
+
+    void Register(int id, Ctx ctx)
+    {
+        // (the reads of the processing before go: a node is processed again for what it reads now)
+        if (_readCells.Remove(id, out var old))
+            foreach (var c in old)
             {
-                var lost = before.Where(d => !ctx.Deps.Contains(d)).ToList();
-                if (lost.Count > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5))} (a source must be monotone)");
+                if (_readers.TryGetValue(c, out var rs)) rs.Remove(id);
+                if (_askers.TryGetValue(c, out var a)) a.Remove(id);
             }
-            _depsOf[id] = ctx.Deps;
-            // (a node's contribution to a cell, met over this processing, must be no stronger than its last one's)
-            foreach (var (c, v) in ctx.Contribs)
+        var cells = new List<Cell>();
+        var seen = new HashSet<Cell>();
+        foreach (var r in ctx.Reads)
+        {
+            if (seen.Add(r.Cell)) cells.Add(r.Cell);
+            if (r.Question == null)
             {
-                if (_contribOf!.TryGetValue((id, c), out var prev) && prev is Val pv && !Val.Meet(pv, v).Equals(v))
-                    throw new DataflowCheckException($"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)");
-                _contribOf[(id, c)] = v;
+                if (!_readers.TryGetValue(r.Cell, out var rs)) _readers[r.Cell] = rs = [];
+                rs.Add(id);
+            }
+            else
+            {
+                if (!_askers.TryGetValue(r.Cell, out var a)) _askers[r.Cell] = a = new();
+                if (!a.TryGetValue(id, out var l)) a[id] = l = [];
+                l.Add(new Asked(r.Question, r.Answer));
             }
         }
+        _readCells[id] = cells;
+        _readsOf[id] = ctx.Reads.ToArray();
     }
+
+    void Replay(int id, Ctx ctx)
+    {
+        HashSet<object>? deps = _depsOf != null ? [] : null;
+        var last = new List<(DepNode, DepNode?, string)>();
+        _lastDeps[id] = last;
+        Dictionary<Cell, object>? contribs = _contribOf != null ? new() : null;
+        foreach (var op in ctx.Ops)
+            switch (op.Kind)
+            {
+                case OpKind.Static:
+                    deps?.Add(op.Target!);
+                    last.Add((op.Target!, null, op.Reason!));
+                    Mark(op.Target!, id, op.Reason!);
+                    break;
+                case OpKind.Conditional:
+                    deps?.Add(("if", op.Condition!, op.Target!));
+                    last.Add((op.Target!, op.Condition!, op.Reason!));
+                    _conditionals.Add((id, op.Condition!, op.Target!, op.Reason!));
+                    if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
+                    else
+                    {
+                        if (!_pending.TryGetValue(op.Condition!, out var l)) _pending[op.Condition!] = l = [];
+                        l.Add((op.Target!, id, op.Reason!));
+                    }
+                    break;
+                case OpKind.Contribute:
+                    if (contribs != null) contribs[op.Cell] = contribs.TryGetValue(op.Cell, out var p) ? Val.Meet((Val)p, op.Value) : op.Value;
+                    MeetValue(op.Cell, op.Value);
+                    break;
+                case OpKind.ContributeTypes:
+                    if (contribs != null) contribs[op.Cell] = contribs.TryGetValue(op.Cell, out var pt) ? ((TypeSet)pt).Meet(op.Types) : op.Types;
+                    MeetTypes(op.Cell, op.Types);
+                    break;
+                case OpKind.Add:
+                    deps?.Add(("in", op.Cell, op.Member!));
+                    AddTo(op.Cell, op.Member!);
+                    break;
+            }
+        if (deps != null) CheckMonotone(id, deps, contribs!);
+    }
+
+    void CheckMonotone(int id, HashSet<object> deps, Dictionary<Cell, object> contribs)
+    {
+        var n = _nodes[id];
+        if (_depsOf!.TryGetValue(id, out var before))
+        {
+            var lost = before.Where(d => !deps.Contains(d)).ToList();
+            if (lost.Count > 0)
+            {
+                Violation(id, $"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5).Select(Show))} (a source must be monotone)");
+                // (log mode: each loss reported once)
+                deps.UnionWith(lost);
+            }
+        }
+        _depsOf[id] = deps;
+        if (!_contribOf!.TryGetValue(id, out var prev)) _contribOf[id] = prev = new();
+        foreach (var (c, v) in contribs)
+        {
+            if (prev.TryGetValue(c, out var pv))
+            {
+                bool weaker = v is Val vv ? Val.Meet((Val)pv, vv).Equals(vv) : ((TypeSet)pv).Meet((TypeSet)v).Equals((TypeSet)v);
+                if (!weaker) { Violation(id, $"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)"); continue; }
+            }
+            prev[c] = v;
+        }
+    }
+
+    void Violation(int id, string what)
+    {
+        Violations++;
+        if (!_o.CheckLog) throw new DataflowCheckException(what);
+        if (_violators.Add(id)) ViolationsOf.Add(_nodes[id].ToString()!);
+        if (_o.CheckPrint) Console.Error.WriteLine("dataflow check: " + what);
+    }
+
+    static string Show(object d) => d switch
+    {
+        (string k, DepNode c, DepNode t) when k == "if" => "if " + c + " then " + t,
+        (string k, Cell c, object m) when k == "in" => m + " in " + c,
+        _ => d.ToString()!,
+    };
 
     void Changed(Cell c)
     {
         if (_readers.TryGetValue(c, out var rs))
             foreach (var r in rs) if (_queue.Add(r)) Redone++;
-    }
-
-    void Read(Cell c, int reader)
-    {
-        if (!_readers.TryGetValue(c, out var rs)) _readers[c] = rs = [];
-        rs.Add(reader);
+        if (_askers.TryGetValue(c, out var a) && a.Count > 0)
+        {
+            var set = SetOf(c);
+            foreach (var (r, asked) in a)
+            {
+                if (_queue.Contains(r)) continue;
+                bool differs = false;
+                foreach (var q in asked) if (!Equals(q.Question(set), q.Answer)) { differs = true; break; }
+                if (differs) { _queue.Add(r); Redone++; }
+                else Cutoffs++;
+            }
+        }
     }
 
     internal Val ValueOf(Cell c) => _values.TryGetValue(c, out var v) ? v : Val.Top;
     internal TypeSet TypesOf(Cell c) => _types.TryGetValue(c, out var v) ? v : TypeSet.Top;
     internal IReadOnlyCollection<object> SetOf(Cell c) => _setOrder.TryGetValue(c, out var l) ? l : Array.Empty<object>();
     internal bool Marked(DepNode n) => _ids.ContainsKey(n);
-    internal IEnumerable<DepNode> MarkedNodes => _nodes;
+    internal IReadOnlyList<DepNode> MarkedNodes => _nodes;
+    internal IReadOnlyList<(int From, DepNode Condition, DepNode Target, string Reason)> Conditionals => _conditionals;
+    /// <summary>The nodes the roots reach through each node's last dependencies (a conditional one once its condition is live
+    /// too): what the fixed point needs. A node marked earlier that no node depends on any more (an import that, under
+    /// weaker facts, folded a call to its callee's constant return) is not in it; its contributions stay in the cells, which
+    /// only makes the facts weaker, so the result is still sound.</summary>
+    internal HashSet<int> Live()
+    {
+        var live = new HashSet<int>();
+        var work = new Stack<int>();
+        var waiting = new Dictionary<int, List<int>>();
+        void Reach(int i) { if (i >= 0 && live.Add(i)) { work.Push(i); if (waiting.Remove(i, out var w)) foreach (var x in w) Reach(x); } }
+        foreach (var (r, _) in _roots) Reach(IdOf(r));
+        while (work.Count > 0)
+        {
+            int i = work.Pop();
+            if (!_lastDeps.TryGetValue(i, out var deps)) continue;
+            foreach (var (t, c, _) in deps)
+            {
+                int ti = IdOf(t);
+                if (c == null) { Reach(ti); continue; }
+                int ci = IdOf(c);
+                if (ci >= 0 && live.Contains(ci)) Reach(ti);
+                else if (ci >= 0) { if (!waiting.TryGetValue(ci, out var l)) waiting[ci] = l = []; l.Add(ti); }
+            }
+        }
+        return live;
+    }
 
-    void Meet(Cell c, Val v, int from)
+    /// <summary>The graph as the fixed point leaves it: the roots' edges, then each node's last dependencies in id order (a
+    /// conditional one once its condition is marked), each with its reason.</summary>
+    internal IEnumerable<(int From, int To, string Reason)> LastEdges()
+    {
+        foreach (var (r, why) in _roots) yield return (-1, IdOf(r), why);
+        for (int i = 0; i < _nodes.Count; i++)
+            if (_lastDeps.TryGetValue(i, out var deps))
+                foreach (var (t, c, why) in deps)
+                    if (c == null) yield return (i, IdOf(t), why);
+                    else if (IdOf(c) is int ci and >= 0) { yield return (i, IdOf(t), why); yield return (ci, IdOf(t), why + " (condition)"); }
+    }
+
+    internal int IdOf(DepNode n) => _ids.TryGetValue(n, out var id) ? id : -1;
+    internal IReadOnlyList<FactRead> ReadsOf(DepNode n) => _ids.TryGetValue(n, out var id) && _readsOf.TryGetValue(id, out var r) ? r.Select(x => new FactRead(x.Cell, Text(x))).ToArray() : Array.Empty<FactRead>();
+
+    /// <summary>A read's answer as text (made only when asked: a set's members as they were then, the first Count of its
+    /// insertion-ordered list, which only grows).</summary>
+    string Text(Read r) => r.Kind switch
+    {
+        ReadKind.Value => ((Val)r.Answer!).ToString(),
+        ReadKind.Types => ((TypeSet)r.Answer!).ToString(),
+        ReadKind.Set => Coarse.SetText(SetOf(r.Cell).Take(r.Count).ToArray()),
+        ReadKind.Marked => (bool)r.Answer! ? "1" : "0",
+        _ => r.Answer?.ToString() ?? "-",
+    };
+
+    void MeetValue(Cell c, Val v)
     {
         var old = ValueOf(c);
         var m = Val.Meet(old, v);
@@ -164,52 +408,37 @@ public sealed class Engine
         Changed(c);
     }
 
-    /// <summary>Every node with its id, then every edge with its reason (IL2WASM_DATAFLOW_GRAPH; tools/size-keep.mjs reads it).</summary>
-    internal void WriteGraph(TextWriter w)
-    {
-        for (int i = 0; i < _nodes.Count; i++) w.WriteLine($"N\t{i}\t{_nodes[i]}");
-        foreach (var (f, t, r) in _edges) w.WriteLine($"E\t{f}\t{t}\t{r}");
-    }
+    enum OpKind : byte { Static, Conditional, Contribute, ContributeTypes, Add }
 
-    /// <summary>One node's processing: the view it reads through (each read recorded) and the sink it adds through.</summary>
+    readonly record struct Op(OpKind Kind, DepNode? Target = null, DepNode? Condition = null, string? Reason = null, Cell Cell = default, Val Value = default, TypeSet Types = default, object? Member = null);
+
+    enum ReadKind : byte { Value, Types, Set, Marked, Ask }
+
+    readonly record struct Read(Cell Cell, ReadKind Kind, object? Answer, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null);
+
+    /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
+    /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
     sealed class Ctx(Engine e, int id) : IFactView, IDepSink
     {
-        public readonly HashSet<DepNode> Deps = [];
-        public Val Value(Cell c) { e.Read(c, id); return e.ValueOf(c); }
-        public TypeSet Types(Cell c) { e.Read(c, id); return e.TypesOf(c); }
-        public IReadOnlyCollection<object> Set(Cell c) { e.Read(c, id); return e.SetOf(c); }
-        public bool IsMarked(DepNode n) { e.Read(new Cell('m', n), id); return e.Marked(n); }
+        public readonly List<Read> Reads = [];
+        public readonly List<Op> Ops = [];
+        public int Id => id;
 
-        public void Static(DepNode target, string reason) { if (e._depsOf != null) Deps.Add(target); e.Mark(target, id, reason); }
-        public void Conditional(DepNode condition, DepNode target, string reason)
+        public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, ReadKind.Value, v)); return v; }
+        public TypeSet Types(Cell c) { var t = e.TypesOf(c); Reads.Add(new(c, ReadKind.Types, t)); return t; }
+        public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); Reads.Add(new(c, ReadKind.Set, null, s.Count)); return s; }
+        public bool IsMarked(DepNode n) { bool m = e.Marked(n); Reads.Add(new(new Cell('m', n), ReadKind.Marked, m)); return m; }
+        public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question)
         {
-            if (e._depsOf != null) Deps.Add(new KeyNode("if " + condition + " then " + target));
-            if (e.Marked(condition)) { e.Mark(target, id, reason); return; }
-            if (!e._pending.TryGetValue(condition, out var l)) e._pending[condition] = l = [];
-            l.Add((target, id, reason));
+            var a = question(e.SetOf(c));
+            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s)));
+            return a;
         }
-        public readonly Dictionary<Cell, Val> Contribs = new();
-        public void Contribute(Cell c, Val v)
-        {
-            if (e._contribOf != null) Contribs[c] = Contribs.TryGetValue(c, out var p) ? Val.Meet(p, v) : v;
-            e.Meet(c, v, id);
-        }
-        public void ContributeTypes(Cell c, TypeSet t) => e.MeetTypes(c, t);
-        public void Add(Cell c, object member) => e.AddTo(c, member);
+
+        public void Static(DepNode target, string reason) => Ops.Add(new(OpKind.Static, Target: target, Reason: reason));
+        public void Conditional(DepNode condition, DepNode target, string reason) => Ops.Add(new(OpKind.Conditional, Target: target, Condition: condition, Reason: reason));
+        public void Contribute(Cell c, Val v) => Ops.Add(new(OpKind.Contribute, Cell: c, Value: v));
+        public void ContributeTypes(Cell c, TypeSet t) => Ops.Add(new(OpKind.ContributeTypes, Cell: c, Types: t));
+        public void Add(Cell c, object member) => Ops.Add(new(OpKind.Add, Cell: c, Member: member));
     }
-}
-
-/// <summary>The fixed point: the marked nodes and the final facts (read-only: lowering reads them).</summary>
-public sealed class Result : IFactView
-{
-    readonly Engine _e;
-    internal Result(Engine e) { _e = e; }
-    public bool IsMarked(DepNode n) => _e.Marked(n);
-    public Val Value(Cell c) => _e.ValueOf(c);
-    public TypeSet Types(Cell c) => _e.TypesOf(c);
-    public IReadOnlyCollection<object> Set(Cell c) => _e.SetOf(c);
-    /// <summary>The marked nodes, in id order.</summary>
-    public IEnumerable<DepNode> Nodes => _e.MarkedNodes;
-    public IEnumerable<T> NodesOf<T>() where T : DepNode => _e.MarkedNodes.OfType<T>();
-    public void WriteGraph(TextWriter w) => _e.WriteGraph(w);
 }
