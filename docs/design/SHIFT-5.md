@@ -302,7 +302,8 @@ public static class GroupSplit { public static void Check(ProgramSolution s, Gro
 Reads only `GroupFacts` (public: a type's group number) and the type sets; Groups.cs calls it once after the components
 (**hook D**, one line, shift 2 acyclic). The sides are split when no type of side A and no type of side B share a cycle-capable component. On failure it prints, for the
 shared component, its size, its closing hubs by why (`GroupFacts` exposes them through `IL2WASM_GROUPS_TRACE=2` already;
-the check re-reads the trace's data through a public accessor shift 2 is asked to keep), and the TOPROOTS cause of each
+the check reads `GroupFacts.ClosingHubs`, `(int Group, string Hub, string? Why, int Proven, int Stores)`, which
+impl-2-acyclic adds with hook D: coord/shift-2/20261205-214324-impl-5-split.md, accepted 20261205-214357), and the TOPROOTS cause of each
 Top or wide key a type of side A holds. `IL2WASM_GROUPS_MINCUT` stays for the edge-level view.
 
 ## 4. Migration plan
