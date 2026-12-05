@@ -87,6 +87,10 @@ public sealed class Engine
     readonly Dictionary<Cell, Dictionary<int, List<Asked>>> _askers = new();
     readonly Dictionary<int, List<Cell>> _readCells = new();
     readonly Dictionary<int, Read[]> _readsOf = new();
+    // (with the check: each node's reads in the processing before its last, and the targets its last processing declared
+    // as replacements)
+    readonly Dictionary<int, Read[]> _prevReadsOf = new();
+    readonly Dictionary<int, HashSet<DepNode>> _replacementsOf = new();
     // each node's dependencies as its last processing declared them (static targets; conditionals with their condition)
     readonly Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
     readonly List<(DepNode Node, string Reason)> _roots = [];
@@ -176,14 +180,15 @@ public sealed class Engine
         if (_o.Trace && Batches % 50 == 0) Console.Error.WriteLine($"dataflow: batch {Batches}: {ids.Length} nodes ({methods.Count} imports), {_nodes.Count} marked, {_queue.Count} queued");
     }
 
-    /// <summary>One node's source run against the cells as they stand, its reads and sink calls recorded.</summary>
+    /// <summary>Every source that handles the node, in source order, run against the cells as they stand with one context
+    /// (SHIFT-6.md 3.1: one processing per node; its reads and sink calls recorded).</summary>
     Ctx Buffered(int id)
     {
         var n = _nodes[id];
         var ctx = new Ctx(this, id);
         Interlocked.Increment(ref Processed);
         foreach (var s in _sources)
-            if (s.Handles(n)) { s.Dependencies(n, ctx, ctx); break; }
+            if (s.Handles(n)) s.Dependencies(n, ctx, ctx);
         return ctx;
     }
 
@@ -214,6 +219,7 @@ public sealed class Engine
             }
         }
         _readCells[id] = cells;
+        if (_depsOf != null && _readsOf.TryGetValue(id, out var before)) _prevReadsOf[id] = before;
         _readsOf[id] = ctx.Reads.ToArray();
     }
 
@@ -223,11 +229,13 @@ public sealed class Engine
         var last = new List<(DepNode, DepNode?, string)>();
         _lastDeps[id] = last;
         Dictionary<Cell, object>? contribs = _contribOf != null ? new() : null;
+        HashSet<DepNode>? replaced = null;
         foreach (var op in ctx.Ops)
             switch (op.Kind)
             {
-                case OpKind.Static:
+                case OpKind.Static or OpKind.Replacement:
                     deps?.Add(op.Target!);
+                    if (op.Kind == OpKind.Replacement && deps != null) (replaced ??= []).Add(op.Target!);
                     last.Add((op.Target!, null, op.Reason!));
                     Mark(op.Target!, id, op.Reason!);
                     break;
@@ -255,15 +263,17 @@ public sealed class Engine
                     AddTo(op.Cell, op.Member!);
                     break;
             }
-        if (deps != null) CheckMonotone(id, deps, contribs!);
+        if (deps != null) CheckMonotone(id, deps, contribs!, replaced);
     }
 
-    void CheckMonotone(int id, HashSet<object> deps, Dictionary<Cell, object> contribs)
+    void CheckMonotone(int id, HashSet<object> deps, Dictionary<Cell, object> contribs, HashSet<DepNode>? replaced)
     {
         var n = _nodes[id];
+        _replacementsOf.Remove(id, out var replacedBefore);
+        if (replaced != null) _replacementsOf[id] = replaced;
         if (_depsOf!.TryGetValue(id, out var before))
         {
-            var lost = before.Where(d => !deps.Contains(d)).ToList();
+            var lost = before.Where(d => !deps.Contains(d) && !Folded(id, d) && !(replacedBefore != null && d is DepNode dn && replacedBefore.Contains(dn) && ReadChanged(id))).ToList();
             if (lost.Count > 0)
             {
                 Violation(id, $"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5).Select(Show))} (a source must be monotone)");
@@ -282,6 +292,31 @@ public sealed class Engine
             }
             prev[c] = v;
         }
+    }
+
+    /// <summary>The one allowed loss (SHIFT-6.md 2.2, ruling C): a call folded once its callee's return is known. Losing
+    /// MethodNode(c) (or KeyNode(c)) is accepted only when the node, in this processing, read c's return cell (or its has-return cell) and
+    /// the answer was no longer Top; every other loss stays an error.</summary>
+    bool Folded(int id, object lost)
+    {
+        // (a KeyNode stands for a method by its key in the engine's own checks)
+        object? c = lost switch { MethodNode m => m.Method, KeyNode k => k.Key, _ => null };
+        if (c == null || !_readsOf.TryGetValue(id, out var reads)) return false;
+        foreach (var r in reads)
+            if (r.Kind == ReadKind.Value && r.Cell.Kind is 'r' or 'h' && Equals(r.Cell.Key, c) && ((Val)r.Answer!).State != Val.S.Top) return true;
+        return false;
+    }
+
+    /// <summary>The second allowed loss (SHIFT-6.md 2.2, ruled in shift-6-idioms): a target the processing before declared as
+    /// a Replacement (a fact-guarded rule's helper), lost only when this processing read a cell whose answer changed.</summary>
+    bool ReadChanged(int id)
+    {
+        if (!_prevReadsOf.TryGetValue(id, out var before) || !_readsOf.TryGetValue(id, out var now)) return false;
+        var was = new Dictionary<(Cell, ReadKind), Read>();
+        foreach (var r in before) was.TryAdd((r.Cell, r.Kind), r);
+        foreach (var r in now)
+            if (was.TryGetValue((r.Cell, r.Kind), out var p) && (r.Kind == ReadKind.Set ? p.Count != r.Count : !Equals(p.Answer, r.Answer))) return true;
+        return false;
     }
 
     void Violation(int id, string what)
@@ -408,7 +443,7 @@ public sealed class Engine
         Changed(c);
     }
 
-    enum OpKind : byte { Static, Conditional, Contribute, ContributeTypes, Add }
+    enum OpKind : byte { Static, Conditional, Contribute, ContributeTypes, Add, Replacement }
 
     readonly record struct Op(OpKind Kind, DepNode? Target = null, DepNode? Condition = null, string? Reason = null, Cell Cell = default, Val Value = default, TypeSet Types = default, object? Member = null);
 
@@ -436,6 +471,7 @@ public sealed class Engine
         }
 
         public void Static(DepNode target, string reason) => Ops.Add(new(OpKind.Static, Target: target, Reason: reason));
+        public void Replacement(DepNode target, string reason) => Ops.Add(new(OpKind.Replacement, Target: target, Reason: reason));
         public void Conditional(DepNode condition, DepNode target, string reason) => Ops.Add(new(OpKind.Conditional, Target: target, Condition: condition, Reason: reason));
         public void Contribute(Cell c, Val v) => Ops.Add(new(OpKind.Contribute, Cell: c, Value: v));
         public void ContributeTypes(Cell c, TypeSet t) => Ops.Add(new(OpKind.ContributeTypes, Cell: c, Types: t));

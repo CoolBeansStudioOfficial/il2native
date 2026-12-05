@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Memory;
 using Internal.TypeSystem;
 
@@ -23,8 +24,12 @@ using Internal.TypeSystem;
 //   leaves are constructed and their stores are field contributions; it is reached after all when a reference static it
 //   sets is written by reached code (a read of 'w').
 // - RootNode: the entry, the exports, the plugins' and the state exports, string (the runtime's own allocation).
-// The idioms are off inside the engine (ProgramFacts.NoIdioms) until piece idioms makes them monotone; lowering is still
-// fed by the rounds (piece needs makes the switch). il2wasm's code.
+// - GvmUseNode: an instantiated generic virtual slot's use, resolved as a SlotUseNode over the instantiated slot (piece
+//   reflect's source may add more, into the same 'i' cell).
+// Every source that handles a node runs for it (Engine); the other pieces add to a method's processing through
+// IImportFacet (Facets, after the import). A helper a fact-guarded rule (the idioms) put in place of a call is declared
+// through IDepSink.Replacement (FactGuarded). Lowering is still fed by the rounds (piece needs makes the switch).
+// il2wasm's code.
 namespace Il2Wasm.IL.Reach.Dataflow;
 
 /// <summary>What the method source needs of the compiler beyond IReachHost (Lower/IlCompiler's part in this file).</summary>
@@ -53,6 +58,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     readonly ConcurrentDictionary<MethodDesc, MethodSummary> _summaries = new();
     readonly IReadOnlyList<MethodDesc> _roots;
     public int Imports, Hits;
+    /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, shift 4), called after
+    /// the import on its thread, before the body is dropped (SHIFT-6.md 3.1).</summary>
+    public readonly List<IImportFacet> Facets = [];
 
     public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
     {
@@ -63,10 +71,11 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         _view = new RoundFacts([], new(), [], new(), new()) { Optimistic = true, EngineMode = true, PreinitValue = p.PreinitStatic };
         p.Previous = _view;
         p.OnChange = null;
-        p.NoIdioms = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_IDIOMS") != "1";
+        // (the idioms run in the engine: their fact-guarded rules are monotone and declare their helpers as replacements)
+        p.NoIdioms = false;
     }
 
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or SlotUseNode or InitNode or RootNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or SlotUseNode or GvmUseNode or InitNode or RootNode;
 
     public MethodSummary? Summary(MethodDesc m) => _summaries.TryGetValue(m, out var s) ? s : null;
 
@@ -78,9 +87,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         {
             switch (n)
             {
-                case MethodNode { Method: var m }: Method(m, sink); break;
+                case MethodNode { Method: var m }: Method(m, facts, sink); break;
                 case ConstructedNode { Type: var t }: Constructed(t, sink); break;
                 case SlotUseNode { Slot: var slot }: Slot(slot, facts, sink); break;
+                case GvmUseNode { Slot: var def, Inst: var inst }: Slot(_host.TypeSystem.GetInstantiatedMethod(def, inst), facts, sink); break;
                 case InitNode { Type: var t }: Init(t, sink); break;
                 case RootNode:
                     foreach (var m in _roots) { sink.Static(new MethodNode(m), "root"); Unknown(m, sink); }
@@ -94,25 +104,69 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     TypeDesc StringType => _host.TypeSystem.GetWellKnownType(WellKnownType.String);
 
     /// <summary>A method reached other than by a call the import saw (a root, a dispatch, a function pointer, a finalizer):
-    /// its arguments are not known.</summary>
+    /// its arguments are not known, and its 'u' cell is Bottom.</summary>
     static void Unknown(MethodDesc m, IDepSink sink)
     {
+        sink.Contribute(new Cell('u', m), Val.Bottom);
         int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
     }
 
-    void Method(MethodDesc m, IDepSink sink)
+    /// <summary>Which of the final body's calls (MethodSummary.Calls) lie in a block its constant propagation found executable:
+    /// the first import's, when the final body is the first (no facts to import it again with), else the final body solved
+    /// under the facts as they stand. A call whose node lies only in blocks found not executable is out; one no node names
+    /// (Generics.New's constructor) stays.</summary>
+    Func<MethodDesc, bool> ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
+    {
+        var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
+        var exec = new HashSet<Block>(sccp.ExecutableBlocks);
+        HashSet<MethodDesc> yes = [], no = [];
+        foreach (var b in body.Blocks)
+        {
+            var into = exec.Contains(b) ? yes : no;
+            foreach (var n in b.Code)
+                if (n.X is MethodDesc md)
+                {
+                    into.Add(md);
+                    if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) into.Add(_host.ConstructorTarget(md));
+                }
+        }
+        return c => yes.Contains(c) || !no.Contains(c);
+    }
+
+    void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
         // (an intrinsic is expanded where it is called; its own body is never lowered: as the worklist)
-        if (_host.LoweredInline(m)) return;
+        if (_host.LoweredInline(m)) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         System.Threading.Interlocked.Increment(ref Imports);
-        if (_host.Import(m) is not { Summary: { } s } u) return;
+        IReadOnlyCollection<MethodDesc> introduced;
+        ImportedMethod? imported;
+        ProgramFacts.TakeFirstSolve();
+        FactGuarded.Begin();
+        try { imported = _host.Import(m); }
+        finally { introduced = FactGuarded.End(); }
+        var first = ProgramFacts.TakeFirstSolve();
+        // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
+        if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
+        var executable = u.Body != null ? ExecutableCalls(u.Body, first) : null;
         u.Body = null;
         _summaries[m] = s;
+        // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
+        // and function pointers (SHIFT-6.md 2.4); a call the facts introduced counts, one they removed is gone. A helper a
+        // fact-guarded rule put in place of a call is a replacement, whatever its block.)
+        var declared = new HashSet<MethodDesc>();
+        foreach (var c in introduced.OrderBy(x => s.Calls.IndexOf(x) is var i and >= 0 ? i : int.MaxValue).ThenBy(x => x.ToString(), StringComparer.Ordinal))
+        {
+            if (!declared.Add(c)) continue;
+            sink.Replacement(new MethodNode(c), "fact-guarded replacement");
+            Unknown(c, sink);
+        }
         foreach (var c in s.Calls)
         {
-            // (a call's edge counts once its block is executable under what the import read; function pointers always)
-            if (s.CallTargets.Contains(c) && !s.Direct.Contains(c) && !s.FunctionPointers.Contains(c)) continue;
+            if (declared.Contains(c)) continue;
+            if (executable != null && !executable(c) && !s.FunctionPointers.Contains(c)) continue;
+            declared.Add(c);
             sink.Static(new MethodNode(c), "call");
             if (!s.Direct.Contains(c)) Unknown(c, sink);
         }
@@ -120,7 +174,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
         foreach (var f in s.StaticsWritten) sink.Static(new InitNode(f.OwningType), "static written");
         foreach (var t in s.Constructs) sink.Static(new ConstructedNode(t), "new");
-        foreach (var slot in s.Slots) sink.Static(new SlotUseNode(slot), "callvirt");
+        foreach (var slot in s.Slots)
+            sink.Static(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot), "callvirt");
         // (once a mark can be set, every destroy calls ObjectMarks.OnDestroy and a finalizable one OnFinalize: Solver.MarksReached)
         if (m.GetName() == "SetAt" && m.OwningType is MetadataType om && om.GetName() == "ObjectMarks" && om.GetNamespace() == "Il2Wasm.Runtime")
             foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.Static(new MethodNode(x), "object marks"); Unknown(x, sink); }
@@ -219,8 +274,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
 
     /// <summary>IL2WASM_DATAFLOW=1: the program reached by the engine from the compiler's roots, beside today's rounds, which
     /// still make the module (piece needs switches lowering over). Prints what it marked and how long it took;
-    /// IL2WASM_DATAFLOW_GRAPH=file writes the graph.</summary>
-    public static Result Probe(IReachHost host, IEnumerable<MethodDesc> roots)
+    /// IL2WASM_DATAFLOW_GRAPH=file writes the graph. sources: the other pieces' sources, after this one; facets: their
+    /// additions to each import, in order (SHIFT-6.md 3.1). options: the engine's, as given (the tests'); else from the
+    /// environment, a violation counted rather than thrown.</summary>
+    public static Result Probe(IReachHost host, IEnumerable<MethodDesc> roots, IEnumerable<IDependencySource>? sources = null, IEnumerable<IImportFacet>? facets = null, EngineOptions? options = null)
     {
         var sw = Stopwatch.StartNew();
         var h = (IDataflowHost)host;
@@ -228,11 +285,13 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (the import cache, across the imports the engine makes again: its key is the reads' answers, SHIFT-6.md 3.7)
         if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, rootList);
-        var o = new EngineOptions { ImportConfig = h is Il2Wasm.IL.Lower.IlCompiler c ? c.DataflowImportConfig() : "" };
+        if (facets != null) src.Facets.AddRange(facets);
+        var o = options ?? new EngineOptions();
+        o.ImportConfig = h is Il2Wasm.IL.Lower.IlCompiler c ? c.DataflowImportConfig() : "";
         // (the probe's module is still the rounds': a violation is counted and named, not a failed compile, until lowering reads
         // the engine (piece needs); IL2WASM_DATAFLOW_CHECK=log prints each)
-        if (o.Check) { o.CheckLog = true; o.CheckPrint = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") == "log"; }
-        var e = new Engine([src], o);
+        if (options == null && o.Check) { o.CheckLog = true; o.CheckPrint = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") == "log"; }
+        var e = new Engine([src, .. sources ?? []], o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         var methods = r.NodesOf<MethodNode>().Count();
