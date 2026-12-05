@@ -1,6 +1,6 @@
 // Compares two modules section by section, and the code section function by function (by the names of the name
 // section when both have one): what differs first. For checking that the self-hosted compiler's output is the .NET
-// build's, byte for byte (SPEC section 7.3).
+// build's, byte for byte (SPEC 7).
 // usage: node tools/wasmdiff.mjs a.wasm b.wasm [max functions to list]
 import { readFileSync } from 'node:fs';
 

@@ -21,7 +21,7 @@ constructor is interpreted at compile time when that is safe, and its statics be
   finalizer, an object of a type in `Il2Wasm.Runtime` (the runtime's own static constructors are interpreted like
   any other's unless `IL2WASM_NO_RUNTIME_PREINIT=1`), explicit layout or inline arrays, a type whose own constructor is not
   preinitializable (nested constructors must be), a constructor longer than the limits, a `Type` object left in the data
-  (RuntimeType objects are made at run time), a NaN in the data (the float store's canonicalization, SPEC 7.3, stays the
+  (RuntimeType objects are made at run time), a NaN in the data (the float store's canonicalization, SPEC 7, stays the
   store's), spans (not modelled), a reference static that lowered code writes (the round before's facts,
   `RoundFacts.Written`).
 - **Emission** (`Emit.cs`). A preinitialized type's static blocks are initial data in the data segment (no zeroed block, no

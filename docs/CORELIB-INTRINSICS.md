@@ -40,8 +40,9 @@ as opaque (`Reach/ProgramFacts.Opaque`).
    lowered, so the lowering emits placeholders that are patched at the end.
 5. **Some intrinsics change the whole-program analysis.** `Rt.MarkConstructed<T>`, `Rt.TypeName`, `Rt.IsInstanceOf<T>`
    and the `Activator` cases make a type constructed or request names and tables.
-6. **NaN canonicalization is in the intrinsics** (SPEC 7.3): `Unsafe.As` between a float type and a non-float type, and
-   `Rt.CopySign`, canonicalize first; `ConvertToIntegerNative` saturates and maps NaN to 0 on every machine.
+6. **NaN handling** (SPEC 7): `Rt.CopySign` canonicalizes its operand first (`rt.canon_f64`); `ConvertToIntegerNative`
+   saturates and maps NaN to 0 on every machine. `Unsafe.As` and the `Rt.F32Bits`/`F64Bits` family are plain
+   reinterpretations.
 7. **Thread mode is whole-program.** In a module with threads the static fields of section 2 are thread-static (in the
    thread's block, addressed from `Rt.TlsBase`); without threads they are plain statics.
 

@@ -166,7 +166,7 @@ These are standing decisions. Follow them unless the owner changes them.
   rather than reinventing it. Only the memory model is original.
 - **No special treatment** for any module. Embedders restrict what a module can do in their own host. A P/Invoke with
   no wasm library becomes a DllNotFoundException at run time plus a build warning (SPEC 8).
-- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7.3).
+- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7).
 - **Speed:** about 5% slower than NativeAOT on average is acceptable. Frame spikes are not. Measure time per phase
   before changing code for speed.
 - **Threads** must be faster than no threads, and load flakes and hangs are bugs.
