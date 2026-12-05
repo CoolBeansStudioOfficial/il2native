@@ -29,6 +29,12 @@ Scripts and raw outputs: `tools/rc-share.mjs` (piece 5) will make this one comma
 
 ### 1.2 Numbers (main, defd846)
 
+**Main's reference table is now piece 5's** (`node tools/rc-share.mjs`, work/shift-2-measure 99c1772, posted in
+`shift-2-measure` 2026-12-05 21:35, identical on two runs): the same executed and avoidable shares as below (frames
+strings 85.3%; frames avoidable 91.5 / 83.5 / 86.1 / 95.4 / 74.4), static shares 0.3–1.6 points different because
+"without runtime+generated" also drops the struct helpers' own sites and each frames scene is built alone. Pieces report
+against that table (`--baseline`). The table below is the design lead's first measurement, kept for the record.
+
 | Kernel | Executed share | Avoidable share | Static share (all / without runtime+generated) | What is left (executed, by category) |
 |---|---|---|---|---|
 | bench dictionary | 86.7% | 86.7% | 52.0% / 63.5% | Generic 60% (a cast's result), Unwind 26%, FlipField 13% |
