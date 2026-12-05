@@ -165,6 +165,19 @@ the framework is laid out.
   `ISymbols` (§4.3). A wave is the lowering queue's current content; its methods are lowered on all cores with a
   buffering `ISymbols`, then the buffers are applied serially in queue order. That makes exactly the function, type
   and literal orders the serial loop makes: the module is byte-identical to the serial build.
+- **Shared reads during lowering (shift 4's canon sets; shift-4-dict 20261205-235349).** A buffered add is invisible to the
+  other methods of its wave, so any read during lowering of a set that lowering adds to could see a different answer than
+  it does serially. Each such read is one of three kinds:
+  (a) read only after lowering: nothing to do;
+  (b) fixed before lowering: freeze it before the waves (CanonActive / Known);
+  (c) a genuine read of earlier methods' adds (FatSigs at calli; RdOwners/StaticOwners in RequestDynTypes).
+  The rule for (c): snapshot the state (`CanonState.Copy()`) before the lowering, lower in waves, apply the buffers,
+  then compare the set counts.
+  - If nothing grew, every (c) read saw a complete set, so the bytes equal the serial bytes.
+  - If a set grew, restore the snapshot and lower that pass serially. With rounds, this applies to a round that ships
+    anyway. With shift 6's single lowering, it applies to every pass where a set grew.
+  This costs one serial pass in the rare growing case. Piece 5b checks for it in a test, and every new shared set must be
+  classified the same way before 5b turns waves on.
 
 `IL2WASM_PARALLEL=0|1|n` (default 1 once piece 4 shows the suites byte-identical); `tools/determinism.sh` runs both.
 
