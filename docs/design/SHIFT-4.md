@@ -352,6 +352,23 @@ The design lead keeps 695–699 for integration tests across pieces.
 Every piece: full suites (default, `cycles`, `threads`, shipped and checked) against main's result in the same
 container; `bench-ab` and `frames-ab` before and after; the determinism check (`tools/determinism.sh`) for D.
 
+## 5.1 Hooks in other shifts' files (tracked for READY TO MERGE)
+
+Shift 4's pieces work with these lines locally; each is written by its file's owner. Shift 4 is ready to merge only
+when each listed commit is on main or merged together in `work/integrate`.
+
+| Hook | File (owner) | For | Commit |
+|---|---|---|---|
+| SetFamily in FunctionFor, VariantFor | Lower/IlCompiler.cs (shift 6) | D | asked 2026-12-05 |
+| T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
+| B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
+| IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
+| MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
+| B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | approved, patch to impl-1-parallel |
+| B item 6 (UniversalLocked) | Lower/FunctionLowering.Threads.cs (shift 3) | B | asked |
+| B item 11 (no frame object for universal) | Memory/Plan.cs (shift 2) | B | asked |
+| shift 6 prototype 6a32af3 | Reach/Dataflow/* (shift 6) | A | merged into work/shift-4-dict |
+
 ## 6. Risks
 
 - **Universal code is slow** (a descriptor walk per copy, a frame laid out at entry). It runs only for instances that
