@@ -546,8 +546,9 @@ public sealed partial class OwnerFacts
         }
         // rule 5: what the solve cannot place
         if (S.OwnersRawRefStore) for (int k = 0; k < S.Keys.Count; k++) Share(k, "a reference stored through a raw pointer");
-        if (methods.Any(x => x.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(x.OwningType, "System.Reflection", "FieldInfo")))
-            for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static) Share(k, "reflection can set fields (FieldInfo.SetValue reached)");
+        // (shift 5's ReflectionSettable: every field while FieldInfo.SetValue is reached, until its piece narrows it)
+        if (S.ReflectionSetsFields)
+            for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static && S.Keys[k].Target is FieldDesc rf && S.ReflectionSettable(rf)) Share(k, "reflection can set the field (FieldInfo.SetValue reached)");
         var seeds = S.SeedNeeds;
         foreach (var m in methods)
         {
@@ -574,12 +575,6 @@ public sealed partial class OwnerFacts
         while (why.Count < S.Keys.Count) why.Add(null);
         if (Break) for (int k = 0; k < why.Count; k++) why[k] = null;
         return [.. why];
-    }
-
-    static bool DerivesFrom(TypeDesc? t, string ns, string name)
-    {
-        for (var x = t; x != null; x = x.BaseType) if (x is MetadataType mt && mt.GetName() == name && mt.GetNamespace() == ns) return true;
-        return false;
     }
 
     /// <summary>Writes (2.1): the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
