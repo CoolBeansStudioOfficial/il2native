@@ -200,6 +200,10 @@ The adapter count is bounded by (slots reached × universal templates implementi
   the DynTypes lock, the entry removed by the universal array's destroy). Internal only, never observable; only
   universal SZ arrays pay it. (Rejected: an exact `E[]` per value type with a Type object: size grows with every Type
   object, and run-time-made structs still need a universal array.)
+- **Made arrays without canonical code (ruled 2026-12-05):** the made-type machinery (DynTypes records, Entry tables,
+  `rt.exact_tid` in `Rt.TypeId`) is also on when the flow cannot follow the element of a reached array creator
+  (`Array.CreateInstance*`, `MakeArrayType*`): `MadeTypesActive = CanonActive || that fact`. Canonical templates are
+  still made only by the OpenDefs rule; hello and bench stay byte-identical.
 - **Rank above one.** `Array.CreateInstance(t, a, b)`, `MakeArrayType(2)` and `new T[n, m]` in shared code make an
   md-array record (definition `ArrayDef`, element id, rank) with the program's md-array layout (bounds and lengths
   after the header) and the exact id after the elements. Element access in shared code: `rt.md_addr(arr, i, j, ...,
