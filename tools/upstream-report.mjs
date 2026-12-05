@@ -23,7 +23,7 @@ const w = (s = '') => out.push(s);
 const gen = lf(readFileSync(join(root, 'tools', 'CoreLibManifest', 'Program.cs'), 'utf8')).split('\n');
 function reasonFor(path, text) {
   const i = gen.findIndex((l) => l.includes(path) && (text == null || l.includes(text.slice(0, 40).replace(/\t/g, '\\t')) || l.includes(text.slice(0, 40))));
-  if (i < 0) return '';
+  if (i < 0) return null;
   const lines = [];
   for (let k = i - 1; k >= 0 && /^\s*\/\//.test(gen[k]); k--) lines.unshift(gen[k].trim().replace(/^\/\/\s?/, ''));
   if (lines.length === 0) {
@@ -52,9 +52,10 @@ for (const lib of readdirSync(upstream).sort()) {
   w(`### ${lib}`);
   w();
   for (const r of replaced) {
-    const p = r.slice('replaced '.length).trim();
+    // (the manifest's own comment after `#` is the reason when the generator gives none)
+    const [p, note] = r.slice('replaced '.length).split(/\s+#\s*/).map((s) => s.trim());
     w(`- replaced: \`${p}\``);
-    const why = reasonFor(p, null);
+    const why = reasonFor(p, null) || note;
     if (why) w(`  - why: ${why}`);
   }
   for (const e of edits) {
@@ -63,6 +64,7 @@ for (const lib of readdirSync(upstream).sort()) {
     w(`- edit: \`${p}\`: \`${short(text.trim())}\` becomes \`${short((repl ?? '').trim()) || '(nothing)'}\``);
     const why = reasonFor(p, text);
     if (why) w(`  - why: ${why}`);
+    else if (why === null) w('  - (not written by tools/CoreLibManifest: only in the manifest)');
   }
   w();
 }
