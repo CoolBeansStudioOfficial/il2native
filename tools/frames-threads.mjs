@@ -147,7 +147,7 @@ const line = (name, side, s, ref) => console.log(`${name.padEnd(17)} ${side.padE
 let bad = 0, missed = 0, met = 0;
 if (oversubscribe) console.log(`--oversubscribe: scenes up to ${Math.max(0, ...rows.map((r) => busy(r.scene)))} busy threads on ${cores} cores`);
 else if (rows.length) console.log(`N capped at the ${cores} cores of this machine (--oversubscribe for more)`);
-if (rows.length) console.log('scene             side                   median ms   p99 ms p99.9 ms worst ms  wall ms  peak MB   against NativeAOT without threads');
+if (rows.length) console.log('scene             side                   median ms   p99 ms p99.9 ms worst ms  wall ms  peak MB   against ' + (noAot ? 'il2wasm' : 'NativeAOT') + ' without threads');
 let lastBase = null;
 for (const r of rows) {
   const e = res[r.scene], b = res['=' + r.base];
