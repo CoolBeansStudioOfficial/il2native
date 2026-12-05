@@ -17,7 +17,7 @@ namespace System.Runtime
     // .NET the slot itself lives until Dispose (ConditionalWeakTable's container disposes its entries' handles).
     // Like a GC handle the slot is global: what it holds is shared (section 4.5).
     // Not .NET's: a dependent that holds its own target (directly or through other objects) keeps both, as any
-    // cycle of counted references not known to the compiler does; .NET's collector frees both (docs/history/AUDIT.md).
+    // cycle of counted references not known to the compiler does; .NET's collector frees both.
     public struct DependentHandle : IDisposable
     {
         private int _slot;

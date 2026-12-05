@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/082_parent_links.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/082_parent_links.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // Trees whose nodes refer back to their parents (section 4.3). A reference from a node to what holds it is not
 // counted, so a subtree taken out is destroyed at that store; but a node held from elsewhere keeps its parent, and the

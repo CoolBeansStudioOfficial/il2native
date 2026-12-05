@@ -1,4 +1,4 @@
-// tools/BuildCoreLib: il2wasm's framework, ahead of time (SPEC 9, docs/IL-FRONTEND.md step 1, docs/CORELIB.md).
+// tools/BuildCoreLib: il2wasm's framework, ahead of time (SPEC 9, docs/CORELIB.md).
 //
 //   build  [--out DIR]   System.Private.CoreLib.dll + .pdb from dotnet/runtime v11.0.0 and the manifest, then the
 //                        framework directory: that CoreLib, the stock IL of the browser-wasm runtime pack, and

@@ -7,10 +7,9 @@ exports, clones, sections) is part of the one compile that follows: every analys
 call like any other, so the program is compiled once. With no plugin loaded none of this runs: the module is the same,
 byte for byte, and the compile takes as long.
 
-Versions 1 to 7 were the operation-tree front end's (Roslyn types: `Compilation`, `IOperation`, `ISymbol`). Version 8 is
-in the terms of IL: `Internal.TypeSystem` (`MethodDesc`, `FieldDesc`, `TypeDesc`, the type system of NativeAOT),
+The interface is in the terms of IL: `Internal.TypeSystem` (`MethodDesc`, `FieldDesc`, `TypeDesc`, the type system of NativeAOT),
 the SSA IR (`Il2Wasm.IL.Ir`: `Body`, `Block`, `Node`, `Opc`), and the portable PDB for source positions. A plugin
-written for an earlier version is refused at load (`InterfaceVersion` is checked).
+written for another version is refused at load (`InterfaceVersion` is checked).
 
 Code: `src/Il2Wasm/IL/Plugins/` (the interface), `src/Il2Wasm/IL/Lower/PluginHooks.cs` (where the compile runs plugins
 and applies what they registered). Sample and test: `samples/invisible-api`, `tests/Il2Wasm.IL.Tests/PluginChecks.cs`.
@@ -26,8 +25,7 @@ public interface IPlugin { int InterfaceVersion { get; } string Name { get; } vo
 `InterfaceVersion` returns `PluginContext.InterfaceVersion` (8). The embedder adds plugins to `IlCompiler.Plugins`
 (in process); they run in the order added. `il2wasm --plugin library.dll` (repeatable) loads a library into the compiler's
 own load context through `PluginLoader.Load` (one instance of each public class that implements `IPlugin` and has a
-parameterless constructor), so the plugin binds to the compiler's own `Il2Wasm.IL`. When the compiler is self-hosted,
-plugins are compiled into the toolchain module instead. `IlCompiler.ProgramModules`
+parameterless constructor), so the plugin binds to the compiler's own `Il2Wasm.IL`. `IlCompiler.ProgramModules`
 names modules besides the entry's that are the program's own (see below).
 
 ### What a plugin sees: the program as lowering would make it
@@ -49,7 +47,7 @@ the compile's warnings.
 | IR per method | `BodyOf(m)` (the IR as the compile imports it, after the constant propagation's facts), `ControlFlowOf(m)` (blocks in order, dominators, post-dominators, control dependences, natural loops, `ConditionsOf(block)`), `DefUseOf(m)` (uses of a value, stores, loads and address-takes of a variable, sources of a value) |
 | call graph | `CallTargets(call)` (a virtual or interface call's targets as the solve found them), `Callees(m)`, `CallSites`, `CallersOf(m)`, `PathConditions(m, op)` (every path of calls from a method no program code calls, a delegate's target, a recursion or the cut, with the branch conditions along it), `DelegateTargets` |
 | ownership, aliasing | `FactsOf(m)` (what it may write, parameter escapes, ownership signature, fresh result, may return or throw), `ExactTypes`, `AllocationSites(m, ref)`, `IsOwned(m, allocation)`, `MayAlias(m, a, b)` |
-| threads | `Threads.Threaded`, `Threads.MayEscape(m, v)`, `Threads.IsSchedulingDependent(m, v)` (conservative until the IR's thread escape analysis is in) |
+| threads | `Threads.Threaded`, `Threads.MayEscape(m, v)`, `Threads.IsSchedulingDependent(m, v)` (conservative: in a program that starts a thread, statics and what can reach them are shared) |
 | members | `Accesses` / `AccessesOf(field)`: each read and write of a field and of the entries of the collection a field holds (`IsEntry`, `Key`, `Receiver`, `Instrumentable`), with the branch conditions in the method; `UnsureSites`: unknown delegates, reflection, addresses of members handed on, collections that leave, reinterpreted memory |
 | loops | `LoopRules(m)`: loop-carried values updated affinely (`i += k`, `x *= k`, `x = k*x + c`) with their closed form; `Solve(tick)`: the closed form of a per-tick method over its fields (`ClosedForm`: pieces, guards, `Exact`), `GenerateAdvance(class)` for C# that advances the state n ticks in logarithmic time |
 
@@ -92,18 +90,6 @@ All of it is applied to the compile that follows the plugins.
 
 A hook sees the program only as a call; the hook's own code is compiled with the program, so what it writes through
 the program's fields is analysed like the program's own code (SPEC 11.1).
-
-## Version 7 to 8: what changed for a plugin
-
-| 7 (Roslyn) | 8 (IL) |
-|---|---|
-| `ICompilerPlugin.Run`, `ICompilerPluginBeforeCompile.RunBeforeCompile` (plugin may run after the compile) | `IPlugin.Run`, once, before the compile; nothing after it |
-| `IMethodSymbol`, `ISymbol`, `IOperation`, syntax | `MethodDesc`, `FieldDesc`, `Node` (IR), source positions from the PDB |
-| `PathConditions(op)` | `PathConditions(method, op)` |
-| `Compilation.GetTypeByMetadataName` | `FindType` |
-| `UnmanagedCallersOnly` found through attributes | `Exports` |
-| `InterceptValue(IOperation)` on a parameter read | `InterceptValue(method, argNode)` once at the method's start |
-| solver over Roslyn's operation tree | `Solve` over the IR's CFG: symbolic execution of the tick's acyclic body |
 
 ## The sample: the Invisible API
 

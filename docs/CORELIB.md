@@ -1,19 +1,23 @@
-# The core library as IL (SPEC 9; docs/IL-FRONTEND.md step 1)
+# The core library (SPEC 9)
 
-Written 2026-11-23 on `claude/il-corelib`. Everything below was measured on the desk machine unless it says otherwise.
+il2wasm's core library is `System.Private.CoreLib` built from dotnet/runtime's sources at v11.0.0 with il2wasm's
+boundary code, ahead of time, to IL. The compiler loads it like any other assembly. The libraries above CoreLib are the
+stock IL of the Mono browser-wasm runtime pack, except a few that are built from source too (section 1).
 
 ## 1. What is built, and how
 
-`tools/BuildCoreLib` is a .NET console tool. It is a Roslyn build of
-`System.Private.CoreLib` ahead of time. It uses the inputs the old compiler's `Library` used at every compile
-(src/Il2Wasm/Compiler/Library.cs), which are:
+`tools/BuildCoreLib` is a .NET console tool: a Roslyn build of `System.Private.CoreLib` from these inputs.
 
-- the 1,676 dotnet/runtime v11.0.0 files that `src/Il2Wasm/Upstream/System.Private.CoreLib/manifest.txt` lists;
-- its 25 `define`s, including `MONO`, `TARGET_WASM`, `TARGET_32BIT`, `TARGET_BROWSER` and `FEATURE_MULTITHREADING`;
-- its 28 exact `edit`s;
+- The files that `src/Il2Wasm/Upstream/System.Private.CoreLib/manifest.txt` lists (1,674 of dotnet/runtime v11.0.0's).
+- The manifest's 25 `define`s, including `MONO`, `TARGET_WASM`, `TARGET_32BIT`, `TARGET_BROWSER` and
+  `FEATURE_MULTITHREADING`, and its 40 exact `edit`s.
 - il2wasm's own files beside the manifest: `Boundary/` (the runtime), `Runtime/` (the Mono-derived runtime half) and
-  `Generated/` (SR, unavailable platform invokes). They are named `il2wasm/upstream/System.Private.CoreLib/...` as the
-  compiler names them.
+  `Generated/` (SR, unavailable platform invokes). They are named `il2wasm/upstream/System.Private.CoreLib/...`.
+- CoreLib's ILLink substitution files (`ILLink/`), merged into one `ILLink.Substitutions.xml` resource as the runtime's
+  own build embeds them.
+
+The sources come from `IL2WASM_RUNTIME_SOURCES`, else the cache `$IL2WASM_CACHE` or `%LOCALAPPDATA%/il2wasm`
+(`runtime-v11.0.0`), which the tool fills with a sparse clone when files are missing.
 
 ```
 dotnet build tools/BuildCoreLib -c Release
@@ -21,14 +25,19 @@ dotnet tools/BuildCoreLib/bin/Release/net11.0/BuildCoreLib.dll build [--out DIR]
 node tools/build-corelib.mjs [--out DIR] [--check]   # both; --check rebuilds into a new directory and compares every file
 ```
 
-**The output is a framework directory.** It is the one directory the IL front end loads, and it holds:
+**The output is a framework directory.** It is the one directory the compiler loads (`--framework`, or
+`IL2WASM_FRAMEWORK`), and it holds:
 
 | File | What |
 |---|---|
-| `System.Private.CoreLib.dll`, `.pdb` | il2wasm's CoreLib: about 6.0 MB of IL, with a portable PDB |
-| 180 `*.dll` | the stock IL of `Microsoft.NETCore.App.Runtime.Mono.browser-wasm` 11.0.0 (`runtimes/browser-wasm/lib/net11.0`), copied byte for byte (section 2) |
-| `il2wasm.substitutions.txt` | the manifest's 156 `substitute` lines, kept for call-site folding |
+| `System.Private.CoreLib.dll`, `.pdb` | il2wasm's CoreLib: about 6.2 MB of IL, with a portable PDB |
+| 180 `*.dll` | the stock IL of `Microsoft.NETCore.App.Runtime.Mono.browser-wasm` 11.0.0 (`runtimes/browser-wasm/lib/net11.0`), copied byte for byte, except the five below |
+| `System.IO.IsolatedStorage`, `System.Net.Requests`, `System.Net.WebClient`, `System.Net.NetworkInformation`, `System.Net.Mail` (`.dll` and `.pdb`) | built from dotnet/runtime's sources by `tools/BuildCoreLib/Extra.cs`, over the pack's PlatformNotSupported ones. Each has a manifest like CoreLib's (`Upstream/<Library>/manifest.txt`, evaluated by `tools/CoreLibManifest`), is compiled against the framework directory with the pack's assembly identity, and is written over the pack's file |
+| `il2wasm.substitutions.txt` | the manifest's `substitute` lines, kept for call-site folding |
+| `il2wasm.natives.txt` | the native binding table (section 7) |
 | `framework.txt` | the SHA-256 and size of every file |
+
+The build is deterministic: `--check` builds twice and requires every `framework.txt` line to match.
 
 **Build settings.**
 
@@ -37,12 +46,13 @@ node tools/build-corelib.mjs [--out DIR] [--check]   # both; --check rebuilds in
 - Source paths are logical (`dotnet/runtime/src/...`, `il2wasm/upstream/...`), so no path map is needed. The PDB path
   is the bare file name.
 - Sources are read as UTF-8 with SHA-256 checksums.
-- The assembly is version 11.0.0.0 with the stock CoreLib's public key (public-signed). The stock libraries
-  reference `System.Private.CoreLib, Version=11.0.0.0, PublicKeyToken=7cec85d7bea7798e`, so this identity lets ours
-  stand in for theirs.
+- The assembly is version 11.0.0.0 with the stock CoreLib's public key (public-signed), and the stock pack's file and
+  informational versions. The stock libraries reference `System.Private.CoreLib, Version=11.0.0.0,
+  PublicKeyToken=7cec85d7bea7798e`, so this identity lets ours stand in for theirs.
 
-**Substitutions become bodies.** The manifest's `substitute method` lines are applied to the source before the
-build. The new body is what `FunctionCompiler.EmitSubstitutedBody` emitted:
+**Substitutions become bodies.** The manifest's 156 `substitute` lines (154 methods, 2 fields) are the trimmer's
+substitutions for il2wasm's features. Each `substitute method` line is applied to the source before the build
+(`tools/BuildCoreLib/Substitute.cs`):
 
 - a constant is returned;
 - an empty value gives `{ }` or `default`;
@@ -50,29 +60,18 @@ build. The new body is what `FunctionCompiler.EmitSubstitutedBody` emitted:
   boundary method declares the underlying type.
 
 A get-only auto-property, such as `RuntimeFeature.IsDynamicCodeSupported`, becomes a property with that getter.
-`substitute field` lines (two: `Task.s_asyncDebuggingEnabled`, `BitConverter.IsLittleEndian`) are not source
-changes. They stay in `il2wasm.substitutions.txt`.
+`substitute field` lines (`Task.s_asyncDebuggingEnabled`, `BitConverter.IsLittleEndian`) are not source changes. They
+stay in `il2wasm.substitutions.txt`.
 
-**Measured.**
-
-- A build takes about 9 to 11 s wall clock: parse 0.9 s, substitutions 1.4 s, emit 7 to 8 s.
-- 0 errors. 598 warnings, almost all CS8500 (a pointer to a managed type) and CS0649 (a field never assigned).
-- Two builds into different directories gave byte-identical files: every SHA-256 in `framework.txt` matched.
-
-**Two fixes were needed to emit.** These are errors that binding tolerated but emit does not:
-
-- `Boundary/Runtime.cs`: a local `cap` in `Rt.AllocObjectSlow`'s page search shadowed a `cap` declared later in the
-  enclosing block (CS0136). It is renamed `pageCap`. Nothing else changes.
-- The `StackTrace.ToString(TraceFormat)` substitutions pass the enum to an `int` parameter, which the tool now
-  converts.
+What changes in each library's upstream sources is listed in docs/UPSTREAM.md (generated by
+`node tools/upstream-report.mjs`).
 
 ## 2. The libraries above CoreLib: the pack
 
 **Chosen: `Microsoft.NETCore.App.Runtime.Mono.browser-wasm` 11.0.0** (nuget.org).
 
-- **It matches our sources exactly.** Its nuspec names dotnet/dotnet commit 297acf93. That commit's
-  `src/source-manifest.json` pins dotnet/runtime at deae2e32bf0e, which is the `v11.0.0` tag our sources are
-  checked out at.
+- **It matches our sources exactly.** Its nuspec names the dotnet/dotnet commit whose source manifest pins
+  dotnet/runtime at the `v11.0.0` tag our sources are checked out at.
 - **CoreLib is a separate assembly in it.** It sits in `runtimes/browser-wasm/native/`, apart from the 180 IL
   assemblies in `lib/net11.0`, so ours replaces it without touching the rest.
 - **It is the Mono build, as ours is.** Our CoreLib is compiled with `MONO` and Mono's runtime half.
@@ -80,20 +79,15 @@ changes. They stay in `il2wasm.substitutions.txt`.
   commit) ships CoreCLR's CoreLib inside `lib/` (181 assemblies). Its CoreLib is the CoreCLR flavour, whose internal
   surface differs from the Mono sources we build.
 
-`tools/BuildCoreLib.csproj` takes the pack with a `PackageDownload` of the exact version, so NuGet fetches it, checks
-its signature and caches it.
+`tools/BuildCoreLib/BuildCoreLib.csproj` takes the pack with a `PackageDownload` of the exact version, so NuGet fetches
+it, checks its signature and caches it.
 
 ## 3. Intrinsics
 
-See docs/CORELIB-INTRINSICS.md. It is the complete list of what the IL front end must implement:
+See docs/CORELIB-INTRINSICS.md. It lists what the compiler implements by name: the `[Il2Wasm.Runtime.Intrinsic]`
+methods, the intrinsic fields, the upstream methods replaced by name, and the `[Import]` host imports.
 
-- 220 `Il2Wasm.Runtime.IntrinsicAttribute` methods, each with its signature and what the old compiler emitted;
-- 39 `[Intrinsic]` static fields;
-- 40 upstream intrinsics recognised by name;
-- 53 `[Import]` host imports;
-- the compile-time state they depend on.
-
-**Allocation**, for the IL front end:
+**Allocation**, as the compiler sees it:
 
 - `string.FastAllocateString(int length)` (Runtime/System/String.Mono.cs) is
   `Rt.Take<string>(Rt.AllocString(length))`.
@@ -116,26 +110,17 @@ Each is looked up in DIR's CoreLib:
   base types too;
 - types and members must also be visible (public, protected, or nested in visible types).
 
+`refs --stock` checks the pack's own CoreLib instead, which must report nothing missing.
+
 **Result for our build: 12,172 TypeRefs and 29,032 MemberRefs. 0 types missing, 0 types not public, 0 members
 missing, 0 members not public.**
 
-The checker is checked both ways:
-
-- **It finds nothing missing where nothing should be.** Against the pack's own CoreLib it reports 0. It also reports
-  0 against the CoreCLR browser pack's CoreLib and the installed 11.0.0 shared CoreLib, whose public surfaces are the
-  same.
-- **It finds what is missing.** Against .NET 8.0.27's CoreLib it reports 37 types missing, 51 members missing and 2
-  members not public (for example `Dictionary<,>.GetAlternateLookup`, `SearchValues.Create(ReadOnlySpan<string>, StringComparison)`).
-
 **References the check does not see** are those made by name:
 
-- **Unsafe accessors.** Two of the stock libraries' unsafe accessors reach CoreLib internals, and both are present in
-  our build:
-  - `Internal.Runtime.Augments.DynamicDelegateAugments.CreateObjectArrayDelegate` (System.Linq.Expressions; ours is
-    in `Boundary/DynamicDelegates.cs`);
-  - `AssemblyBuilder.ForceAllowDynamicCode`.
-
-  The others target System.Private.Xml.Linq and System.Windows.Forms (the latter is not in the pack).
+- **Unsafe accessors.** The stock libraries' unsafe accessors reach CoreLib internals. The one that matters here is
+  `Internal.Runtime.Augments.DynamicDelegateAugments.CreateObjectArrayDelegate` (System.Linq.Expressions; ours is in
+  `Boundary/DynamicDelegates.cs`), with `AssemblyBuilder.ForceAllowDynamicCode`. The others target System.Private.Xml.Linq
+  and System.Windows.Forms (the latter is not in the pack).
 - **Reflection by string.** It is not checked.
 
 ## 5. Native entry points
@@ -147,15 +132,15 @@ imports. Its methods without IL fall into these groups:
 
 | Kind | Count | Served by |
 |---|---|---|
-| `[Il2Wasm.Runtime.Intrinsic]` | 220 | the IL front end (docs/CORELIB-INTRINSICS.md) |
-| `[Il2Wasm.Runtime.Import]` | 43 | host imports (module `il2wasm`): `Engine.*` (Write, NowMs, MonotonicNs, RandomSeed, UtcOffsetMinutes, ProcessorCount, ThreadSpawn, CaptureStack, StackDepth, ReportException, MainCanBlock), `CommandLine.Block`, `Env.Block`, `HostOps.Host.*` (2), `Interop.Sys.Fs.*` (28) |
-| `InternalCall` | 13 | the 9 `String` constructors (the front end lowers `newobj` of them to the matching private static `string Ctor(...)` in String.cs, as NativeAOT and Mono do); `SpanHelpers.memmove`/`memset` (already upstream intrinsics: `memory.copy`/`memory.fill`); `Thread.CurrentThreadIsFinalizerThread`; `Interop.JsGlobalization.GetLocaleInfo` (reached only outside invariant mode; it needs a body or a `MissingCapability` before hybrid globalization is reachable) |
-| runtime-implemented delegate members | 308 | the front end (delegate `.ctor`/`Invoke`/`BeginInvoke`/`EndInvoke`) |
-| `[MissingCapability]` | 27 | none: a build error where reached (Reflection.Emit's runtime half, `Marshal.StructureToPtr`/`OffsetOf`/delegate marshalling, `NativeLibrary.Load*`, `Environment.Exit`, `MetadataUpdater`) |
-| `[UnsafeAccessor]` | 7 | the front end (by name, as the CLR resolves them) |
+| `[Il2Wasm.Runtime.Intrinsic]` | 251 | the compiler (docs/CORELIB-INTRINSICS.md) |
+| `[Il2Wasm.Runtime.Import]` | 53 | host imports (module `il2wasm`): `Engine.*` (Write, WriteUtf8, NowMs, MonotonicNs, CpuTimeNs, SleepMs, RandomSeed, UtcOffsetMinutes, ProcessorCount, ThreadSpawn, CaptureStack, StackDepth, ReportException, MainCanBlock), `CommandLine.Block`, `Env.Block`, `HostOps.Host.*` (2), `Interop.Sys.Fs.*` (28), the JavaScript-interop and console imports of `Natives/InternalCalls.cs` (7) |
+| `InternalCall` | 12 | the 9 `String` constructors (the compiler lowers `newobj` of them to the matching private static `string Ctor(...)` in String.cs, as NativeAOT and Mono do); `SpanHelpers.memmove`/`memset` (upstream intrinsics: `memory.copy`/`memory.fill`); `Thread.CurrentThreadIsFinalizerThread` |
+| runtime-implemented delegate members | 312 | the compiler (delegate `.ctor`/`Invoke`/`BeginInvoke`/`EndInvoke`) |
+| `[MissingCapability]` | 23 | none: a build error where reached (Reflection.Emit's runtime half, `Marshal.GetDelegateForFunctionPointerInternal`/`GetFunctionPointerForDelegateInternal`/`PrelinkInternal`, `NativeLibrary.Load*`, `Environment.Exit`, `MetadataUpdater`) |
+| `[UnsafeAccessor]` | 7 | the compiler (by name, as the CLR resolves them) |
 
-**The stock libraries have 44 ImplMap methods, which are 28 distinct entry points.** il2wasm's runtime has to export
-these, or the front end has to bind them to runtime methods, over host imports where they reach outside:
+**The stock libraries have 44 ImplMap methods, which are 28 distinct entry points.** il2wasm's runtime has to bind
+these to runtime methods (section 7), over host imports where they reach outside:
 
 | Library | Entry point | Signature | Used by |
 |---|---|---|---|
@@ -171,15 +156,14 @@ these, or the front end has to bind them to runtime methods, over host imports w
 **There are few because the browser builds of the libraries are mostly `PlatformNotSupported` builds** (sockets,
 processes and the rest), and CoreLib holds the rest of `Interop.Sys`.
 
-- **libSystem.IO.Compression.Native is zlib.** It is a native library to ship as WASM (SPEC 8), or an IL port.
 - **libSystem.Globalization.Native is not referenced by any stock library.** CoreLib alone used it, and ours runs
   invariant.
 
 **Other ways out of the stock IL:**
 
-- 13 `InternalCall`s:
+- 12 `InternalCall`s:
   - `System.Console`: `ConsolePal.Clear`;
-  - `System.Runtime.InteropServices.JavaScript`: 12 (`Interop.Runtime`: BindJSImportST, InvokeJSImportST,
+  - `System.Runtime.InteropServices.JavaScript`: 11 (`Interop.Runtime`: BindJSImportST, InvokeJSImportST,
     InvokeJSFunction, the promise calls, the GC-root calls, ReleaseCSOwnedObject, AssemblyGetEntryPoint,
     BindAssemblyExports, GetAssemblyExport).
 - 41 `[JSImport]` methods into the browser build's JavaScript (`INTERNAL.*`):
@@ -192,43 +176,33 @@ processes and the rest), and CoreLib holds the rest of `Interop.Sys`.
 
 ## 6. Hello world's reach
 
-`BuildCoreLib reach PROGRAM.dll` walks the IL with rapid type analysis:
+`BuildCoreLib reach PROGRAM.dll [DIR]` walks the IL with rapid type analysis:
 
 - from the entry point, every called, constructed or `ldftn`'d method;
 - the static constructor of every type used;
 - every virtual method of every constructed or boxed type.
 
-Its count over-approximates what the IL front end will reach, but the set of assemblies it reaches is the set hello
-world needs.
-
-`static void Main() => System.Console.WriteLine(42);` (net11.0, `dotnet build -c Release`):
-
-| Assembly | Methods | Types |
-|---|---|---|
-| System.Private.CoreLib (ours) | 12,310 | 1,109 |
-| System.Console (stock) | 89 | 12 |
-| hello | 1 | 1 |
-
-- `System.Runtime`, `System.Runtime.InteropServices` and `System.Threading` are loaded only to follow type
-  forwarders.
-- Nothing is unresolved.
+Its count over-approximates what the compiler reaches, but the set of assemblies it reaches is the set the program
+needs. For `static void Main() => System.Console.WriteLine(42);` that is System.Private.CoreLib (ours), the stock
+System.Console and the program; `System.Runtime`, `System.Runtime.InteropServices` and `System.Threading` are loaded
+only to follow type forwarders, and nothing is unresolved.
 
 **The ways out of IL it reaches:**
 
 - libSystem.Native's `SystemNative_Write` (stdout), with `ConvertErrorPalToPlatform`,
   `ConvertErrorPlatformToPal` and `StrErrorR` on its error path;
-- 24 host imports (`Engine.Write`, the clocks, `RandomSeed`, `ThreadSpawn` and the `Fs` set);
-- the internal calls `String..ctor`, `SpanHelpers.memmove`/`memset` and `JsGlobalization.GetLocaleInfo`.
+- host imports (`Engine.Write`, the clocks, `RandomSeed`, `ThreadSpawn` and the `Fs` set);
+- the internal calls `String..ctor` and `SpanHelpers.memmove`/`memset`.
 
-**What changes from today.** Under SPEC 9, `System.Console` is the stock one: the old compiler's
-`Upstream/System.Console/Boundary` replacement goes. Its stdout write then arrives as a P/Invoke of
-`SystemNative_Write(fd, buf, len)`, which il2wasm's runtime implements over `Engine.Write`.
+System.Console is the stock one. Its stdout write arrives as a P/Invoke of `SystemNative_Write(fd, buf, len)`, which
+il2wasm's runtime implements over `Engine.Write` (section 7); the stock UTF-8 encoder path under it is rewritten by a pattern rule
+(`Lower/ConsoleIdiom.cs`, docs/IDIOMS.md); the stock IL is not modified.
 
 ## 7. Runtime-provided native libraries: the binding table
 
 `src/Il2Wasm/Upstream/System.Private.CoreLib/natives.txt` is copied into the framework directory as
-`il2wasm.natives.txt`. It tells the IL front end which of CoreLib's own methods stand behind a P/Invoke or an
-internal call.
+`il2wasm.natives.txt`. It tells the compiler which of CoreLib's own methods stand behind a P/Invoke or an internal
+call.
 
 Format: tab-separated lines; `#` starts a comment. Type names are metadata names (`Namespace.Type`, nested types after
 `/`). Every target is a static method of System.Private.CoreLib.
@@ -239,7 +213,7 @@ pinvoke       <module name>  <entry point>  <target type>  <target method>
 internalcall  <assembly>  <declaring type>  <method>  <target type>  <target method>
 ```
 
-**The front end's rule for a method with an ImplMap** (module M, entry point E: the ImplMap's import name, or the
+**The compiler's rule for a method with an ImplMap** (module M, entry point E: the ImplMap's import name, or the
 method's own name when that is empty):
 
 1. If a `pinvoke M E` row exists, the call is a direct call of the target. The marshalling around it is already IL
@@ -247,24 +221,24 @@ method's own name when that is empty):
    - The target's WASM signature equals the P/Invoke's: pointers, byrefs, `IntPtr`/`UIntPtr`, `nint` and function
      pointers are i32; an enum is its underlying type; the other primitives are themselves.
    - `BuildCoreLib bindings` checks every row and every stock P/Invoke against this rule.
-   - `SetLastError=true` needs nothing more from the front end. The generated stub reads
+   - `SetLastError=true` needs nothing more from the compiler. The generated stub reads
      `Marshal.GetLastSystemError()`, which is CoreLib's per-thread errno (`Interop.Sys.GetErrNo`), and the targets
      set that errno.
 2. If no row exists but a `library M` line does, the call throws `EntryPointNotFoundException`.
 3. If M is named nowhere, the call throws `DllNotFoundException`, and the build warns (SPEC 8).
 
-**The same mechanism serves packages' native WASM libraries later.** A package's library adds `library` and `pinvoke`
-lines whose targets are its WASM exports instead of CoreLib methods; the rule above stays the same.
+**The same mechanism serves packages' native WASM libraries.** A package's library adds `library` and `pinvoke`
+lines whose targets are its WASM exports instead of CoreLib methods; the rule above stays the same (docs/PACKAGES.md).
 
 **Internal calls.** A method with `MethodImplAttributes.InternalCall` in assembly A, type T, named N is bound by an
-`internalcall A T N` row in the same way. Without a row it is a build error where it is reached, as today's
+`internalcall A T N` row in the same way. Without a row it is a build error where it is reached, as
 `MissingCapability` is.
 
 **What is bound** (`BuildCoreLib bindings`: all 56 of the stock libraries' P/Invokes and internal calls bound, 0
 with a bad signature, 0 unbound):
 
 - **libSystem.Native, all 19 entry points**, in `Boundary/Natives/SystemNative.cs`. Each behaves as System.Native's C
-  does in the browser runtime, built with Emscripten 6.0.2:
+  does in the browser runtime, built with Emscripten:
   - errno uses Emscripten's numbers, with System.Native's two conversions and musl's messages (`Natives/Errno.g.cs`,
     made by `tools/gen-errno.mjs` from the runtime's and Emscripten's headers).
   - Write: descriptors 0 to 2 go to the engine's log import, other descriptors go to the host's files.
@@ -278,25 +252,24 @@ with a bad signature, 0 unbound):
   - Not reproduced: FS.mmap's EACCES for a shared writable map of a file not opened read-write. The host does not
     report how a descriptor was opened.
 - **libSystem.IO.Compression.Native, all 9 entry points**: deflate and inflate are ports of zlib-ng (section 7.1).
-- **System.Console's internal call** `ConsolePal.Clear` goes to the host import `console_clear`, as Mono calls the
-  console's own clear.
+- **System.Console's internal call** `ConsolePal.Clear` goes to the host import `console_clear`.
 - **The 11 JavaScript-interop internal calls** (`Natives/InternalCalls.cs`):
   - BindJSImportST, InvokeJSImportST, InvokeJSFunction, CancelPromise, ResolveOrRejectPromise and
     ReleaseCSOwnedObject are host imports (`js_*`) with the same arguments. The 41 `[JSImport]` methods reach
     JavaScript only through these. A host implements them as `dotnet.runtime.js` does, reading the
-    JSMarshalerArgument buffers in linear memory. **Today's hosts do not implement them: they throw.**
+    JSMarshalerArgument buffers in linear memory. **Today's hosts (host/engine.mjs) do not implement them: they
+    throw.**
   - RegisterGCRoot and DeregisterGCRoot are handles and nothing else, because there is no collector.
   - The three `[JSExport]` calls (BindAssemblyExports, GetAssemblyExport, AssemblyGetEntryPoint) throw
     PlatformNotSupportedException. That binding is the compiler's to make.
-- **CoreLib's `JsGlobalization.GetLocaleInfo`** (hybrid globalization). It now has a body, by replacing
+- **CoreLib's `JsGlobalization.GetLocaleInfo`** (hybrid globalization) has a body, by replacing
   `Interop.Locale.Mono.cs`. Under invariant globalization CultureData never calls it, as .NET's invariant mode never
   does; if called, it answers with the invariant culture's names (`Invariant Language##Invariant Country`) and no
   exception.
 
-**A behaviour change in CoreLib's own boundary.** The last P/Invoke error and errno were PAL codes before
-(`ConvertErrorPlatformToPal` was the identity). They are now Emscripten's numbers, as in the browser runtime.
-`Marshal.GetLastPInvokeError()` and `IOException.HResult` change accordingly. `Interop.Sys.GetErrNo` and `SetErrNo`,
-missing before, are the thread's errno.
+**The last P/Invoke error and errno are Emscripten's numbers**, as in the browser runtime, not PAL codes
+(`ConvertErrorPlatformToPal` is not the identity). `Marshal.GetLastPInvokeError()` and `IOException.HResult` follow.
+`Interop.Sys.GetErrNo` and `SetErrNo` are the thread's errno.
 
 ### 7.1 libSystem.IO.Compression.Native
 
@@ -312,24 +285,6 @@ altered version).
   CRC-32 and Adler-32.
 - The gzip header's OS byte is Emscripten's: 3, "Unix" (zutil.h's `OS_CODE`).
 
-**Verified** by `tests/CoreLibNatives` (`dotnet run -c Release`). Each case runs on .NET's own shipped
-`System.IO.Compression.Native` (zlib-ng 2.2.5, win-x64) and on the port, through the same PAL entry points with the
-same calls.
-
-- The cases cover:
-  - 6 kinds of data (zeros, random, text, runs, mixed, periodic);
-  - 10 sizes from 0 to 300,000 bytes;
-  - levels 0 to 9 and all 5 strategies;
-  - windowBits -15, 15, 31, -9 and 12;
-  - three call patterns: DeflateStream's, and random input and output chunks with sync, full, partial and block
-    flushes.
-- **Result: 30,690 deflate cases identical.** That is 611,069,290 compressed bytes and 893,536 calls. In each case
-  every return code, `avail_in`, `avail_out` and `msg` was the same.
-  - The one byte compared differently is the gzip header's OS byte, by design: 10 on Windows, 3 on Emscripten.
-  - x64's SIMD variants of compare256 and longest_match give the generic code's matches on this whole corpus. So the
-    desk is a sound oracle for the browser build here.
-- CRC-32 is checked against `CompressionNative_Crc32`, including zlib-ng's rule that a null buffer gives 0.
-
 **Inflate is zlib-ng 2.2.5's too, ported** (`Natives/ZLibNgInflate.cs`, with the licence notice, marked as an
 altered version).
 
@@ -338,30 +293,19 @@ altered version).
 - zlib-ng's chunked copies (chunkcopy_safe, CHUNKCOPY, CHUNKMEMSET, CHUNKUNROLL) become byte copies. Each writes the
   bytes that an LZ77 copy of that length and distance gives.
 
-**Verified** with the same harness, against native `CompressionNative_Inflate*`. The inputs are every stream the
-deflate corpus produced, each read eight ways:
+**Verified** by `tests/CoreLibNatives` (`dotnet run -c Release`). Each case runs on .NET's own shipped
+`System.IO.Compression.Native` (zlib-ng 2.2.5, win-x64) and on the port, through the same PAL entry points with the
+same calls, and compares every return code, `avail_in`, `avail_out` and `msg`.
 
-- as DeflateStream reads (8192-byte input, 4096-byte output);
-- with random input and output sizes and flushes (Z_SYNC_FLUSH, Z_FINISH, Z_BLOCK);
-- auto-detected (windowBits 47);
-- truncated at a random point;
-- with bytes after the stream;
-- with 1 to 3 bits flipped, four times over.
-
-**Result: 72,240 inflate runs identical.** That is 2,568,441,758 output bytes and 833,572 calls. In each call the
-return code, `avail_in`, `avail_out` and `msg` matched native.
-
-18 distinct error messages came up, each matching native:
-- header crc mismatch, incorrect data check, incorrect header check, incorrect length check;
-- invalid bit length repeat, invalid block type, invalid code -- missing end-of-block, invalid code lengths set;
-- invalid distance code, invalid distance too far back, invalid distances set;
-- invalid literal/length code, invalid literal/lengths set, invalid stored block lengths;
-- invalid window size, too many length or distance symbols, unknown compression method, unknown header flags set.
-
-The old managed inflater, `ZLibInflate.cs`, is removed from CoreLib.
-
-**The browser pack's own wasm libz.a was not needed as an oracle.** No case differed between the desk's x64 zlib-ng
-and the port.
+- Deflate: 6 kinds of data (zeros, random, text, runs, mixed, periodic), 10 sizes from 0 to 300,000 bytes, levels 0 to
+  9, all 5 strategies, windowBits -15, 15, 31, -9 and 12, and three call patterns (DeflateStream's, and random input
+  and output chunks with sync, full, partial and block flushes). 30,690 cases were identical. The one byte that differs
+  is the gzip header's OS byte, by design: 10 on Windows, 3 on Emscripten. x64's SIMD variants of compare256 and
+  longest_match give the generic code's matches on this corpus, so the desk is a sound oracle for the browser build.
+- Inflate: every stream the deflate corpus produced, each read eight ways (as DeflateStream reads; with random chunk
+  sizes and flushes; auto-detected with windowBits 47; truncated; with bytes after the stream; with 1 to 3 bits
+  flipped, four times over). 72,240 runs were identical, with 18 distinct error messages, each matching native.
+- CRC-32 is checked against `CompressionNative_Crc32`, including zlib-ng's rule that a null buffer gives 0.
 
 ### 7.2 errno tests
 
@@ -373,10 +317,3 @@ and the port.
 
 The SystemNative_* methods themselves call host imports, so they are not run under .NET. They are compiled into
 CoreLib and their bindings are checked by `BuildCoreLib bindings`.
-
-## Known gaps (library cases of the NetWasm suite)
-
-- **System.Security.Cryptography**: no native crypto provider is bound, so `AesGcm.IsSupported` and `AesCcm.IsSupported` are false (desktop: true); NetWasm ships managed AES-GCM and AES-CCM. A managed implementation (and the hash and asymmetric fixtures that follow from it) is a feature to build, not a compiler bug. Skipped for now (2026-11-29).
-- **System.Data.Common** schema output (`DataSet.GetXmlSchema` writes `msdata:MinimumCapacity` and the like through `TypeDescriptor.GetProperties(table)`): the stock library reads the properties through reflection on the table object, which the type flow cannot name, and `RequiresUnreferencedCode` code is not followed by ILLink either. NetWasm replaces that code with reflection-free property tables (its `DataSchemaProperties.cs`). A project that needs it sets `Il2WasmKeepMetadata` for System.Data.Common; the suite does not.
-- **System.Net.Mail** (`SmtpClient`): `new SmtpClient()` reads `IPGlobalProperties.GetIPGlobalProperties().HostName`, and the stock browser-wasm System.Net.NetworkInformation throws PlatformNotSupportedException ("Operation is not supported on this platform"), so even pickup-directory delivery fails in the constructor (a gap in the stock assembly, not a compiler bug; what comes after the constructor is untested). Network delivery needs System.Net.Sockets, which the stock browser-wasm build also refuses ("System.Net.Sockets is not supported on this platform"): sockets would have to come from host imports (SPEC 8).
-- **System.Xml.Serialization.XmlSerializer** over the program's own types: with dynamic code unsupported (IsDynamicCodeSupported false, as NativeAOT) .NET itself uses its reflection-only serializers; forcing that mode on desktop .NET (`XmlSerializer.Mode = ReflectionOnly`) gives the same two differences the NetWasm cases show (a primitive serializer accepts a root element of another name; an `XmlSerializer` subclass overriding CreateWriter/CreateReader throws ArgumentNullException for `type`). Not a reflection bug; the cases expect the compiled-serializer behaviour of desktop.

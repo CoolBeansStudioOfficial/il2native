@@ -1,4 +1,4 @@
-// What a compaction loop's move would cost without its two counts (docs/history/AUDIT.md A3.5, "The counted move"): the churn
+// What a compaction loop's move would cost without its two counts: the churn
 // scene's loop over an array of 19,392 particles made in order, the first 400 dead and held elsewhere, so that every
 // survivor moves 400 slots down (no free). Three ways: no store; the counted store `a[w++] = p` (a count for the new
 // slot, one taken from what the slot held); and the store a proof of "moved, not copied" would leave: the reference

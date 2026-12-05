@@ -1,4 +1,4 @@
-// Owned arrays (section 4.3, docs/history/FINISH.md stream J): a field whose arrays are filled while only their maker knows
+// Owned arrays (section 4.3): a field whose arrays are filled while only their maker knows
 // them and never written once handed over takes them out of the cycle graph (Roslyn's green nodes and their child
 // arrays, against the builders' arrays of the same type). The nodes below are built that way and are no group's; each
 // near miss writes its array some other way after it is handed over, builds the cycle that makes possible, and must

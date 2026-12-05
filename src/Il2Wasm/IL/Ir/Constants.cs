@@ -88,7 +88,7 @@ public static class Constants
         if (name == "NoThreads") return Il2Wasm.IL.Lower.IlCompiler.NoThreads ? 1 : 0;
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
-        // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 13, Q1-Q3: the drop check stays, the run-time
+        // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 11, Q1-Q3: the drop check stays, the run-time
         // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
         // cuts it. All on; IL2WASM_NO_DROP_CHECK=1, IL2WASM_NO_OWNED_CHAIN=1, IL2WASM_NO_CHAIN_WALK=1 and IL2WASM_NO_NODE_PATH=1
         // turn each off, to measure)

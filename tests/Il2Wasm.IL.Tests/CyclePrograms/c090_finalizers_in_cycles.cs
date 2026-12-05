@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/090_finalizers_in_cycles.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/090_finalizers_in_cycles.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // Objects that refer to each other and die together: each finalizer runs while what its object refers to is still
 // there (section 4.3: a cycle is freed with nothing a program can tell from .NET, a finalizer included).
 using System;

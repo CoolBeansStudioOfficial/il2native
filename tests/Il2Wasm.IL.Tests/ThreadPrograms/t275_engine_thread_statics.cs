@@ -1,5 +1,5 @@
 // live: 0
-// Ported from tests/Conformance/275_engine_thread_statics.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
+// Ported from tests/Conformance/275_engine_thread_statics.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md section 6).
 // Threads (section 4.5): a static that only the engine thread's code names is that thread's own (its objects are
 // counted as in a program without threads), and a static that a worker's code names is every thread's: the pallets
 // below live in statics only Main's code touches, the crates in statics the workers store and read too: a crate made

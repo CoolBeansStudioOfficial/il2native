@@ -1,7 +1,7 @@
 # The Invisible API's first slice
 
 A small multiplayer-style game in plain C# and an il2wasm plugin that turns it into a server's view of it without
-changing the game (docs/history/FINISH.md 9.4, requirement 3).
+changing the game (SPEC 11.1).
 
 - `Game/Arena.cs`: players keyed by id (position, velocity from input, health, a fire cooldown, all private), a coin
   inventory keyed by player, a grid of claimed cells, a wave timer. Exports `join`, `input`, `tick`, `dump`.

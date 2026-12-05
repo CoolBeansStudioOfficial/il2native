@@ -1,5 +1,5 @@
 // live: 0
-// Ported from tests/Conformance/276_captured_locals_between_threads.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
+// Ported from tests/Conformance/276_captured_locals_between_threads.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md section 6).
 // Threads (section 4.5): what a thread's lambda captures is handed to that thread. A captured local holds what the
 // writes of it in the declaring body store, each of them: here a local of type object and one of a base class, both
 // assigned twice (the second time inside a lambda), read by workers while the main thread counts the same objects.

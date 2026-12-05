@@ -48,5 +48,35 @@ iterations have run when the loop is half done), the exception path, and System.
 `XElement` and `XDocument.Parse`, all against .NET. With `IL2WASM_NO_WEAK_IDIOM=1` or `IL2WASM_WEAK_IDIOM_BREAK=1`
 the test fails.
 
-**Touched outside the rule's file.** `Ir/Importer.cs` (one line at the end of `Run`). Nothing in `Memory/Plan.cs`
-or `Memory/Borrows.cs`: the plan already counts a `Var` and honours `GC.KeepAlive`.
+## Spans over arrays made in a loop (`IL2WASM_NO_SPAN_KEEPERS`)
+
+**Shape.** A span variable stored from an array made in a loop body, as `Number.NumberToStringFormat` grows its buffer:
+`d = stackalloc int[4]; ... var bigger = new int[2 * d.Length]; d.CopyTo(bigger); d = bigger;`.
+
+**Why.** A span holds no count; its array's count is the creating node's, and in a loop that node is one value for
+every iteration. The array of the iteration before would be let go at the node, before the copy that still reads it
+through the span variable.
+
+**Lowering.** Each such array is kept in a variable of its own; a counted store releases the one it held, so the old
+array lives until the span variable names the new one.
+
+## Bulk copies (`IL2WASM_NO_BULK_IDIOM`)
+
+**Shape.** The runtime's whole-object copy between `Rt.BulkEnter` and `Rt.BulkExit` (`MemberwiseClone`): the bytes go
+through `Rt.AddressOf(o)`, then `Rt.RetainContents` counts the references the copy now holds.
+
+**Why.** Until the count is taken the copy's references are the original's alone. The original's last use as an object
+is the `AddressOf`, so an owned entry would release it there, and its contents with it, and `RetainContents` would count
+freed objects.
+
+**Lowering.** Each object whose address the region takes is kept alive to the region's end with the call
+`GC.KeepAlive` makes.
+
+## The UTF-8 encoder (`IL2WASM_NO_CONSOLE_IDIOM`)
+
+A pattern rule in `Lower/ConsoleIdiom.cs`, not in `Idioms.cs`, and a size rule rather than a counting one. A call of
+`Encoder.GetBytes(ReadOnlySpan<char>, Span<byte>, bool)` becomes a call of `Il2Wasm.Runtime.Utf8Encoder.GetBytes`, which
+writes the same bytes, when the round's facts prove the program constructs only the stock UTF-8 encodings with their
+replacement fallback and sets no fallback. `Console.Out` and `Console.Error` are writers of that shape, as is any other.
+A program with another encoding takes the stock path. The rule matches the signature, not a library method by name, and
+the library's IL stays as it is. The tests are f100 to f107.

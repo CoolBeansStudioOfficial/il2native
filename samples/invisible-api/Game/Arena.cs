@@ -1,4 +1,4 @@
-// A small multiplayer-style game in plain C#: the Invisible API's first slice (docs/history/FINISH.md 9.4) compiles it with a
+// A small multiplayer-style game in plain C#: the Invisible API's first slice compiles it with a
 // plugin (../Plugin/InvisiblePlugin.cs) and runs it as a server would. Nothing here knows about the plugin: the game
 // is compiled the same way with or without it, and .NET runs it without the plugin as the oracle.
 //

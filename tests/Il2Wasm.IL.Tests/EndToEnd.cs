@@ -186,7 +186,7 @@ static class EndToEnd
     public static void RunFramework(Checks c) =>
         RunPrograms(c, "FrameworkPrograms", "end to end on the IL CoreLib: FrameworkPrograms against .NET", all: false);
 
-    /// <summary>The old suite's cycle tests (CyclePrograms/*.cs, docs/MEMORY-IR.md S2), run like FrameworkPrograms. Only
+    /// <summary>The old suite's cycle tests (CyclePrograms/*.cs, docs/MEMORY-IR.md section 5), run like FrameworkPrograms. Only
     /// with the filter "cycles", so the default run is unchanged. "// live: n" counts the objects of the program's own
     /// types left at exit (the owner's ruling of 2026-11-28, MEMORY-IR's S1 bar: types defined in the test program, not
     /// the library's, whose statics differ from .NET's by design): 0, but for what the program's statics hold; and the
@@ -194,7 +194,7 @@ static class EndToEnd
     public static void RunCycles(Checks c) =>
         RunPrograms(c, "CyclePrograms", "cycle groups: CyclePrograms (the old suite's cycle tests) against .NET", all: true, programTypes: true);
 
-    /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md S3), run like FrameworkPrograms, by
+    /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md section 6), run like FrameworkPrograms, by
     /// the filter "threads" (all) or a program's name.</summary>
     public static void RunThreads(Checks c, string only) =>
         RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only, programTypes: true);

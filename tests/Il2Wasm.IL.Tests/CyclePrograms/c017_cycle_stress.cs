@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/017_cycle_stress.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/017_cycle_stress.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // Random mutation of a cyclic object graph (section 4.3): arena merges, uncounted references being overwritten, sweeps
 // of long-lived arenas. The program's view of the graph must stay exactly .NET's.

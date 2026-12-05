@@ -1,6 +1,6 @@
 // live: 1
 // (what its statics and its lambdas' cache keep: the rest is freed)
-// Ported from tests/Conformance/023_concurrent.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
+// Ported from tests/Conformance/023_concurrent.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md section 6).
 using System;
 using System.Collections.Concurrent;
 using System.Linq;

@@ -36,7 +36,7 @@ namespace Il2Wasm.Wasm;
 /// stack at the count of a type that is known, and no other call in the loop that comes back (then the values are
 /// in memory anyway, and nothing is done); not a container's own end (a destroy function: its values' last
 /// references are the usual case).
-/// OFF unless IL2WASM_COLD_EXITS=1. What it gives and takes (docs/history/AUDIT.md A3.5, "The churn loop, round 5"): the
+/// OFF unless IL2WASM_COLD_EXITS=1. What it gives and takes: the
 /// counted store of tools/churn-count.cs 45.7-46.3 us a frame to 40.5-41.1 (the counts by hand without a call
 /// 40.7-42.3), a range cleared whose objects do not end 14.8 to 10.5; but every turn that leaves L pays for it (the
 /// loop's values through three loop tops, 5 to 7 ns), so a loop whose other path is taken once in 4 to 50 turns is 3

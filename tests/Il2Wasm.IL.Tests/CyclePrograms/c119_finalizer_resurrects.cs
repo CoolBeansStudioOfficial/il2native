@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/119_finalizer_resurrects.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/119_finalizer_resurrects.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // A finalizer that stores `this` where the program can reach it: the object lives on, with its fields, and is not
 // finalized a second time unless it asks to be (GC.ReRegisterForFinalize).
 using System;

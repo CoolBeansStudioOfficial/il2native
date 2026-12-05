@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/127_everything_is_freed.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/127_everything_is_freed.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // Objects held every ordinary way, then let go: each kind must be gone afterwards (counted by finalizers, as .NET's
 // collector leaves none). Cycles of every shape among them: parent links, events, closures, collections that hold
 // their owner, structs with references, tasks and their continuations.

@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/016_cycles.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/016_cycles.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // Reference cycles (section 4.3): objects that point at each other live in arenas. Behaviour must not change.
 using System;
 using System.Collections.Generic;

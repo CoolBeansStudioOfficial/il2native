@@ -1,7 +1,6 @@
 #!/bin/bash
 # Live objects per type at exit under .NET for hello world and tools/bench's kernels, each a program of its own
-# (tools/bench/Programs.cs plus a Main that runs one kernel once and prints its checksum, the programs docs/history/S1-BARS.md
-# measures), for tools/il-rcstats.mjs live --oracle.
+# (tools/bench/Programs.cs plus a Main that runs one kernel once and prints its checksum), for tools/il-rcstats.mjs live --oracle.
 # Runs .NET programs (a machine set aside for that): bash tools/il-live-oracle/run-kernels.sh [kernel...]
 # Each result is printed as "== <name>" (hello, k_<kernel>) then its JSON line.
 set -e

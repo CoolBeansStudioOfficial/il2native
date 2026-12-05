@@ -8,7 +8,7 @@ namespace Il2Wasm.IL.Ir;
 /// through the address; the JIT's and NativeAOT's importers do the same). IL reads a field of a struct value with
 /// `ldarg a; ldfld X` or `ldloc v; ldfld X`: the value is a copy of the whole struct in the frame (a struct value is
 /// one, VK.Struct), and the field is read from the copy. In `Vec3 operator+(Vec3 a, Vec3 b) => new(a.X + b.X, ...)`
-/// that is six copies of 24 bytes for six reads of 8 (docs/history/S1-BARS.md, the NBody profile).
+/// that is six copies of 24 bytes for six reads of 8.
 ///
 /// When the instruction that made the struct value is the one just before the ldfld (nothing in between can write
 /// the struct's storage), and nothing else uses the value (it is not on the stack again, nor in a variable), the

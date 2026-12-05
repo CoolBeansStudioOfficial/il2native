@@ -1,6 +1,6 @@
 # Static constructor preinitialization, static-field facts, and non-null returns
 
-Written 2026-11-29 on `claude/preinit` (from main 2ecda56b). The model is NativeAOT's
+The model is NativeAOT's
 `src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/TypePreinit.cs` (MIT, Copyright (c) .NET Foundation): a type's static
 constructor is interpreted at compile time when that is safe, and its statics become data. The code is
 `src/Il2Wasm/IL/Lower/Preinit/` (Values.cs, Interp.cs, Manager.cs, Emit.cs) and is attributed in each file.
@@ -45,7 +45,7 @@ constructor is interpreted at compile time when that is safe, and its statics be
 - `ProgramFacts.NotePreinitStore`: each instance field of each object the compile-time run left in the data meets its value
   into the round's field facts, as a store in code that ran would (a field only the interpreted constructors stored is not
   read as its default).
-- **Non-null returns** (`Reach/NonNullReturns.cs`, docs/history/netwasm-survey.md section 10 rule (a)): a method that returns a
+- **Non-null returns** (`Reach/NonNullReturns.cs`): a method that returns a
   reference parameter (or `this`) after dereferencing it on every path to the return returns non-null; handler entries assume nothing.
   `ConsoleEncoding.RemovePreamble(encoding)` reads `encoding.Preamble` before `return encoding`, so the console's writer
   never takes `UTF8NoBOM` and the throwing UTF-8 encoding is not constructed: the console idiom's proof
@@ -58,6 +58,7 @@ constructor is interpreted at compile time when that is safe, and its statics be
 | `IL2WASM_NO_PREINIT=1` | nothing is preinitialized (every cctor lazy, no facts from it) |
 | `IL2WASM_NO_PREINIT_FACTS=1` | preinitialize, give the constant propagation no static or field facts from it |
 | `IL2WASM_NO_NONNULL_RETURNS=1` | no non-null return inference |
+| `IL2WASM_NO_PREINIT_INLINE=1` | the IR inliner does not treat a preinitialized type's static constructor as already run |
 | `IL2WASM_PREINIT_ONLY=text` | only types whose name contains the text (bisecting) |
 | `IL2WASM_PREINIT_TRACE=file` | each type's outcome and the reason for each one left lazy (with the first frames of the interpretation) |
 | `IL2WASM_PREINIT_STATS=1` | the count of static constructors preinitialized and left lazy, objects and blocks in the data |
@@ -68,8 +69,7 @@ constructor is interpreted at compile time when that is safe, and its statics be
 calls on data objects, generics, order), f111_preinit_lazy (a throwing constructor and its `TypeInitializationException` twice,
 an effect seen in order, state that changes before the constructor would run, the instruction limit, a finalizer, a cycle-capable
 type), f112_preinit_facts (what the facts may and may not say, statics written, fields changed and by reference),
-f113_preinit_memory (immortal objects shared, stored, replaced, copied, weak, locked), f114_nonnull_returns. The console idiom's
-tests are f100-f107 (renamed from f70-f77).
+f113_preinit_memory (immortal objects shared, stored, replaced, copied, weak, locked), f114_nonnull_returns.
 
 ## 5. Not done, and why
 
@@ -77,7 +77,5 @@ tests are f100-f107 (renamed from f70-f77).
   string stays lazy (`string.Split`, `AsSpan`, `Join`, a `StringBuilder`); nor are `Dictionary` with string keys (the hash),
   `Array.Copy`, delegates, `Type` objects in statics.
 - A cycle-capable type's objects could be data with the arena prefix; they are lazy.
-- The inliner still treats a call that would run a cctor, and a static load of a type with one, as it did (`Ir/Inline.cs`
-  TriggersCctor and Effect.MayThrow): a preinitialized type would allow more inlining.
 - Facts are static values and fields, not per-object facts: a field of an object in the data that code changes afterwards
   is `Bottom` as soon as one store differs.

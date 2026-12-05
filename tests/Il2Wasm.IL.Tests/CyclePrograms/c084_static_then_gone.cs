@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/084_static_then_gone.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/084_static_then_gone.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // A tree held by a static and then let go: its nodes refer to each other in cycles (parent links), and a static is
 // only one more reference: when it is cleared the tree goes (section 4.3: nothing that was once in a static is kept).

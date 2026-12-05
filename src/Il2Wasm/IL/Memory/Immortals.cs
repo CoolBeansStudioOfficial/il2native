@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Memory;
 
-// Immortal roots (IL2WASM_IMMORTAL_ROOTS=0 turns it off; docs/MEMORY-IR.md section 13's persistent-context idea, in the sound form): an object the
+// Immortal roots (IL2WASM_IMMORTAL_ROOTS=0 turns it off; docs/MEMORY-IR.md section 11's persistent-context idea, in the sound form): an object the
 // entry method makes once and holds to its end. A reference to it never closes a garbage cycle, since the object is never garbage: so its
 // type is left out of the groups graph (no edges in the cycle search through it: stores of it and into it merge no arenas), and the
 // allocation marks it immortal (a count of -1: no retain or release changes it, nothing frees it). What it holds stays counted as any

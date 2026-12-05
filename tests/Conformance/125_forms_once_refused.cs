@@ -1,4 +1,4 @@
-// Forms the compiler once answered with "not supported yet" (docs/history/AUDIT.md A5.1), each used the ordinary way.
+// Forms the compiler once answered with "not supported yet", each used the ordinary way.
 using System;
 using System.Collections;
 using System.Collections.Generic;

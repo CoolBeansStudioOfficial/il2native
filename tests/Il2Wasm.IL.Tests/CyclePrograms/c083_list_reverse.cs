@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/083_list_reverse.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/083_list_reverse.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // A singly linked list reversed in place, and lists whose links are rewritten while variables walk them: each node
 // is in turn the holder and the held, so which node owns which turns round at every store (section 4.3).

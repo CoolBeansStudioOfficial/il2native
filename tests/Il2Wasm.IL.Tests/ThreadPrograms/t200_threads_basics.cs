@@ -1,6 +1,6 @@
 // live: 1
 // (what its statics and its lambdas' cache keep: the rest is freed)
-// Threads in the IL front end (docs/MEMORY-IR.md S3): a volatile flag and Volatile.Read/Write spun on by two threads,
+// Threads in the IL front end (docs/MEMORY-IR.md section 6): a volatile flag and Volatile.Read/Write spun on by two threads,
 // a lock taken by four, a static constructor raced by four threads (it runs once, the others wait for it), [ThreadStatic]
 // statics each thread's own (references in them let go when the thread ends: counted by finalizers), Task.Run results
 // and an async method's, every object freed once all is let go.

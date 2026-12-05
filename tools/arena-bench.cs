@@ -1,4 +1,4 @@
-// Arena operations as Roslyn's red nodes meet them (docs/history/FINISH.md stream N): a tree of cycle-capable nodes, each made
+// Arena operations as Roslyn's red nodes meet them: a tree of cycle-capable nodes, each made
 // lazily by its parent into one of the parent's child slots (a red node's child cache) and holding its parent in a
 // readonly field set at construction, walked again and again by an iterator whose state holds the current node, by a
 // stack of structs that hold nodes (SyntaxNodeOrToken's shape), and by a visitor that keeps nodes in locals. Every

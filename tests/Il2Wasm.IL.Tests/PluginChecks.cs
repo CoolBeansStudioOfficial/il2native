@@ -9,7 +9,7 @@ using InvisibleApi;
 namespace Il2Wasm.IL.Tests;
 
 /// <summary>Plugins (SPEC 11.1, interface version 8, docs/PLUGINS.md): the Invisible API's first slice
-/// (samples/invisible-api, docs/history/FINISH.md 9.4), the game compiled from IL by il2wasm with the plugin, played from the
+/// (samples/invisible-api), the game compiled from IL by il2wasm with the plugin, played from the
 /// script by the driver, against .NET playing the same game without the plugin.
 ///  - the plugin's classification of every write (samples/invisible-api/expected-writes.txt), everything registered
 ///    before the compile and the plugin run once;

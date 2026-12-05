@@ -1,5 +1,5 @@
 // live: 0
-// Ported from tests/Conformance/279_private_work_and_handed_results.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
+// Ported from tests/Conformance/279_private_work_and_handed_results.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md section 6).
 // Threads (section 4.5): each worker builds a world of its own (a list of structs that hold references, grown and
 // cut, so the list's storage moves them: Buffer.Memmove; a tree with parent links; a slot only ever stored null)
 // and hands the main thread one result object through an array its lambda captures. The worlds are each thread's

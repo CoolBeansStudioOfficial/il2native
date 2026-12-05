@@ -1,4 +1,4 @@
-// The Invisible API's first slice (docs/history/FINISH.md 9.4) as an il2wasm plugin against interface version 8 (the IL front
+// The Invisible API's first slice as an il2wasm plugin against interface version 8 (the IL front
 // end's: docs/PLUGINS.md). It reads a game written in plain C# (../Game/Arena.cs), compiled to IL, and turns it into a
 // server's view of it without changing the game:
 //

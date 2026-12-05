@@ -1,6 +1,6 @@
 # Projects, packages and native libraries
 
-How a .NET project, its NuGet packages and its P/Invokes reach a module (SPEC 8, docs/IL-FRONTEND.md step 8).
+How a .NET project, its NuGet packages and its P/Invokes reach a module (SPEC 8).
 
 ## 1. A project as input
 
@@ -59,7 +59,8 @@ Link time and run time:
   `DllNotFoundException`, as .NET does when the library is missing; each with a build warning naming the library
   (SPEC 8). A signature the declaration does not marshal to is an `EntryPointNotFoundException` too.
 
-Known limit: a library with a stack of its own is callable from the main thread only for now.
+Known limit: a library with a stack of its own is callable from the main thread only; a call from a worker stops with
+an error naming the library (`host/natives.mjs`).
 
 ## 3. The stock pack's own native shims
 
@@ -77,7 +78,10 @@ none). A program's own libraries come from its packages, as in section 2.
 - `native`: `tests/Packages/PInvokeProbe`: scalars, bool, char, strings, arrays, `ref`, structs by value and result,
   pointers, `LibraryImport`, a missing entry point and a missing library.
 - `managed`: `tests/Packages/PackagesProbe`: System.Collections.Immutable from NuGet.
-- `json`: `tests/Packages/JsonProbe`: Newtonsoft.Json. Opt-in: its compile exceeds 8 GB today.
+- `json`: `tests/Packages/JsonProbe`: Newtonsoft.Json. Opt-in: its compile needs over 8 GB (the tool's own note).
+- `stj`: `tests/Packages/SysJsonProbe`: System.Text.Json with its source generator.
+- `markdig`, `di`, `diopen`: `tests/Packages/MarkdigProbe`, `DiProbe`, `DiOpenProbe`: Markdig and dependency
+  injection (the latter over open generics, which use shared canonical code: docs/IL-FRONTEND.md section 4).
 
 The oracle runs on Windows, so the probes avoid what differs by OS (ANSI strings past ASCII, exception messages).
 

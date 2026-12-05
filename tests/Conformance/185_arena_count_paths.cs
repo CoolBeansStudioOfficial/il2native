@@ -1,5 +1,5 @@
 // A member's first and last outside reference, and the stores into members' slots, in each case their usual path
-// leaves to the full one (docs/history/FINISH.md stream N: the usual cases are written without calls): a member that is not
+// leaves to the full one: a member that is not
 // owned (the check at the drop), the arena's last member referred to from outside, a member nothing inside refers to
 // any more, an arena merged into another, a member with a failed check's note, members with up-references below them,
 // stores by address into fields and array elements. After each part is let go, a collection: what .NET frees must be

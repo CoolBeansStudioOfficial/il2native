@@ -1,4 +1,4 @@
-// What the particles that end inside the churn scene's loop cost it (docs/history/AUDIT.md A3.5, "The churn loop, round 5"):
+// What the particles that end inside the churn scene's loop cost it:
 // the scene as tools/frames/Frames.cs has it, and the same scene with every particle also held by a second list
 // that is cleared outside the timed loop (after it, every frame): the same births, the same moves, the same branch
 // taken for the same particles, but no particle's last reference is the slot written over. Then the scene with

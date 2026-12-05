@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/085_clear_releases.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/085_clear_releases.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // Array.Clear, List.Clear, Span.Clear and RemoveRange let go of what the elements referred to (section 4: an object
 // is destroyed when its last reference goes, and a cleared element is a reference gone).

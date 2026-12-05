@@ -10,7 +10,7 @@ using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Lower;
 
-// IL2WASM_IL_WORKLIST=1: the program's facts by one monotone worklist instead of rounds (docs/COMPILE-SPEED.md).
+// IL2WASM_IL_WORKLIST=1: the program's facts by one monotone worklist instead of rounds.
 // The worklist reaches the program from its roots with the facts as they stand, each read starting from the optimistic
 // end (RoundFacts.Optimistic): an argument no call has given is Top, a field of a class no object was made of is Top, a
 // slot nothing implements yet is the empty set. A method's import records what it read; when a fact changes, the

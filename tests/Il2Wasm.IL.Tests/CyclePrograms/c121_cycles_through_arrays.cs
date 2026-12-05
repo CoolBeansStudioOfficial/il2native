@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/121_cycles_through_arrays.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/121_cycles_through_arrays.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // References between objects that can form cycles, held in array elements and in objects with many fields, stored
 // while the holder is reachable from a static and taken out after it no longer is, in every order.

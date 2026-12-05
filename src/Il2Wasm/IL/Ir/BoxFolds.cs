@@ -9,7 +9,7 @@ namespace Il2Wasm.IL.Ir;
 /// type's box that only feeds a test or an unbox is no object at all. Generic code over a value-type T writes these
 /// shapes: `(int)(object)left` in GenericArraySortHelper&lt;T&gt;, `x != null` in GenericEqualityComparer&lt;T&gt; and
 /// GenericComparer&lt;T&gt;, `value is int i` in pattern matches. Each one was an allocation and a release per
-/// comparison (docs/history/S1-BARS.md, cause 1).
+/// comparison.
 ///
 /// The rules (each exact, ECMA-335 III.4.1, III.4.3, III.4.6, III.4.33):
 ///   - box T then unbox.any T (the same type) is the value. For a Nullable&lt;T&gt; too: its box is null or a T's box,

@@ -1,4 +1,4 @@
-// Ported from tests/Conformance/128_stores_by_address.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md S2).
+// Ported from tests/Conformance/128_stores_by_address.cs (the old suite): the same program, for the cycle groups (docs/MEMORY-IR.md section 5).
 // live: 0
 // References stored through a ref, a span, the library's own element moves and Interlocked into objects that refer
 // to each other: every such store counts as the store through the object would, and nothing is left afterwards.

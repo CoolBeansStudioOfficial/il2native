@@ -25,7 +25,7 @@ public enum IntrinsicWrites : byte
     /// <summary>A raw clear of memory that holds no counted reference (SpanHelpers.ClearWithoutReferences: its callers
     /// call it only when RuntimeHelpers.IsReferenceOrContainsReferences, which lowering answers with Kinds.Counted, or
     /// ObjectHasReferences says so): it writes no key a borrow, a persistent static or a type set reads, since those
-    /// are all of counted references. The trust boundary is in docs/history/AUDIT.md. IL2WASM_NO_CLEAR_NO_REFS=1: Wild.</summary>
+    /// are all of counted references. The trust boundary: docs/TRUST-BOUNDARY.md. IL2WASM_NO_CLEAR_NO_REFS=1: Wild.</summary>
     NoReferences,
 }
 
@@ -45,7 +45,7 @@ public readonly record struct IntrinsicSignature(IntrinsicWrites Writes, bool Re
     public static readonly IntrinsicSignature Unknown = new(IntrinsicWrites.Wild, true, false);
 }
 
-/// <summary>The hand table of the compiler's intrinsics (docs/CORELIB-INTRINSICS.md): the 220 methods marked
+/// <summary>The hand table of the compiler's intrinsics (docs/CORELIB-INTRINSICS.md): the methods marked
 /// <c>[Il2Wasm.Runtime.Intrinsic]</c>, keyed as <c>IlCompiler.TryIntrinsic</c> dispatches them ("Type.Method"), the
 /// upstream methods <c>IlCompiler.TryUpstreamIntrinsic</c> replaces by name (Runtime2.cs's list, keyed by full type
 /// name), and Activation.cs's RuntimeType cases. Each entry states what the lowering case at IlCompiler.cs:660-904
@@ -74,7 +74,7 @@ public static class IntrinsicSignatures
         return d;
     }
 
-    /// <summary>The [Il2Wasm.Runtime.Intrinsic] methods (220: CORELIB-INTRINSICS.md 1A), plus Rt.TypeNameById
+    /// <summary>The [Il2Wasm.Runtime.Intrinsic] methods (CORELIB-INTRINSICS.md 1A), plus Rt.TypeNameById
     /// (IlCompiler.cs:892), keyed "Type.Method" (all overloads of a name share one case, as in TryIntrinsic).</summary>
     static readonly Dictionary<string, IntrinsicSignature> s_il2wasm = Table(
         // ---- Mem (19): loads, size and grow are pure; stores, copy and fill write raw memory

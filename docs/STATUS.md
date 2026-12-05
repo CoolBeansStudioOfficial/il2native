@@ -17,8 +17,7 @@ WebAssembly build, with no frame spikes; the compiler self-hosts.
 
 ## State on main
 
-Figures are from the last measured runs: docs/history/FINISH.md's 2026-12-04 entries and the finish-frontend-4 merge
-(d993e472).
+Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 merge, d993e472).
 
 | Check | Result |
 |---|---|
@@ -52,8 +51,12 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
 3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
    mode is a measurement mode, not shipped.
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
-   docs/history/FINISH.md). Also open: MSBuild restore in the browser.
-5. **Known flake:** c127 sometimes reports a leak because the heap check sees a LifoBlockerNode while threads are
+   tests/Godot/*/README.md). Also open: MSBuild restore in the browser.
+5. **Finalizer thread identity (SPEC 4.4) is not implemented.** Inside an inline finalizer, `Thread.CurrentThread`
+   should report a finalizer thread (ManagedThreadId 2, its own thread statics). A finalizer that would block on a lock
+   the interrupted code holds, or that lets an exception escape, should be reported to the host and end the instance.
+   None of this exists yet (docs/MEMORY-IR.md 6.9).
+6. **Known flake:** c127 sometimes reports a leak because the heap check sees a LifoBlockerNode while threads are
    still running at exit.
 
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
@@ -113,7 +116,7 @@ the framework build, the IL tests in default and checked mode, and cycles and th
 | `tests/Conformance`, `tests/Load`, `tests/selfhost/csc` | The old suite's programs: an oracle still to port (tests/Conformance/README.md). |
 | `samples/` | `publish-hello` (the MSBuild target) and `invisible-api` (a plugin that rewrites a game into a server's view of it). |
 | `tools/` | Measurement, suites, the corelib build (`BuildCoreLib`, `CoreLibManifest`, `build-corelib.mjs`), and benchmark kernels (`*.cs`, cited by comments in the back end). |
-| `docs/` | Listed in docs/README.md. `docs/history/` holds the dated working notes. |
+| `docs/` | Listed in docs/README.md. Dated working notes (the audit, the finishing log) were removed on 2026-12-05; they are in git history before that date. |
 
 ## Unmerged work kept on branches
 

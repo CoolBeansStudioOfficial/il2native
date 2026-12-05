@@ -9,8 +9,7 @@ the owner can check a statement against its source.
   cloned outside this repository. NetWasm version in its SDK props: 0.4.2.
 - **Read on 2026-11-23.** "Unsure" marks a statement inferred from names, comments or docs rather than traced through
   the code.
-- **What changed since docs/history/netwasm-survey.md:** that survey called NetWasm MIT. That holds only for the parts the
-  survey read (CoreLib and libraries). The compiler and its tests are not MIT (section 0).
+- **Licence.** NetWasm is not all MIT: its compiler and most of its tests are source-available (section 0).
 
 ---
 
@@ -74,7 +73,7 @@ corpus, its fixtures and its generators), together with `tests/end-to-end` and `
 
 - **Copying it into this repository: no.** The files would stay under the Community License, which il2wasm (MIT) cannot
   absorb (s7.4). Redistribution in a public repository is allowed only for non-commercial community purposes (s7.2), and
-  il2wasm feeds commercial products (Bazoodle, a game).
+  il2wasm's outputs may serve commercial products.
 - **Running it from a pinned checkout outside the repository: yes, under a Permitted Free Use.** Running the files and
   feeding their C# sources to il2wasm counts as "executing, reproducing, modifying" the Software (s3), so a Permitted
   Free Use must apply. The one that fits il2wasm is **s4.6**: internal use by a Qualifying Organization (an individual
@@ -83,7 +82,7 @@ corpus, its fixtures and its generators), together with `tests/end-to-end` and `
   not, a Sponsors tier would cover internal test runs.
   - The pinned checkout must be fetched by a script into a cache, never vendored and never a committed copy. A git
     submodule pointer is only a reference, but a fetch script is cleaner.
-  - Test runs must stay internal: a homelab CI is internal; a public hosted service that runs NetWasm's tests for third
+  - Test runs must stay internal: a CI on the owner's own machines is internal; a public hosted service that runs NetWasm's tests for third
     parties would not be.
   - The results may be published: they are il2wasm's own outputs and measurements.
 - **Expected outputs come from .NET**, never from NetWasm's stored expectations. SPEC 13 requires this anyway. il2wasm's
@@ -99,9 +98,9 @@ corpus, its fixtures and its generators), together with `tests/end-to-end` and `
   If copied, they go under a directory that keeps NetWasm's MIT notice (for example `tests/netwasm-mit/` with
   NetWasm's `LICENSES/MIT.txt` and a provenance note recording the commit).
 
-**Recommendation.** Run `tests/NetWasm.Compiler.Tests`' cases from a pinned checkout through a harness of il2wasm's own
-(section 5), on the s4.6 basis once the owner confirms it. Copy the MIT `tests/libraries` and `eng/open-source-suts`
-with attribution if wanted. Never copy Community-licensed files, including the C# test sources embedded in them.
+**In practice.** `tools/netwasm-suite.mjs` fetches the pinned checkout into a cache outside the repository and runs
+the cases through il2wasm's own harness (section 5.3). The MIT `tests/libraries` and `eng/open-source-suts` may be
+copied with attribution; Community-licensed files, including the C# test sources embedded in them, never.
 
 ---
 
@@ -158,28 +157,6 @@ FeatureSwitchSubstitutionReader}.cs`, `src/NetWasm.Compiler/Analysis/RuntimeConf
   exist, for stack traces.
 - **Incremental builds.** A compilation-identity file lists every input path and digest. MSBuild's Inputs and Outputs
   skip the compile when nothing changed. Debug `O0` builds reuse per-method compiled units.
-
-**What il2wasm should do.**
-
-- **Differ: take the ordinary build.** SPEC 1 says the input is the project as `dotnet build` builds it, so il2wasm
-  should not impose its own TFM or reference packs. Let the project compile against Microsoft.NETCore.App.Ref for its
-  normal `net11.0` TFM, as NativeAOT does. Then substitute il2wasm's implementation of the framework: its CoreLib and
-  libraries, built from dotnet/runtime (section 4). That keeps "every project .NET builds compiles", and an API il2wasm
-  lacks becomes a run-time exception, not a C# error.
-- **Agree: the input set comes from MSBuild items, not deps.json.** Take the project's own assembly,
-  `ReferenceCopyLocalPaths` (or the `ResolvedFileToPublish` set of a publish), and project-reference outputs. Add the
-  framework implementation assemblies reached transitively by assembly reference. A small MSBuild target in an
-  `il2wasm` package (`buildTransitive`) runs after `CoreCompile`, or after `ComputeResolvedFilesToPublish` for
-  `dotnet publish`, and calls the in-process compiler API.
-- **Agree on:**
-  - higher-version-wins with ties to the framework, and dropping satellites (invariant globalization, SPEC 9);
-  - stable name-ordered inputs, for reproducibility (SPEC 7);
-  - applying `ILLink.Substitutions.xml` method stubs and RuntimeHostConfigurationOption values at compile time, which
-    is what NativeAOT does.
-- **Differ: do not default `UseSystemResourceKeys` to true.** Messages are observable output (SPEC 1 correctness).
-- **Adapt: resolve by name, but check versions.** Simple-name resolution is enough once the set is closed and
-  conflicts are settled, but il2wasm should report a diagnostic when two inputs share a simple name with different
-  versions, rather than silently pick one.
 
 ---
 
@@ -311,56 +288,6 @@ RuntimeEnvImportRelocator.cs,PackageNatives/PackageNativeArchiveSelector.cs}`;
 - **Toolchain.** The compiler, Node, `wasm-ld`, binaryen and `wasm-tools` come in one pinned "host tools" NuGet package.
   For browser builds, LLD is compiled to WASM (`src/NetWasm.Toolchain/Browser/LLD`).
 
-### 2.5 What il2wasm should do
-
-- **Agree on packaging:**
-  - static `.a` archives of WASM objects as the native library format;
-  - the `NativeLibrary`-style item with an exact logical name and a target, propagated through ProjectReference and
-    `buildTransitive`;
-  - recognising the two existing browser-wasm package layouts, so SkiaSharp, HarfBuzzSharp and SQLitePCLRaw work
-    unchanged;
-  - linking only the providers that reached imports select, with lazy archive semantics;
-  - a missing library compiling to a `DllNotFoundException` body plus a warning.
-
-  This matches SPEC 8 better than a hard error. SPEC 8 says "the only build error", so propose to the owner that the
-  error be kept for libraries the program provably calls and the warning used where reachability is not certain.
-- **Agree on compile-time signature checks** against the archive's symbol table (WASM objects and LTO bitcode). Cheap,
-  and it turns ABI drift into a build error.
-- **Agree on marshalling:**
-  - compile-time stubs that follow desktop .NET's runtime-marshalling rules (SPEC 8: "as the CLR's marshalling rules
-    define it");
-  - `LibraryImport` handled through the stock generator's output, needing nothing special.
-
-  SPEC 1 requires full coverage, so il2wasm must also do what NetWasm rejects: delegates as function pointers (a
-  reverse-P/Invoke thunk per delegate type, with a handle table keeping the delegate alive), `SetLastError` (a
-  thread-local last-error slot written after the call), `PreserveSig=false`, and `StringBuilder`.
-- **Agree on the callbacks object.** Named `UnmanagedCallersOnly` symbols, table-index getters and `calli` trampolines,
-  written as a relocatable object for `wasm-ld`, are the clean way to let the linker own the function table.
-- **Adapt the link to SPEC 2 and SPEC 6.1:**
-  - SPEC 2 wants no other compiler in the path for .NET code, but `wasm-ld` for native code is allowed, and SPEC 14
-    rules out the component model. Take the same two-step shape: il2wasm's own final managed module, plus a `wasm-ld`
-    link of the native side (il2wasm's own small C or WAT shims, libc, and the selected archives) at a base above the
-    managed static data, then a merge into one core module;
-  - il2wasm already has a WASM back end, so a merge like NetWasm's (index renumbering, imports resolved to exports) is
-    straightforward. It avoids making il2wasm's emitter produce relocatable objects;
-  - the final pass (SPEC 5) then runs over the merged module, so no binaryen;
-  - for browser builds (SPEC 10), `wasm-ld` must run as WASM too, as NetWasm does with LLD compiled to WASM. Note that
-    LLD is not C#, so self-hosting (SPEC 10) needs it as a separately built WASM tool. Raise with the owner.
-- **Differ on threads (SPEC 4.5).**
-  - il2wasm's memory is shared, so native archives must be built with atomics and bulk memory (`-pthread`). Choose the
-    *multi-threaded* variant of package archives where one exists, and refuse or warn on single-threaded archives in a
-    threaded program.
-  - The libc used must be thread-safe (Emscripten's musl with pthreads, or wasi-libc's threads build).
-  - The native stack must be per thread: one `__stack_pointer` per worker instance, set by the per-thread start export.
-- **Differ on memory.** il2wasm counts references, it has no tracing GC, so "native storage is not a root" becomes:
-  - a pointer passed to native code borrows only for the call;
-  - a `GCHandle` or `SafeHandle` the native side keeps is an owned count.
-
-  il2wasm is non-moving too, so pinning stays free.
-- **Differ on Emscripten JS stand-ins.** Do-nothing stand-ins change behaviour silently (a GL call that does nothing).
-  Prefer to require the host to supply them, as host imports (SPEC 6.1). A stub that throws, or a build warning naming
-  the function, is acceptable.
-
 ---
 
 ## 3. IL front end and IR
@@ -451,41 +378,11 @@ SharedVirtualDispatch*.cs,Instructions/Dispatch/KeyedDispatchEmitter.cs,Generate
   `MissingMethodException` or `MissingFieldException` with .NET's message, as .NET does when it first compiles such a
   method.
 
-**What il2wasm should do.**
-
-- **Agree:**
-  - `System.Reflection.Metadata` for reading. It is fast and is what the self-hosted compiler can carry;
-  - the typed stack validation rules, including the native int and managed pointer join;
-  - the try-re-entry rewrite;
-  - missing-member bodies that throw .NET's exceptions;
-  - pre-order type ids with range casts;
-  - type-id switch dispatch with shared dispatch functions for wide declarations. Measure it against cs2wasm's current
-    dispatch before adopting it; at a site with few targets, a switch on the type id should beat `call_indirect`.
-- **Differ: SSA.** SPEC 2 fixes an SSA IR, because the ownership analysis (SPEC 4.1) is per value. Use NetWasm's CFG,
-  stack-typing and structuring steps as the front of the pipeline (IL, then CFG, then typed stack, then SSA through
-  the stack-to-SSA conversion), and do structuring at emission from the SSA CFG. cs2wasm's back end already structures.
-- **Differ: generics.** SPEC 3 asks for sharing between reference-type instantiations where instantiation does not pay.
-  NetWasm's monomorphize-everything is simpler and smaller for small programs, but Roslyn-sized programs (SPEC 10) need
-  sharing or code size and build time blow up. Start with full instantiation, which NetWasm shows works; add
-  canonical-form sharing for reference types behind a switch, measured.
-- **Differ: static constructors.** Keep the hoisting rule. With threads (SPEC 3, 4.5), the slow path needs .NET's
-  per-type lock and the "initializing on this thread" re-entry rule, plus deadlock detection as the CLR does it. The
-  fast-path flag test stays a plain load, with a release store and acquire load around the flag.
-- **Differ: reflection (SPEC 6.6).** il2wasm must keep metadata for whatever reflection reaches, NativeAOT-style, and
-  must not answer `type#<id>`: names are observable (SPEC 5, "GetType() and reflection results"). It must also support
-  `Reflection.Emit` through the bundled IL interpreter (SPEC 3).
-- **Differ: exceptions.** SPEC 3 requires the two-pass order. NetWasm's funclet-per-filter structure is the right shape,
-  so a first-pass search can call filters before any finally runs; il2wasm should drive it from an explicit per-thread
-  handler chain.
-- **Adapt: value frames.** cs2wasm keeps structs in WASM locals where it can, and with ownership in the picture (a
-  struct carries its fields' ownership, SPEC 4.2) the scalar promotion is the default. A shadow-stack frame is the
-  fallback for address-taken structs. Do not copy NetWasm's fixed 64 KiB stack: it is a policy, not a design point.
-
 ---
 
 ## 4. CoreLib strategy and runtime boundary
 
-Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`, `docs/history/netwasm-survey.md` (ours),
+Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`,
 `src/NetWasm.CoreLib/` (directory, csproj, attribute counts), `src/libraries/` (directory), `src/NetWasm.Runtime/`
 (file list), `src/NetWasm.Compiler.Wasm/Emission/{WasmRuntimeImports,RuntimeImportCatalog}.cs` (comments),
 `src/NetWasm.Compiler.Metadata/RuntimeProvidedMembers/*` (names).
@@ -495,7 +392,7 @@ Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`,
 - **Its own CoreLib, in the tree.** `NetWasm.CoreLib` (MIT, about 1,600 source files) is a port: dotnet/runtime's
   `System.Private.CoreLib` sources copied at fixed commits where they fit, with hand-written replacements where they do
   not. Rewritten are Task without contingent properties, Encoding, StringBuilder, Array, ordinal-only comparison and
-  exception messages; see docs/history/netwasm-survey.md for the list. The assembly is named `NetWasm.CoreLib`.
+  exception messages. The assembly is named `NetWasm.CoreLib`.
 - **Its own framework libraries.** `src/libraries` holds about 70 dotnet/runtime libraries copied in-tree, some
   modified. They are built to IL once and shipped in `NetWasm.App.Runtime`.
 - **The runtime boundary has three layers:**
@@ -514,27 +411,6 @@ Files read: `docs/{corelib-runtime,how-it-works,runtime-garbage-collection}.md`,
   recorded in compiled code) and Bump. Exactly one is linked. Hosts call `collect_when_idle` and `collect_when_quiet`.
 - **Profile.** Single-threaded; ordinal text; invariant globalization; no member reflection; `UseSystemResourceKeys`
   on.
-
-**What il2wasm should do.**
-
-- **Differ (SPEC 9): use upstream's library, unmodified, as NativeAOT builds it.** il2wasm takes
-  `System.Private.CoreLib` and the libraries from dotnet/runtime source at a pinned tag, compiled to IL, with only a
-  runtime boundary of its own. NetWasm's in-tree, hand-edited port is what SPEC 9 rules out. Its edits are where its
-  deviations come from (ordinal-only comparison, messages, type names).
-- **Agree on the boundary's layering:**
-  - compiler intrinsics for what must be inlined (type tests, `Unsafe`, SIMD, allocation fast path);
-  - a small set of runtime calls for the rest.
-
-  For il2wasm, the runtime is C# in its own boundary assembly (cs2wasm's `Boundary/Runtime.cs` and neighbours), not C.
-  That keeps SPEC 2's "no other compiler for .NET code" and lets the ownership analysis see into it.
-- **Reuse with care.** NetWasm's CoreLib is MIT, so studying or even copying its NetWasm-specific boundary files would
-  be permitted with attribution. But SPEC 9 wants upstream's code, so the useful parts are the compiler-side passes the
-  survey lists (unwritten-static folding, constant cctor stores, constant arguments, pure-call evaluation, fixpoint
-  reachability). Those are compiler designs; they are Community-licensed as code, but the ideas are general (NativeAOT
-  does most of them).
-- **Differ on invariant globalization.** NetWasm throws on culture-sensitive comparisons. Under SPEC 9, il2wasm runs
-  .NET's own invariant-mode code, which gives .NET's invariant results (`InvariantGlobalization=true`). The oracle must
-  run with the same setting (section 5).
 
 ---
 
@@ -577,50 +453,36 @@ qualify-open-source-suts.py}` (headers), `eng/open-source-suts/*/packages.txt`, 
    keep operations "off the desktop comparison" in their source; BigInteger's limb-width-dependent operations are one
    example.
 
-### 5.3 Running them against il2wasm with .NET as the oracle
+### 5.3 How il2wasm runs them, with .NET as the oracle
 
-Plan (all code il2wasm's own, MIT):
+`tools/netwasm-suite.mjs` (il2wasm's own code; its header has the commands) does this:
 
-1. **Fetch.** `tools/netwasm-tests.mjs fetch` clones NetWasm at the pinned commit into a cache outside the repository.
-   Nothing is committed.
-2. **Extract.** A Roslyn-based extractor reads the cached test classes. For each `runner.Run(new(...))` it takes the
-   name, namespace, source constant and input list, and it reads each fixture's JSON and source files. It writes a case
-   list (name, source path in the cache, inputs) into the cache. Only these programs are used, not NetWasm's harness
-   code. NetWasm's stored expectations are ignored.
-3. **Build.** For each case, generate a tiny `net11.0` console project in the cache with:
-   - the case's source;
-   - a generated `Main` that calls `Run(i)` for each input and prints `value`, or `throw <type full name>`, and the
-     trace if present;
-   - `InvariantGlobalization=true`, and the same `UseSystemResourceKeys` setting on both sides.
-4. **Oracle.** `dotnet run` gives the expected output. Run it three times to detect cases whose .NET result is not
-   stable (GC timing).
-5. **Run.** il2wasm compiles the same project, the module runs under il2wasm's host, and the output must be byte-equal.
-   Run both modes (checked and as shipped, SPEC 13) and under load, as cs2wasm's suite does.
-6. **Exclude** cases that use NetWasm-only APIs, found by compile failure against stock .NET: JSImport/JSExport,
-   NetWasm.* namespaces, WIT, collector selection. List each exclusion with its reason.
+1. **Fetch** clones NetWasm at the pinned commit into a cache outside the repository. Nothing is committed.
+2. **Extract** (`tools/netwasm-suite/Extract`) reads the cached test classes with Roslyn. For each `runner.Run(new(...))`
+   it takes the name, namespace, source and inputs, and reads each fixture's JSON and source files. Only these programs
+   are used, not NetWasm's harness code, and NetWasm's stored expectations are ignored. Each case becomes a standalone
+   `net11.0` console project with a generated `Main` that calls `Run(i)` per input and prints the value, or the
+   exception type, and the trace if present.
+3. **Oracle.** Each case runs under .NET several times to flag cases whose result is not stable. A second .NET answer
+   from another platform can be merged in (`merge-oracle`).
+4. **Run.** il2wasm compiles the same project and the module runs under il2wasm's host; the output must be byte-equal,
+   checked and as shipped.
+5. Cases that use NetWasm-only APIs (JSImport/JSExport, NetWasm.* namespaces, WIT, collector selection) fail to compile
+   against stock .NET and are excluded with a reason.
 
-Which cases encode NetWasm's deviations, so that il2wasm must expect .NET's behaviour instead (with .NET as the oracle
-this happens automatically; the point is that these must not be skipped):
+Which NetWasm cases encode NetWasm's own deviations (with .NET as the oracle these are expected to behave as .NET does,
+so they must not be skipped):
 
 - `KnownNonBugCorpusPartitioner.cs` (the accepted-difference skips) and the "off the desktop comparison" carve-outs in
-  sources. These include BigInteger operations that depend on limb width, and float paths NetWasm runs through libm
-  (`Pow`, `Sin`/`Tan` of negative zero) where SPEC 7 requires WASM-computed math anyway.
+  sources: BigInteger operations that depend on limb width, and float paths NetWasm runs through libm (`Pow`,
+  `Sin`/`Tan` of negative zero).
 - Cases asserting `PlatformNotSupportedException` (8 files in `Correctness/`): culture comparisons, member reflection,
   `DynamicInvoke` through `Delegate`, unrecognised RVA initialisation.
 - Cases about type names (`type#<id>`, 9 files) and resource-key messages.
 - **GC-dependent cases** (about 46 files mention `GC.Collect`, `WeakReference` or finalizers). These test NetWasm's
-  collectors. Under .NET, their results may depend on GC timing. Keep only those whose .NET result is stable across
-  runs and in Debug and Release. Under SPEC 4.4, il2wasm must give an outcome .NET allows, and il2wasm frees earlier
-  than .NET, which is allowed.
-- **Pointer-size cases.** Under wasm32, `IntPtr.Size` is 4, while desktop .NET x64 says 8. **Open question for the
-  owner:** for pointer-size-dependent output, is the oracle .NET on x64, or a 32-bit .NET (x86 or arm32)? NetWasm
-  compares wasm32 against x64 and carves such cases out.
-
-Effort: about a day for fetch and extract and a day for the project generator and runner, reusing `tools/suite.mjs`'s
-sharding. The suite size (about 320 runner cases plus 75 fixtures, each with several inputs, plus the 379 MIT library
-tests) makes it larger than cs2wasm's 264 tests.
-
----
+  collectors, and their .NET results may depend on GC timing; finalizers run inline in il2wasm (SPEC 4.4).
+- **Pointer-size cases.** Under wasm32, `IntPtr.Size` is 4, while desktop .NET x64 says 8. NetWasm compares wasm32
+  against x64 and carves such cases out; il2wasm's oracle runtime is win-x86 by default (wasm32 semantics).
 
 ## 6. Other things il2wasm needs to know
 
@@ -634,8 +496,7 @@ security}.md` (skimmed), `src/NetWasm.Compiler.Browser/README.md`, `src/NetWasm.
   - runtime materialization, merge, optimisation and packaging;
   - publish items added to `ResolvedFileToPublish`.
 
-  Errors use MSBuild's `error NWxxxx:` form. il2wasm can follow this shape with one `il2wasm` package whose
-  `buildTransitive` targets call the in-process compiler task. No custom SDK is needed (section 1).
+  Errors use MSBuild's `error NWxxxx:` form.
 - **Required WASM features:** exception handling (`try_table`, `exnref`), fixed-width SIMD, bulk memory, reference
   types, multi-value, saturating conversions, sign extension. The minimum browsers are Chrome and Edge 137, Firefox
   131 and Safari 18.4, and Node 24.15. This is the same baseline il2wasm has, plus threads.
@@ -649,31 +510,28 @@ security}.md` (skimmed), `src/NetWasm.Compiler.Browser/README.md`, `src/NetWasm.
   5. returns the `[JSExport]` methods as JS functions, with Promises for `Task`.
 
   Each `open()` is an independent instance. Exceptions crossing to JS become `JSException` or managed-error objects.
-  The manifest has the integrity digests, import modules, export shapes and sidecar names. il2wasm's host can adopt
-  digest-checked loading and explicit import modules; JSImport/JSExport are a web-framework-package concern for
-  il2wasm (SPEC 8.2), not the compiler's.
+  The manifest has the integrity digests, import modules, export shapes and sidecar names.
 - **Workers.** NetWasm's "workers" are separate module instances in Web Workers, with no shared heap, called by message
-  passing. il2wasm's threads (SPEC 4.5) are different: one shared memory, one instance per worker.
+  passing, unlike il2wasm's threads (one shared memory, one instance per worker, SPEC 4.5).
 - **The browser compiler.** `NetWasm.Compiler.Browser` is a virtual-file adapter: inputs are byte arrays, and nothing
   reads host paths. It runs in a worker, with LLD built to WASM and binaryen.js as separate tools. Units are reused per
-  method across compilations, with exports and imports to IndexedDB. This matches SPEC 10's in-browser toolchain.
-  il2wasm's in-process API (SPEC 2) should take inputs the same way, as bytes plus virtual paths, so the same entry
-  point serves the CLI, MSBuild and the browser.
+  method across compilations, with exports and imports to IndexedDB.
 - **Determinism.** Inputs are name-ordered, the toolchain is pinned in `eng/toolchain.json` with SHA-256 checks,
   package archives are made deterministic, and NetWasm verifies repeatable host-tool builds. Its NaNs are not
-  canonicalized at run time, where SPEC 7 is stricter, and its math is libm's.
-- **Size.** `Console.WriteLine(42)` is 28,383 B as a WASI 0.3 component (eng/size-canary), the number cs2wasm already
-  beats (memory note: 27,980 B).
+  canonicalized at run time, and its math is libm's.
+- **Size.** `Console.WriteLine(42)` is 28,383 B as a WASI 0.3 component (eng/size-canary).
 
 ---
 
-## Summary: what il2wasm takes
+## Where il2wasm differs
 
-| Area | Take | Change because of SPEC |
-|---|---|---|
-| Project input | MSBuild items (`ReferenceCopyLocalPaths`, publish items), not deps.json; transitive framework selection; version conflict rule; feature-switch and runtimeconfig folding; name-ordered inputs | Use the stock `net11.0` build and reference packs, not a custom TFM; keep full messages |
-| Native libraries | `.a` archives; the `NativeLibrary` item; both browser-wasm package layouts; reached-only providers; archive signature checks; `WasmImportLinkage` to host imports | Multi-threaded archives and libc; per-thread native stack; full CLR marshalling (delegates, SetLastError, StringBuilder) |
-| Link | Own final managed module, `wasm-ld` of native side above managed data, byte-level merge into one core module; callbacks object for UnmanagedCallersOnly and calli trampolines | No binaryen or component model; LLD as a WASM tool for the browser |
-| Front end | System.Reflection.Metadata; typed stack validation; try re-entry rewrite; missing-member bodies; pre-order type ids; type-id switch dispatch with shared dispatch functions | SSA IR; generic sharing for reference types; thread-safe cctors; two-pass filters; full reflection metadata and names |
-| CoreLib | Intrinsic plus runtime-call layering | Upstream's CoreLib unmodified, runtime in C# |
-| Tests | Differential cases from a pinned checkout through il2wasm's own harness, .NET as oracle; MIT `tests/libraries` and `eng/open-source-suts` may be copied with notice | Expectations from .NET only; the owner confirms Qualifying Organization status (s4.6) |
+The study above is of NetWasm. Where il2wasm does it another way, SPEC.md is the authority. The main differences:
+
+- **Input.** The project as `dotnet build` builds it, against the stock `net11.0` reference packs, not a custom TFM and
+  reference packs. `UseSystemResourceKeys` stays false, so messages are .NET's.
+- **Core library.** dotnet/runtime's own sources at a pinned tag, built with il2wasm's runtime boundary, not a hand-edited
+  port.
+- **IR.** SSA, because the ownership analysis is per value.
+- **Memory.** Compile-time reference counting, no collector. A P/Invoke whose library is not linked becomes a
+  `DllNotFoundException` at run time plus a build warning (SPEC 8).
+- **Tests.** Expected outputs come from .NET only.

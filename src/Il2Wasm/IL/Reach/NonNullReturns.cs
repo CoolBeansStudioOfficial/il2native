@@ -5,7 +5,7 @@ using Il2Wasm.IL.Ir;
 
 namespace Il2Wasm.IL.Reach;
 
-/// <summary>Non-null return inference (docs/history/netwasm-survey.md section 10 rule (a)): a method that returns one of its
+/// <summary>Non-null return inference (docs/PREINIT.md): a method that returns one of its
 /// reference parameters, or this, after it dereferenced that parameter on every path to the return, returns a value that
 /// is not null (the dereference would have thrown). `encoding.Preamble.Length == 0 ? encoding : new ConsoleEncoding(..)` is
 /// non-null whatever its argument was, so `x ?? y` of its result keeps only x. A handler's entry assumes nothing (an

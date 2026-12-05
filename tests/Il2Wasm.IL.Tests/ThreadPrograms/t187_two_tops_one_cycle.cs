@@ -1,6 +1,6 @@
 // live: 1
 // (what its statics and its lambdas' cache keep: the rest is freed)
-// Ported from tests/Conformance/187_two_tops_one_cycle.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md S3).
+// Ported from tests/Conformance/187_two_tops_one_cycle.cs (the old suite): the same program, for threads in the IL front end (docs/MEMORY-IR.md section 6).
 // A garbage structure whose members have two tops (test 127's tasks, made certain): tasks' results are kept in the
 // array that Task.WhenAll returns, a node refers to that array, and each result refers back to the node. A result's
 // owner (its task) goes while the one container noted to own it next is gone too, so the array that still holds it
