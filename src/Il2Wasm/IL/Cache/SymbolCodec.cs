@@ -192,7 +192,7 @@ public sealed class SymbolCodec
                     {
                         var at = ReadType(ref r) as ArrayType ?? throw new CacheFormatException("array method of a non-array type");
                         byte kind = r.Byte();
-                        if (kind > (byte)ArrayMethodKind.AddressWithHiddenArg) throw new CacheFormatException($"array method kind {kind}");
+                        if (kind > (byte)ArrayMethodKind.Ctor) throw new CacheFormatException($"array method kind {kind}");
                         return at.GetArrayMethod((ArrayMethodKind)kind);
                     }
                 case MReflectionThunk:
