@@ -31,7 +31,7 @@ internal static partial class Interop
 
         internal static partial SafeBrotliDecoderHandle BrotliDecoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque) => Decoder(DecoderCreate(allocFunc, freeFunc, opaque));
 
-        internal static partial int BrotliDecoderDecompressStream(SafeBrotliDecoderHandle state, ref nuint availableIn, byte** nextIn, ref nuint availableOut, byte** nextOut, out nuint totalOut)
+        internal static unsafe partial int BrotliDecoderDecompressStream(SafeBrotliDecoderHandle state, ref nuint availableIn, byte** nextIn, ref nuint availableOut, byte** nextOut, out nuint totalOut)
         {
             // (a byref is the address of its target: the caller's locals do not move during the call)
             nuint total = 0;
@@ -43,7 +43,7 @@ internal static partial class Interop
             }
         }
 
-        internal static partial BOOL BrotliDecoderDecompress(nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes) => (BOOL)DecoderDecompress(availableInput, inBytes, availableOutput, outBytes);
+        internal static unsafe partial BOOL BrotliDecoderDecompress(nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes) => (BOOL)DecoderDecompress(availableInput, inBytes, availableOutput, outBytes);
 
         internal static partial void BrotliDecoderDestroyInstance(IntPtr state) => DecoderDestroy(state);
 
@@ -53,7 +53,7 @@ internal static partial class Interop
 
         internal static partial BOOL BrotliEncoderSetParameter(SafeBrotliEncoderHandle state, BrotliEncoderParameter parameter, uint value) => (BOOL)EncoderSetParameter(state.DangerousGetHandle(), (int)parameter, value);
 
-        internal static partial BOOL BrotliEncoderCompressStream(SafeBrotliEncoderHandle state, BrotliEncoderOperation op, ref nuint availableIn, byte** nextIn, ref nuint availableOut, byte** nextOut, out nuint totalOut)
+        internal static unsafe partial BOOL BrotliEncoderCompressStream(SafeBrotliEncoderHandle state, BrotliEncoderOperation op, ref nuint availableIn, byte** nextIn, ref nuint availableOut, byte** nextOut, out nuint totalOut)
         {
             nuint total = 0;
             fixed (nuint* ai = &availableIn) fixed (nuint* ao = &availableOut)
@@ -70,6 +70,6 @@ internal static partial class Interop
 
         internal static partial void BrotliEncoderDestroyInstance(IntPtr state) => EncoderDestroy(state);
 
-        internal static partial BOOL BrotliEncoderCompress(int quality, int window, int v, nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes) => (BOOL)EncoderCompress(quality, window, v, availableInput, inBytes, availableOutput, outBytes);
+        internal static unsafe partial BOOL BrotliEncoderCompress(int quality, int window, int v, nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes) => (BOOL)EncoderCompress(quality, window, v, availableInput, inBytes, availableOutput, outBytes);
     }
 }
