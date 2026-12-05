@@ -1,5 +1,4 @@
 // Ported from tests/Conformance/055_dynamic.cs (the old suite): the same program, its entry a plain Main.
-// PENDING: a dynamic index on a List<int> (l[1]) throws RuntimeBinderException "Cannot apply indexing with []": reflection finds List<int>.Item and its DefaultMemberAttribute, the binder still finds no indexer
 using System;
 using System.Collections.Generic;
 using Microsoft.CSharp.RuntimeBinder;

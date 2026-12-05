@@ -175,7 +175,7 @@ public sealed partial class IlCompiler
         foreach (var t in _types.ToList())
         {
             if (!IsReflectable(t) || _typeAttributesDone.Contains(t)
-                || (t.IsGenericDefinition ? attributeType == null || !IsSubclassOf(t, attributeType) : t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
+                || !t.IsGenericDefinition && t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             // (an attribute class keeps its own [AttributeUsage]: what the inheritance and multiplicity rules of a query over the types that carry it read)
             bool attributeClass = attributeType != null && !s_noUsageAttributes && IsSubclassOf(t, attributeType);
             if (!anyTarget && !targets.Contains(t) && !KeptWhole(t) && !attributeClass) continue;
