@@ -457,9 +457,25 @@ namespace Il2Wasm.Runtime
             Copy(dst, Rt.AddressOf(o) + TypeInfo.BoxOffset(exact), desc);
         }
 
-        static bool SameUnboxShape(int a, int b) =>
-            (TypeInfo.Flags(a) & 1) != 0 && (TypeInfo.Flags(b) & 1) != 0 && TypeInfo.CorElementType(a) == TypeInfo.CorElementType(b)
-            && ((TypeInfo.Flags(a) | TypeInfo.Flags(b)) & 2) != 0;
+        // (.NET's unbox: the box's type, or an enum and its underlying primitive, or two enums of one underlying type; int and uint differ)
+        static bool SameUnboxShape(int a, int b)
+        {
+            int ka = UnboxKey(a), kb = UnboxKey(b);
+            return ka >= 0 && ka == kb;
+        }
+
+        /// <summary>The element type an unbox compares (ECMA I.8.2.4's underlying type: an enum's, a primitive's own); -1 for other types.</summary>
+        static int UnboxKey(int id)
+        {
+            int f = TypeInfo.Flags(id);
+            if ((f & 2) != 0)
+            {
+                int info = TypeInfo.EnumInfo(id), size = Mem.LoadI32(info + 8);
+                bool uns = Mem.LoadI32(info + 12) != 0;
+                return size switch { 1 => uns ? 5 : 4, 2 => uns ? 7 : 6, 4 => uns ? 9 : 8, 8 => uns ? 11 : 10, _ => -1 };
+            }
+            return (f & 32) != 0 ? TypeInfo.CorElementType(id) : -1;
+        }
 
         /// <summary>A Nullable's value follows its flag at the value's alignment.</summary>
         static int NullableValueOffset(int underDesc) => Math.Max(1, Mem.LoadI32(underDesc + OAlign));
