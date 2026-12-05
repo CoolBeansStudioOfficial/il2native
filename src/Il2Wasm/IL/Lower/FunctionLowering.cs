@@ -216,8 +216,13 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ the function
 
+    /// <summary>Called with each method as its lowering starts (null by default): shift 1's import harness
+    /// (Cache/ImportHarness.cs) takes the encoded round's compiler and its methods from it.</summary>
+    internal static Action<IlCompiler, MethodDesc>? Observer;
+
     public void Run()
     {
+        Observer?.Invoke(C, _body.Method);
         // (IL2WASM_IL_TRACE=name: a call of the host's il2wasm_trace.enter(the method's number, its first three i32
         // arguments) on entry to each method whose name contains it; host/run.mjs logs any import it does not know)
         if (s_trace != null && _body.Method.ToString()!.Contains(s_trace))
@@ -717,6 +722,15 @@ sealed partial class FunctionLowering
 
     /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
     partial void LowerUniversal(Node n, ref bool done);
+    /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
+    /// when it emitted the call itself.</summary>
+    partial void MdNew(Node n, ArrayType mat, int rank, ref bool done);
+    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): sets put when the store at site is a handoff's put, so
+    /// that an initializing store goes through StoreRefLocked's exchange too. Without an implementation nothing changes.</summary>
+    partial void HandoffPut(Node site, ref bool put);
+    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): may replace the direct callee f of call n of m with a
+    /// function of the same signature (the moving wrapper at a MoveTake site). Without an implementation nothing changes.</summary>
+    partial void HandoffCallee(Node n, MethodDesc m, ref WasmFunction f);
 
     void EmitOp(Node n)
     {
@@ -1258,7 +1272,9 @@ sealed partial class FunctionLowering
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             // (threads: an exchange under the place's lock, FunctionLowering.Threads.cs)
-            if (oldGoes && StoreRefLocked(addr, offset, v, moved, site)) return;
+            // (shift 3, a handoff's put on an initializing store also goes through the exchange: Lower/Handoffs.cs)
+            bool hput = false; HandoffPut(site, ref hput);
+            if ((oldGoes || hput) && StoreRefLocked(addr, offset, v, moved, site)) return;
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
             if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
             E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); } E.Store(WOp.I32Store, offset);
@@ -1545,7 +1561,14 @@ sealed partial class FunctionLowering
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
         if (rdCall) RdStaticCallContext(n);
-        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
+        if (kind == CallKind.Direct)
+        {
+            // (shift 3, a call at a MoveTake site goes to a moving wrapper with the callee's signature: Lower/Handoffs.cs)
+            var f = Direct(n, m);
+            HandoffCallee(n, m, ref f);
+            E.Call(f);
+        }
+        else E.Call(GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);
@@ -1668,7 +1691,10 @@ sealed partial class FunctionLowering
         {
             EntryOnly(n);
             PushCallArgs(n);
-            E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));
+            // (shift 4's hook, Lower/CanonicalArrays.cs: in shared code it pushes the lookup's exact array id and calls the canonical
+            // md constructor; without it, or in exact code, the exact constructor, byte for byte)
+            bool mdDone = false; MdNew(n, mat, ctor.Signature.Length, ref mdDone);
+            if (!mdDone) E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));
             Set(n);
             return;
         }
