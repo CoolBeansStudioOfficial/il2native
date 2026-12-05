@@ -779,6 +779,17 @@ stays, a leak, which the verifier knows (`Plan.KnownKeeps`). `IL2WASM_NO_RETURN_
   The caller takes the result's, then the out parameters' in descending order; a take after a call given a local's
   address is a base of that local from there on. Calli and a delegate's `Invoke` take for every out parameter of the
   signature (a take matches nothing when nothing was held).
+- **Reloaded by the caller.** A hold costs a count per call, which a lookup (`FindValue`, `GetBucket`, `AsSpan`) can
+  not afford. Where every replaceable base of a function's returned addresses is one field chain from one parameter
+  (`this._entries`, at most three steps; `MethodSummary.ReturnReadPath`, through calls that return only what they were
+  given), nothing the function does may write a field of that chain (its `Facts.Mods` and `ReleaseEffects`), no other
+  thread may (`ThreadEscape.KeyMayBeShared`), and it is called only directly (not virtual, its address never taken),
+  the function holds nothing (`Plan.ReloadPath`). Each direct caller reads the chain again from the same argument right
+  after the call, and that read is a base of the returned address (`Ownership.ExtraBases`): borrowed where the caller's
+  own proofs allow, counted where its code may replace the object while the address lives. Since the chain was not
+  written during the call, the read is the object the address points into. The callee's own count of a read along the
+  chain is released at its return (the field still holds it). `IL2WASM_NO_RELOAD=1` turns it off (every such function
+  holds); `IL2WASM_RELOAD_TRACE=1` prints each decision.
 - The ring (`Rt.ReturnKeepers`) is each thread's own (`[ThreadStatic]`).
 - `IL2WASM_NO_REPLACEABLE_KEEP=1` turns off the replaceable and out-parameter keepers (the use after free comes back).
 

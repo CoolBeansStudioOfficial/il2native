@@ -207,8 +207,7 @@ public static class Plan
         if (!ReturnsAddress(m) || sol.Summary(m) is null) return false;
         // (a function that holds its out parameters' addresses holds its returned ones too: the caller's takes then match its holds one for one)
         if (OutKeeps(sol, m).Length > 0) return true;
-        Dictionary<MethodDesc, bool> memo;
-        lock (s_mayKeep) { if (!s_mayKeep.TryGetValue(sol, out memo!)) s_mayKeep.Add(sol, memo = new()); }
+        var memo = KeeperLock(sol);
         lock (memo)
         {
             if (!MayKeep(sol, m, memo)) return false;
@@ -221,6 +220,13 @@ public static class Plan
     }
 
     static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, bool>> s_mayKeep = new();
+
+    /// <summary>The one lock of a solution's keeper analyses (MayKeep, OutKeeps, ReloadPath), which call each other:
+    /// a lock of each, taken in either order, could deadlock two planner threads.</summary>
+    static Dictionary<MethodDesc, bool> KeeperLock(ProgramSolution sol)
+    {
+        lock (s_mayKeep) { if (!s_mayKeep.TryGetValue(sol, out var memo)) s_mayKeep.Add(sol, memo = new()); return memo; }
+    }
     static readonly ConditionalWeakTable<Dictionary<MethodDesc, bool>, Dictionary<MethodDesc, bool>> s_mayKeepLend = new();
 
     static bool MayKeep(ProgramSolution sol, MethodDesc m, Dictionary<MethodDesc, bool> memo)
@@ -230,9 +236,9 @@ public static class Plan
         if (OutKeeps(sol, m).Length > 0) return memo[m] = true;
         memo[m] = false;
         // (or it has an owned variant: a parameter handed over is the function's alone, and a span over it needs a keeper)
-        r = s.CallsUnknown || s.ReturnsRead || s.Constructs.Any(t => t is not DefType { IsByRefLike: true })
+        r = s.CallsUnknown || s.ReturnsRead && ReloadPath(sol, m) == null || s.Constructs.Any(t => t is not DefType { IsByRefLike: true })
             || Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned)
-            || s.Calls.Concat(s.Intrinsics).Any(c => CountedResult(c) || ReturnsAddress(c) && MayKeep(sol, c, memo))
+            || s.Calls.Concat(s.Intrinsics).Any(c => CountedResult(c) || ReturnsAddress(c) && (MayKeep(sol, c, memo) || ReloadPath(sol, c) != null))
             || s.Slots.Any(c => CountedResult(c) || ReturnsAddress(c) && sol.Targets(c).Any(t => MayKeep(sol, t, memo)));
         // (and its body: some return's address may point into an object only it holds. Without it every caller takes
         // after every call of a function returning a span: 5,648 takes ran in a BigInteger and string program, and
@@ -254,6 +260,8 @@ public static class Plan
     static bool BodyMayKeep(ProgramSolution sol, Body body, Dictionary<MethodDesc, bool> memo)
     {
         var seen = new HashSet<Node>();
+        bool reload = ReloadPath(sol, body.Method) != null;
+        bool Replaceable(ProgramSolution sol, Node x) => !reload && Plan.Replaceable(sol, x);
         Dictionary<long, List<Node>>? varStores = null;
         bool Keeps(Node x)
         {
@@ -305,7 +313,9 @@ public static class Plan
             if (x.Op == Opc.Call && x.X is MethodDesc c && (x.Kind == VK.Ptr || x.Kind == VK.Struct))
             {
                 if (c.OwningType.IsDelegate && c.GetName() == "Invoke") return true;
-                if (x.Sub == (byte)CallKind.Direct) return ReturnsAddress(c) && MayKeep(sol, c, memo);
+                // (a target that leaves its replaceable object to its caller: this function's reload of it, which a
+                // return holds unless this function leaves it to its own callers too)
+                if (x.Sub == (byte)CallKind.Direct) return ReturnsAddress(c) && (MayKeep(sol, c, memo) || !reload && ReloadPath(sol, c) != null);
                 var ts = sol.CallTargets(x);
                 return ts.Count == 0 || ts.Any(t => MayKeep(sol, t, memo));
             }
@@ -505,7 +515,7 @@ public static class Plan
         if (s_noReplaceableKeep || !Pipeline.Planned || sol.Summary(m) is not { OutWrites: { } ws }) return [];
         Dictionary<MethodDesc, int[]> memo;
         lock (s_outKeeps) { if (!s_outKeeps.TryGetValue(sol, out memo!)) s_outKeeps.Add(sol, memo = new()); }
-        lock (memo)
+        lock (KeeperLock(sol))
         {
             if (memo.TryGetValue(m, out var r)) return r;
             memo[m] = [];
@@ -523,10 +533,138 @@ public static class Plan
     }
 
     static bool CalleeMayKeep(ProgramSolution sol, MethodDesc c) =>
-        ReturnsAddress(c) && (sol.Summary(c) == null ? !c.IsAbstract : MayKeep(sol, c) || c.IsVirtual && sol.Targets(c).Any(t => MayKeep(sol, t)));
+        ReturnsAddress(c) && (sol.Summary(c) == null ? false : MayKeep(sol, c) || ReloadPath(sol, c) != null || c.IsVirtual && sol.Targets(c).Any(t => MayKeep(sol, t)));
 
     static IEnumerable<int> CalleeOutKeeps(ProgramSolution sol, MethodDesc c) =>
         c.IsVirtual ? sol.Targets(c).SelectMany(t => OutKeeps(sol, t)).Concat(OutKeeps(sol, c)) : OutKeeps(sol, c);
+
+    /// <summary>The one chain of fields from a parameter (LdFld over LdFld over Arg, at most 3) that every replaceable
+    /// object some return's address points into is read by, or null: another kind of read (an element, a static, a
+    /// byref's target, a cast), two chains, or a chain too long.</summary>
+    internal static (int Arg, FieldDesc[] Steps, MethodDesc[] Via)? ReturnReadPathOf(Body body)
+    {
+        (int, FieldDesc[])? path = null;
+        var via = new List<MethodDesc>();
+        bool fail = false;
+        var seen = new HashSet<Node>();
+        Dictionary<long, List<Node>>? varStores = null;
+        static (int, FieldDesc[])? Chain(Node x)
+        {
+            var steps = new List<FieldDesc>();
+            while (x.Op == Opc.LdFld && x.X is FieldDesc f && !f.IsStatic && x.A.Length == 1 && steps.Count < 3) { steps.Insert(0, f); x = x.A[0]; }
+            return x.Op == Opc.Arg && steps.Count > 0 ? ((int)x.I, steps.ToArray()) : null;
+        }
+        void Base(Node x)
+        {
+            // (a replaceable read: Replaceable's syntactic part)
+            bool replaceable = x.Op switch
+            {
+                Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.A.Length > 0 && x.A[0].Kind == VK.Ref && ReturnsReadChain(x.A[0]),
+                Opc.LdSFld => x.X is not FieldDesc { IsInitOnly: true, IsThreadStatic: false },
+                Opc.LdElem or Opc.LdInd => true,
+                Opc.CastClass or Opc.IsInst or Opc.Phi => x.A.Any(ReturnsReadChain),
+                Opc.Call => IsForwardingAs(x) && ReturnsReadChain(x.A[0]),
+                _ => false,
+            };
+            if (!replaceable) return;
+            var c = Chain(x);
+            if (c == null) { fail = true; return; }
+            if (path == null) path = c;
+            else if (path.Value.Item1 != c.Value.Item1 || !path.Value.Item2.SequenceEqual(c.Value.Item2)) fail = true;
+        }
+        static bool ReturnsReadChain(Node x) => x.Op switch
+        {
+            Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.A.Length > 0 && x.A[0].Kind == VK.Ref && ReturnsReadChain(x.A[0]),
+            Opc.LdSFld => x.X is not FieldDesc { IsInitOnly: true, IsThreadStatic: false },
+            Opc.LdElem or Opc.LdInd => true,
+            Opc.CastClass or Opc.IsInst or Opc.Phi => x.A.Any(ReturnsReadChain),
+            _ => false,
+        };
+        void Walk(Node x, int depth)
+        {
+            if (fail || depth > 64 || !seen.Add(x)) return;
+            if (x.Kind == VK.Ref) { Base(x); return; }
+            if (x.Op == Opc.Phi) { foreach (var a in x.A) Walk(a, depth + 1); return; }
+            if (x.Op is Opc.VarLd or Opc.LocA)
+            {
+                if (varStores == null)
+                {
+                    varStores = new();
+                    foreach (var b in body.Blocks)
+                        foreach (var n in b.Code)
+                        {
+                            if (n.Op == Opc.VarSt && n.A.Length > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.A[0]); }
+                            foreach (var (slot, operand) in Ownership.ByRefLikeLocalWrites(body, n)) { if (!varStores.TryGetValue(slot, out var l)) varStores[slot] = l = []; l.Add(operand); }
+                        }
+                }
+                if (varStores.TryGetValue(x.I, out var vs)) foreach (var a in vs) Walk(a, depth + 1);
+                return;
+            }
+            // (a call's address: through a direct call, its operands' objects, where the target gives an address only into
+            // what it is given (ReloadPath checks it: Via); through calli, a delegate or a virtual call, a fail)
+            if (x.Op is Opc.Call or Opc.CallI && (x.Kind == VK.Ptr || Ownership.ByRefLike(x)))
+            {
+                if (x.Op == Opc.CallI || x.Sub != (byte)CallKind.Direct || x.X is not MethodDesc vc || vc.OwningType.IsDelegate) { fail = true; return; }
+                if (!via.Contains(vc)) via.Add(vc);
+            }
+            if (Ownership.Derives(x)) foreach (var a in x.A) Walk(a, depth + 1);
+        }
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.Ret && n.A.Length == 1 && n.A[0].Kind is VK.Ptr or VK.Struct) Walk(n.A[0], 0);
+        return fail || path == null ? null : (path.Value.Item1, path.Value.Item2, via.ToArray());
+    }
+
+    static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, (int, FieldDesc[], MethodDesc[])?>> s_reload = new();
+    static readonly ConditionalWeakTable<ProgramSolution, HashSet<MethodDesc>> s_indirect = new();
+    /// <summary>IL2WASM_NO_RELOAD=1: a returned address into a replaceable read is always held by the callee.</summary>
+    static readonly bool s_noReload = Environment.GetEnvironmentVariable("IL2WASM_NO_RELOAD") == "1";
+    /// <summary>IL2WASM_RELOAD_TRACE=1: each ReloadPath decision, on stderr.</summary>
+    static readonly bool s_reloadTrace = Environment.GetEnvironmentVariable("IL2WASM_RELOAD_TRACE") == "1";
+
+    /// <summary>The caller's form of the replaceable-read keeper (7.4): when m's returned address points only into the object
+    /// one chain of fields from a parameter reads (MethodSummary.ReturnReadPath), and that chain still names that object
+    /// when m returns (nothing m does or lets go may write a field of it: Mods and ReleaseEffects; no other thread may:
+    /// the thread escape), each direct caller reads the chain again after the call, a base of the result like any load
+    /// (a borrow where nothing writes the field while the result is used, else counted), and m holds nothing for it. m
+    /// must be called only directly: not virtual, its address not taken (ldftn, a delegate). Null otherwise: m holds.</summary>
+    internal static (int Arg, FieldDesc[] Steps, MethodDesc[] Via)? ReloadPath(ProgramSolution sol, MethodDesc m)
+    {
+        if (s_noReload || s_noReplaceableKeep || sol.Summary(m) is not { ReturnReadPath: { } path }) return null;
+        Dictionary<MethodDesc, (int, FieldDesc[], MethodDesc[])?> memo;
+        lock (s_reload) { if (!s_reload.TryGetValue(sol, out memo!)) s_reload.Add(sol, memo = new()); }
+        lock (KeeperLock(sol))
+        {
+            if (memo.TryGetValue(m, out var r)) return r;
+            // (a recursion in progress: no reload)
+            memo[m] = r = null;
+            HashSet<MethodDesc> indirect;
+            lock (s_indirect)
+                if (!s_indirect.TryGetValue(sol, out indirect!))
+                {
+                    indirect = [];
+                    foreach (var x in sol.Methods.Items)
+                        if (sol.Summary(x) is { } xs) { foreach (var f in xs.FunctionPointers) indirect.Add(f); foreach (var d in xs.Delegates) indirect.Add(d.Target); }
+                    s_indirect.Add(sol, indirect);
+                }
+            // (a call the address came through gives one only into its operands: it holds nothing, leaves nothing to reload,
+            // and reads no replaceable object itself)
+            // (a target outside the summaries, an intrinsic such as Unsafe.BitCast, keeps nothing: MayKeep's own rule)
+            bool viaPure = path.Via.All(c => sol.Summary(c)?.ReturnsRead != true && !MayKeep(sol, c) && ReloadPath(sol, c) == null);
+            if (viaPure && !m.IsVirtual && !indirect.Contains(m) && !indirect.Contains(m.GetTypicalMethodDefinition()))
+            {
+                var keys = path.Steps.Select(MemKey.Field).ToList();
+                var facts = sol.Facts(m);
+                var alias = ProgramBorrows.Of(sol).Aliases(keys);
+                bool written = alias.Hits(facts.Mods) || alias.Hits(facts.ReleaseEffects);
+                bool shared = sol.Threaded && keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));
+                if (!written && !shared) r = path;
+                if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: {(r != null ? "reloaded by callers" : written ? "held: its effects may write the chain" : "held: another thread may write the chain")}");
+            }
+            else if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: held: {(!viaPure ? "an address through a call that keeps or reads" : "virtual or its address taken")}");
+            return memo[m] = r;
+        }
+    }
 
     static bool CountedResult(MethodDesc c)
     {
@@ -636,6 +774,7 @@ public static class Plan
         public MethodPlan Run()
         {
             _init = InitStores.Find(_ctx);
+            InsertReloads();
             var info = Ownership.Analyze(_body);
             var borrows = Borrows.Analyze(_ctx, info);
             _conv = ConventionOf(_ctx.Solution, _ctx.Method, _ctx.Entry);
@@ -909,6 +1048,35 @@ public static class Plan
 
         // ---- keepers, caller side (7.4)
 
+        /// <summary>After a direct call whose callee leaves its returned address's replaceable object to its callers (ReloadPath):
+        /// the chain read again, from the call's operand, a base of the result (Ownership.ExtraBases, before the analysis,
+        /// so the borrow decision sees the result's whole life).</summary>
+        void InsertReloads()
+        {
+            if (!Pipeline.Planned || s_noReload || s_noReplaceableKeep) return;
+            foreach (var b in _body.Blocks)
+                for (int i = 0; i < b.Code.Count; i++)
+                {
+                    var n = b.Code[i];
+                    if (n.Op != Opc.Call || n.Sub != (byte)CallKind.Direct || n.X is not MethodDesc c || !ReturnsAddress(c)) continue;
+                    if (n.Kind != VK.Ptr && !Ownership.ByRefLike(n)) continue;
+                    if (ReloadPath(_ctx.Solution, c) is not { } path || path.Arg >= n.A.Length) { Ownership.ExtraBases.Remove(n); continue; }
+                    Node cur = n.A[path.Arg];
+                    if (cur.Kind is not (VK.Ref or VK.Ptr)) continue;
+                    foreach (var f in path.Steps)
+                    {
+                        var x = new Node { Op = Opc.LdFld, Kind = VK.Ref, SType = StackType.ObjRef, Type = f.FieldType, X = f, A = [cur], Block = b, Id = _body.NextId(), ILOffset = n.ILOffset };
+                        MarkInserted(x);
+                        b.Code.Insert(++i, x);
+                        cur = x;
+                    }
+                    Ownership.ExtraBases.AddOrUpdate(n, [cur]);
+                    (_reloads ??= new())[n] = cur;
+                }
+        }
+
+        Dictionary<Node, Node>? _reloads;
+
         void InsertTakes()
         {
             if (_keeper is not { } kc) return;
@@ -937,6 +1105,7 @@ public static class Plan
                                 if (q == null) { _takes ??= new(); if (!_takes.TryGetValue(n, out var tl0)) _takes[n] = tl0 = []; tl0.Add(t); }
                                 else if (Ownership.ByRefLikeLocal(_body, q) is var slot && slot >= 0) (_outTakes ??= []).Add((t, slot));
                                 Takes++;
+                                if (s_takeDump) lock (s_takeCallees) { var key = "(out " + k + ") " + (n.X?.ToString() ?? n.Op.ToString()) + (_ctx.FinalRound ? "" : " (not final)"); s_takeCallees[key] = s_takeCallees.GetValueOrDefault(key) + 1; }
                             }
                         }
                     if (paths == null) { InsertPendingOut(b, ref i); continue; }
@@ -955,7 +1124,7 @@ public static class Plan
                         Takes++;
                     }
                     InsertPendingOut(b, ref i);
-                    if (s_takeDump) lock (s_takeCallees) { var key = n.X?.ToString() ?? n.Op.ToString(); s_takeCallees[key] = s_takeCallees.GetValueOrDefault(key) + 1; }
+                    if (s_takeDump && paths != null) lock (s_takeCallees) { var key = (n.X?.ToString() ?? n.Op.ToString()) + (_ctx.FinalRound ? "" : " (not final)"); s_takeCallees[key] = s_takeCallees.GetValueOrDefault(key) + 1; }
                 }
         }
 
@@ -1099,6 +1268,7 @@ public static class Plan
                                 else if (_bases.TryGetValue(a, out var ab)) (l ??= []).AddRange(ab);
                             }
                         if (_takes != null && _takes.TryGetValue(n, out var t)) (l ??= []).AddRange(t);
+                        if (_reloads != null && _reloads.TryGetValue(n, out var rl)) (l ??= []).Add(rl);
                         if (l == null) continue;
                         changed |= SetBases(n, l);
                     }
@@ -1300,7 +1470,7 @@ public static class Plan
                 }
                 // (an address into an object read from a place its holder may write again: held for the caller too, 7.4)
                 if (kept == null && n.Op == Opc.Ret && n.A.Length == 1 && !IsRef(n.A[0]) && _bases.TryGetValue(n.A[0], out var rb)
-                    && rb.Any(x => x.Kind == VK.Ref && Replaceable(_ctx.Solution, x))) kept = [];
+                    && ReloadPath(_ctx.Solution, _ctx.Method) == null && rb.Any(x => x.Kind == VK.Ref && Replaceable(_ctx.Solution, x))) kept = [];
                 // (a function that holds its out parameters' addresses holds its returned ones on every return: the caller's takes match one for one)
                 if (kept == null && _outKeeps.Length > 0 && n.Op == Opc.Ret && n.A.Length == 1 && !IsRef(n.A[0])) kept = [];
                 if (kept != null) Keeper(n, kept, b, before);
@@ -1365,7 +1535,21 @@ public static class Plan
             if (addr.Kind == VK.Ptr && addr.Type is not ByRefType) return false;
             // (a parameter handed over is this function's alone; one counted on entry, the naive convention, its caller holds too)
             if (v.Op == Opc.Arg) return _conv != null;
+            // (a read along the chain callers reload: ReloadPath proved nothing this function does writes it, so the
+            // field still holds the object at the return)
+            if (OnReloadChain(v)) return false;
             return !HeldElsewhere(v, new HashSet<Node>());
+        }
+
+        bool OnReloadChain(Node v)
+        {
+            if (ReloadPath(_ctx.Solution, _ctx.Method) is not { } path) return false;
+            for (int i = path.Steps.Length - 1; i >= 0; i--)
+            {
+                if (v.Op != Opc.LdFld || v.A.Length != 1 || !Equals(v.X, path.Steps[i])) return false;
+                v = v.A[0];
+            }
+            return v.Op == Opc.Arg && v.I == path.Arg;
         }
 
         static bool HeldElsewhere(Node v, HashSet<Node> seen)
