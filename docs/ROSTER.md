@@ -11,15 +11,21 @@ State at the start: docs/HANDOFF.md. Rules: docs/AGENTS.md (all of it still appl
 | Phase | Shift | Done when |
 |---|---|---|
 | A | 3: threads | shift 3 on main, plus its follow-ups |
-| B | 5: self-host split (proof 3) | the self-compile fits again; proof 3's table posted (SHIFT-5.md 1.2); 2.8 decided by its gate |
+| B | 5: self-host split | its structural pieces on main (B5a, B7, B8, B9/B9a, B11, B12, B13, exact elements); 2.8 decided by its gate. Proof 3's table is not a done-condition (owner, 2026-12-06) |
 | C | 2: uniqueness and RC | core, hubs, address sites, arena 4b on main; runtime fixes landed |
 | D | 4: generics | univ (B) and arrays (C) on main; f694; MakePointerType |
 | E | 6: one fixed point | values+idioms+core, needs, reflect on main; parity; round-loop removal |
 | F | 1: compile caching and parallelism | import cache PIECE DONE and landed; parallel 5b wired on shift 6's single lowering |
 | G | 7: product | docs/PRODUCT.md section 4, from `work/shift-7` df9f6a9b |
 
-Phases overlap: a session that runs dry in phase A takes a piece from phase B while A finishes. At most two phases
-are active at once; a session never takes a piece from a phase two ahead.
+**The target is the shifts (owner, 2026-12-06).** The shifts are hard goals: they fix the structure that SPEC 1's goals
+need. Proof 3 (the self-hosted compiler against NativeAOT's build of it) compounds the speed, threads, size and memory
+goals, so it is not chased directly: no piece exists only to move proof 3's numbers, and none waits on them. The
+self-hosted compiler stays a correctness check (SPEC 13: same output as the .NET build), so the self-host hang is fixed
+first.
+
+Phases overlap: a session with no piece in the active phases takes the next phase's first unclaimed piece. Up to three
+phases may be active at once (from 2026-12-06 18:50: B, C and D).
 
 ## 2. Roles across phases
 
@@ -54,7 +60,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **B1 `impl-5-oom`:** the self-compile runs out of memory since c0bcfd5. Bisect work/shift-5's merges (HANDOFF 6),
   find the cause, fix it. Needs a 16 GB container; if yours is smaller, measure with a lower cap and scale. Tests
   c810-c819.
-- **B2 `impl-5-proof3`:** once B1 fits: proof 3's table (SHIFT-5.md 1.2, `tools/selfhost-naot.mjs`), and the
+- **B2 `impl-5-proof3` (parked: proof 3 is not chased; owner 2026-12-06):** once B1 fits: proof 3's table (SHIFT-5.md 1.2, `tools/selfhost-naot.mjs`), and the
   self-compile's "N of M constructed types shared" line with local keys on (A's impl-3-localkeys).
 - **B3 `impl-5-tags`:** the 2.8 gate (HANDOFF 6; `coord/shift-5-wide/20261206-031556-impl-5-wide.md` step 3). If the
   witness is a split delegate, implement SHIFT-5.md 2.8 (Groups.cs is shift 2's: lent by the lead; Runtime.cs and
