@@ -193,6 +193,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         foreach (var t in s.Aliased) sink.Add(RoundFacts.AliasedCell, t);
         sink.Contribute(new Cell('r', m), s.Return ?? Val.Bottom);
         sink.Contribute(new Cell('h', m), Val.Bottom);
+        // (an intrinsic expanded where it is called is never a MethodNode: its return fact is Bottom, so a caller's code after
+        // the call does not wait on a Top return forever)
+        foreach (var x in s.Intrinsics) sink.Contribute(new Cell('r', x), Val.Bottom);
     }
 
     void Constructed(TypeDesc t, IDepSink sink)

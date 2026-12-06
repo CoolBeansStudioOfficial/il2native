@@ -12,7 +12,7 @@ namespace Il2Wasm.IL.Tests;
 /// when the type is never constructed;</item>
 /// <item>a fact that keeps descending is widened, so the run ends;</item>
 /// <item>the check finds a source that is not monotone;</item>
-/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor (the IL CoreLib);</item>
+/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor, and code after an inline-expanded intrinsic stays executable (the IL CoreLib);</item>
 /// <item>(core) a batch's reads are registered before its sink calls are replayed, and the order its sources run in does
 /// not change the graph; a coarse read runs its reader again only when its answer changes; a resumed run equals a run with
 /// every root from the start; each node's reads are recorded with their answers; a node no longer depended on is not live;
@@ -25,6 +25,13 @@ static class DataflowChecks
     {
         public bool Handles(DepNode n) => n is KeyNode;
         public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => f(((KeyNode)n).Key, facts, sink);
+    }
+
+    /// <summary>A source for the root node alone.</summary>
+    sealed class Root(Action<DepNode, IDepSink> f) : IDependencySource
+    {
+        public bool Handles(DepNode n) => n is RootNode;
+        public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => f(n, sink);
     }
 
     static KeyNode K(string s) => new(s);
@@ -133,21 +140,40 @@ static class DataflowChecks
         // IL CoreLib, with the check.)
         if (EndToEnd.FrameworkDir() is { } fw)
         {
-            var refs = System.IO.Directory.GetFiles(fw, "*.dll");
-            var dll = Build.Compile("df755", ["class P { static int Main() { System.ReadOnlySpan<char> s = \"ab\"; return s.ToString().Length; } }"],
-                refs.Where(r => !System.IO.Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(System.IO.Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-            var ctx = new Il2Wasm.IL.Types.IlContext();
-            ctx.AddAssemblies(refs.Append(dll));
-            ctx.SetCoreLib();
-            var entry = ctx.Load("df755").EntryPoint!;
-            var r755 = new Il2Wasm.IL.Lower.IlCompiler(ctx).DataflowRun(entry, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false });
-            var toString = r755.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "ToString" && n.Method.OwningType.ToString()!.Contains("ReadOnlySpan"));
+            // (a program's engine run on the IL CoreLib, with the check counting)
+            Result OnFramework(string name, string source)
+            {
+                var refs = System.IO.Directory.GetFiles(fw, "*.dll");
+                var dll = Build.Compile(name, [source], refs.Where(r => !System.IO.Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(System.IO.Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+                var ctx = new Il2Wasm.IL.Types.IlContext();
+                ctx.AddAssemblies(refs.Append(dll));
+                ctx.SetCoreLib();
+                return new Il2Wasm.IL.Lower.IlCompiler(ctx).DataflowRun(ctx.Load(name).EntryPoint!, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false });
+            }
+            MethodNode? Live(Result r, string type, string name) => r.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == name && n.Method.OwningType.ToString()!.Contains(type));
+            var r755 = OnFramework("df755", "class P { static int Main() { System.ReadOnlySpan<char> s = \"ab\"; return s.ToString().Length; } }");
+            var toString = Live(r755, "ReadOnlySpan", "ToString");
             var ctor = r755.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Ctor" && n.Method.OwningType.IsString && n.Method.Signature.Length == 1 && n.Method.Signature[0].ToString()!.Contains("ReadOnlySpan"));
             var gw = new System.IO.StringWriter();
             r755.WriteGraph(gw);
             bool edge = toString != null && ctor != null && gw.ToString().Split('\n').Any(l => l.StartsWith($"E\t{r755.IdOf(toString)}\t{r755.IdOf(ctor)}\t"));
             c.True("755 ReadOnlySpan<char>.ToString needs string.Ctor (newobj string: the constructor target), and is monotone",
                 edge && !r755.NotMonotone.Any(v => v.Contains("ReadOnlySpan`1<char>.ToString")));
+            // (an intrinsic expanded where it is called (RuntimeType.CreateInstanceMono) has a return fact of Bottom, so the
+            // code after a call to it is not waiting on a Top return: RuntimeType.CreateInstanceDefaultCtor, rooted alone,
+            // returns what CreateInstanceMono gives, Bottom; without it, Top, and its callers' code after the call never runs)
+            {
+                var refs = System.IO.Directory.GetFiles(fw, "*.dll");
+                var ctx = new Il2Wasm.IL.Types.IlContext();
+                ctx.AddAssemblies(refs);
+                ctx.SetCoreLib();
+                var rt = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("System"u8, "RuntimeType"u8);
+                var dc = rt.GetMethods().First(m => m.GetName() == "CreateInstanceDefaultCtor");
+                // (the receiver exists: a RuntimeType constructed from the roots, by a second source)
+                var made = new Root((n, sink) => { if (n is RootNode) sink.Static(new ConstructedNode(rt), "a Type object"); });
+                var r755b = new Il2Wasm.IL.Lower.IlCompiler(ctx).DataflowRun(dc, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false }, [made]);
+                c.Eq("755 the return after a call to an intrinsic expanded where it is called is not Top", r755b.Value(new Cell('r', dc)).ToString(), "Bottom");
+            }
         }
 
         // (the same graph twice: the same text)
