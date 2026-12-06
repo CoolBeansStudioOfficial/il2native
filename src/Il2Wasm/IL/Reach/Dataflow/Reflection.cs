@@ -133,10 +133,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             DamOf(t, "typeof", sink);
         }
         foreach (var nt in s.Flow?.NamedTypes ?? []) { sink.Add(TypeObjects, nt); sink.Static(new GeneratedNode(GenKind.ReflectionRecord, nt), "Type.GetType(name)"); }
-        // (the activation switch is expanded where it is called, so no MethodNode gives it a return fact: the object it makes is
-        // not known here, Bottom, or its callers' code after it would stay Top)
-        foreach (var c in s.Intrinsics)
-            if (IsActivation(c)) { sink.Static(ActivationNode.Instance, "Activator"); sink.Contribute(new Cell('r', c), Val.Bottom); }
+        // (the activation switch is expanded where it is called; MethodSource gives its return fact, Bottom, as every intrinsic's)
+        foreach (var c in s.Intrinsics) if (IsActivation(c)) sink.Static(ActivationNode.Instance, "Activator");
         DamOf(m, "instantiation", sink);
         DamOf(m.OwningType, "instantiation", sink);
         foreach (var t in s.Constructs) DamOf(t, "instantiation", sink);
