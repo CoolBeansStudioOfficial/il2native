@@ -207,10 +207,11 @@ public sealed partial class ProgramSolution
 
     // The delegates (MEMORY-IR 5.5, tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
     // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
-    // creation the sites do not show (an ldvirtftn, a newobj of a pointer that is no ldftn), or any delegate made by reflection
+    // creation the sites do not show (a newobj of a pointer that is no ldftn or ldvirtftn), or any delegate made by reflection
     // (CreateDelegate, a function pointer's delegate, the object-array thunks), is unknown: its Invoke's result is Top, as before.
     // IL2WASM_NO_DELEGATE_MODEL=1: no model.
     static readonly bool s_noDelegateModel = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_MODEL") == "1";
+    static readonly bool s_noDelegateVirt = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_VIRT") == "1";
     readonly Dictionary<TypeDesc, List<MethodDesc>> _dlgMethods = new();
     readonly HashSet<TypeDesc> _dlgUnknown = new();
     bool _dlgDynamic;
@@ -337,6 +338,15 @@ public sealed partial class ProgramSolution
                         {
                             if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
                             if (!dl.Contains(dmeth)) dl.Add(dmeth);
+                        }
+                        // (a virtual method's delegate, newobj D(x, ldvirtftn m): it runs m's implementation on x's exact type, which
+                        // Targets(m) holds, since it is m's implementations over every constructed type of m's owner's cone and x is one
+                        // of those. So D's methods take all of them, as the ldvirtftn's external roots below do. IL2WASM_NO_DELEGATE_VIRT=1:
+                        // the type is unknown, as before)
+                        else if (!s_noDelegateVirt && dctor.Signature.Length == 2 && n.A.Length == 2 && n.A[1].Op == Opc.LdVirtFtn && n.A[1].X is MethodDesc dvm)
+                        {
+                            if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
+                            foreach (var dt in Targets(dvm)) if (!dl.Contains(dt)) dl.Add(dt);
                         }
                         else _dlgUnknown.Add(dtype);
                     }
