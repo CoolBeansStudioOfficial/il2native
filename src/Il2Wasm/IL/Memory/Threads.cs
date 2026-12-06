@@ -129,6 +129,8 @@ public sealed class ThreadEscape : IThreadFacts
         // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
         if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
         if (declared == null) return true;
+        // (shift 4 piece B: __UniversalCanon stands for any value type, Nullable included, and holds what its descriptor says: any object)
+        if (Kinds.IsUniversal(declared)) return true;
         if (declared.IsValueType && !declared.IsNullable) return false;
         foreach (var t in _shared) if (t.CanCastTo(declared)) return true;
         return false;
@@ -406,6 +408,8 @@ public sealed class ThreadEscape : IThreadFacts
             }
             void ShareStruct(TypeDesc st)
             {
+                // (shift 4 piece B: a universal value's references are laid out at run time: it may hold any object)
+                if (Kinds.IsUniversal(st)) { via = "a universal value"; ShareAll(null, st.Context.GetWellKnownType(WellKnownType.Object)); return; }
                 if (!_sharedStructs.Add(st.GetTypeDefinition())) return;
                 foreach (var f in st.GetFields())
                 {
@@ -569,6 +573,8 @@ public sealed class ThreadEscape : IThreadFacts
         }
         void ShareStruct(TypeDesc st, ThreadClass container = ThreadClass.Shared)
         {
+            // (shift 4 piece B: a universal value's references are laid out at run time: it may hold any object)
+            if (Kinds.IsUniversal(st)) { ShareSet(null, st.Context.GetWellKnownType(WellKnownType.Object)); return; }
             var def = st.GetTypeDefinition();
             if (!structs.Add((st, container))) return;
             sharedStructs.Add(def);
