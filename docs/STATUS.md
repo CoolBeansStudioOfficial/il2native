@@ -166,6 +166,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
       `Thr2<List<T>>`, `Thr2<KeyValuePair<T,int>>` and `List<KeyValuePair<T,int>>` and read a field or Count: each gives .NET's
       answer or PlatformNotSupportedException, and nothing is left unreachable at exit (before the guard: a 0-byte block written past,
       the made id's byte in the object's count, "Thr2`1[T] count 4" at exit). Checked builds trap at an object allocated below its header.
+14. **Shift 4 piece D's meeting commit (D5, work/shift-4-share-meet), for testing (roster step 3):** with the hooks implemented,
+    instance families reach ShareConstants and dispatch stubs merge identical implementations. Cases: a virtual call over
+    List<A>/List<B>.GetEnumerator gives one case for both ids (IL2WASM_DISPATCH_CASES_STATS=1 shows candidates 2, cases 1) with
+    .NET's output; a struct implementation among merged reference ones keeps its own case (box); IL2WASM_NO_SHARE_INSTANCES=1 gives
+    the module as before D5; the shipped suite's module sizes should drop, not rise.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
