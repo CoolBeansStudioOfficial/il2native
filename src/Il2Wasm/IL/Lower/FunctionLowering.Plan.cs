@@ -37,6 +37,9 @@ sealed partial class FunctionLowering
     /// <summary>The value holds a count of its own (Owned: the default).</summary>
     bool Holds(Node v) => _own.Own.IsEmpty || _own.Own[v].Kind == OwnKind.Owned;
 
+    /// <summary>The plan's borrow path for a value that holds no count (null: it holds one, or the plan has none).</summary>
+    internal BorrowPath? BorrowPathOf(Node v) => Holds(v) ? null : _own.Own[v].Path;
+
     /// <summary>A load (or a cast, a catch value) of a counted value takes a count.</summary>
     internal bool LoadRetains(Node n)
     {
