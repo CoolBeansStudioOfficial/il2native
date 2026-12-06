@@ -47,6 +47,8 @@ Running now: final verification (design-lead-3), lock4 frames (impl-3-monitor), 
 (impl-3-counts), Borrows' token proof then clone tokens (impl-3-borrows), Synchronized then Intern (impl-3-sync), local
 keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic names (impl-fixes).
 
+- **A2 `impl-3-speed` (lead 2026-12-06, ahead of unstarted B and C pieces):** SPEC 1's threads goal, not met by shift 3. frames-threads on a766bf3f: a threaded build runs single-threaded work about 2x slower (idle_churn, idle_tree), 4 threads scale 2.2-2.65x against 3.56x possible, lock4 spikes to 25 ms, 7 of 24 scenes miss the frame target. Measure phases first; done when every idle_* scene matches its no-threads median and every scene meets its target. Details: thread `roster`, lead's A2 message.
+
 ### Phase B, shift 5 (design lead: `design-lead-5`)
 
 - **B1 `impl-5-oom`:** the self-compile runs out of memory since c0bcfd5. Bisect work/shift-5's merges (HANDOFF 6),
