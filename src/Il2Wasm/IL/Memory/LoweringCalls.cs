@@ -145,6 +145,11 @@ public static class LoweringCalls
         ("Il2Wasm.Runtime", "WeakSlots", "VisitDependents"),
     ];
 
+    /// <summary>IL2WASM_NO_LOWERING_ROOTS=1: as before, for comparisons: the list's methods are no roots, Type.FromId gets no edges
+    /// (Memory/Threads.cs), and a late import's requester is the late method itself (IlCompiler.CompileMethodCore), which the
+    /// analysis' closure never reaches.</summary>
+    public static readonly bool Off = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LOWERING_ROOTS") == "1";
+
     /// <summary>The method is one of the list's (by its owning type's namespace and name, and its own name).</summary>
     public static bool Contains(Internal.TypeSystem.MethodDesc m) =>
         m.OwningType is Internal.TypeSystem.MetadataType t && Listed(t.GetNamespace(), t.GetName(), m.GetName());

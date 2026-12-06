@@ -93,7 +93,6 @@ public sealed class ThreadEscape : IThreadFacts
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _emptyArrayStatic = new();
     readonly Dictionary<MethodDesc, MethodDesc?> _parent = new();
     static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_WHY") is { Length: > 0 } y ? y : null;
-    static readonly bool s_noLoweringRoots = Environment.GetEnvironmentVariable("IL2WASM_NO_LOWERING_ROOTS") == "1";
     /// <summary>Object.GetType, whose call lowering makes a call of Type.FromId.</summary>
     static bool IsGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic && m.OwningType.IsObject;
     readonly Dictionary<TypeDesc, string> _why = new();
@@ -321,8 +320,8 @@ public sealed class ThreadEscape : IThreadFacts
         // Type.FromId has known requesters, so it gets edges instead: a typeof or ldtoken (Summary.TypeObjects; a shared generic's typeof of a
         // type argument is one too, CanonicalLookups) and Object.GetType (Runtime2) lower to its call; an attribute's factory makes the
         // Type values of its arguments with it (Assemblies.AttributeValue), and Meta runs the factories through the table: an indirect call's.
-        // IL2WASM_NO_LOWERING_ROOTS=1: none of this, as before (the escape of what lowering's calls run is then missed)
-        var lowering = s_noLoweringRoots ? [] : methods.Where(LoweringCalls.Contains).ToList();
+        // IL2WASM_NO_LOWERING_ROOTS=1: none of this, as before (LoweringCalls.Off)
+        var lowering = LoweringCalls.Off ? [] : methods.Where(LoweringCalls.Contains).ToList();
         var fromId = lowering.FirstOrDefault(m => m.GetName() == "FromId" && m.OwningType is MetadataType ft && ft.GetName() == "Type" && ft.GetNamespace() == "System");
         if (fromId != null)
         {

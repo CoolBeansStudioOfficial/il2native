@@ -848,8 +848,12 @@ public sealed partial class IlCompiler
         {
             u = ImportMethod(m);
             _solver?.Late(u);
-            _lateWhy[m] = _compiling;
-            Needs.Method(m, _compiling);
+            // (the requester: the method whose lowering first asked for this one, FunctionFor's _why; not _compiling, which is this
+            // method itself here: that self edge left every late import out of the thread escape analysis' closure, t800. Null
+            // (generated code, a dispatch's implementation): asked for by no method, so called from anywhere)
+            var by = Il2Wasm.IL.Memory.LoweringCalls.Off ? _compiling : _why.GetValueOrDefault(m);
+            _lateWhy[m] = by;
+            Needs.Method(m, by);
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }
         if (u.ErrorBeforeImport) u.Error!.Throw();
