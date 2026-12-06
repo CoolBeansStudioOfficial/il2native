@@ -305,7 +305,7 @@ public sealed class Sccp
     /// <summary>The engine reads ('a', m, -1) for a load of a primitive's value field through this (null: not that load).</summary>
     Val? ReceiverField(Node n)
     {
-        if (RoundFacts.Current == null || Dataflow.DispatchFacts.Off || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
+        if (RoundFacts.Current == null || Dataflow.DispatchFacts.Off || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
         var m = _body.Method;
         if (!IsPrimitiveMethod(m)) return null;
         // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)

@@ -27,6 +27,17 @@ public static class DispatchFacts
     /// <summary>IL2WASM_NO_DISPATCH_FACTS=1: a dispatched method's arguments are unknown, as in the rounds.</summary>
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_DISPATCH_FACTS") == "1";
 
+    /// <summary>Set by MethodSource when it contributes the dispatch facts (core-dispatch.patch): until then no source
+    /// contributes the receiver cells ('a', m, -1), so Sccp does not read them.</summary>
+    public static volatile bool Wired;
+
+    /// <summary>A method reached other than by a call an import recorded (MethodSource.Unknown, reflection's ways in): for a
+    /// primitive's method, the value behind its receiver is unknown too.</summary>
+    public static void UnknownReceiver(MethodDesc m, IDepSink sink)
+    {
+        if (Sccp.IsPrimitiveMethod(m)) sink.Contribute(new Cell('a', m, -1), Val.Bottom);
+    }
+
     /// <summary>The slot's argument i over the calls that dispatch it.</summary>
     public static Cell Arg(MethodDesc slot, int i) => new('s', slot, i);
     /// <summary>Bottom: something dispatches the slot with arguments its 's' cells do not hold.</summary>
@@ -45,11 +56,16 @@ public static class DispatchFacts
                 for (int i = 1; i < args.Length; i++) sink.Contribute(Arg(slot, i), args[i]);
             }
         // (the values behind primitive receivers: Sccp.IsPrimitiveMethod; every direct call of one is recorded, Bottom when unknown)
+        var withReceiver = new HashSet<MethodDesc>();
         if (!Off && f != null) foreach (var (pm, v) in f.Receivers)
         {
+            withReceiver.Add(pm);
             sink.Contribute(new Cell('a', pm, -1), v);
             if (Sccp.Trace) Console.Error.WriteLine($"values: {pm} receiver in {s.Method}: {v}");
         }
+        // (a primitive's method this body calls with no receiver recorded, or takes the address of: unknown)
+        foreach (var c in s.Calls) if (!withReceiver.Contains(c)) UnknownReceiver(c, sink);
+        foreach (var c in s.FunctionPointers) UnknownReceiver(c, sink);
         var calls = new Dictionary<MethodDesc, int>();
         foreach (var (slot, _, node) in s.SlotCalls)
         {

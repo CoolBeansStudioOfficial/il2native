@@ -1,8 +1,24 @@
 diff --git a/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs b/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
-index d222976..04e1433 100644
+index d222976..a87a547 100644
 --- a/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
 +++ b/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
-@@ -185,6 +185,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+@@ -64,6 +64,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+ 
+     public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
+     {
++        DispatchFacts.Wired = true;   // (values' receiver cells are contributed: DispatchFacts.Contribute, UnknownReceiver)
+         _host = host;
+         _roots = roots;
+         var p = host.ProgramFacts;
+@@ -108,6 +109,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+     static void Unknown(MethodDesc m, IDepSink sink)
+     {
+         sink.Contribute(new Cell('u', m), Val.Bottom);
++        DispatchFacts.UnknownReceiver(m, sink);
+         int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
+         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
+     }
+@@ -185,6 +187,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
          // (the facts: what ProgramFacts.Merge records, as contributions to the cells)
          foreach (var (c, args) in s.ArgMeets)
              for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
@@ -11,7 +27,7 @@ index d222976..04e1433 100644
          // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
          // ProgramFacts.Merge's native facts, on in the engine)
          if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
-@@ -238,7 +240,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+@@ -238,7 +242,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
          {
              sink.Static(new MethodNode(impl), "implementation on " + t);
              sink.Add(new Cell('i', slot), impl);
