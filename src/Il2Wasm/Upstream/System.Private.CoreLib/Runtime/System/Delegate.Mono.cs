@@ -159,16 +159,22 @@ namespace System
 
             public object? Invoke(object?[] args)
             {
+                // (the arguments the method takes are a copy of args when one is bound or taken off first: what it writes to its by-ref
+                // parameters goes back to args, as a delegate's call writes through its own by-ref arguments)
                 switch (mode)
                 {
                     case Closed: return Call(Method, first, args);
-                    case OpenInstance: return Call(Method, args[0], args[1..]);
+                    case OpenInstance:
+                        var rest = args[1..];
+                        try { return Call(Method, args[0], rest); }
+                        finally { Array.Copy(rest, 0, args, 1, rest.Length); }
                     case Static: return Call(Method, null, args);
                     default:
                         var all = new object?[args.Length + 1];
                         all[0] = first;
                         Array.Copy(args, 0, all, 1, args.Length);
-                        return Call(Method, null, all);
+                        try { return Call(Method, null, all); }
+                        finally { Array.Copy(all, 1, args, 0, args.Length); }
                 }
             }
         }

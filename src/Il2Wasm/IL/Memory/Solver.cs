@@ -1404,6 +1404,16 @@ public sealed partial class ProgramSolution
         return e;
     }
 
+    /// <summary>Whether a value of static type t can be an object whose own type has a finalizer (a constructed type
+    /// t admits that has one): its last release runs that finalizer inline (SPEC 4.4).</summary>
+    public bool MayBeFinalizable(TypeDesc t)
+    {
+        if (t.IsValueType || t.IsPointer || t.IsByRef) return false;
+        EnsureIndex();
+        foreach (int i in ConeOf(t)) if (FinalizerOf(_all![i]) != null) return true;
+        return false;
+    }
+
     static MethodDesc? FinalizerOf(TypeDesc x) =>
         x is DefType { IsValueType: false, IsInterface: false } && !x.IsArray && !x.IsString && !x.IsObject ? x.GetFinalizer() : null;
 

@@ -1,4 +1,3 @@
-// PENDING: "locks" line: new ThreadLocal<string>(...).Value on a temporary runs the ThreadLocal finalizer inside its own get_Value (CreateLinkedSlot), then NullReferenceException in Dispose: the temporary receiver is released while its call runs
 // Ported from tests/Conformance/093_semantics_sweep.cs (the old suite): A sweep over what the language defines exactly: struct copies, interface members, initialization and evaluation
 // order, refs, closures, exception flow, iterators, records, number conversions, text, generics, nullables, async,
 // locks. One line of output per area, against .NET.

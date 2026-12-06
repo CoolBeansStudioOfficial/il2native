@@ -1,5 +1,4 @@
 // Ported from tests/Conformance/057_reflection_emit.cs (the old suite): the same program, its entry a plain Main.
-// PENDING: RuntimeHelpers.GetUninitializedObject(typeof(Pair)) (the interpreter's struct local) is not "is Pair": the type flow does not count its result as a Pair box, so the stfld through FieldInfo.SetValue throws InvalidCastException
 using System;
 using System.Collections.Generic;
 using System.Reflection;

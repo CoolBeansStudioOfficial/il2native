@@ -271,8 +271,9 @@ public sealed partial class IlCompiler
             {
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
                 {
+                    var indexer = DefaultMemberName(mt);
                     foreach (var nm in MemberNamesOf(mt))
-                        if (literalNames.Has(mt, nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                        if ((literalNames.Has(mt, nm) || nm == indexer) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -424,6 +425,17 @@ public sealed partial class IlCompiler
             }
         }
         return _memberNames[t] = [.. set];
+    }
+
+    /// <summary>The member name a type's [DefaultMember] gives (its own or a base's: an indexer's name, "Item" unless renamed), which the
+    /// binder reads from the attribute to find the type's indexer (RuntimeBinderExtensions.GetTypeIndexerName), not from a literal. Null: none.</summary>
+    static string? DefaultMemberName(MetadataType t)
+    {
+        for (var b = t; b != null; b = b.BaseType as MetadataType)
+            if (b.GetTypeDefinition() is EcmaType et && et.GetDecodedCustomAttribute("System.Reflection", "DefaultMemberAttribute") is { } v
+                && v.FixedArguments.Length == 1 && v.FixedArguments[0].Value is string name)
+                return name;
+        return null;
     }
 
     static bool IsFrameworkModule(MetadataType t)

@@ -1,4 +1,3 @@
-// PENDING: System.Linq.Expressions throws NotSupportedException "Nullable lifting on non-primitive type Money is only supported ... when dynamic code generation is available" (TypeUtils.LiftPrimitiveOrThrow; il2wasm reports no dynamic code)
 // Ported from tests/Conformance/063_expression_lifted.cs (the old suite).
 using System;
 using System.Linq.Expressions;

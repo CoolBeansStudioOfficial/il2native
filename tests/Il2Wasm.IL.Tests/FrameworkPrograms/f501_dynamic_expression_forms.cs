@@ -1,4 +1,3 @@
-// PENDING: "index" and "members" lines: dynamic indexing of List<int> and Dictionary<string,int> throws RuntimeBinderException "Cannot apply indexing with []" (the binder finds no indexer: Item kept or DefaultMemberAttribute readable?; arrays work)
 // Ported from tests/Conformance/107_dynamic_expression_forms.cs (the old suite): dynamic: every operator, && and || over a user type with operator true/false, conversions, indexers, compound
 // assignment. Expression trees: the node kinds a lambda can produce, compiled and printed.
 using System;
