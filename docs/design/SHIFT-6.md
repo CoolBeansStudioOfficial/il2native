@@ -138,6 +138,18 @@ again as facts descend; so each replacement flips at most once, from h to c, nev
 The idioms run inside the engine always (no `NoIdioms`) once this is in: measured on hello, 895 → 434 methods marked and
 1.8 → 0.8 s.
 
+**Companions of the two losses (ruled 2026-12-06).** Both only touch values; a lost dependency is never let through
+except by the two losses above. A cell is the meet of every contribution ever made to it, so a contribution that rises
+cannot raise the cell: it costs precision, not soundness (the batch order keeps the history deterministic).
+- A callee's argument contribution may narrow or go when the node read that callee's `'r'`/`'h'` and the answer is not
+  Top (the first loss's companion: one of the calls folded).
+- In a processing where a Replacement was lost and a read answer changed, a rise in any value or type contribution of
+  that node is accepted ("value rise downstream of a lost replacement", listed under `CHECK=log` and counted by the
+  probe). Example: format lowered to Concat8 folds to `""` and feeds a first-body Concat; when the hole's fact falls,
+  `SR.Format` returns with a Top `'r'` and the Concat argument rises.
+- A call the final body makes and the first body does not is fact-introduced and is declared with `Replacement`
+  (implicitly, beside the FactGuarded list). What a node declares is only what its final body does in executable code.
+
 The two other kinds impl-6-core found are not exceptions; they are sources reading Top pessimistically, fixed at the
 source (`values`): a branch whose condition is Top is not executable (the import keeps neither arm until it is
 decided), and a call on a receiver that is Top is not executable (no object yet), so a slot use never turns into a
