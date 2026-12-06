@@ -70,11 +70,11 @@ public sealed partial class IlCompiler : IReachHost
 
     bool IReachHost.LoweredInline(MethodDesc m)
     {
-        if (_inline.TryGetValue(m, out bool r)) return r;
-        return _inline[m] = LoweredInline(m);
+        // (called by imports on several threads at once, shift 1 piece 5: the answer is a function of m)
+        return _inline.GetOrAdd(m, LoweredInline);
     }
 
-    readonly Dictionary<MethodDesc, bool> _inline = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _inline = new();
 
     bool LoweredInline(MethodDesc m)
     {

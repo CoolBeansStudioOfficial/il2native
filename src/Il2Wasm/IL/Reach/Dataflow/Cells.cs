@@ -11,10 +11,21 @@ namespace Il2Wasm.IL.Reach.Dataflow;
 /// <summary>A fact's key. Kinds: 'a' a method's argument (Key a MethodDesc, Index the argument), 'r' a method's return,
 /// 'f' an instance field's value, 'w' a static field written, 't' a place's value types (Key and Index as for the place:
 /// an argument, a return with Index -1, a field with Index -2), 'i' a slot's implementations, 'c' the types constructed
-/// under a base, 'y' the Type values of a place (Reach/TypeFlow.cs's FlowLoc), 'x' anything else a source names.</summary>
+/// under a base (and the types implementing an interface), 'y' the Type values of a place (Reach/TypeFlow.cs's FlowLoc),
+/// 'h' a method has a return fact (its import ran and returns a value), 'm' a node is marked (IsMarked), 'u' a method is
+/// reached other than by a call an import saw (Bottom: a virtual implementation, a function pointer, a root; Key a MethodDesc), 'x' anything
+/// else a source names ("aliased": the types Unsafe.As reinterprets; "all": every constructed type).</summary>
 public readonly record struct Cell(char Kind, object Key, int Index = 0)
 {
     public override string ToString() => Kind + " " + Key + (Index != 0 ? " " + Index : "");
+}
+
+/// <summary>One read an import made, with its answer as text (docs/design/SHIFT-6.md 3.7, agreed with shift 1): a value's
+/// and a type set's text, a set's members' stable names sorted, a coarse read's derived answer ("one X", "none", "many",
+/// "yes", "no"). The import cache keys a kept import by its reads in order.</summary>
+public readonly record struct FactRead(Cell Cell, string Answer)
+{
+    public override string ToString() => Cell + " = " + Answer;
 }
 
 /// <summary>The exact types a value can be: Top (none yet), up to <see cref="Max"/> types, or Bottom (any).</summary>
@@ -74,6 +85,20 @@ public interface IFactView
     IReadOnlyCollection<object> Set(Cell c);
     bool IsMarked(DepNode n);
 
+    /// <summary>A coarse read (docs/design/SHIFT-6.md 3.1, asked by shift 1): the question a reader asks of a set cell, of
+    /// which only the answer is recorded; the reader is processed again only when the answer changes (an early cutoff).
+    /// The question must be a function of the set's members alone, and its answer compared by Equals.</summary>
+    T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question) => question(Set(c));
+
+    /// <summary>The slot's one implementation so far, or null (none, or more than one): answer "one X", "none", "many".</summary>
+    MethodDesc? SingleImplementation(MethodDesc slot) => Ask(new Cell('i', slot), Coarse.Single) is { One: MethodDesc m } ? m : null;
+    /// <summary>The slot has this implementation: "yes" / "no".</summary>
+    bool Implements(MethodDesc slot, MethodDesc impl) => Ask(new Cell('i', slot), s => Coarse.Contains(s, impl));
+    /// <summary>The one type constructed under a base so far, or null (none, or more than one): "one X", "none", "many".</summary>
+    TypeDesc? SingleConstructed(TypeDesc baseType) => Ask(new Cell('c', baseType), Coarse.Single) is { One: TypeDesc t } ? t : null;
+    /// <summary>Objects of the type exist: "yes" / "no".</summary>
+    bool IsConstructed(TypeDesc t) => Ask(new Cell('c', t), s => Coarse.Contains(s, t));
+
     // (the facts RoundFacts answers today, by name; each is one of the reads above)
     Val Arg(MethodDesc m, int i) => Value(new Cell('a', m, i));
     Val Return(MethodDesc m) => Value(new Cell('r', m));
@@ -94,6 +119,29 @@ public interface IDepSink
     void ContributeTypes(Cell c, TypeSet t);
     /// <summary>A member added to a grow-only set cell.</summary>
     void Add(Cell c, object member);
+    /// <summary>The node needs target as a fact-guarded replacement (a helper put in place of a call while a guard on the
+    /// facts holds): Static, and the check accepts losing it once a cell the node read has changed (SHIFT-6.md 2.2, the
+    /// second allowed loss). The guard must be monotone: true at Top, never true again once false.</summary>
+    void Replacement(DepNode target, string reason) => Static(target, reason);
+}
+
+/// <summary>What another piece adds to a method's processing, from its import (SHIFT-6.md 3.1): called by MethodSource after
+/// the import, on the import's thread, before the body is dropped; its sink is the method node's.</summary>
+public interface IImportFacet
+{
+    void Imported(MethodDesc m, Il2Wasm.IL.Memory.ImportedMethod u, Il2Wasm.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink);
+}
+
+/// <summary>The helpers the fact-guarded rules of one import put in place of calls (SHIFT-6.md 2.2; the idioms fill it):
+/// per thread, collected only between Begin and End, so the rounds collect nothing. MethodSource declares each through
+/// IDepSink.Replacement.</summary>
+public static class FactGuarded
+{
+    [ThreadStatic] static HashSet<MethodDesc>? t_introduced;
+    public static void Begin() => t_introduced = [];
+    public static IReadOnlyCollection<MethodDesc> End() { var l = t_introduced ?? []; t_introduced = null; return l; }
+    /// <summary>A helper a fact-guarded rule put in place of a call (nothing outside Begin and End).</summary>
+    public static void Add(MethodDesc helper) => t_introduced?.Add(helper);
 }
 
 /// <summary>The dependencies of the node kinds a source handles. Static is called when the node is first marked and again
@@ -103,4 +151,44 @@ public interface IDependencySource
 {
     bool Handles(DepNode n);
     void Dependencies(DepNode n, IFactView facts, IDepSink sink);
+}
+
+/// <summary>The answers of the coarse reads (IFactView.Ask): small values compared by Equals, whose text is the read's answer.</summary>
+public static class Coarse
+{
+    /// <summary>A set's one member: Count 0 (none), 1 (One), 2 (many).</summary>
+    public readonly record struct SingleAnswer(int Count, object? One)
+    {
+        public override string ToString() => Count == 0 ? "none" : Count == 1 ? "one " + One : "many";
+    }
+
+    /// <summary>A yes/no answer whose text is "yes"/"no".</summary>
+    public readonly record struct YesNo(bool Value)
+    {
+        public override string ToString() => Value ? "yes" : "no";
+        public static implicit operator bool(YesNo y) => y.Value;
+    }
+
+    public static SingleAnswer Single(IReadOnlyCollection<object> s)
+    {
+        if (s.Count != 1) return new(s.Count == 0 ? 0 : 2, null);
+        foreach (var m in s) return new(1, m);
+        return new(0, null);
+    }
+
+    public static YesNo Contains(IReadOnlyCollection<object> s, object x)
+    {
+        foreach (var m in s) if (Equals(m, x)) return new(true);
+        return new(false);
+    }
+
+    /// <summary>A set's members as the stable text a FactRead records: their names, sorted.</summary>
+    public static string SetText(IReadOnlyCollection<object> s)
+    {
+        // (equal strings are the same text, so an unstable sort gives what a stable one does)
+        var names = new List<string?>(s.Count);
+        foreach (var m in s) names.Add(m.ToString());
+        names.Sort(StringComparer.Ordinal);
+        return string.Join(";", names);
+    }
 }

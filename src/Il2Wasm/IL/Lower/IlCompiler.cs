@@ -161,9 +161,11 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
+        if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Wasm.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
+        // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
+        if (s_dataflow && _round == 0) DataflowProbe(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -210,6 +212,14 @@ public sealed partial class IlCompiler
         return one;
     }
 
+    /// <summary>Shift 4's instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls
+    /// compile to nothing): a function's generic family, so that ShareConstants can share instances' constants.</summary>
+    static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix);
+
+    /// <summary>Shift 4's dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
+    /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
+    partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);
+
     // Shift 4 piece B's universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
     // answer stays false: coord/shift-6/20261206-013531, confirmed by impl-4-univ 01:38)
     /// <summary>The intrinsic DynLayout.Info: the universal layouts' table.</summary>
@@ -228,9 +238,28 @@ public sealed partial class IlCompiler
     /// IsEnum) or its exact id (Implements, whose generic definition argument is still on the stack); sets done when it lowered the call.</summary>
     partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done);
 
+    /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
+    /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
+    partial void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache);
+
     /// <summary>An intrinsic another shift lowers in a file of its own (shift 3: Rt.LocalLock in Lower/MonitorElision.cs), after the
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
+
+    static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
+
+    /// <summary>The prototype's probe (docs/design/SHIFT-6.md 4.1): a compiler of its own, whose imports read no facts, reached by
+    /// the dataflow engine from the entry and the exports.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    void DataflowProbe(MethodDesc? entry)
+    {
+        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        CarryOver(x);
+        var roots = new List<MethodDesc>();
+        if (entry != null) roots.Add(entry);
+        foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) roots.Add(m);
+        Il2Wasm.IL.Reach.Dataflow.MethodSource.Probe(x, roots);
+    }
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
     const int ExtraRounds = 4;
@@ -741,6 +770,7 @@ public sealed partial class IlCompiler
         }
         f = Module.AddFunction(m.ToString(), Sig(m));
         SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
+        SetFamilyHook(f, m, "");
         _functions[m] = f;
         LateRequest(m);
         _queue.Enqueue((m, f));
@@ -775,6 +805,7 @@ public sealed partial class IlCompiler
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
         SetFrame(f, m);
+        SetFamilyHook(f, m, v.Suffix);
         _variantFns[(m, v)] = f;
         _variantOf[f] = v;
         LateRequest(m);
@@ -1788,12 +1819,27 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs)
+            // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs;
+            // shift 4's DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
+            var candidates = new List<(TypeDesc type, MethodDesc impl)>();
+            foreach (var p in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null))
+                candidates.Add((p.x, p.impl!));
+            IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? hooked = null;
+            DispatchCasesHook(slot, candidates, ref hooked);
             var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
-            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            if (hooked != null)
+                foreach (var (ids, fn, box) in hooked)
+                    cases.Add((ids, () =>
+                    {
+                        // (a struct's method on its box: this is the value, after the header)
+                        for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && box) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                        e.Call(fn);
+                        e.Op(WOp.Return);
+                    }));
+            else foreach (var g in candidates.GroupBy(p => p.impl))
             {
                 var impl = g.Key;
-                cases.Add((g.Select(p => Final(p.x)).ToList(), () =>
+                cases.Add((g.Select(p => Final(p.type)).ToList(), () =>
                 {
                     // (a struct's method on its box: this is the value, after the header)
                     for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }

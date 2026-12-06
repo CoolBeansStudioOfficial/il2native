@@ -266,7 +266,7 @@ static class EndToEnd
             int live = -1;
             try
             {
-                Il2Wasm.IL.Lower.ConsoleIdiom.Reset();
+                Il2Wasm.IL.Lower.ConsoleIdiom.Reset(); Il2Wasm.IL.Ir.Importer.ProgramTypedHole = false;
                 // ("// owners: shared A.f, B[]" and "// owners: unique C.g": shift 2's uniqueness for keys by name, Memory/Owners.cs)
                 Il2Wasm.IL.Memory.OwnerFacts.KeepLast = lines.Any(l => l.StartsWith("// owners: "));
                 Il2Wasm.IL.Memory.OwnerFacts.Last = null;
@@ -285,6 +285,12 @@ static class EndToEnd
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
+                // ("// decoder idiom: on|off": the UTF-8 decoder idiom, the same)
+                if (!Il2Wasm.IL.Lower.ConsoleIdiom.DecoderOff && lines.FirstOrDefault(l => l.StartsWith("// decoder idiom: ")) is { } dl && dl[18..].Trim().Split(' ')[0] is var dwant and ("on" or "off"))
+                    c.Eq($"{name}: the UTF-8 decoder idiom is {dwant}", Il2Wasm.IL.Lower.ConsoleIdiom.DecoderApplied ? "on" : "off", dwant);
+                // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
+                if (!Il2Wasm.IL.Ir.Importer.NoTypedHoles && lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
+                    c.Eq($"{name}: typed holes are {twant}", Il2Wasm.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);
                 actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
                 if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
                 LeakCheck(c, name);

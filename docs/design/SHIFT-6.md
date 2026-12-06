@@ -1,7 +1,7 @@
 # Shift 6: size through one optimistic whole-program dataflow
 
 Design lead: `design-lead-6`. Branch: `work/shift-6`. Thread: `shift-6`. Tests: 750–799.
-Status: **design, waiting for approval** (2026-12-05). Prototype on this branch: the engine core (`src/Il2Wasm/IL/Reach/Dataflow/`) and its checks (`tests/Il2Wasm.IL.Tests/DataflowChecks.cs`, group `dataflow`, 750–755).
+Status: **approved** (lead, 2026-12-05; work/size-hello merged in as the base). Prototype on this branch: the engine core (`src/Il2Wasm/IL/Reach/Dataflow/`) and its checks (`tests/Il2Wasm.IL.Tests/DataflowChecks.cs`, group `dataflow`, 750–755).
 
 This file is the single source of truth for the shift. Implementers read all of it, then their piece (section 6).
 
@@ -34,7 +34,7 @@ packed), frames ~5 KB, inline map ~3 KB.
 | `Utf8Encoder.GetBytes` → `ThrowHelpers.InvalidCast` → `string.Concat` → `Type.FromId` → `RuntimeType.Make` | 6,815 | the cast `(EncoderNLS)encoder` can fail | the encoder value is only ever an `EncoderNLS` (a value's type set, not a type's constructed subtypes) |
 | `NumberFormatInfo.GetInstance` → `CultureInfo.GetFormat` → `CultureData` | 6,432 | `int.ToString` formats a negative number with the culture's sign | 42 reaches `TextWriter.Write(int)` through the `TextWriter.WriteLine(int)` dispatch: a constant argument through a devirtualized call |
 | `ThrowHelpers.NullReference` → exception allocation, `ReportUnhandled`, `Exception.Message` | 4,830 + 4,800 | null checks the facts do not discharge | partly real .NET error paths (keep); partly non-null facts that need the same fused propagation |
-| Real work: StreamWriter, UTF-8 encoder, `UInt32ToDecChars`, runtime (`rt.*`, allocator, ~18 KB) | the rest | .NET's path for `Console.WriteLine(42)` with the stock Console (owner ruling D2) | nothing; this is the floor |
+| Real work: StreamWriter, UTF-8 encoder, `UInt32ToDecChars`, runtime (`rt.*`, allocator, ~18 KB) | the rest | .NET's path for `Console.WriteLine(42)` with the stock Console (owner ruling D2) | not this shift's: planned next from `tools/size-keep.mjs`'s dominator tree |
 
 Before size-hello's typed holes, the largest item was **the formatting web** (SIZE-HELLO.md 9): `string.Format` →
 `IFormattable.ToString` on int → `FormatInt32Slow` → `ValueListBuilder.Grow` → `ArrayPool.Rent` → `ThrowNegative` →
@@ -114,6 +114,47 @@ greatest one, whatever the order. Every fact-guarded rewrite must keep this (a r
 fact is not allowed); the engine checks it in `IL2WASM_DATAFLOW_CHECK=1` builds (a redone import's dependencies ⊇ the
 previous ones; its contributions ⊑ the previous ones).
 
+**The first allowed loss (ruled 2026-12-05 on impl-6-core's measurement): a call replaced by its callee's value.** To
+know a callee's return the callee must be marked; once the return is known the caller may fold the call (a constant
+return, a pure call), and the caller no longer depends on the callee. That is inherent to fused returns. So:
+- the check accepts that a node processed again loses `MethodNode(c)` **only** when the node read c's return cell
+  (`'r'`, or the pure-call cell) in that processing and the cell is no longer Top; any other loss stays an error;
+- `Result.IsLive(n)`: the nodes the roots reach through each node's **last** dependencies. A node marked earlier and no
+  longer depended on is not live; its contributions stay in the cells (that only weakens facts, so it is sound);
+  lowering lowers the live set, the graph writes not-live nodes as `L` lines, size-keep ignores them;
+- folding a call away is allowed only where it is today (the callee's value is its value at every return and the call
+  has no other effect: PureCalls, constant returns of side-effect-free bodies); the engine does not widen that.
+**The second allowed loss (ruled 2026-12-05 on impl-6-idioms' ask): a fact-guarded replacement whose guard fails.** A
+rule "call c becomes helper h while guard G holds" (the console encoder and UTF-8 decoder idioms, format lowering and
+typed holes) depends on h under G and on c under not-G. G must itself be monotone: true at Top, and once false never true
+again as facts descend; so each replacement flips at most once, from h to c, never back. Then:
+- the source declares h through `IDepSink.Replacement(DepNode target, string reason)` (Static plus the permission);
+  the idioms record the helpers they introduced in an ambient per-import list, which `MethodSource` maps to
+  `Replacement` (core's files);
+- the check accepts that a node processed again loses a target its previous processing declared as a Replacement, only
+  when this processing read a cell that changed since; any other loss stays an error;
+- h stays marked, drops out of `Result.IsLive`, and lowering does not lower it. Declaring h always instead would lower
+  it in every program whose guard fails (a size regression), so the loss is the right shape.
+The idioms run inside the engine always (no `NoIdioms`) once this is in: measured on hello, 895 → 434 methods marked and
+1.8 → 0.8 s.
+
+**Companions of the two losses (ruled 2026-12-06).** Both only touch values; a lost dependency is never let through
+except by the two losses above. A cell is the meet of every contribution ever made to it, so a contribution that rises
+cannot raise the cell: it costs precision, not soundness (the batch order keeps the history deterministic).
+- A callee's argument contribution may narrow or go when the node read that callee's `'r'`/`'h'` and the answer is not
+  Top (the first loss's companion: one of the calls folded).
+- In a processing where a Replacement was lost and a read answer changed, a rise in any value or type contribution of
+  that node is accepted ("value rise downstream of a lost replacement", listed under `CHECK=log` and counted by the
+  probe). Example: format lowered to Concat8 folds to `""` and feeds a first-body Concat; when the hole's fact falls,
+  `SR.Format` returns with a Top `'r'` and the Concat argument rises.
+- A call the final body makes and the first body does not is fact-introduced and is declared with `Replacement`
+  (implicitly, beside the FactGuarded list). What a node declares is only what its final body does in executable code.
+
+The two other kinds impl-6-core found are not exceptions; they are sources reading Top pessimistically, fixed at the
+source (`values`): a branch whose condition is Top is not executable (the import keeps neither arm until it is
+decided), and a call on a receiver that is Top is not executable (no object yet), so a slot use never turns into a
+direct call by descending.
+
 **Ranges** need a widening to terminate: a range cell that descends more than 3 times goes to Bottom (or to the type's
 full range), as RyuJIT's assertion prop and SCCP implementations do. Because widening is order-dependent, the engine's
 order is deterministic (2.6).
@@ -134,7 +175,8 @@ order is deterministic (2.6).
 ### 2.4 What lowering needs, declared up front
 
 Every request lowering makes today without the IR showing it becomes a dependency declared by the node whose
-lowering makes it, computed from the same inputs lowering uses (the import, the type, the final facts). The
+lowering makes it, computed from the same inputs lowering uses (the import, the type, the final facts). A method's own calls are those of its **final** import (the body lowering emits) in the blocks that import's SCCP
+found executable; the first import (without facts) never decides what is skipped (ruled 2026-12-05, test 785). The
 inventory (from `NeedLog` callers and the 879 late imports of hello's worklist build):
 
 - generated parts: dispatch stubs and shared dispatch cases, destroy/retain/release/copy functions, delegate invoke
@@ -145,6 +187,14 @@ inventory (from `NeedLog` callers and the 879 late imports of hello's worklist b
 - the inliner's callees (always a subset of the import's calls: no new dependency, but they must be the import's
   calls under the final facts);
 - idioms' helpers (`Utf8Encoder`, `Utf8Decoder`, `FormatHole`, `string.Concat` from format lowering).
+
+Measured on the prototype (hello42, `IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_GRAPH=g.txt`, compared with the rounds'
+`IL2WASM_IL_REACH` list): 198 of the module's 427 methods are not marked by the probe. By kind: runtime helpers (`Rt`,
+`Engine`, object marks, return keepers) 29; P/Invoke servers (`Il2Wasm.Runtime.Natives`, `Interop+Sys`) 11; throw
+helpers 6 and the exception constructors they call 19; idiom helpers (`Utf8Encoder`, `Utf8Decoder`) 6; and 127 library
+methods reached through those, or through objects that preinitialized statics leave (`CultureInfo`, `CultureData`,
+`NumberFormatInfo`: types constructed at compile time that the probe does not mark yet). That list is `needs`' and
+`core`'s (preinit) to drive to zero; regenerate it with the commands in section 8.
 
 **After the fixed point lowering runs once**, and every request it makes is checked against the result (NativeAOT
 compares codegen with the scanner). A request for an unmarked node is a compiler bug: under
@@ -216,7 +266,7 @@ public sealed record GvmUseNode(MethodDesc Slot, Instantiation Inst) : DepNode;
 public sealed record InitNode(TypeDesc Type) : DepNode;
 public sealed record ReflectedNode(TypeDesc Type, int Members, string? Name = null) : DepNode;
 public enum GenKind : byte { Dispatch, Destroy, Retain, Release, Copy, DelegateInvoke, ReverseThunk, ReflectionRecord,
-    Attribute, Marshal, Statics, Export, UnsafeAccessor, FrameMethod }
+    Attribute, Marshal, Statics, Export, UnsafeAccessor, FrameMethod, Dictionary, UnivDescriptor, UnivAdapter }
 public sealed record GeneratedNode(GenKind Kind, object Key) : DepNode;
 public sealed record RuntimeHelperNode(MethodDesc Helper) : DepNode;
 public sealed record RootNode(string Name) : DepNode;
@@ -250,6 +300,42 @@ public interface IDependencySource
     void Dependencies(DepNode n, IFactView facts, IDepSink sink);   // called at first mark and again when a fact it read descends
 }
 ```
+
+**Coarse reads** (asked by shift 1, accepted for `core`): readers ask the question they use, and the engine records
+that question's answer, not the whole set; a reader is processed again only when *its answer* changes (an early
+cutoff: fewer redone imports, fewer cache misses).
+
+```csharp
+    MethodDesc? SingleImplementation(MethodDesc slot);   // answer "one X" / "none" / "many"
+    bool Implements(MethodDesc slot, MethodDesc impl);   // "yes" / "no"
+    TypeDesc? SingleConstructed(TypeDesc baseType);      // "one X" / "none" / "many"
+    bool IsConstructed(TypeDesc t);                      // "yes" / "no"
+```
+
+The engine keeps, per (reader, cell), the derived answers it gave; when the cell changes it recomputes each and
+requeues the reader only if one differs. The full-set accessors stay for readers that use the set.
+
+**Several sources per node (ruled 2026-12-05 when needs and reflect started).** The engine calls *every* source whose
+`Handles(n)` is true, in the order the sources were given (MethodSource first), with one context: their dependencies,
+reads and contributions are one processing for the check. A source that needs a method's import (the IR and summary
+the fixed point made) does not import again; it registers an **import facet** on MethodSource:
+
+```csharp
+public interface IImportFacet            // Reach/Dataflow/Cells.cs (core); called on the import's thread, before the body is dropped
+{
+    void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink);
+}
+// MethodSource.Facets: IReadOnlyList<IImportFacet>, in a fixed order: needs (lowering's dependencies from the IR shape),
+// reflect (the method's Type flow), shift 4's instantiation dependencies.
+```
+
+Node kinds of a piece's own live in its own files (DepNode is open: reflect's `FlowNode`, `GenericDamNode`). Cell kind
+`'u'`: a method reached other than by a call an import saw (MethodSource contributes Bottom); readers such as reflect
+read it instead of hooking MethodSource. An instantiated generic virtual slot is a `GvmUseNode(definition, inst)`,
+not a `SlotUseNode` (core changes MethodSource; reflect's Generics.cs resolves it and adds each implementation to
+`Cell('i', slot)`). `IInstantiationSource` is declared in reflect's `Generics.cs` (as 3.5 writes it); shift 4 implements
+it and deletes its own declaration; the instance comes through `partial void MakeInstantiationSource(ref
+IInstantiationSource? source)` in IlCompiler.cs (needs adds it), null meaning no generic dictionaries declared.
 
 "Dynamic" dependencies (2.1) need no API of their own: a source reads a set cell (a slot's implementations, the types
 constructed under a base, the Type values at a place), and the engine processes it again when the set grows.
@@ -296,17 +382,78 @@ and prints, per node, the bytes that removing it alone would remove (exact, unli
 bound), plus `--path node`: every root-to-node path, shortest first. This replaces the manual call-edge diffs
 SIZE-HELLO.md 9 describes.
 
-### 3.5 Generics (the seam with shift 4)
+### 3.5 Generics (the seam with shift 4; lead DECISION 2026-12-05)
 
 ```csharp
-public interface IInstantiationSource           // implemented by shift 4's canonical-form code
+public interface IInstantiationSource           // ONE implementation: shift 4 piece A, Reach/Dataflow/Instantiation.cs
 {
     void Dependencies(MethodDesc exactOrCanonical, IFactView facts, IDepSink sink);   // dictionary slots, lookups
+    void OpenDefinition(TypeDesc? def, IFactView facts, IDepSink sink);               // an unfollowed MakeGenericType (null: unknown)
+    void OpenMethodDefinition(MethodDesc? def, IFactView facts, IDepSink sink);       // an unfollowed MakeGenericMethod
 }
+public interface IDispatchCases                 // shift 4, Lower/DispatchCases.cs; called by shift 6's dispatch writer
+{
+    IReadOnlyList<(int[] TypeIds, WasmFunction Fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> candidates);
+}                                               // default (shift 6, until shift 4's lands): one case per candidate
 ```
 
-Until shift 4 lands, the default implementation declares what `Lower/CanonicalLookups.cs` and `CanonicalSpecs.cs`
-ask for today.
+Shift 6 writes no default of `IInstantiationSource`: shift 4 pushes early a version that declares what
+`Lower/CanonicalLookups.cs` and `CanonicalSpecs.cs` ask today. Shift 6's `reflect` piece owns `Reach/Dataflow/Generics.cs`
+(GvmUseNode's source and the calls into `IInstantiationSource`, including OpenDefinition/OpenMethodDefinition when it
+marks an unfollowed MakeGenericType/MakeGenericMethod). `needs` calls `IDispatchCases` from the dispatch writer in
+`IlCompiler.cs`.
+
+### 3.7 The seam with shift 1 (caching and parallelism)
+
+Shift 1 owns `Reach/ImportCache.cs` and `src/Il2Wasm/IL/Cache/`. Shift 6 provides (text agreed in the `lead` thread):
+
+```csharp
+public readonly record struct FactRead(Cell Cell, string Answer);   // Answer: RoundFacts.Answer's canonical text today;
+                                                                    // sets and type sets: sorted stable names
+// ImportCache (shift 1's file; the engine calls only these):
+//   (ImportFacts? Facts, MethodSummary Summary, IReadOnlyList<FactRead> Reads)? Hit(MethodDesc m, IFactView facts);
+//   void Put(MethodDesc m, IReadOnlyList<FactRead> reads, ImportFacts? facts, MethodSummary summary);
+public interface IImportExecutor { void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne); }  // default serial
+```
+
+- `core`: the engine records each MethodNode import's reads **in order** as `FactRead`s (including the reads PureCalls
+  and preinit make during the import, which go through the same `IFactView`); on a cache hit it takes the returned
+  reads as the import's reads. `Result.Summary(m)` returns the summary the last import made (or the cached one).
+  `EngineOptions.ImportConfig` (string): every switch an import depends on that is not a fact (feature switches,
+  substitutions, `Constants.Threads`, Checked, and each plugin's path and content hash with the registration state that
+  changes an import, since plugins rewrite imports through ProgramFacts.Rewrite), for the persisted key.
+- Batches: the engine may hand all queued MethodNodes to `IImportExecutor` at once; the batch is the whole queue at
+  that point (never sized by the thread count) and the results are applied in node-id order, so the module bytes do
+  not depend on the executor.
+- `needs`: lowering reads facts only through `Result` (an `IFactView`), and `IlCompiler` gets one `ISymbols` field
+  (interface in shift 1's `Cache/Symbols.cs`; default: today's FunctionFor/DispatchFor/TypeId/Constructed/StringLiteral/
+  static-address methods) through which lowering's requests are routed.
+- **ISymbols is where lowering's requests are checked** (agreed with shift 1, 2026-12-05; shape in shift 1's
+  `src/Il2Wasm/IL/Cache/Symbols.cs`, work/shift-1-parallel 0bbb7e5): `IlCompiler.SymbolsFor(MethodDesc at)` gives the
+  object one method's lowering makes every symbol through (Function, Variant, Dispatch, GuardFallback, Generated by
+  SymbolKind family, OwnFunction, TypeId, Constructed, Literal, StaticAddress, Data, Global, TableSlot, LinkSite and
+  EhSite as addresses, Position, InlineScope, Note, Warn); the helpers that emit (CctorCheck, EmitStaticAddr,
+  ReleaseField, TryIntrinsic, …) take it as a parameter; LoweringPos travels with it; `_compiling` is read by no maker.
+  `needs` adds one rule: each request maps to a `DepNode` (Function/Variant → MethodNode; Dispatch, GuardFallback →
+  GeneratedNode(Dispatch, slot); CoreRuntime and named rt.* parts → RuntimeHelperNode or GeneratedNode; IsInst/Cast/
+  Unbox/LinkedStruct/MdArrayCtor/DelegateInvoke/… → GeneratedNode of their kind; Constructed → ConstructedNode), and the
+  default implementation calls `Require(node)` (2.4) before doing what the maker does today. So the dependency
+  inventory of 2.4 *is* the SymbolKind list, and shift 1's waves replay requests through the same check. Also `needs`':
+  `Groups` made before lowering starts, `_linksLeaves` concurrent, `Facts.MarkIndirect` only through SymbolsFor.
+- **Batch order is the engine's only order** (shift 1's audit, accepted 2026-12-05): the queue is taken whole as a
+  batch; each node runs its source with a buffering context (reads answered from the cells as they stand at the
+  batch's start and logged; sink calls recorded, not applied); then, serially, every batch node's reads are registered
+  (ascending id) and every node's sink calls replayed (ascending id). Node ids are interned only in the replay. The
+  serial executor gives the same graph as the parallel one. Nothing implementing `IFactView` may write on read
+  (today's RoundFacts memos `_implsText`, `_thisTypes`, `_liveImplArrays`, `_verified` and its one `Log` field go:
+  `core`).
+- Done on `work/shift-6` before the pieces started (design lead, 2026-12-05): the three changes below. The pieces
+  inherit them.
+- Thread safety of import, from shift 1 piece 5's audit (work/shift-1-parallel c9a6003): `values` applies the PureCalls
+  patch (`docs/design/shift-1-parallel/purecalls-threads.patch` there: memo and bodies concurrent, first writer wins;
+  evaluation state per thread; counters interlocked); `needs` makes `IReachHost.LoweredInline`'s `_inline` map in
+  `Lower/Phases.cs` concurrent; `idioms` makes `Reach/Substitutions.cs`' loading atomic (the table filled before it is
+  published). Sccp.cs and ImportFacts need nothing.
 
 ### 3.6 Switches
 
@@ -350,12 +497,10 @@ What replaces what:
 ## 5. Expected result
 
 Upper bounds measured (1.2): the console error path 13.2 KB (the fused chain; 66,740 B measured with 10 rounds),
-`InvalidCast` 6.8 KB (type sets), culture 6.4 KB (constant through dispatch). **Hello target for the shift: ≤ 60 KB**
+`InvalidCast` 6.8 KB (type sets), culture 6.4 KB (constant through dispatch). **Hello milestone for the shift: ≤ 60 KB** (the project's goal stays below NetWasm's 28,383 B; `tools/size-keep.mjs` must show what remains and why, to plan the next step)
 with the stock Console, compile ≤ 6 s (from 10.3 s). On main without size-hello's typed holes the formatting web must
 fall out by the engine alone: measured with `IL2WASM_NO_TYPED_HOLES=1`, which must give the same module size within
-1 KB. Bench module: no larger than today; measured by bench.mjs's size column. The NetWasm 28 KB goal stays out of
-reach with the stock Console (owner ruling D2); the shift's measure is that what remains is .NET's real path, shown by
-`tools/size-keep.mjs`.
+1 KB. Bench module: no larger than today; measured by bench.mjs's size column.
 
 ## 6. Pieces
 
@@ -366,16 +511,16 @@ and compile time, and the bench module's size, in both modes.
 
 ### 6.1 `core`: the engine (depends on: the prototype)
 
-- Owns: `src/Il2Wasm/IL/Reach/Dataflow/Engine.cs`, `Nodes.cs`, `Cells.cs`, `Result.cs`, `GraphWriter.cs`;
-  `src/Il2Wasm/IL/Reach/RoundFacts.cs`, `Reach/ProgramFacts.cs`, `Reach/ImportCache.cs`, `Lower/Worklist.cs` (to delete
-  at step 4); `tools/size-keep.mjs`.
+- Owns: `src/Il2Wasm/IL/Reach/Dataflow/Engine.cs`, `Nodes.cs`, `Cells.cs`, `Result.cs`, `GraphWriter.cs`, `MethodSource.cs`;
+  `src/Il2Wasm/IL/Reach/RoundFacts.cs`, `Reach/ProgramFacts.cs`, `Lower/Worklist.cs` (to delete at step 4);
+  `tools/size-keep.mjs`. (Not `Reach/ImportCache.cs`: shift 1's; call its Hit/Put only, 3.7.)
 - Builds: the marking loop (static, conditional, dynamic), interning and deterministic ids, the cell store with reader
   tracking and redo, widening, the monotonicity check, the resume API, the graph writer and `size-keep.mjs`.
 - Tests: 750–759: engine unit programs (a self-sustaining web is not marked: the formatting web's shape in user code
   — a method that is only entered through a fact its own callee produces; a 12-link fact chain resolved in one run; a
   conditional dependency fired by a type constructed late; widening terminates). `tools/determinism.sh` in both modes.
 
-### 6.2 `needs`: lowering's dependencies declared (depends on: core's interfaces)
+### 6.2 `needs`: lowering's dependencies declared (depends on: core's interfaces; also the shift 1 and shift 4 hooks in IlCompiler.cs, 3.5, 3.7)
 
 - Owns: `src/Il2Wasm/IL/Lower/IlCompiler.cs`, `Lower/Phases.cs`, `Lower/Need.cs` (deleted at step 4), new
   `Lower/Dependencies.cs` (the `IDependencySource` for MethodNode's lowering needs, ConstructedNode, GeneratedNode,
@@ -408,7 +553,7 @@ and compile time, and the bench module's size, in both modes.
 ### 6.5 `reflect`: DAM, Type flow and generic instantiation as nodes (depends on: core)
 
 - Owns: `src/Il2Wasm/IL/Reach/TypeFlow.cs`, new `Reach/Dataflow/Reflection.cs`, new `Reach/Dataflow/Generics.cs`
-  (`IInstantiationSource`'s default and `GvmUseNode`'s source).
+  (`GvmUseNode`'s source and the calls into shift 4's `IInstantiationSource`, 3.5; no default of its own).
 - Builds: `ReflectedNode` and Type-value cells (ILLink MarkStep's dynamic dependencies), GVM resolution, generic
   dictionary dependencies through the shift-4 seam.
 - Tests: 794–799: DAM on a parameter, a field and a generic parameter; `GetMethod("name")` with a constant and a flowing
@@ -422,6 +567,9 @@ blocks the others only through its interfaces, which the prototype fixes. Parity
 
 ## 7. Risks
 
+- **Canonical forms in type sets** (lead DECISION 2026-12-06 00:20): `Solver.ConeOf(__Canon)` is empty today (shift 2
+  fixes it). Every type-set filter in shift 6 treats a canonical form (`__Canon`, any canonical subtype, universal canon)
+  as `object`: no narrowing, and never an empty set from a canonical target.
 - **Soundness of optimism.** An optimistic fact is only true at the fixed point. Lowering must use only the final
   facts and only the import the fixed point last made (`Result.Summary`); the inliner's callees must be the import's
   calls. A lowering request outside the graph is served pessimistically and counted (2.4); the tests require zero.
@@ -437,9 +585,21 @@ blocks the others only through its interfaces, which the prototype fixes. Parity
   fact reads (ImportCache's key today), and the per-assembly part must not assume facts: a cached import is a function
   of the reads. The engine is the whole-program part shift 1 runs per build. To be agreed in the `lead` thread before
   `core` freezes `Result.Summary` and the cell API.
-- **Shift 4 (generics).** Owns canonical lowering; this shift owns only the node kinds and `IInstantiationSource`.
+- **Shift 4 (generics).** Owns canonical lowering and `IInstantiationSource`'s implementation; this shift owns the node kinds, the calls and the dispatch writer's `IDispatchCases` call (3.5).
 - **Shift 2 (ownership inference) and the memory solver** read the marked set and the final facts; they do not change
   (2.5). If shift 2 makes the solver's helper choices depend on new facts, they are dependencies of the same nodes.
-- **Base branch.** size-hello's rules (typed holes, UTF-8 decoder, getenv, Utf8Encoder message, the stackalloc fix
-  3bfa9a1e) are pattern rules that keep .NET's behaviour; `idioms` ports them into the engine. The design assumes they
-  land on main (through `work/integrate`) or are merged into `work/shift-6` first; the lead decides which.
+- **Base branch.** size-hello is merged into `work/shift-6` (lead, 2026-12-05); `idioms` ports its rules into the engine.
+
+## 8. How to measure
+
+```bash
+F=artifacts/framework   # node tools/build-corelib.mjs
+T="dotnet tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.dll framework $F tools/hello42.cs"
+IL2WASM_NAMES=1 IL2WASM_IL_REACH=def.reach IL2WASM_SIZES_FILE=def.sizes $T def.wasm   # the rounds (default)
+node tools/il-reach.mjs def.reach def.sizes --tree 1500                                # first-reach tree, upper bounds
+IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_GRAPH=g.txt IL2WASM_IL_ROUNDS=1 $T q.wasm          # the engine (prints "dataflow: ...")
+grep -P '^N\t' g.txt | sed -n 's/^N\t[0-9]*\tmethod //p' | sort > probe.methods
+awk -F'\t' '$1=="M"{print $2}' def.reach | sort > round.methods
+comm -13 probe.methods round.methods                                                    # in the module, not marked
+IL2WASM_IL_ROUNDS_TRACE=1 $T x.wasm                                                     # each round's reach and time
+```

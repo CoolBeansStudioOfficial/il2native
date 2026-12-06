@@ -59,6 +59,8 @@ try
         if (c.Wants("split")) SplitChecks.Run(c);
         if (c.Wants("holder")) HolderChecks.Run(c);
         if (c.Wants("solver") || c.Wants("idswitch")) IdSwitchChecks.Run(c);   // (with the solver checks: shard 0)
+        if (c.Wants("dataflow-values")) ValuesDataflowChecks.Run(c);
+        if (c.Wants("dataflow-idioms")) IdiomDataflowChecks.Run(c);
         if (c.Wants("linq")) LinqChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
