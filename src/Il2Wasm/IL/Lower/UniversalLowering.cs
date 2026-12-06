@@ -703,7 +703,7 @@ sealed partial class FunctionLowering
         E.If();
         E.Get(dst); Get(v); PushUnivDesc(t); E.I32(OldReleased(site) ? 1 : 0); E.Call(C.UnivLinkedFn(moved ? 1 : 0));
         E.Else();
-        E.Get(dst); Get(v); PushStructSize(t); E.Emit(WOp.MemoryCopy);
+        E.Get(dst); Get(v); PushUnivDesc(t); E.Load(WOp.I32Load, 0); E.Emit(WOp.MemoryCopy);
         E.End();
         if (moved) Clear(v);
         done = true;
