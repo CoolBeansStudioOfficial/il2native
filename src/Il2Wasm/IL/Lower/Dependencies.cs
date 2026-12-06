@@ -221,8 +221,19 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    MethodDesc? FailFastMethod() => _ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
-        ? env.GetMethods().FirstOrDefault(x => x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) : null;
+    MethodDesc? FailFastMethod()
+    {
+        if (_ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is not MetadataType env) return null;
+        foreach (var x in env.GetMethods()) if (x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) return x;
+        return null;
+    }
+
+    /// <summary>The type's constructor without parameters, or null.</summary>
+    static MethodDesc? DefaultConstructor(DefType t)
+    {
+        foreach (var x in t.GetMethods()) if (x.IsConstructor && x.Signature.Length == 0) return x;
+        return null;
+    }
 
     internal const string PlanGroups = "plan: groups", PlanKeepers = "plan: keepers";
     static readonly string[] s_arenaHelpers = ["ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement",
@@ -262,7 +273,8 @@ public sealed partial class IlCompiler
         var parts = k.Item2.Split('+');
         MetadataType? t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(k.Item1), System.Text.Encoding.UTF8.GetBytes(parts[0]), throwIfNotFound: false) as MetadataType;
         for (int i = 1; i < parts.Length && t != null; i++) t = t.GetNestedType(System.Text.Encoding.UTF8.GetBytes(parts[i]));
-        return t?.GetMethods().FirstOrDefault(m => m.GetName() == k.Item3);
+        if (t != null) foreach (var m in t.GetMethods()) if (m.GetName() == k.Item3) return m;
+        return null;
     });
 
     /// <summary>What an import's IR shape makes lowering ask for (the facet of docs/design/SHIFT-6.md 3.1 for needs): the runtime
@@ -309,7 +321,7 @@ public sealed partial class IlCompiler
                         // (rt.throw_new InvalidCastException, Runtime2.ThrowNew: the exception made and its constructor called by
                         // generated code, so the constructor's receiver is unknown)
                         if (_ctx.SystemModule.GetType("System"u8, "InvalidCastException"u8, throwIfNotFound: false) is DefType ice
-                            && ice.GetMethods().FirstOrDefault(x => x.IsConstructor && x.Signature.Length == 0) is { } icec && seen.Add(new RuntimeHelperNode(icec)))
+                            && DefaultConstructor(ice) is { } icec && seen.Add(new RuntimeHelperNode(icec)))
                         {
                             r.Add((new ConstructedNode(ice), "rt.throw_new"));
                             r.Add((new RuntimeHelperNode(icec), "rt.throw_new"));
@@ -340,7 +352,9 @@ public sealed partial class IlCompiler
         x._flowEntry = entry;
         x._flowHost = true;
         IDataflowHost h = x;
-        var roots = h.Roots(entry).Distinct().ToList();
+        var roots = new List<MethodDesc>();
+        var rootSet = new HashSet<MethodDesc>();
+        foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
         if (ImportCache.On) x.Facts.Cache ??= Facts.Cache ?? new ImportCache();
         var src = new MethodSource(h, roots);
         var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
@@ -351,7 +365,7 @@ public sealed partial class IlCompiler
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         bool trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
-        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {r.NodesOf<MethodNode>().Count()} methods ({r.LiveNodes.OfType<MethodNode>().Count()} live), {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
+        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
         for (int resume = 0; ; resume++)
         {
@@ -361,8 +375,11 @@ public sealed partial class IlCompiler
             // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
             c.Facts.Previous = new RoundFacts([], new(), [], new(), new()) { EngineMode = true, PreinitValue = c.Facts.PreinitStatic };
             // (the solve covers every live method and constructed type: lowering takes their imports from it)
-            c._seedMethods = r.LiveNodes.OfType<MethodNode>().Select(m => m.Method).ToList();
-            c._seedTypes = r.LiveNodes.OfType<ConstructedNode>().Select(t => t.Type).ToList();
+            c._seedMethods = [];
+            c._seedTypes = [];
+            foreach (var n in r.LiveNodes)
+                if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
+                else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
             var before = RoundFacts.Current;
             RoundFacts.Current = new FinalView(r);
             try
@@ -371,7 +388,8 @@ public sealed partial class IlCompiler
                 c.SolvePhase();
                 // (the helpers the solve's plan picks are roots of the same engine, which resumes; the solve runs again only when
                 // the marked set changed, 2.5)
-                var keys = c.PlanKeys().Where(k => !r.IsMarked(k)).ToList();
+                var keys = new List<DepNode>();
+                foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
                 if (keys.Count > 0 && resume < MaxResumes)
                 {
                     int marked = e.NodeCount;
@@ -405,7 +423,10 @@ public sealed partial class IlCompiler
                     foreach (var n in r.Nodes)
                         if (n.ToString()!.Contains(rt, StringComparison.Ordinal))
                         {
-                            var args = n is MethodNode { Method: var mm } ? string.Join(", ", Enumerable.Range(0, mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1)).Select(i => r.Value(new Cell('a', mm, i)).ToString())) : "";
+                            var argTexts = new List<string>();
+                            if (n is MethodNode { Method: var mm })
+                                for (int i = 0; i < mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1); i++) argTexts.Add(r.Value(new Cell('a', mm, i)).ToString());
+                            var args = string.Join(", ", argTexts);
                             Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
                         }
                 if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g) { using var w = new System.IO.StreamWriter(g); r.WriteGraph(w); }
@@ -423,16 +444,29 @@ public sealed partial class IlCompiler
     void ReportMisses(IlCompiler c, MethodDesc? entry)
     {
         var all = c.FlowMisses;
-        var misses = all.Where(m => m.Primary).ToList();
+        var misses = new List<(DepNode Node, MethodDesc? By, string What, bool Primary)>();
+        foreach (var m in all) if (m.Primary) misses.Add(m);
+        var shown = new List<string>(misses.Count);
+        foreach (var m in misses) shown.Add((m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Replace('\t', ' ').Replace('\n', ' '));
+        var listed = new List<string>(misses.Count);
+        foreach (var m in misses) listed.Add($"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}");
         DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowTraps = c.DataflowTraps;
         if (s_requireLog != null)
             lock (s_requireLogLock)
                 System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
-                    string.Join(" | ", misses.Select(m => m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Select(s => s.Replace('\t', ' ').Replace('\n', ' '))) + $"\t{c.DataflowTraps}"]);
+                    string.Join(" | ", shown) + $"\t{c.DataflowTraps}"]);
         if (all.Count == 0) return;
-        var text = string.Join("\n", misses.Select(m => $"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}"));
+        var text = string.Join("\n", listed);
         if (DataflowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts; docs/design/SHIFT-6.md 2.4):\n{text}");
         Console.Error.WriteLine($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark, {misses.Count} by marked code or generated parts{(DataflowCheck == "log" ? ":\n" + text : "")}");
+    }
+
+    /// <summary>How many of the nodes are a T.</summary>
+    static int CountOf<T>(IEnumerable<DepNode> nodes) where T : DepNode
+    {
+        int k = 0;
+        foreach (var n in nodes) if (n is T) k++;
+        return k;
     }
 
     static readonly object s_requireLogLock = new();
