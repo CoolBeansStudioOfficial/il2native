@@ -1086,7 +1086,8 @@ public sealed partial class IlCompiler
     /// hold no cycle-capable, part or part-list type.</summary>
     internal bool CountWithoutLoopAt(MethodDesc m, Il2Wasm.IL.Ir.Node v)
     {
-        if (Solution?.ExactTypes(m, v) is { } exact)
+        // (an empty set is no evidence, t649's lesson: a shared canonical method's values have none; then the static type's cone)
+        if (Solution?.ExactTypes(m, v) is { } exact && exact.Any())
         {
             foreach (var t in exact) if (!CountsWithoutLoop(t)) return false;
             return true;
@@ -1099,7 +1100,7 @@ public sealed partial class IlCompiler
     internal bool CountsWithoutLoop(TypeDesc t)
     {
         if (_loopFree.TryGetValue(t, out bool r)) return r;
-        r = Groups.SccOf(t) == 0 && !Groups.CycleTypes.Contains(t) && !Groups.PartTypes.Any(p => p.Type == t) && !Groups.PartListTypes.Any(p => p.ListType == t);
+        r = !SharedForm(t) && Groups.SccOf(t) == 0 && !Groups.CycleTypes.Contains(t) && !Groups.PartTypes.Any(p => p.Type == t) && !Groups.PartListTypes.Any(p => p.ListType == t);
         return _loopFree[t] = r;
     }
     readonly Dictionary<TypeDesc, bool> _loopFree = new();
@@ -1108,10 +1109,15 @@ public sealed partial class IlCompiler
     internal bool ConeCountsWithoutLoop(TypeDesc st)
     {
         if (_coneLoopFree.TryGetValue(st, out bool r)) return r;
-        r = !Groups.CycleTypes.Any(c => c.CanCastTo(st)) && !Groups.PartTypes.Any(p => p.Type.CanCastTo(st)) && !Groups.PartListTypes.Any(p => p.ListType.CanCastTo(st));
+        r = !SharedForm(st) && !Groups.CycleTypes.Any(c => c.CanCastTo(st)) && !Groups.PartTypes.Any(p => p.Type.CanCastTo(st)) && !Groups.PartListTypes.Any(p => p.ListType.CanCastTo(st));
         return _coneLoopFree[st] = r;
     }
     readonly Dictionary<TypeDesc, bool> _coneLoopFree = new();
+
+    /// <summary>A type of shared generic code (a canonical form, __Canon or the universal canon in it): the objects a value of it
+    /// holds at run time are of the instances made for it (by the program, reflection or MakeGenericType), whose counts the
+    /// group sets name by their own types, not by the shared form; so it is never taken for one that counts without a loop.</summary>
+    static bool SharedForm(TypeDesc t) => t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     /// <summary>rt.retain_add: a positive count plus one by one atomic add; null, 0 (dead) and -1 (immortal) left. A positive
     /// count cannot fall to 0 between the read and the add: the caller holds one of its references.</summary>
