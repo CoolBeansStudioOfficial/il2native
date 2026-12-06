@@ -56,6 +56,7 @@ try
         if (c.Wants("groups")) GroupChecks.Run(c);
         if (c.Wants("dataflow")) DataflowChecks.Run(c);
         if (c.Wants("dataflow-values")) ValuesDataflowChecks.Run(c);
+        if (c.Wants("dataflow-idioms")) IdiomDataflowChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);

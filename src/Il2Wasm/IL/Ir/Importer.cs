@@ -16,10 +16,12 @@ namespace Il2Wasm.IL.Ir;
 /// last written, which no SSA value names. Every other variable keeps its try-entry value in the handlers.</summary>
 public sealed partial class Importer
 {
-    static readonly bool s_noFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
-    /// <summary>IL2WASM_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments.</summary>
-    static readonly bool s_noTypedHoles = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPED_HOLES") == "1";
-    public static bool NoTypedHoles => s_noTypedHoles;
+    /// <summary>IL2WASM_NO_FORMAT_LOWERING=1 (settable: the tests turn the rule off and on in one process).</summary>
+    public static bool NoFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
+    /// <summary>IL2WASM_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments (settable, as NoFormatLowering).</summary>
+    public static bool NoTypedHoles = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPED_HOLES") == "1";
+    /// <summary>IL2WASM_DATAFLOW_CHECK=1 (or log): a no-way branch reports itself before it traps (NoWay).</summary>
+    static readonly bool s_noWayReport = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") is "1" or "log";
     /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
     public static bool ProgramTypedHole;
 
@@ -319,8 +321,11 @@ public sealed partial class Importer
             rd.ReadILOpcode();
             // (a conditional branch or switch the facts decided: only the way taken)
             if ((IsBranch(last) && last is not (ILOpcode.br or ILOpcode.br_s or ILOpcode.leave or ILOpcode.leave_s) || last == ILOpcode.switch_)
-                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && _blockAt.TryGetValue(to, out var tb))
-                Edge(b, tb);
+                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && (to == ImportFacts.NoWay || _blockAt.ContainsKey(to)))
+            {
+                // (ImportFacts.NoWay: neither way yet, the block ends in a trap)
+                if (to != ImportFacts.NoWay) Edge(b, _blockAt[to]);
+            }
             else if (IsBranch(last))
             {
                 var t = _blockAt[rd.ReadBranchDestination(last)];
@@ -932,7 +937,8 @@ public sealed partial class Importer
                     else if (v.Kind is not (VK.I32 or VK.Ptr)) cond = CompareWith(CmpOp.Ne, v, ZeroOf(v));
                     I.EndStack(B, S, B.Succs);
                     // (a branch on a constant getter or a box that is never null: LinkBlocks kept only the way taken)
-                    if (B.Succs.Count == 1) { if (v.Op == Opc.Box) DropFolded(v); Terminate(Opc.Br); }
+                    if (B.Succs.Count == 0) NoWay();
+                    else if (B.Succs.Count == 1) { if (v.Op == Opc.Box) DropFolded(v); Terminate(Opc.Br); }
                     else Terminate(Opc.BrIf, cond);
                     return false;
                 }
@@ -949,7 +955,8 @@ public sealed partial class Importer
                     var cond = CompareWith(cmp, a2, b2);
                     I.EndStack(B, S, B.Succs);
                     // (a branch the facts decided: LinkBlocks kept only the way taken)
-                    if (B.Succs.Count == 1) Terminate(Opc.Br);
+                    if (B.Succs.Count == 0) NoWay();
+                    else if (B.Succs.Count == 1) Terminate(Opc.Br);
                     else Terminate(Opc.BrIf, cond);
                     return false;
                 }
@@ -960,7 +967,8 @@ public sealed partial class Importer
                     var v = Pop();
                     if (v.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("switch on a " + v.SType);
                     I.EndStack(B, S, B.Succs);
-                    if (B.Succs.Count == 1) Terminate(Opc.Br);
+                    if (B.Succs.Count == 0) NoWay();
+                    else if (B.Succs.Count == 1) Terminate(Opc.Br);
                     else Terminate(Opc.Switch, v);
                     return false;
                 }
@@ -1411,6 +1419,25 @@ public sealed partial class Importer
             n.Ovf = checkType;
         }
 
+        /// <summary>A branch the engine's constant propagation left undecided (ImportFacts.NoWay): neither way yet, the block ends
+        /// in a trap. At the fixed point a condition is Top only behind code that never completes, so the trap is never reached;
+        /// under IL2WASM_DATAFLOW_CHECK=1 it reports itself first (Environment.FailFast with the method), so a contribution a
+        /// source failed to make shows by name in the dataflow-mode suites (design-lead-6's safeguard, shift-6-idioms DECISION
+        /// 00:03). The report is the rule's replacement: the import loses it once the branch is decided. One message per method,
+        /// not per branch: the message is the call's argument, a contribution, and a literal that changed as the method's
+        /// branches are decided one by one would not be monotone (it would go from one literal to another).</summary>
+        void NoWay()
+        {
+            if (s_noWayReport && Ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
+                && env.GetMethods().FirstOrDefault(x => x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) is { } ff)
+            {
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} (IL2WASM_IL_DUMP shows its blocks)"));
+                Call(ff, false);
+                Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(ff);
+            }
+            Terminate(Opc.Unreachable);
+        }
+
         /// <summary>Format lowering (docs/SIZE-HELLO.md, cause 4; the old front end's FormatLowering.cs):
         /// <c>string.Format(fmt, a[, b[, c]])</c>, and a library SR's <c>SR.Format</c> whose resource keys are off for good
         /// (ResourceStrings.KeysOff), with a constant format of plain holes (<c>{n}</c>, <c>{{</c>, <c>}}</c>: no alignment, no
@@ -1421,7 +1448,7 @@ public sealed partial class Importer
         bool LowerFormat(MethodDesc m)
         {
             var sig = m.Signature;
-            if (s_noFormatLowering || !IsFormatCall(m)) return false;
+            if (NoFormatLowering || !IsFormatCall(m)) return false;
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
             var holes = new Node[argc];
@@ -1429,16 +1456,31 @@ public sealed partial class Importer
             var typed = new TypeDesc?[argc];
             Il2Wasm.IL.Reach.Val[]? known = null;
             I._facts?.FormatArgs.TryGetValue(_at, out known);
+            // (inside the dataflow engine (docs/IDIOMS.md, "Inside the fixed point") the argument values are cells still
+            // descending, read optimistically: Top (no value yet) and null are a null hole, which formats as nothing, so the
+            // lowering only gains code as a value goes Top, null, a boxed T, and is given up only at Bottom. The rounds read
+            // settled facts, as before)
+            bool optimistic = Il2Wasm.IL.Reach.RoundFacts.Current != null;
+            // (an argument proven null: its piece is null, the argument itself still evaluated where it is)
+            var nulled = new bool[argc];
+            bool byFacts = false;
             for (int i = 0; i < argc; i++)
             {
                 var a = S[S.Count - argc + i];
                 holes[i] = a;
                 if (a.Op == Opc.LdNull || a.Type is { IsString: true }) continue;
-                if (s_noTypedHoles) return false;
+                if (optimistic && known != null && known[i].State is Il2Wasm.IL.Reach.Val.S.Top || optimistic && known != null && known[i].Equals(Il2Wasm.IL.Reach.Val.Null))
+                {
+                    nulled[i] = true;
+                    byFacts = true;
+                    continue;
+                }
+                if (NoTypedHoles) return false;
                 // (a box of T here, or the constant propagation's value of the argument: null or exactly a boxed T)
                 var t = a.Op == Opc.Box && a.X is TypeDesc bt ? bt
                     : known != null && known[i] is { State: Il2Wasm.IL.Reach.Val.S.NonNull or Il2Wasm.IL.Reach.Val.S.Typed, Obj: null, Type: { } kt } ? kt : null;
                 if (t == null || !HoleIsToString(t)) return false;
+                if (a.Op != Opc.Box) byFacts = true;
                 typed[i] = t;
             }
             var holeOf = ((MetadataType?)Ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "FormatHole"u8, throwIfNotFound: false))?.GetMethods().FirstOrDefault(x => x.GetName() == "Of");
@@ -1472,7 +1514,14 @@ public sealed partial class Importer
             if (concat == null) return false;
             for (int i = 0; i < argc; i++) Pop();
             DropFolded(Pop());
+            for (int i = 0; i < argc; i++) if (nulled[i]) holes[i] = Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
             if (typed.Any(t => t != null) && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
+            // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Reach/Dataflow FactGuarded)
+            if (byFacts)
+            {
+                Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(concat);
+                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
+            }
             // (each typed hole once, in argument order: FormatHole.Of<T>, the value's ToString() or null)
             for (int i = 0; i < argc; i++)
                 if (typed[i] is { } ht && pieces.Contains(i))

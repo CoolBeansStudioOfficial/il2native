@@ -68,7 +68,8 @@ public sealed class Substitutions
     /// <summary>Imports run on several threads at once (shift 1 piece 5): a module's table is loaded whole before any read
     /// sees it. Uncontended after the first load of each module.</summary>
     readonly object _lock = new();
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SUBSTITUTIONS") == "1";
+    /// <summary>IL2WASM_NO_SUBSTITUTIONS=1 (settable: the tests turn substitutions off and on in one process).</summary>
+    public static bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SUBSTITUTIONS") == "1";
 
     public Stub? Method(MethodDesc m)
     {

@@ -1,8 +1,10 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Reach;
+using Il2Wasm.IL.Reach.Dataflow;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
@@ -34,8 +36,10 @@ namespace Il2Wasm.IL.Lower;
 /// IL2WASM_NO_CONSOLE_IDIOM=1 turns it off.</para></summary>
 public static class ConsoleIdiom
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_CONSOLE_IDIOM") == "1";
-    public static readonly bool DecoderOff = Environment.GetEnvironmentVariable("IL2WASM_NO_UTF8_DECODER_IDIOM") == "1";
+    /// <summary>IL2WASM_NO_CONSOLE_IDIOM=1 (settable: the tests turn the rule off and on in one process).</summary>
+    public static bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_CONSOLE_IDIOM") == "1";
+    /// <summary>IL2WASM_NO_UTF8_DECODER_IDIOM=1 (settable, as Off).</summary>
+    public static bool DecoderOff = Environment.GetEnvironmentVariable("IL2WASM_NO_UTF8_DECODER_IDIOM") == "1";
     static readonly bool s_log = Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_LOG") == "1";
 
     /// <summary>Whether a compilation has used the idiom since <see cref="Reset"/> (the tests ask).</summary>
@@ -48,7 +52,8 @@ public static class ConsoleIdiom
     public static void Apply(Body body, RoundFacts? facts)
     {
         if (facts == null) return;
-        if (!DecoderOff) ApplyDecoder(body, facts);
+        var view = new RoundFactsView(facts);
+        if (!DecoderOff) ApplyDecoder(body, view);
         if (Off) return;
         Node[]? calls = null;
         foreach (var b in body.Blocks)
@@ -56,7 +61,8 @@ public static class ConsoleIdiom
                 if (n.Op == Opc.Call && n.X is MethodDesc m && IsGetBytes(m)) calls = [.. calls ?? [], n];
         if (calls == null) return;
         var helper = Helper(body.Method.Context);
-        if (helper == null || !Proven(body.Method.Context, facts)) return;
+        if (helper == null || !Proven(body.Method.Context, view)) return;
+        FactGuarded.Add(helper);
         foreach (var n in calls)
         {
             n.X = helper;
@@ -75,7 +81,7 @@ public static class ConsoleIdiom
     /// every encoding constructed is of the UTF-8 family, none throws on invalid input (_isThrowException 0), and nothing
     /// sets a DecoderFallback (Encoding.set_DecoderFallback, the only way to change a read-only encoding's, on a Clone).
     /// IL2WASM_NO_UTF8_DECODER_IDIOM=1 turns it off.</summary>
-    static void ApplyDecoder(Body body, RoundFacts facts)
+    static void ApplyDecoder(Body body, RoundFactsView facts)
     {
         Node[]? calls = null;
         foreach (var b in body.Blocks)
@@ -89,6 +95,7 @@ public static class ConsoleIdiom
             var (name, argc) = DecoderWorkhorse((MethodDesc)n.X!)!.Value;
             var h = helper.GetMethods().FirstOrDefault(x => x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1);
             if (h == null) return;
+            FactGuarded.Add(h);
             n.X = h;
             n.Sub = (byte)CallKind.Direct;
             n.Ovf = false;
@@ -112,31 +119,37 @@ public static class ConsoleIdiom
     }
 
     /// <summary>Every UTF8Encoding the program has decodes with the replacement "�" fallback.</summary>
-    static bool ProvenDecoder(TypeSystemContext ctx, RoundFacts facts)
+    static bool ProvenDecoder(TypeSystemContext ctx, RoundFactsView facts)
     {
         var sys = ctx.SystemModule;
         if (sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("decoder: the types are not as expected");
         if (!OnlyUtf8Encodings(facts, encoding, out var other)) return Skip("decoder: an encoding other than UTF-8's is constructed: " + other);
-        if (!NoThrowingUtf8(sys, facts)) return Skip("decoder: a UTF-8 encoding that throws on invalid input");
-        foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_DecoderFallback" && facts.Reached(x)) return Skip("decoder: an encoding's DecoderFallback is set");
+        if (!NoThrowingUtf8(sys, facts, out _)) return Skip("decoder: a UTF-8 encoding that throws on invalid input");
+        foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_DecoderFallback" && facts.IsMarked(new MethodNode(x))) return Skip("decoder: an encoding's DecoderFallback is set");
         if (s_log) Console.Error.WriteLine("utf-8 decoder idiom: applied");
         return true;
     }
 
-    static bool OnlyUtf8Encodings(RoundFacts facts, MetadataType encoding, out TypeDesc? other)
+    /// <summary>Every encoding constructed is of the UTF-8 family: UTF8Encoding, its sealed subclass (Encoding.UTF8 and the
+    /// no-BOM one), and the console's wrapper, which hands out its inner encoding's encoder and decoder. A coarse read: only
+    /// the answer (yes, or the first other encoding) is recorded, so a new UTF-8 encoding redoes no import.</summary>
+    static bool OnlyUtf8Encodings(RoundFactsView facts, MetadataType encoding, out TypeDesc? other)
     {
-        other = null;
-        foreach (var t in facts.ConstructedOf(encoding))
-            if (!(t is MetadataType { } ct && (ct.GetNamespace() == "System.Text" && ct.GetName() is "UTF8Encoding" or "ConsoleEncoding"
-                || ct.GetName() == "UTF8EncodingSealed" && ct.ContainingType is MetadataType { } oc && oc.GetNamespace() == "System.Text" && oc.GetName() == "UTF8Encoding")))
-            { other = t; return false; }
-        return true;
+        other = facts.Ask(new Cell('c', encoding), s => new Coarse.SingleAnswer(0, s.Cast<TypeDesc>().Where(t => !t.IsArray)
+            .OrderBy(t => t.ToString(), StringComparer.Ordinal).FirstOrDefault(t => !Utf8Family(t)))).One as TypeDesc;
+        return other == null;
     }
 
-    static bool NoThrowingUtf8(ModuleDesc sys, RoundFacts facts)
+    static bool Utf8Family(TypeDesc t) => t is MetadataType { } ct && (ct.GetNamespace() == "System.Text" && ct.GetName() is "UTF8Encoding" or "ConsoleEncoding"
+        || ct.GetName() == "UTF8EncodingSealed" && ct.ContainingType is MetadataType { } oc && oc.GetNamespace() == "System.Text" && oc.GetName() == "UTF8Encoding");
+
+    /// <summary>No UTF8Encoding throws on invalid input: _isThrowException is 0 in every object (or, Top, no object has stored it
+    /// yet: the optimistic end), so its fallbacks are the replacement "�" its constructor makes.</summary>
+    static bool NoThrowingUtf8(ModuleDesc sys, RoundFactsView facts, out Val tv)
     {
+        tv = Val.Bottom;
         if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType utf8 || utf8.GetField("_isThrowException"u8) is not { } thr) return false;
-        var tv = facts.Field(thr);
+        tv = facts.Value(new Cell('f', thr));
         return facts.Optimistic && tv.State == Val.S.Top || tv.IsConst && tv.V == 0;
     }
 
@@ -156,35 +169,32 @@ public static class ConsoleIdiom
         ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "Utf8Encoder"u8, throwIfNotFound: false) is MetadataType t
             ? t.GetMethods().FirstOrDefault(x => x.GetName() == "GetBytes" && x.Signature.IsStatic && x.Signature.Length == 4) : null;
 
-    /// <summary>The shape's facts (each read goes through RoundFacts, so the import cache records it).</summary>
-    static bool Proven(TypeSystemContext ctx, RoundFacts facts)
+    /// <summary>The shape's facts, each read through the view (recorded for the import cache, and in the engine for the redo).
+    /// Each answer only goes from proven to not proven as the facts descend (docs/IDIOMS.md, "Inside the fixed point").</summary>
+    static bool Proven(TypeSystemContext ctx, RoundFactsView facts)
     {
         var sys = ctx.SystemModule;
         if (sys.GetType("System.Text"u8, "Encoder"u8, throwIfNotFound: false) is not MetadataType encoder
             || sys.GetType("System.Text"u8, "EncoderNLS"u8, throwIfNotFound: false) is not MetadataType nls
             || sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("the types are not as expected");
-        var made = facts.ConstructedOf(encoder);
-        // (the worklist's live view starts optimistic: no encoder made yet proves the shape, and it holds until another is made)
-        if (!(facts.Optimistic && made.Length == 0) && (made.Length != 1 || made[0] != nls)) return Skip("encoders constructed: " + string.Join(", ", made.Select(t => t.ToString())));
-        // (every encoding the program constructs is of the UTF-8 family: UTF8Encoding, its sealed subclass (Encoding.UTF8 and the
-        // no-BOM one), and the console's wrapper, which hands out its inner encoding's encoder; so every encoder is UTF-8's)
-        foreach (var t in facts.ConstructedOf(encoding))
-            if (!(t is MetadataType { } ct && (ct.GetNamespace() == "System.Text" && ct.GetName() is "UTF8Encoding" or "ConsoleEncoding"
-                || ct.GetName() == "UTF8EncodingSealed" && ct.ContainingType is MetadataType { } oc && oc.GetNamespace() == "System.Text" && oc.GetName() == "UTF8Encoding")))
-                return Skip("an encoding other than UTF-8's is constructed: " + t);
-        // (and none of them throws on invalid input: UTF8Encoding's _isThrowException is 0 in every object, so its encoder
-        // fallback is the replacement "�" its constructor makes)
-        if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType utf8 || utf8.GetField("_isThrowException"u8) is not { } thr) return Skip("UTF8Encoding is not as expected");
-        var tv = facts.Field(thr);
-        // (IL2WASM_CONSOLE_IDIOM_FORCE=1, a test aid that is not sound: skips this fact, to run the helper where the proof does not hold yet)
-        if (!(facts.Optimistic && tv.State == Val.S.Top) && (!tv.IsConst || tv.V != 0) && Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_FORCE") != "1")
+        // (the encoder classes constructed, read coarsely: none, the one, or many. None proves the shape only in an optimistic
+        // view (the worklist's, the engine's): no encoder made yet, and it holds until another is made)
+        var made = facts.Ask(new Cell('c', encoder), s => Coarse.Single(s.Cast<TypeDesc>().Where(t => !t.IsArray).Cast<object>().ToArray()));
+        if (!(facts.Optimistic && made.Count == 0) && (made.Count != 1 || made.One != nls)) return Skip("encoders constructed: " + (made.Count == 0 ? "none" : made.One?.ToString() ?? "several"));
+        // (every encoding the program constructs is of the UTF-8 family, so every encoder is UTF-8's)
+        if (!OnlyUtf8Encodings(facts, encoding, out var other)) return Skip("an encoding other than UTF-8's is constructed: " + other);
+        // (and none of them throws on invalid input)
+        var tv = Val.Bottom;
+        if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType { } || !NoThrowingUtf8(sys, facts, out tv)
+            // (IL2WASM_CONSOLE_IDIOM_FORCE=1, a test aid that is not sound: skips this fact, to run the helper where the proof does not hold yet)
+            && Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_FORCE") != "1")
         {
-            if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw)
-                foreach (var c in sw.GetMethods().Where(x => x.IsConstructor && x.Signature.Length == 4)) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + facts.Arg(c, 2) + ", stream " + facts.Arg(c, 1));
+            if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw && facts.Rounds is { } rf)
+                foreach (var c in sw.GetMethods().Where(x => x.IsConstructor && x.Signature.Length == 4)) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + rf.Arg(c, 2) + ", stream " + rf.Arg(c, 1));
             return Skip("a UTF-8 encoding that throws on invalid input: _isThrowException is " + tv);
         }
-        foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.Reached(x)) return Skip("an encoding's EncoderFallback is set");
-        foreach (var x in encoder.GetMethods()) if (x.GetName() == "set_Fallback" && facts.Reached(x)) return Skip("an encoder's Fallback is set");
+        foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.IsMarked(new MethodNode(x))) return Skip("an encoding's EncoderFallback is set");
+        foreach (var x in encoder.GetMethods()) if (x.GetName() == "set_Fallback" && facts.IsMarked(new MethodNode(x))) return Skip("an encoder's Fallback is set");
         if (s_log) Console.Error.WriteLine("console idiom: applied (encoders: EncoderNLS over UTF8EncodingSealed)");
         return true;
     }
@@ -194,4 +204,35 @@ public static class ConsoleIdiom
         if (s_log) Console.Error.WriteLine("console idiom: not applied: " + why);
         return false;
     }
+}
+
+/// <summary>The facts a fact-guarded rule reads, as an <see cref="IFactView"/> (docs/design/SHIFT-6.md 3.1, 6.4): in the engine
+/// (RoundFacts.EngineMode) each read is a cell of the node being processed, so the import is made again when the answer
+/// descends, and a coarse read (<see cref="Ask"/>) records only its answer; in the rounds the round before's facts, read through
+/// RoundFacts as before (each read recorded for the import cache). Only what the rules read is offered.</summary>
+sealed class RoundFactsView(RoundFacts facts) : IFactView
+{
+    /// <summary>The rounds' facts behind the view (for the log's extra lines only).</summary>
+    public RoundFacts? Rounds => facts;
+    /// <summary>Top is "no contribution yet" (the engine's view and the worklist's live one): read as the optimistic end.</summary>
+    public bool Optimistic => facts.Optimistic || facts.EngineMode;
+
+    public Val Value(Cell c) => c.Kind switch
+    {
+        'f' => facts.Field((FieldDesc)c.Key),
+        _ => throw new NotSupportedException("idiom read " + c),
+    };
+
+    public TypeSet Types(Cell c) => throw new NotSupportedException("idiom read " + c);
+
+    public IReadOnlyCollection<object> Set(Cell c) => c.Kind switch
+    {
+        'c' => facts.ConstructedOf((TypeDesc)c.Key),
+        _ => throw new NotSupportedException("idiom read " + c),
+    };
+
+    public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question) =>
+        facts.EngineMode && RoundFacts.Current is { } v ? v.Ask(c, question) : question(Set(c));
+
+    public bool IsMarked(DepNode n) => n is MethodNode { Method: var m } ? facts.Reached(m) : throw new NotSupportedException("idiom read " + n);
 }
