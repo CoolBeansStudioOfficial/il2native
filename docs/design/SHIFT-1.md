@@ -62,9 +62,31 @@ Per phase, summed over the rounds (ms):
 
 ### 1.4 The self-build
 
-<!-- filled from the measurement run; see the STATUS message in shift-1 for the raw log -->
-Run in progress at the time of the first push; the table is completed in the next commit. Seen so far: round 0's reach
-takes 24.5 s and 1.4 GB, then the threaded restart, round 0 again 21.3 s to 2.0 GB, signatures 3.3 s at 2.3 GB.
+`il2wasm il2wasm.dll -o self.wasm --max-pages 65536`, heap cap 12 GB, alone in the 4-core, 15 GB container.
+
+**On main (defd846) it does not finish**: stopped after 75.8 min (round 0's lowering took 45.6 min and grew the heap
+to 11 GB; round 1's reach then ran 17× slower against the cap). impl-1-measure's run was killed by the kernel at 13.6
+GB after 34 min. The cause (design-lead-5, SHIFT-5.md 8): `DebugInfo.cs`'s reflection-based `JsonSerializer` (577868d,
+Dec 3) reaches `FieldInfo.SetValue`, which makes every field a closing hub, so all types fall into one cycle-group
+component and the rounds' memory is never freed. `baba772` (byte-identical output) fixes it and goes to main ahead of
+shift 5 (lead DECISION 20261205-223148).
+
+**On main + baba772: 1,057 s wall, 1,219 s CPU, 8.28 GB peak RSS, 20,945,330 B module, exit 0**, 8 rounds (98,210
+methods in round 1 → 82,770 by round 5). Time by phase, summed over the rounds:
+
+| phase | time | share | owner of the cause |
+|---|---|---|---|
+| cycle groups (`groups`) | 354 s | 33.5% | shift 2 / shift 5 (Memory/Groups.cs) |
+| lowering in rounds 0..6 (discarded) | 259 s | 24.6% | shift 6 (one lowering) |
+| reach (import + SCCP + summaries) | 156 s | 14.8% | shift 6 (one fixed point); shift 1 (cache, parallel imports) |
+| type sets | 90 s | 8.5% | shift 5 (Memory/TypeSets.cs) |
+| lowering, encoded round | 84 s | 7.9% | shift 1 (lowering cache, parallel lowering) |
+| encode (back end) | 58 s | 5.5% | — (back end; parallel already in part) |
+| signatures, released, generate late, rest | 55 s | 5.2% | |
+
+Against NativeAOT-LLVM's 80 s / 8.7 GB: memory is already below it (8.28 GB); time is 13×. Shift 1's own share is
+the reach (with shift 6) and the encoded round's lowering, about 23% today; the cycle-group solve alone is a third,
+and it runs once per round, so shift 6's single fixed point divides it by the rounds before any solver work.
 
 ## 2. Why not "compile CoreLib to an object file once"
 
@@ -143,6 +165,19 @@ the framework is laid out.
   `ISymbols` (§4.3). A wave is the lowering queue's current content; its methods are lowered on all cores with a
   buffering `ISymbols`, then the buffers are applied serially in queue order. That makes exactly the function, type
   and literal orders the serial loop makes: the module is byte-identical to the serial build.
+- **Shared reads during lowering (shift 4's canon sets; shift-4-dict 20261205-235349).** A buffered add is invisible to the
+  other methods of its wave, so any read during lowering of a set that lowering adds to could see a different answer than
+  it does serially. Each such read is one of three kinds:
+  (a) read only after lowering: nothing to do;
+  (b) fixed before lowering: freeze it before the waves (CanonActive / Known);
+  (c) a genuine read of earlier methods' adds (FatSigs at calli; RdOwners/StaticOwners in RequestDynTypes).
+  The rule for (c): snapshot the state (`CanonState.Copy()`) before the lowering, lower in waves, apply the buffers,
+  then compare the set counts.
+  - If nothing grew, every (c) read saw a complete set, so the bytes equal the serial bytes.
+  - If a set grew, restore the snapshot and lower that pass serially. With rounds, this applies to a round that ships
+    anyway. With shift 6's single lowering, it applies to every pass where a set grew.
+  This costs one serial pass in the rare growing case. Piece 5b checks for it in a test, and every new shared set must be
+  classified the same way before 5b turns waves on.
 
 `IL2WASM_PARALLEL=0|1|n` (default 1 once piece 4 shows the suites byte-identical); `tools/determinism.sh` runs both.
 
@@ -337,7 +372,7 @@ Ownership follows the lead's DECISIONs: shift 1 owns `Reach/ImportCache.cs`, eve
 | 2 | **import** (`shift-1-import`) | `Reach/ImportCache.cs`, `Cache/ImportCodec.cs`, `tests/Il2Wasm.IL.Tests/ImportCacheChecks.cs` | 1's interfaces; shift 6's `IFactView` read log (§4.4) | verify mode clean on the default suite; hit rates hello→bench, bench→hello; codec field-coverage check | 510–519 |
 | 3 | **lowered** (`shift-1-lowered`) | `Cache/Symbols.cs`, `Cache/LoweredCache.cs`, `tests/Il2Wasm.IL.Tests/LoweredCacheChecks.cs` | 1; shift 6's `ISymbols` routing in IlCompiler.cs; shift 2's solution read surface | cold/warm/verify byte-identical on all suites; per-method lowering time warm vs cold | 520–529 |
 | 4 | **measure** (`shift-1-measure`) | `tools/compile-bench.mjs`, runner mode `cache` in `tests/Il2Wasm.IL.Tests/Program.cs` + `CacheMode.cs`, `tools/build-corelib.mjs` (`--warm`), `tools/determinism.sh` | — | the tool on main; every piece's numbers | 530–539 |
-| 5 | **parallel** (`shift-1-parallel`) | `Cache/ImportExecutor.cs`, `Lower/FunctionLowering.cs`, `Lower/FunctionLowering.Threads.cs`, `Lower/FunctionLowering.SelfTest.cs`, `Ir/Importer.cs` (thread safety) | 3's `SymbolLog` for lowering; shift 6's batch API for imports | `IL2WASM_PARALLEL=0` vs `1` byte-identical on all suites; wall time hello, bench, self | 540–549 |
+| 5 | **parallel** (`shift-1-parallel`) | `Cache/ImportExecutor.cs`, `Cache/Symbols.cs` (until piece 3 starts), `Lower/FunctionLowering.cs`, `Lower/FunctionLowering.SelfTest.cs` (`FunctionLowering.Threads.cs` is shift 3 piece counts', lead thread 20261205-222547), `Ir/Importer.cs` (thread safety) | 3's `SymbolLog` for lowering; shift 6's batch API for imports | `IL2WASM_PARALLEL=0` vs `1` byte-identical on all suites; wall time hello, bench, self | 540–549 |
 
 Sequencing: 1 and 4 start at once (unchanged). 2 starts at once against today's `RoundFacts` reads. 5's import half
 starts at once (executor + thread-safety audit, a list of asks to shift 6). 3 and 5's lowering half start when shift
@@ -352,7 +387,7 @@ once it lands (it removes the rounds; its own target is "no program slower than 
 - hello: 13.5 s today. With shift 6 (one lowering, ~0.8 s of fixed point measured by SHIFT-6.md) plus a warm cache
   (imports and lowering of framework methods reused) and parallel lowering: under 3 s warm.
 - bench: 22.9 s today → under 5 s warm.
-- self-build: the owner's comparison is NativeAOT-LLVM's **80 s and 8.7 GB** for the same project. Today: §1.4. What
+- self-build: main + baba772 takes 1,057 s / 8.28 GB (1.4). The owner's comparison is NativeAOT-LLVM's **80 s and 8.7 GB** for the same project. Today: §1.4. What
   the shifts together reach: shift 6 removes the rounds and the restart's repeated rounds; shift 1 removes the
   framework's share of import and lowering on a warm cache and divides the rest by the cores. Shift 1's target: warm
   self-build under 2× NativeAOT-LLVM's time (160 s) on 4 cores and peak memory not above today's; reaching 80 s needs

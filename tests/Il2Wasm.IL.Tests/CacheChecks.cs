@@ -239,6 +239,18 @@ static class CacheChecks
         public IAddress Literal(string s) => throw new NotSupportedException();
         public IAddress StaticAddress(TypeDesc owner, int block) => throw new NotSupportedException();
         public void Warn(string id, string message, MethodDesc? at, int ilOffset) { }
+        // (ISymbols' members past piece 1's eight: a reader of stored bodies asks none of them; carried for impl-1-store, Symbols.cs 0bbb7e5+)
+        public WasmFunction Variant(MethodDesc m, Il2Wasm.IL.Memory.Variant v) => throw new NotSupportedException();
+        public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => throw new NotSupportedException();
+        public WasmFunction OwnFunction(string name, FuncType type) => throw new NotSupportedException();
+        public IAddress? Data(SymbolKey key) => throw new NotSupportedException();
+        public WasmGlobal Global(SymbolKey key) => throw new NotSupportedException();
+        int ISymbols.TableSlot(WasmFunction f) => throw new NotSupportedException();
+        public IAddress LinkSite(string description) => throw new NotSupportedException();
+        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses) => throw new NotSupportedException();
+        int ISymbols.Position(MethodDesc m, int ilOffset) => throw new NotSupportedException();
+        int ISymbols.InlineScope(Il2Wasm.IL.Ir.InlineFrame? frame, MethodDesc bodyMethod) => throw new NotSupportedException();
+        public void Note(NoteKind kind, object? a = null, object? b = null, int i = 0) { }
         public object Resolve(SymbolKey key) => _objects[int.Parse(key.Extra![1..])];
         public int Position(string file, int line) => _posIndex[(_fileIndex[file], line)];
         public int InlineScope(int parent, WasmFunction fn, int pos) => _comp.Module.InlineScope(parent, fn, pos);
