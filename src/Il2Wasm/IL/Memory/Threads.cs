@@ -99,6 +99,13 @@ public sealed class ThreadEscape : IThreadFacts
     readonly ProgramSolution _sol;
     readonly TypeDesc[] _constructed;
     public int WorkerMethods { get; private set; }
+    HashSet<MethodDesc>? _workerMethods;
+    /// <summary>A worker may run the method: it is in the closure from the worker's roots (for the tests, "// worker-runs:").
+    /// False when the analysis did not run (no threads, or every object shared).</summary>
+    public bool WorkerRuns(MethodDesc m) => _workerMethods != null && _workerMethods.Contains(m);
+    /// <summary>The methods whose lowering asked for a late-imported method, as the analysis has them (IReachHost.SeedNeeds; null:
+    /// not a late seed, or asked for by code no method's lowering made), for the tests ("// late-requesters:").</summary>
+    public IReadOnlyList<MethodDesc>? Requesters(MethodDesc m) => _sol.SeedNeeds is { } sn && sn.TryGetValue(m, out var r) ? r : null;
     /// <summary>The allocation-site tokens that may be reached by two threads (ProgramSolution.SolveSiteTokens), once the closure over
     /// them is done; null: the answer is by type.</summary>
     HashSet<int>? _sharedTokens;
@@ -492,6 +499,7 @@ public sealed class ThreadEscape : IThreadFacts
             }
         }
         WorkerMethods = w.Count;
+        _workerMethods = w;
         if (_sol.SiteTokensSolved) SolveTokens(thread, takes, sites, invokable);
         if (s_why != null)
             foreach (var f in _workerStatics.Where(f => f.ToString().Contains(s_why)))

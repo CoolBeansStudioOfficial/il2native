@@ -650,11 +650,25 @@ public sealed partial class IlCompiler
         if (_lateClosed) throw new InvalidOperationException($"{m} was first asked for after the last compile (GenerateLate): it would never be compiled; ask for it in Finish");
     }
 
+    /// <summary>Every method whose lowering asked for a method not yet compiled (null: code no method's lowering made); null once the
+    /// method is compiled from the reach phase's body. A late import's requesters are all of them (CompileMethodCore), and a request
+    /// after its late import is recorded at once: the thread escape analysis gets an edge from each, not only the first (t688).</summary>
+    readonly Dictionary<MethodDesc, HashSet<MethodDesc?>?> _askers = new();
+
+    void NoteAsker(MethodDesc m)
+    {
+        if (Il2Wasm.IL.Memory.LoweringCalls.Off) return;
+        if (_lateWhy.ContainsKey(m)) { Needs.Method(m, _compiling); return; }
+        if (_askers.TryGetValue(m, out var s)) { s?.Add(_compiling); return; }
+        _askers[m] = [_compiling];
+    }
+
     internal WasmFunction FunctionFor(MethodDesc m)
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
+        NoteAsker(m);
         if (_functions.TryGetValue(m, out var f)) return f;
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
@@ -730,6 +744,7 @@ public sealed partial class IlCompiler
     internal WasmFunction VariantFor(MethodDesc m, Il2Wasm.IL.Memory.Variant v)
     {
         if (v.Kind == Il2Wasm.IL.Memory.VariantKind.Entry) return FunctionFor(m);
+        NoteAsker(m);
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
         // (only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import,
         // a P/Invoke, an internal call, the counted allocator)
@@ -844,16 +859,19 @@ public sealed partial class IlCompiler
         // again, which changes nothing, and stand even when no call uses the entry)
         bool isVariant = _variantOf.TryGetValue(f, out var variant);
         var u = isVariant ? ImportMethod(m) : _solver?.Take(m);
+        HashSet<MethodDesc?>? askers = null;
+        if (!isVariant) { _askers.Remove(m, out askers); _askers[m] = null; }
         if (u == null)
         {
             u = ImportMethod(m);
             _solver?.Late(u);
-            // (the requester: the method whose lowering first asked for this one, FunctionFor's _why; not _compiling, which is this
-            // method itself here: that self edge left every late import out of the thread escape analysis' closure, t800. Null
-            // (generated code, a dispatch's implementation): asked for by no method, so called from anywhere)
+            // (the requesters: every method whose lowering asked for this one, _askers (the first, FunctionFor's _why, without a record);
+            // not _compiling, which is this method itself here: that self edge left every late import out of the thread escape
+            // analysis' closure, t800. Null (generated code, a dispatch's implementation): asked for by no method, so called from anywhere)
             var by = Il2Wasm.IL.Memory.LoweringCalls.Off ? _compiling : _why.GetValueOrDefault(m);
             _lateWhy[m] = by;
-            Needs.Method(m, by);
+            if (Il2Wasm.IL.Memory.LoweringCalls.Off || askers == null) Needs.Method(m, by);
+            else foreach (var a in askers) Needs.Method(m, a);
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }
         if (u.ErrorBeforeImport) u.Error!.Throw();
