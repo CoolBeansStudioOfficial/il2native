@@ -13,13 +13,15 @@ namespace Il2Wasm.IL.Memory;
 /// Each method listed here is a worker's root in a threaded build, as a finalizer is: what it runs, the statics it touches and what they
 /// hold are then a worker's too, by the analysis' own closure. A name lowering asks for that is not listed fails the build
 /// (IlCompiler.CoreMethod and TryCoreMethod), so a new call of lowering's cannot be missed, a name it computes included (Throw, PartRt,
-/// ArenaRt, CoreFn). By name within the type: every overload. Threads.cs gives Type.FromId edges from its requesters instead of a root.
+/// ArenaRt, CoreFn); the two lookups outside them check it too (Activation's get_TypeId, NativeLibraries' string converters).
+/// By name within the type: every overload. Threads.cs gives Type.FromId edges from its requesters instead of a root.
 /// </summary>
 public static class LoweringCalls
 {
     public static readonly HashSet<(string Ns, string Type, string Name)> All =
     [
         ("System", "Type", "FromId"),
+        ("System", "RuntimeType", "get_TypeId"),
         ("System", "ThrowHelper", "ThrowArrayTypeMismatchException"),
         ("System", "Environment", "get_ExitCode"),
         ("System", "Delegate", "NewList"),
@@ -31,6 +33,8 @@ public static class LoweringCalls
         ("System.Runtime.InteropServices", "Marshal", "FreeCoTaskMem"),
         ("System.Runtime.InteropServices", "Marshal", "StringToCoTaskMemUTF8"),
         ("System.Runtime.InteropServices", "Marshal", "StringToCoTaskMemUni"),
+        ("System.Runtime.InteropServices", "Marshal", "PtrToStringUTF8"),
+        ("System.Runtime.InteropServices", "Marshal", "PtrToStringUni"),
         ("Il2Wasm.Runtime", "CommandLine", "MainArgs"),
         ("Il2Wasm.Runtime", "DynamicCastable", "GetImplementation"),
         ("Il2Wasm.Runtime", "DynamicCastable", "IsImplemented"),
