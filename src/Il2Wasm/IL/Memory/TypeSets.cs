@@ -64,15 +64,15 @@ public sealed partial class ProgramSolution
     {
         if (!TypeSetsSolved || _ts is not { } st) return null;
         if (!st.Ids.TryGetValue(new Var(VarKind.Key, null, 0, k), out int id)) return [];
-        return st.Sets[id] is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+        return st.Sets[id] is { } set ? Real(set).Items.ToArray().Select(i => _all![i]) : null;
     }
 
     /// <summary>The constructed types a load of a field (or a static) can give once the type sets are solved, as ReadKey
     /// joins them: the field key's set and those of the slot-like keys it may alias. Null: not solved, or unknown (Top).</summary>
-    internal IEnumerable<TypeDesc>? FieldHolds(FieldDesc f) => Holds(FKey(f));
+    public IEnumerable<TypeDesc>? FieldHolds(FieldDesc f) => Holds(FKey(f));
 
     /// <summary>The same for an array's elements (the key Elem of the element type).</summary>
-    internal IEnumerable<TypeDesc>? ElementsHold(TypeDesc elementType) => Holds(MemKey.Elem(elementType));
+    public IEnumerable<TypeDesc>? ElementsHold(TypeDesc elementType) => Holds(MemKey.Elem(elementType));
 
     /// <summary>What the elements of an array object whose exact type is e[] can be: its own key, and the views of it as an array of
     /// a wider element type (an object[] store into a string[]), kept to what e admits; not the elements of arrays of
@@ -108,12 +108,13 @@ public sealed partial class ProgramSolution
         return Filter(acc, e);
     }
 
-    internal IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e) => ElementsHoldExactSet(e) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
+    public IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e) => ElementsHoldExactSet(e) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
 
     IdSet? ElementsHoldExactSet(TypeDesc e)
     {
         if (s_noExactElements || e.IsValueType || e.IsPointer || e.IsByRef) return HoldsSet(MemKey.Elem(e));
         if (!TypeSetsSolved || _ts is not { } st) return null;
+        if (IsFrozen(st)) return FrozenRead(_frozenExact, MemKey.Elem(e), () => FrozenExactElements(st, e));
         var own = MemKey.Elem(e);
         int id = VarId(st, new Var(VarKind.Key, null, 0, own));
         IdSet? acc = st.Sets[id];
@@ -124,7 +125,7 @@ public sealed partial class ProgramSolution
             if (!ViewOfExactElements(e, own, k)) continue;
             acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
         }
-        return acc;
+        return Real(acc);
     }
     static readonly bool s_noExactElements = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_ELEMENTS") == "1";
 
@@ -134,6 +135,7 @@ public sealed partial class ProgramSolution
     IdSet? HoldsSet(MemKey k)
     {
         if (!TypeSetsSolved || _ts is not { } st) return null;
+        if (IsFrozen(st)) return FrozenRead(_frozenHolds, k, () => FrozenHolds(st, k));
         // (a key no operation named: a fresh one, as a reader would make it, empty but for the slots it may alias)
         int id = VarId(st, new Var(VarKind.Key, null, 0, k));
         IdSet? acc = st.Sets[id];
@@ -142,7 +144,7 @@ public sealed partial class ProgramSolution
             if (acc == null) break;
             acc = Join(acc, st.Sets[s]);
         }
-        return acc;
+        return Real(acc);
     }
 
     /// <summary>A virtual call's targets over its receiver's types (null: not solved; use the slot's).</summary>
@@ -292,6 +294,7 @@ public sealed partial class ProgramSolution
         EnsureIndex();
         long idxMs = clock.ElapsedMilliseconds;
         var st = _ts = new State();
+        PseudoBegin();
         var bodies = new Dictionary<MethodDesc, Body>();
         foreach (var m in Methods.Items) if (HeldBody(m) is { } b) bodies[m] = b;
         long bodiesMs = clock.ElapsedMilliseconds;
@@ -358,18 +361,20 @@ public sealed partial class ProgramSolution
             Evaluate(m, bodies[m], st, Enqueue);
             if (firstEval) firstTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; else laterTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
-        foreach (var (m, ms) in _methodStates) _methodTypes[m] = new MethodTypes { Dense = ms.Dense, Types = ms.Local, Has = ms.Has, Targets = ms.Targets };
+        foreach (var (m, ms) in _methodStates) _methodTypes[m] = new MethodTypes { Dense = ms.Dense, Types = RealAll(ms.Local), Has = ms.Has, Targets = ms.Targets };
         _methodStates.Clear();
         static long Ms(long t) => t * 1000 / System.Diagnostics.Stopwatch.Frequency;
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: evaluate: build {Ms(_tBuild)}, loop {Ms(_tLoop - _tBuild)} ({_nVisits} visits, {_nValue} values, {_nTargets} targets), sinks {Ms(_tSinks)} ({_nSinks}) ms, ids {_nIds}");
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: phases: setup {setupMs} ms (index {idxMs}, bodies {bodiesMs}, callees {irMs}), first evaluations {firstTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms, later {laterTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms");
         TypeSetsSolved = true;
+        if (s_freezeAtSolve && !_tokMode) FreezeReads();
         TypeSetsTime = (clock.ElapsedMilliseconds, bodies.Count, evaluations, st.Vars.Count, st.Sets.Count(x => x == null));
         if (s_typeSetsTrace)
         {
             var byKind = st.Vars.Select((v, i) => (v, i)).GroupBy(x => x.v.Kind == VarKind.Key ? "Key " + x.v.Key.Kind : x.v.Kind.ToString())
                 .Select(g => $"{g.Key} {g.Count(x => st.Sets[x.i] == null)}/{g.Count()}");
             Console.Error.WriteLine("typesets: unknown by kind: " + string.Join(", ", byKind) + "; external methods " + ext.Count);
+            Console.Error.WriteLine($"typesets: holder keys: {_splitField.Count(x => x.Value)} split fields of {_splitField.Count} asked, {st.Vars.Count(v => v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && v.Key.Index != 0)} holder key variables ({st.Vars.Select((v, i) => (v, i)).Count(x => x.v.Kind == VarKind.Key && x.v.Key.Kind == KeyKind.Field && x.v.Key.Index != 0 && st.Sets[x.i] == null)} unknown), {_paramStores.Count(x => x.Value.Length > 0)} methods with parameter stores ({_paramStores.Sum(x => x.Value.Length)} stores)");
             if (Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_SHOW") is { Length: > 0 } show)
                 for (int i = 0; i < st.Vars.Count; i++)
                 {
@@ -389,9 +394,20 @@ public sealed partial class ProgramSolution
         id = st.Vars.Count;
         st.Ids[v] = id;
         st.Vars.Add(v);
+        var init = InitOf(st, v);
+        st.Sets.Add(init);
+        if (s_topRoots && init == null) _varTop[id] = NewCause("init", v.Kind + " " + (v.Method != null ? v.Method.ToString() : "") + (v.Kind == VarKind.Key ? v.Key.ToString() : "") + " " + (v.Kind == VarKind.Param ? (_externalParams!.Contains(v.Method!) ? "(external parameter)" : "") : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } dft && IsDelegateBase(dft) ? "(a delegate field)" : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot ? "(raw ref store)" : "(not covered)"));
+        st.Readers.Add([]);
+        if (v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Slot or KeyKind.Elem) st.SlotLike.Add(id);
+        return id;
+    }
+
+    /// <summary>A new variable's set before any write (VarId's rule, pure: the frozen reads use it for a key that is no variable).</summary>
+    IdSet? InitOf(State st, Var v)
+    {
         // (the parameters of an externally callable method, a delegate's fields, a raw store's slots: unknown)
         IdSet? init = IdSet.Empty;
-        if (v.Kind is VarKind.Param or VarKind.AddrParam && _externalParams!.Contains(v.Method!)) init = null;
+        if (v.Kind is VarKind.Param or VarKind.AddrParam && _externalParams!.Contains(v.Method!)) init = ExternalParameter(v.Method!, v.Index);
         if (v.Kind == VarKind.AddrRet && !Covers(v.Method!)) init = null;
         // (a constructor's this: the object an allocation made, of exactly its type, whoever allocated it; a base
         // constructor's comes from its subclasses' constructors in the IR)
@@ -399,11 +415,109 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.Ret && !Covers(v.Method!)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
-        st.Sets.Add(init);
-        if (s_topRoots && init == null) _varTop[id] = NewCause("init", v.Kind + " " + (v.Method != null ? v.Method.ToString() : "") + (v.Kind == VarKind.Key ? v.Key.ToString() : "") + " " + (v.Kind == VarKind.Param ? (_externalParams!.Contains(v.Method!) ? "(external parameter)" : "") : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } dft && IsDelegateBase(dft) ? "(a delegate field)" : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot ? "(raw ref store)" : "(not covered)"));
-        st.Readers.Add([]);
-        if (v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Slot or KeyKind.Elem) st.SlotLike.Add(id);
-        return id;
+        return init;
+    }
+
+    // ---- the frozen read view (docs/design/SHIFT-5.md 8: a request of shift 1's parallel lowering). After FreezeReads, the reads of
+    // what a key holds (HoldsSet, ElementsHoldExactSet, and FieldHolds, ElementsHold, ElementsHoldExact, Holds through them) make no
+    // variable, no alias list and no slot-like key: an existing variable is looked up, a key that is none gets InitOf, and the slot-like
+    // keys that may alias it are those of the frozen state. Each answer is memoised per key; the first computation of a key is under a
+    // lock (it reaches the cones' and the casts' lazy caches), every later read is lock-free. A new solve (a new State) ends the freeze.
+    // IL2WASM_TYPESETS_FREEZE=1: freeze at the end of every main type-set solve (a check that the frozen reads give today's modules).
+    static readonly bool s_freezeAtSolve = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_FREEZE") == "1";
+    State? _frozenState;
+    readonly object _frozenLock = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MemKey, IdSet?> _frozenHolds = new(), _frozenExact = new();
+
+    /// <summary>Freezes the read side of the solved type sets (after the round's last solve, before lowering reads them from several
+    /// threads): every alias list made so far is brought up to date once; from now on the reads write nothing the solve keeps.</summary>
+    public void FreezeReads()
+    {
+        if (!TypeSetsSolved || _ts is not { } st || _tokMode) return;
+        foreach (int id in _aliasesOf.Keys.ToArray()) AliasesOf(st, id);
+        foreach (int id in _aliasesOfWrite.Keys.ToArray()) ReadersOfWrite(st, id);
+        // (KeysMayAlias0's lazy answers, made now)
+        _anyUnsafeAs ??= Methods.Items.Any(m => Summary(m) is { } su && su.Aliased.Count > 0);
+        if (_anyUnsafeAs == true) Reinterpretations();
+        _frozenHolds.Clear(); _frozenExact.Clear();
+        _frozenState = st;
+    }
+
+    /// <summary>The number of the type-set solve's variables now (a check that a read made none).</summary>
+    public int TypeSetVariables => _ts?.Vars.Count ?? 0;
+
+    /// <summary>The reads are frozen on this state (and the site-token solve's store is not swapped in).</summary>
+    bool IsFrozen(State st) => ReferenceEquals(_frozenState, st) && !_tokMode;
+
+    IdSet? FrozenRead(System.Collections.Concurrent.ConcurrentDictionary<MemKey, IdSet?> memo, MemKey k, Func<IdSet?> compute)
+    {
+        if (memo.TryGetValue(k, out var r)) return r;
+        lock (_frozenLock)
+        {
+            if (memo.TryGetValue(k, out r)) return r;
+            r = compute();
+            memo[k] = r;
+            return r;
+        }
+    }
+
+    /// <summary>The slot-like keys of the frozen state that may alias key k (its variable id, or -1 when it is none), other than itself.</summary>
+    IEnumerable<int> FrozenAliases(State st, int id, MemKey k)
+    {
+        if (id >= 0 && _aliasesOf.TryGetValue(id, out var al) && al.Seen == st.SlotLike.Count) return al.Ids;
+        var l = new List<int>();
+        foreach (int sk in st.SlotLike)
+        {
+            if (sk == id) continue;
+            if (id >= 0 ? KeysMayAlias(st, id, sk) : FrozenMayAlias(st, k, sk)) l.Add(sk);
+        }
+        return l;
+    }
+
+    /// <summary>KeysMayAlias(st, rid, wid) for a read key that is no variable (so it never escaped).</summary>
+    bool FrozenMayAlias(State st, MemKey r, int wid)
+    {
+        MemKey w = st.Vars[wid].Key;
+        if (w.Kind == KeyKind.Elem && r.Kind is KeyKind.Field or KeyKind.Static) return false;
+        if (!s_noFieldEscapes)
+        {
+            bool rf = r.Kind is KeyKind.Field or KeyKind.Static, wf = w.Kind is KeyKind.Field or KeyKind.Static;
+            if (rf && wf) return false;
+            if (rf && w.Kind == KeyKind.Slot) return false;
+            if (wf && r.Kind == KeyKind.Elem) return false;
+        }
+        return KeysMayAlias(r, w);
+    }
+
+    /// <summary>HoldsSet on the frozen state.</summary>
+    IdSet? FrozenHolds(State st, MemKey k)
+    {
+        var v = new Var(VarKind.Key, null, 0, k);
+        int id = st.Ids.TryGetValue(v, out int x) ? x : -1;
+        IdSet? acc = id >= 0 ? st.Sets[id] : InitOf(st, v);
+        foreach (int s in FrozenAliases(st, id, k))
+        {
+            if (acc == null) break;
+            acc = Join(acc, st.Sets[s]);
+        }
+        return Real(acc);
+    }
+
+    /// <summary>ElementsHoldExactSet on the frozen state.</summary>
+    IdSet? FrozenExactElements(State st, TypeDesc e)
+    {
+        var own = MemKey.Elem(e);
+        var v = new Var(VarKind.Key, null, 0, own);
+        int id = st.Ids.TryGetValue(v, out int x) ? x : -1;
+        IdSet? acc = id >= 0 ? st.Sets[id] : InitOf(st, v);
+        foreach (int a in FrozenAliases(st, id, own))
+        {
+            if (acc == null) break;
+            var k = st.Vars[a].Key;
+            if (!ViewOfExactElements(e, own, k)) continue;
+            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
+        }
+        return Real(acc);
     }
 
     /// <summary>A key's alias list and how far into the candidate list (SlotLike or ReadKeyList) it is made.</summary>
@@ -444,8 +558,8 @@ public sealed partial class ProgramSolution
     {
         if (a is not { } x || b is not { } y) return null;
         var u = Pool.Join(x, y);
-        if (u.Count > (_tokMode ? s_tokCap : s_cap)) { _capped = true; return null; }
-        return u;
+        if (CapCount(u) > (_tokMode ? s_tokCap : s_cap)) { _capped = true; return null; }
+        return NormalizePseudo(u);
     }
     bool _capped;
 
@@ -546,6 +660,7 @@ public sealed partial class ProgramSolution
     void EscapeKeys(State st, IdSet? keys, Action<MethodDesc> enqueue)
     {
         if (keys is not { } ks) return;
+        ks = EscapeSiblings(ks);
         foreach (int k in ks.Items)
         {
             if (k == LocalKey) continue;
@@ -731,11 +846,11 @@ public sealed partial class ProgramSolution
         var cone = ConeIds(t);
         var items = set.Items;
         int kept = 0;
-        foreach (int i in items) if (Array.BinarySearch(cone, i) >= 0) kept++;
+        foreach (int i in items) if (Array.BinarySearch(cone, PseudoD(i)) >= 0) kept++;
         if (kept == items.Length) return s;
         var keep = new int[kept];
         int k = 0;
-        foreach (int i in items) if (Array.BinarySearch(cone, i) >= 0) keep[k++] = i;
+        foreach (int i in items) if (Array.BinarySearch(cone, PseudoD(i)) >= 0) keep[k++] = i;
         return Pool.OfSorted(keep);
     }
 
@@ -778,74 +893,150 @@ public sealed partial class ProgramSolution
         _ => null,
     };
 
-    // ---- constructor init stores (IL2WASM_NO_CTOR_INIT=1: off). A field only constructors store, each by one store of one of its own parameters
-    // (this.f = p), holds for each exact type of the object what that type's constructors were given: a base constructor's body is
-    // analysed once, with the union of every subclass's arguments, so its store goes where the call is instead: the caller names the exact
-    // type (newobj C(args), or base..ctor(this, args) with this's types), and the field's key is (field, that type).
-    static readonly bool s_noCtorInit = Environment.GetEnvironmentVariable("IL2WASM_NO_CTOR_INIT") == "1";
-    readonly Dictionary<MethodDesc, (FieldDesc F, int P)[]> _ctorInits = new();
-    readonly Dictionary<FieldDesc, bool> _initField = new();
+    // ---- holder keys (docs/design/SHIFT-5.md 2.3, 3.3). A reference field of a class that more than one constructed type holds is
+    // split by the holder's exact type: a store x.f = v writes the key (f, h) for each exact type h x may be (the wild key when x's set
+    // is unknown), and a read x.f reads those of x's set joined with the wild key, so the groups' hub of (f, h) holds only what was
+    // stored into the f of an h. A method's own-parameter stores (this.f = p: a constructor, a setter, an Init method) are applied at
+    // each call instead, with that call's receiver and argument (ParamStores), not in the body, where `this` and p are the union over
+    // every caller. The field's own key (FKey) still takes every store, so the readers that ask it (FieldHolds, the threads' sharing)
+    // see what they saw. The keys are the field's typical definition and the holder's type index: the canonical code of a generic class
+    // (Container<__Canon, __Canon>) writes the key of the instantiated holder its receiver is, which is the one the groups read.
+    // IL2WASM_NO_HOLDER_KEYS=1 (or the old IL2WASM_NO_CTOR_INIT=1): no field is split.
+    static readonly bool s_noHolderKeys = Environment.GetEnvironmentVariable("IL2WASM_NO_HOLDER_KEYS") == "1" || Environment.GetEnvironmentVariable("IL2WASM_NO_CTOR_INIT") == "1";
+    static readonly string? s_holderTrace = Environment.GetEnvironmentVariable("IL2WASM_HOLDER_TRACE") is { Length: > 0 } ht ? ht : null;
+    readonly Dictionary<MethodDesc, (FieldDesc F, int P)[]> _paramStores = new();
+    readonly Dictionary<FieldDesc, bool> _splitField = new();
+    Dictionary<TypeDesc, int>? _holderCount;
+    readonly Dictionary<(int, TypeDesc), bool> _holds = new();
 
-    /// <summary>The constructor's own-parameter stores: field and parameter number (this is 0).</summary>
-    (FieldDesc F, int P)[] CtorInits(MethodDesc ctor)
+    /// <summary>A method's own-parameter stores into its own object: (field, parameter number, this is 0) for each `StFld f [Arg 0, Arg p]`
+    /// of its body whose field is split (<see cref="InitPatternField"/>). Applied at the method's calls (WriteParamStores) instead of in
+    /// its body.</summary>
+    (FieldDesc F, int P)[] ParamStores(MethodDesc m)
     {
-        if (_ctorInits.TryGetValue(ctor, out var r)) return r;
+        if (_paramStores.TryGetValue(m, out var r)) return r;
         var l = new List<(FieldDesc, int)>();
-        if (ctor.IsConstructor && !ctor.Signature.IsStatic && Covers(ctor) && HeldBody(ctor) is { } body)
+        if (!m.Signature.IsStatic && !m.OwningType.IsValueType && Covers(m) && HeldBody(m) is { } body)
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
-                    if (n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0)
-                        l.Add((f, (int)n.A[1].I));
-        return _ctorInits[ctor] = [.. l];
+                    if (IsParamStore(n) is { } ps && InitPatternField(ps.F) && !l.Contains(ps)) l.Add(ps);
+        return _paramStores[m] = [.. l];
     }
 
-    /// <summary>The key of the field for the objects of one exact type (a constructed type's index), or for any (the wild key, int.MaxValue).</summary>
-    internal static MemKey HolderKey(FieldDesc f, int typeIndex) => new(KeyKind.Field, f, typeIndex == int.MaxValue ? int.MaxValue : typeIndex + 1);
+    /// <summary>`StFld f [Arg 0, Arg p]` of a reference parameter p &gt; 0 into an instance field: (f, p); else null.</summary>
+    static (FieldDesc F, int P)? IsParamStore(Node n) =>
+        n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
+        && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0 ? (f, (int)n.A[1].I) : null;
 
-    /// <summary>Every store of the field is a constructor's store of one of its parameters, one in each, and its address is never taken: the
-    /// field is split by the holder's exact type.</summary>
+    /// <summary>The key of the field for the objects of one exact type (a constructed type's index), or for any (the wild key,
+    /// int.MaxValue): the field's typical definition, so that every instantiation's code, canonical or not, names the same key for
+    /// the same holder.</summary>
+    internal static MemKey HolderKey(FieldDesc f, int typeIndex) => new(KeyKind.Field, f.GetTypicalFieldDefinition(), typeIndex == int.MaxValue ? int.MaxValue : typeIndex + 1);
+
+    /// <summary>The field's keys are split by the holder's exact type: a reference field (not a struct, not a pointer) of a class that
+    /// more than one constructed type holds, whose address is never taken and that reflection cannot set. (The name is the old one,
+    /// "constructor init pattern", which Groups.cs asks to build one hub per holder type.)</summary>
     internal bool InitPatternField(FieldDesc f)
     {
-        if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn1 && f.ToString()!.Contains(tn1)) Console.Error.WriteLine("ctorinit: asked " + f + " off " + s_noCtorInit + " tok " + _tokMode + " solved " + TypeSetsSolved + " known " + _initField.ContainsKey(f));
-        if (s_noCtorInit || _tokMode) return false;
-        if (_initField.TryGetValue(f, out bool known)) return known;
+        if (s_noHolderKeys || _tokMode) return false;
+        if (_splitField.TryGetValue(f, out bool known)) return known;
         bool ok = false;
+        string why = "";
         try
         {
-            if (!f.IsStatic && !f.FieldType.IsValueType && !f.FieldType.IsPointer && !f.FieldType.IsByRef && f.FieldType is not ArrayType)
+            var typical = MemKey.Field(f);
+            var ft = f.FieldType;
+            if (f.IsStatic || f.OwningType.IsValueType || ft.IsValueType || ft.IsPointer || ft.IsByRef || ft.IsFunctionPointer) why = "not a reference field of a class";
+            else if (f.OwningType is MetadataType ot && IsDelegateBase(ot)) why = "a delegate's field";
+            else if (ReflectionSettable(f)) why = "reflection can set it";
+            else if (StoreIdx.AddrFields.Contains(typical)) why = "its address is taken";
+            else if (HolderCount(f.OwningType) < 2) why = "one holder type";
+            else ok = true;
+        }
+        catch (Exception e) { ok = false; why = e.Message; }
+        if (s_holderTrace != null && f.ToString()!.Contains(s_holderTrace, StringComparison.Ordinal)) Console.Error.WriteLine("holder: " + f + (ok ? " split, " + HolderCount(f.OwningType) + " holder types" : " not split: " + why));
+        return _splitField[f] = ok;
+    }
+
+    /// <summary>The constructed classes that hold the fields of a class (any instantiation of its definition is among their bases).</summary>
+    int HolderCount(TypeDesc owner)
+    {
+        if (_holderCount == null)
+        {
+            _holderCount = new();
+            foreach (var t in _all!)
             {
-                var typical = MemKey.Field(f);
-                if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn0 && f.ToString()!.Contains(tn0)) Console.Error.WriteLine("ctorinit: " + f + " reflSets " + ReflectionSettable(f) + " addr " + StoreIdx.AddrFields.Contains(typical));
-                if (!ReflectionSettable(f) && !StoreIdx.AddrFields.Contains(typical))
+                if (t.IsValueType || t is ArrayType || t.IsInterface) continue;
+                for (var b = (TypeDesc?)t; b != null; b = b.BaseType)
                 {
-                    var stores = StoresOfKey(typical);
-                    ok = stores.Count > 0 && stores.All(x => x.N == 1 && x.M.IsConstructor && CtorInits(x.M).Any(c => c.F.GetTypicalFieldDefinition() == f.GetTypicalFieldDefinition()));
-                    if (Environment.GetEnvironmentVariable("IL2WASM_CTOR_INIT_TRACE") is { Length: > 0 } tn && f.ToString()!.Contains(tn))
-                        Console.Error.WriteLine("ctorinit: " + f + " " + (ok ? "pattern" : "not: " + string.Join(" | ", stores.Select(x => x.M + " x" + x.N + (x.M.IsConstructor ? " ctor inits " + string.Join(",", CtorInits(x.M).Select(c => c.F.GetName() + "=" + c.P)) : "")))));
+                    var d = b.GetTypeDefinition();
+                    _holderCount[d] = _holderCount.GetValueOrDefault(d) + 1;
                 }
             }
         }
-        catch (Exception) { ok = false; }
-        return _initField[f] = ok;
+        return _holderCount.GetValueOrDefault(owner.GetTypeDefinition());
     }
 
-    /// <summary>A constructor call's init stores: each own-parameter store of the callee goes to the key of the receiver's exact type.</summary>
-    void WriteCtorInits(State st, MethodDesc caller, Node n, MethodDesc ctor, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
+    /// <summary>The constructed type of this index has the field (its definition's class is among its bases): a store through a
+    /// reinterpretation (Unsafe.As) to a type without it writes the wild key.</summary>
+    bool HoldsField(int typeIndex, FieldDesc f)
     {
-        if (s_noCtorInit || _tokMode) return;
-        var inits = CtorInits(ctor);
-        if (inits.Length == 0) return;
-        bool isNew = n.Op == Opc.NewObj;
-        foreach (var (f, p) in inits)
+        if (typeIndex >= _all!.Length) return false;
+        var owner = f.OwningType.GetTypeDefinition();
+        if (_holds.TryGetValue((typeIndex, owner), out bool known)) return known;
+        bool r = false;
+        for (var b = (TypeDesc?)_all[typeIndex]; b != null && !r; b = b.BaseType) r = b.GetTypeDefinition() == owner;
+        return _holds[(typeIndex, owner)] = r;
+    }
+
+    /// <summary>A store of a value set into a split field of the objects of a holder set: the key of each exact holder type, the wild key
+    /// for an unknown holder set or a holder without the field.</summary>
+    void WriteHolders(State st, FieldDesc f, IdSet? holders, IdSet? val, Action<MethodDesc> enqueue)
+    {
+        if (Real(holders) is not { } hs) { Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, int.MaxValue)), val, enqueue); return; }
+        foreach (int h in hs.Items) Write(st, new Var(VarKind.Key, null, 0, HoldsField(h, f) ? HolderKey(f, h) : HolderKey(f, int.MaxValue)), val, enqueue);
+    }
+
+    /// <summary>A read of a split field through objects of a holder set: the wild key and the key of each exact holder type.</summary>
+    IdSet? ReadHolders(State st, FieldDesc f, IdSet holders, TypeDesc? staticType, MethodDesc reader)
+    {
+        IdSet? acc = ReadKey(st, HolderKey(f, int.MaxValue), staticType, reader);
+        foreach (int h in Real(holders).Items) { if (acc == null) break; if (HoldsField(h, f)) acc = Join(acc, ReadKey(st, HolderKey(f, h), staticType, reader)); }
+        return acc;
+    }
+
+    /// <summary>A store in a body: `StFld f [x, v]` of a split field writes the holder keys of x's set, unless it is one of the method's own
+    /// parameter stores, which its calls apply (a method something outside the IR may call applies them here too: its `this` is unknown,
+    /// so the wild key).</summary>
+    void WriteFieldHolders(State st, MethodDesc m, Node n, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
+    {
+        if (n.X is not FieldDesc f || n.A.Length < 2 || n.A[1].Kind != VK.Ref || !InitPatternField(f)) return;
+        if (IsParamStore(n) is { } ps && !_externalParams!.Contains(m) && ParamStores(m).Contains(ps)) return;
+        WriteHolders(st, f, n.A[0].Kind == VK.Ref ? of(n.A[0]) : null, of(n.A[1]), enqueue);
+    }
+
+    /// <summary>A call's parameter stores: each own-parameter store of the callee goes to the keys of the receiver's exact types (newobj:
+    /// the allocated type; a virtual call: the receiver's types that dispatch to this target) with this call's argument.</summary>
+    void WriteParamStores(State st, Node n, MethodDesc target, IdSet? holders, int argShift, Action<MethodDesc> enqueue, Func<Node, IdSet?> of)
+    {
+        if (s_noHolderKeys || _tokMode) return;
+        var stores = ParamStores(target);
+        if (stores.Length == 0) return;
+        foreach (var (f, p) in stores)
         {
-            if (!InitPatternField(f)) continue;
-            int ai = isNew ? p - 1 : p;
+            int ai = p + argShift;
             if (ai < 0 || ai >= n.A.Length || n.A[ai].Kind != VK.Ref) continue;
-            var val = of(n.A[ai]);
-            IdSet? holders = isNew ? Exact(ctor.OwningType) : n.A.Length > 0 && n.A[0].Kind == VK.Ref ? of(n.A[0]) : null;
-            if (holders is not { } hs) { Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, int.MaxValue)), val, enqueue); continue; }
-            foreach (int h in hs.Items) Write(st, new Var(VarKind.Key, null, 0, HolderKey(f, h)), val, enqueue);
+            WriteHolders(st, f, holders, of(n.A[ai]), enqueue);
         }
+    }
+
+    /// <summary>The receiver types of a virtual call that dispatch to one of its targets (null: unknown, or no receiver set).</summary>
+    IdSet? DispatchedTo(MethodDesc slot, MethodDesc target, IdSet? receivers)
+    {
+        if (Real(receivers) is not { } rs) return null;
+        var keep = new List<int>();
+        foreach (int i in rs.Items) if (_host.Resolve(TypeOfId(i), slot) == target) keep.Add(i);
+        return keep.Count == rs.Count ? rs : Pool.Of(keep);
     }
 
     // IL2WASM_NO_REF_FIELDS=1: a ref field (Span<T>._reference) has no address set: what a load of it points at is unknown, as before.
@@ -1004,11 +1195,12 @@ public sealed partial class ProgramSolution
         switch (a.Op)
         {
             case Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA when AddressKeyOf(a) is { } k: r = Pool.Of(Keys.Intern(k)); break;
-            case Opc.LocA: r = s_noLocalKeys ? Pool.Of(LocalKey) : Pool.Of(LocalVarKey(m, (int)a.I, (a.Type as ByRefType)?.ParameterType)); break;
+            case Opc.LocA: r = LocalAddress(m, a) ?? (s_noLocalKeys ? Pool.Of(LocalKey) : Pool.Of(LocalVarKey(m, (int)a.I, (a.Type as ByRefType)?.ParameterType))); break;
             // (a ref field's value: the addresses stored into that field, whichever span or struct holds it)
             case Opc.LdFld when !s_noRefFields && IsRef(a) && a.X is FieldDesc rf && rf.FieldType is ByRefType: r = ReadVar(st, new Var(VarKind.Key, null, 0, FKey(rf)), m); break;
             case Opc.Arg when IsRef(a): r = ReadVar(st, new Var(VarKind.AddrParam, m, (int)a.I, default), m); break;
             case Opc.Call when a.X is MethodDesc cm && IsRef(a) && ElementAddress(m, a, cm, st, addrs) is { } ea: r = ea; break;
+            case Opc.Call when a.X is MethodDesc cm && IsRef(a) && SpanElementAddress(cm, a, x => AddrOf(m, x, st, addrs)) is { } sa: r = sa; break;
             case Opc.Call when a.X is MethodDesc cm && IsRef(a):
             {
                 var su = Summary(m);
@@ -1058,7 +1250,7 @@ public sealed partial class ProgramSolution
         // (into a parameter or a result whose addresses are unknown: what it gets goes where the solve cannot follow)
         if (old == null) { if (!s_noFieldEscapes) EscapeKeys(st, add, enqueue); return; }
         if (s_topRoots) _capped = false;
-        var nw = Join(old, add);
+        var nw = JoinKeys(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
         // (with the per-local keys: the addresses it held so far go where the solve cannot follow now, as an unknown
         // parameter's or result's do)
@@ -1551,7 +1743,7 @@ public sealed partial class ProgramSolution
             // (string's constructors are static factories that return the string: what they return, not any string)
             case Opc.NewObj when n.X is MethodDesc sctor && !s_noStringCtorResult && _host.ConstructorTarget(sctor) is { } stgt && stgt != sctor && !stgt.OwningType.IsValueType && stgt.Signature.ReturnType.IsString:
                 return CallResult(st, m, stgt, n, of);
-            case Opc.NewObj when n.X is MethodDesc ctor: return _tokMode && SiteToken(m, n) is int nt0 ? Pool.Of(nt0) : Exact(ctor.OwningType);
+            case Opc.NewObj when n.X is MethodDesc ctor: return _tokMode && SiteToken(m, n) is int nt0 ? Pool.Of(nt0) : DelegateCreated(n, of) ?? Exact(ctor.OwningType);
             // (as its static type admits, as a key's read is: a parameter of type char[] holds no Array[] whatever the
             // callers' sets say, Unsafe.As's results among them; IL2WASM_NO_PARAM_FILTER=1: unfiltered)
             case Opc.Arg: return s_noParamFilter ? ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m) : Filter(ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m), n.Type);
@@ -1573,12 +1765,8 @@ public sealed partial class ProgramSolution
                 return acc;
             }
             case Opc.CastClass or Opc.IsInst when n.X is TypeDesc ct: return Filter(of(n.A[0]), ct);
-            case Opc.LdFld when n.X is FieldDesc f && !_tokMode && n.A.Length > 0 && n.A[0].Kind == VK.Ref && InitPatternField(f) && of(n.A[0]) is { } recvSet && recvSet.Count <= 4096:
-            {
-                IdSet? acc = ReadKey(st, HolderKey(f, int.MaxValue), n.Type, m);
-                foreach (int h in recvSet.Items) { if (acc == null) break; acc = Join(acc, ReadKey(st, HolderKey(f, h), n.Type, m)); }
-                return acc;
-            }
+            case Opc.LdFld when n.X is FieldDesc f && !_tokMode && n.A.Length > 0 && n.A[0].Kind == VK.Ref && InitPatternField(f) && of(n.A[0]) is { } recvSet:
+                return ReadHolders(st, f, recvSet, n.Type, m);
             case Opc.LdFld when n.X is FieldDesc f:
             {
                 var fieldRead = ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
@@ -1593,6 +1781,8 @@ public sealed partial class ProgramSolution
                 return fieldRead;
             }
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
+            // (a record's field-writing thunk reads the value it stores from args[0]: SetValueInternal's value, Memory/ReflectWrites.cs)
+            case Opc.LdElem when n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 1 && ConstOf(n.A[1]) == 0 && FieldThunkValue(m) is { } tv: return Filter(ReadVar(st, new Var(VarKind.Param, tv.Method, tv.Param, default), m), n.Type);
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return CloneRead(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } cer ? Filter(cer.Value, n.Type) : ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
             // (a string.FastAllocateString call in the token solve: its site's token)
@@ -1603,6 +1793,7 @@ public sealed partial class ProgramSolution
                 // addresses: the slot's value)
                 if (RefSlotApi(cm) is "exchange" or "read" && n.A.Length > 0 && IsRef(n.A[0])) return ReadThrough(m, n.A[0], n.Type, st, addrs);
                 if (!s_noArrayModel && ArraysApi(cm) == "get" && n.A.Length > 0 && !InCopySlow(m)) return BoxedElements(st, of(n.A[0]), m);
+                if (ReflectionInvokeResult(cm, n) is { } rr) return rr;
                 if (!s_noReflectRules && !_tokMode && IsBorrowObject(cm) && ReflectBorrow(st, m) is { } rb) return rb.Set;
                 var su = Summary(m);
                 if (IsIntrinsic(m, cm))
@@ -1615,7 +1806,7 @@ public sealed partial class ProgramSolution
                     return null;
                 }
                 // (a delegate's Invoke: what the methods its exact types were made over return; Top for a type made in a way the creation sites do not show)
-                if (!_dlgDynamic && cm.OwningType.IsDelegate && Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(cm) && n.A.Length > 0 && n.A[0].Kind == VK.Ref && of(n.A[0]) is { } drs)
+                if (!_dlgDynamic && cm.OwningType.IsDelegate && Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(cm) && n.A.Length > 0 && n.A[0].Kind == VK.Ref && Real(of(n.A[0])) is { } drs)
                 {
                     IdSet? dacc = IdSet.Empty;
                     foreach (int di in drs.Items)
@@ -1627,7 +1818,7 @@ public sealed partial class ProgramSolution
                     }
                     if (dacc != null) return Filter(dacc, n.Type);
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) return s_noParamFilter ? CallResult(st, m, cm, n, of) : Filter(CallResult(st, m, cm, n, of), n.Type);
+                if ((CallKind)n.Sub == CallKind.Direct) return DelegateCombined(cm, n, of, s_noParamFilter ? CallResult(st, m, cm, n, of) : Filter(CallResult(st, m, cm, n, of), n.Type));
                 // (a virtual call: the results of the targets over the receiver's types)
                 IdSet? acc = IdSet.Empty;
                 foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { acc = Join(acc, CallResult(st, m, t, n, of)); if (acc == null) break; }
@@ -1738,7 +1929,7 @@ public sealed partial class ProgramSolution
     /// type. Unknown arrays: unknown.</summary>
     IdSet? BoxedElements(State st, IdSet? arrays, MethodDesc reader)
     {
-        if (arrays is not { } set) return null;
+        if (Real(arrays) is not { } set) return null;
         IdSet? acc = IdSet.Empty;
         foreach (int i in set.Items)
         {
@@ -1761,7 +1952,7 @@ public sealed partial class ProgramSolution
             Write(st, k, Filter(v, e), enqueue);
             st.WrittenThrough.Add(VarId(st, k));
         }
-        if (arrays is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
+        if (Real(arrays) is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
         foreach (int i in set.Items)
         {
             if (TypeOfId(i) is not ArrayType at) { Put(_all[0].Context.GetWellKnownType(WellKnownType.Object), value); continue; }
@@ -1792,7 +1983,7 @@ public sealed partial class ProgramSolution
             Write(st, k, Filter(v, e), enqueue);
             st.WrittenThrough.Add(VarId(st, k));
         }
-        if (from is not { } src || to is not { } dst) { Put(obj, null); return; }
+        if (Real(from) is not { } src || Real(to) is not { } dst) { Put(obj, null); return; }
         foreach (int j in dst.Items)
         {
             if (TypeOfId(j) is not ArrayType dt) { Put(obj, null); continue; }
@@ -1837,7 +2028,7 @@ public sealed partial class ProgramSolution
     /// <summary>A virtual call's targets over its receiver's set (the static type's when the set is unknown).</summary>
     IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of)
     {
-        var rs = receiver != null && receiver.Kind == VK.Ref ? of(receiver) : null;
+        var rs = receiver != null && receiver.Kind == VK.Ref ? Real(of(receiver)) : null;
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
         if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
         var r = new HashSet<MethodDesc>();
@@ -1878,6 +2069,7 @@ public sealed partial class ProgramSolution
                 else if (IsRef(call.A[i])) WriteAddr(st, new Var(VarKind.AddrParam, target, i + skip, default), AddrOf(m, call.A[i], st, addrs), enqueue);
             }
         }
+        if (n.Op is Opc.Call or Opc.NewObj) DelegateParamWrites(m, n, of, enqueue, addrs);
         switch (n.Op)
         {
             // (the per-local keys: a variable whose address is taken holds, in its key, what is stored into it directly as
@@ -1894,7 +2086,7 @@ public sealed partial class ProgramSolution
                 Write(st, new Var(VarKind.Key, null, 0, Keys[LocalVarKey(m, (int)n.I, lpt)]), ReadVar(st, new Var(VarKind.Param, m, pv.ArgIndex, default), m), enqueue);
                 break;
             case Opc.StFld when !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
-            case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1], n.A[0]); break;
+            case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1], n.A[0]); WriteFieldHolders(st, m, n, of, enqueue); break;
             case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0: Key(FKey(sf), n.A[0]); break;
             case Opc.StElem when n.A.Length > 2:
                 Key(n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? _all![0].Context.GetWellKnownType(WellKnownType.Object)), n.A[2], n.A[0].Type is ArrayType ? n.A[0] : null);
@@ -1913,7 +2105,7 @@ public sealed partial class ProgramSolution
                 var target = _host.ConstructorTarget(ctor);
                 // (string's constructors are static methods: the arguments shift down)
                 if (target != ctor) { Args(target, n, 0, null); CloneCall(st, m, n, of, enqueue); }
-                else { Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType)); WriteCtorInits(st, m, n, ctor, of, enqueue); }
+                else { Args(target, n, 1, _tokMode && SiteToken(m, n) is int nt1 ? Pool.Of(nt1) : Exact(ctor.OwningType)); WriteParamStores(st, n, ctor, Exact(ctor.OwningType), -1, enqueue, of); }
                 break;
             }
             case Opc.Call when n.X is MethodDesc cm:
@@ -1936,8 +2128,9 @@ public sealed partial class ProgramSolution
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 1) WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue);
                     break;
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) { Args(cm, n, 0, null); if (cm.IsConstructor) WriteCtorInits(st, m, n, cm, of, enqueue); }
-                else foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) Args(t, n, 0, null);
+                var recv = n.A.Length > 0 && n.A[0].Kind == VK.Ref ? of(n.A[0]) : null;
+                if ((CallKind)n.Sub == CallKind.Direct) { Args(cm, n, 0, null); WriteParamStores(st, n, cm, recv, 0, enqueue, of); }
+                else foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { Args(t, n, 0, null); WriteParamStores(st, n, t, DispatchedTo(cm, t, recv), 0, enqueue, of); }
                 break;
             }
         }
