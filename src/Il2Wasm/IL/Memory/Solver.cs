@@ -1595,6 +1595,7 @@ public sealed partial class ProgramSolution
         _carriers = Enumerable.Range(0, all.Length).Where(i => _val[i].Any(w => w != 0)).Select(i => all[i]).ToList();
     }
 
+    static readonly bool s_noDestroyExactElements = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_EXACT_ELEMENTS") == "1";
     static readonly bool s_noDestroyFieldSets = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_FIELD_SETS") == "1";
 
     /// <summary>What a constructed type's destroy can release: its counted children (ChildTypes), with a reference field
@@ -1609,8 +1610,8 @@ public sealed partial class ProgramSolution
         {
             if (!Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)) yield break;
             // (x is a constructed type, an array object's exact type: its elements are what ElementsHoldExact gives, not every
-            // reference array's that a read of the element type may see)
-            if (!at.ElementType.IsValueType && ElementsHoldExact(at.ElementType) is { } eh) { foreach (var h in eh) yield return h; }
+            // reference array's that a read of the element type may see; IL2WASM_NO_DESTROY_EXACT_ELEMENTS=1: ElementsHold)
+            if (!at.ElementType.IsValueType && (s_noDestroyExactElements ? ElementsHold(at.ElementType) : ElementsHoldExact(at.ElementType)) is { } eh) { foreach (var h in eh) yield return h; }
             else yield return at.ElementType;
             yield break;
         }

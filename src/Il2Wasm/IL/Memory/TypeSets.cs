@@ -86,61 +86,6 @@ public sealed partial class ProgramSolution
         return !s_noAliasPairs && ReinterpretAliases(own, k) || s_noAliasPairs;
     }
 
-    /// <summary>A view key k of the elements of an array whose exact element type is e that is not kept to what e admits: the
-    /// elements of a wider type U, once some code reinterprets what can be an e[] as a U[] (Unsafe.As&lt;U[]&gt;(o),
-    /// As&lt;T[], U[]&gt;(ref x)). A stelem through the U[] is still checked against the array's own type (.NET throws
-    /// ArrayTypeMismatchException), but a store through its data does not: Unsafe.Add(ref
-    /// MemoryMarshal.GetArrayDataReference(view), i) = u writes Elem(U), and the e[] then holds a U that is no e (c865). Any
-    /// other wider view is one a covariant store writes, which stelem checks: kept to e. A store through an element's own
-    /// reference (Unsafe.As&lt;E, U&gt;(ref a[i]) = u) writes Elem(e) itself, which no read filters (c866). Raw data read as a
-    /// reference (Unsafe.As&lt;byte, U&gt;(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference((Array)a), n)) = u, c867)
-    /// writes Slot(U) through an address the solve cannot place: once the program reads a primitive's or a pointer's memory
-    /// as a U, a Slot(U) view is not kept to e either.
-    /// IL2WASM_NO_ARRAY_VIEWS=1: no view is (every view kept to e, as before).</summary>
-    bool ReinterpretedView(TypeDesc e, MemKey k)
-    {
-        if (s_noArrayViews || k.Kind is not (KeyKind.Elem or KeyKind.Slot) || k.Target is not TypeDesc u || u == e) return false;
-        var views = System.Threading.LazyInitializer.EnsureInitialized(ref _arrayViews, ArrayViews);
-        if (views.Count == 0) return false;
-        var ea = e.Context.GetArrayType(e);
-        foreach (var (from, view) in views)
-        {
-            // (a canonical view or source, from shared generic code such as SharedArrayPool's Unsafe.As<T[]>(o) summarized
-            // once for its __Canon form, stands for every instantiation the code runs for: it matches any U, and any e[])
-            bool canonView = view.IsCanonicalSubtype(CanonicalFormKind.Any), canonFrom = from.IsCanonicalSubtype(CanonicalFormKind.Any);
-            if (view != u && !canonView) continue;
-            if (canonFrom) return true;
-            // (raw data read as a U reference: any array's element can be under it, through a Slot)
-            if (from.IsPrimitive || from.IsPointer) { if (k.Kind == KeyKind.Slot) return true; continue; }
-            if (ea.CanCastTo(from) || from.CanCastTo(ea)) return true;
-        }
-        return false;
-    }
-    static readonly bool s_noArrayViews = Environment.GetEnvironmentVariable("IL2WASM_NO_ARRAY_VIEWS") == "1";
-    List<(TypeDesc From, TypeDesc View)>? _arrayViews;
-
-    /// <summary>Every reinterpretation as an array of references (Unsafe.As whose result is a U[]): what it reinterprets, and U.</summary>
-    List<(TypeDesc From, TypeDesc View)> ArrayViews()
-    {
-        var list = new List<(TypeDesc, TypeDesc)>();
-        var seen = new HashSet<(TypeDesc, TypeDesc)>();
-        foreach (var m in Methods.Items)
-            if (Summary(m) is { } su)
-                foreach (var (from, to) in su.AliasedPairs)
-                {
-                    // (raw data, a primitive's or a pointer's, read as a reference: As<byte, U>(ref b); not a struct of references,
-                    // InlineArray2<object>, whose references are its own storage, never an array's)
-                    if ((from.IsPrimitive || from.IsPointer) && !to.IsValueType && !to.IsPointer && !to.IsByRef) { if (seen.Add((from, to))) list.Add((from, to)); continue; }
-                    if (to is not ArrayType { IsSzArray: true } at || at.ElementType.IsValueType || at.ElementType.IsPointer || at.ElementType.IsByRef) continue;
-                    // (an array of the same type is no view)
-                    if (from == to) continue;
-                    if (seen.Add((from, at.ElementType))) list.Add((from, at.ElementType));
-                }
-        if (s_viewTrace) foreach (var (f, v) in list) Console.Error.WriteLine($"mem: array view: {f} as {v}[]");
-        return list;
-    }
-    static readonly bool s_viewTrace = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "1";
-
     /// <summary>A read of the elements of arrays whose exact element type is e (the type sets' value of an element read of such
     /// an array), registering the reading method: ReadKey without the aliases that are other arrays' elements.</summary>
     IdSet? ReadElemsExact(State st, TypeDesc e, MethodDesc reader)
@@ -151,18 +96,16 @@ public sealed partial class ProgramSolution
         st.Readers[id].Add(ReaderState(reader));
         NoteRead(id);
         if (st.ReadKeys.Add(id)) st.ReadKeyList.Add(id);
-        IdSet? acc = st.Sets[id], wide = IdSet.Empty;
+        IdSet? acc = st.Sets[id];
         if (s_topRoots && acc == null) _readTops.Add(VarCause(st, id));
         foreach (int a in AliasesOf(st, id))
         {
-            if (acc == null || wide == null) break;
+            if (acc == null) break;
             if (!ViewOfExactElements(e, own, st.Vars[a].Key)) continue;
-            // (a reinterpreted view is not kept to e: ReinterpretedView)
-            if (ReinterpretedView(e, st.Vars[a].Key)) wide = Join(wide, st.Sets[a]);
-            else acc = Join(acc, st.Sets[a]);
-            if (s_topRoots && (acc == null || wide == null)) _readTops.Add(st.Sets[a] == null ? VarCause(st, a) : ReadCapCause(st, id, a, reader));
+            acc = Join(acc, st.Sets[a]);
+            if (s_topRoots && acc == null) _readTops.Add(st.Sets[a] == null ? VarCause(st, a) : ReadCapCause(st, id, a, reader));
         }
-        return wide is { IsEmpty: true } ? Filter(acc, e) : Join(Filter(acc, e), wide);
+        return Filter(acc, e);
     }
 
     public IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e) => ElementsHoldExactSet(e) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
@@ -180,7 +123,7 @@ public sealed partial class ProgramSolution
             if (acc == null) break;
             var k = st.Vars[a].Key;
             if (!ViewOfExactElements(e, own, k)) continue;
-            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot && !ReinterpretedView(e, k) ? Filter(st.Sets[a], e) : st.Sets[a]);
+            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
         }
         return Real(acc);
     }
@@ -572,7 +515,7 @@ public sealed partial class ProgramSolution
             if (acc == null) break;
             var k = st.Vars[a].Key;
             if (!ViewOfExactElements(e, own, k)) continue;
-            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot && !ReinterpretedView(e, k) ? Filter(st.Sets[a], e) : st.Sets[a]);
+            acc = Join(acc, k.Kind is KeyKind.Elem or KeyKind.Slot ? Filter(st.Sets[a], e) : st.Sets[a]);
         }
         return Real(acc);
     }

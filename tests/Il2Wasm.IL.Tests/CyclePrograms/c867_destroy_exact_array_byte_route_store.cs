@@ -1,21 +1,22 @@
 // live: 0
 // c865 by the byte-typed route, with no array-typed Unsafe.As: the array's data as a ref byte
-// (MemoryMarshal.GetArrayDataReference((Array)items)), then Unsafe.Add and Unsafe.As<byte, object> to store a Fin into an
-// element of an Item[] whose declared and exact type is Item[]. The store goes around stelem's covariance check, so the
-// destroy of the Item[]'s holder must count Fin's finalizer, which writes Box.Item: the load of Box.Item before the
-// holder's release keeps its own count across it. The output is .NET's and every object is freed (the leak check).
+// (MemoryMarshal.GetArrayDataReference((Array)items)), then Unsafe.Add and Unsafe.As<byte, object>, to store a Fin (a
+// subclass of Item with a finalizer) into an exact Item[]. The store writes Slot(object) through an address the solve
+// cannot place, a view of the Item[]'s elements that the exact read keeps to what Item admits, Fin among it: the destroy of
+// the holder counts Fin's finalizer, which writes Box.Item, and the load of Box.Item before the holder's release keeps its
+// own count across it. The output is .NET's and every object is freed (the leak check).
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
-sealed class Item { public string Label; public Item(string l) { Label = l; } }
+class Item { public string Label; public Item(string l) { Label = l; } }
 sealed class Box { public Item? Item; }
-sealed class Fin
+sealed class Fin : Item
 {
     public static int Ran;
     public static Box? Target;
     public int Id;
-    public Fin(int id) { Id = id; }
+    public Fin(int id) : base("fin") { Id = id; }
     ~Fin() { Ran++; if (Target != null) Target.Item = null; }
 }
 // (sealed, its field an Item[]: only the byte-typed store puts a Fin below it)
