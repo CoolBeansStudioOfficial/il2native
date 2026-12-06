@@ -14,7 +14,7 @@ namespace Il2Wasm.Wasm;
 /// </summary>
 static class RcFastPaths
 {
-    /// <summary>A release of a count of -1 (immortal) is no call (IL2WASM_NO_RC_IMMORTAL=1: the call).</summary>
+    /// <summary>A retain or release of a count of -1 (immortal) is no call (IL2WASM_NO_RC_IMMORTAL=1: the call).</summary>
     static readonly bool s_immortal = Environment.GetEnvironmentVariable("IL2WASM_NO_RC_IMMORTAL") != "1";
     static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2WASM_RC_FAST_DEBUG") == "1";
     static readonly bool s_noPlain = Environment.GetEnvironmentVariable("IL2WASM_NO_RC_FAST_PLAIN") == "1";
@@ -113,6 +113,8 @@ static class RcFastPaths
                     A(Op.End);
                 }
                 else if (isRelease && s_immortal) { A(Op.LocalGet, c); A(Op.I32Const, -1); A(Op.I32Ne); A(Op.If); A(Op.LocalGet, p); o.Add(ins); A(Op.End); }
+                // (a retain of an immortal object: nothing to do, as rt.retain does; DECISION design-lead-3: -1 stays immortal)
+                else if (isRetain && s_immortal) { A(Op.LocalGet, c); A(Op.I32Const, -1); A(Op.I32Ne); A(Op.If); A(Op.LocalGet, p); o.Add(ins); A(Op.Drop); A(Op.End); }
                 else { A(Op.LocalGet, p); o.Add(ins); if (isRetain) A(Op.Drop); }
                 A(Op.End);
                 A(Op.End);
