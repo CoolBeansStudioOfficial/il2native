@@ -1770,10 +1770,9 @@ namespace System
                 UpdateCached(flag);
         }
 
-        internal RuntimeType(object obj)
-        {
-            throw new NotImplementedException();
-        }
+        // il2wasm: Mono's RuntimeType(object), which only threw NotImplementedException and nothing calls, is left out: reflection found it where
+        // .NET has no such constructor (Activator.CreateInstance(rt, nonPublic binding, [object]) is "Constructor on type 'System.RuntimeType'
+        // not found." in .NET, t686)
 
         internal RuntimeConstructorInfo? GetDefaultConstructor()
         {

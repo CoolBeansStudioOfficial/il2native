@@ -131,6 +131,8 @@ public static class RedundantLoads
             outs[b] = avail;
         }
         if (removed == 0) return 0;
+        // (the callee facts of an inlined load that now stands for another: proved for fewer uses than it has)
+        Inline.Rewired(body, repl);
         foreach (var b in body.Blocks)
         {
             foreach (var n in b.Phis) for (int j = 0; j < n.A.Length; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A[j] = r;

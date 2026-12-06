@@ -19,6 +19,33 @@ The solver does not solve the body. It takes these effects instead:
 | `Rt.Free`, `Rt.FreeObject`, `Rt.FreeFixed` | Runtime.cs | They give a dead block back to the heap. |
 | `RuntimeType.FromId`, `RuntimeType.ByRefOf` | Type.Il2Wasm.cs | They fill only `s_byId`, `s_byRef` and `s_retired`, the type's tables of immortal type objects. No code outside that file names these tables. A table replaced by a bigger one is kept, and an entry once set is never replaced. |
 
+## `[Il2Wasm.Runtime.ImmortalInstances]`: classes whose every instance is immortal
+
+Unlike the contracts above, this one is proven, not taken on trust (Memory/ImmortalInstances.cs). Every `newobj` of a
+marked class goes through a `[MakesImmortal]` method (whose body the compiler checks is
+`Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`), or stores the -1 itself as its next statement. The one exception
+is a constructor that always throws. The constructors along the class's chain must not leak `this`, and no code may
+reinterpret a value as a marked class (`Unsafe.As`, `AsRef`). A site that breaks any of these fails the build.
+`MemberwiseClone`, `RuntimeHelpers.GetUninitializedObject` and reflection's `rt.create_instance` store the -1 in what they
+make when the type's flags2 has 512. The compiler then counts no value that can only be such an instance, puts the class
+in no cycle group, and never share-counts it because of one. Each of these consumers has its own switch:
+`IL2WASM_NO_IMMORTAL_COUNTS`, `IL2WASM_NO_IMMORTAL_GROUPS` and `IL2WASM_NO_IMMORTAL_THREADS`.
+
+| Class | File | Its instances |
+|---|---|---|
+| `RuntimeType` | Type.Il2Wasm.cs | The one type object of each id, made by `Make` and `ByRefOf` through `Immortal` (`[MakesImmortal]`). Its parameterless constructor always throws `NotSupportedException`, as CoreCLR's does, so reflection reaches it as .NET does. |
+| `DynContext` | DynTypes.cs | The one context object of a made instance or a generic method's record, made by `ContextFor` and `ContextObject`, each storing the -1 itself. |
+
+## `[Il2Wasm.Runtime.NotReflected]`: members .NET's type does not have
+
+The runtime boundary adds a few members to .NET's types for its own use. Reflection does not list a member with this
+marker: Lower/MemberRecords.cs makes no record and no thunk for it. So `GetConstructors`, `GetMethods` and the binder
+see the members .NET's type has.
+
+| Member | File | Why .NET's type lacks it |
+|---|---|---|
+| `RuntimeType(int)` | Type.Il2Wasm.cs | il2wasm's type objects are made from their type id. CoreCLR's `RuntimeType` has only the parameterless constructor, which throws `NotSupportedException`. |
+
 ## `[Il2Wasm.Runtime.RawStores(into)]`: where raw reference stores land
 
 Some stores of a reference go through an address the memory model cannot place, such as one made from an integer

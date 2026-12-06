@@ -157,6 +157,8 @@ public sealed partial class IlCompiler
                 int size = t.IsValueType ? IlContext.ObjectHeader + System.Math.Max(4, Kinds.SizeOf(t)) : IlContext.InstanceSize((DefType)t);
                 e.I32(size); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
                 if (IlContext.IsCanonTemplate(t)) { e.Get(o); e.Get(exact); e.Store(WOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
+                // (an immortal-instance class's object, unless its constructor always throws: Memory/ImmortalInstances.cs)
+                if (ctor != null && !t.IsValueType && Solution is { } imm && imm.ActivationMakesImmortal(t, ctor)) { e.Get(o); e.I32(-1); e.Store(WOp.I32Store); }
                 if (ctor != null && t.IsValueType) { e.Get(0); e.Get(o); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Get(2); e.Call(StructCtorFn); }
                 else if (ctor != null) EmitCtorCall(e, ctor, o, ex, invocation, () => { e.Get(o); e.Call(Rt.Release); });
                 e.Get(o); e.Op(WOp.Return);

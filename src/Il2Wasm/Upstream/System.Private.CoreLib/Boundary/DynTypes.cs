@@ -12,6 +12,9 @@ using System.Runtime.CompilerServices;
 namespace Il2Wasm.Runtime
 {
     /// <summary>The target of a delegate over a static method of a made instance, and of the reflection call of one: the instance, as the stub that sets the context reads it.</summary>
+    // (every instance is the one context object of a made instance or a generic method's record, a -1 stored at its making:
+    // Memory/ImmortalInstances.cs)
+    [ImmortalInstances]
     public sealed class DynContext
     {
         internal readonly int Tid;
