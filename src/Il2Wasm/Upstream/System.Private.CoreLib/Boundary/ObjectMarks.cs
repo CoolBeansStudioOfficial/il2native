@@ -285,6 +285,15 @@ namespace Il2Wasm.Runtime
 
         [System.ThreadStatic] static int t_hold, t_held;
 
+        /// <summary>A cleared handle's dependent let go: unless its count is zero, a member dying in the same destruction
+        /// as its target (ArenaDestroyPlain zeroes each member's count as its turn comes), which the shipped build's
+        /// rt.release lets go with nothing done and the checked build took for a release too many (arena.clear's
+        /// rt.release_live, the same rule; test c584 under IL2WASM_IL_CHECKED=1).</summary>
+        static void ReleaseDependent(int d)
+        {
+            if (Mem.LoadI32(d) != 0) Rt.Release(Rt.Borrow<object>(d));
+        }
+
         /// <summary>From here to Release the dependents of cleared handles are kept, not let go.</summary>
         internal static void Hold() { t_hold++; }
 
@@ -298,7 +307,7 @@ namespace Il2Wasm.Runtime
                 int n = t_held, d = Mem.LoadI32(n);
                 t_held = Mem.LoadI32(n + 4);
                 Rt.Free(n, 8);
-                Rt.Release(Rt.Borrow<object>(d));
+                ReleaseDependent(d);
             }
         }
 
@@ -377,7 +386,7 @@ namespace Il2Wasm.Runtime
                 int n = dependents, d = Mem.LoadI32(n);
                 dependents = Mem.LoadI32(n + 4);
                 Rt.Free(n, 8);
-                Rt.Release(Rt.Borrow<object>(d));
+                ReleaseDependent(d);
             }
             return kept != 0;
         }

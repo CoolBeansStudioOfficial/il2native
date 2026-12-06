@@ -542,6 +542,47 @@ frozen values).
 - **acyclic, hook E (22:01, confirmed by design-lead-5):** every capable component holding D's node or a (D, t) pseudo
   node is unioned before numbering; c717 (work/shift-5-wide) is its regression test.
 
+- **reflection, hooks A/B (22:15):** impl-5-reflect's per-field text is taken (Groups.cs: owned-field and delegate-target
+  rules, piece 4; Solver.cs: both Persistent checks, piece 1). Parts and part lists are refused per field: a candidate
+  is refused when any of its fields is `ReflectionSettable`. Byte-identical against shift 5's stub.
+
+- **parallel lowering, shift 1 (22:16):** the solution is frozen when the solve ends and lowering only reads it.
+  Whole-program answers come from one `ProgramSolution.Freeze()` (piece 1), called last in the solve, which also
+  builds OwnerFacts. Per-key memos are `ConcurrentDictionary.GetOrAdd` of a pure function of the key (BodyOwners per
+  method, GroupFactsAdapter, SimpleGroups). Counters are Interlocked (piece 4). Serial bytes stay the same.
+  ThreadEscape's caches are shift 3's.
+
+- **Ir/Ownership.cs (lead DECISION 22:33):** shift 2's file, assigned to piece 3 (moves), whose Plan.cs reads its bases
+  and naive liveness. The LINQ-in-a-loop miscompile (a readonly receiver taken for a write of a span local) was fixed
+  ahead of the pieces by design-lead-2 (ed51edc9, f586/f587), sent to main on its own.
+- **ConditionalWeakTable leak (lead DECISION 22:15):** c584/c585 in my range. Root cause: a failed drop check's
+  outside number is not lowered for references that turn inside (a member adopted under the top after the check) or
+  for the hold an ownerless member gives back (Runtime.cs AdoptedUnderNote, HoldNote). A checked-build trap on the way
+  was a dependent released at count zero by OnDestroy after it died in the same ArenaDestroyPlain (ObjectMarks
+  ReleaseDependent, as arena.clear's rt.release_live). Being verified; sent to main on its own after the LINQ fix.
+
+- **piece 4b, arena run time (lead QUESTION 00:08, design-lead-2's own after acyclic was archived):** (1) stores through
+  an address derived from a known object lowered as Link on that container instead of LinkAt (no SlotOwner page lookup,
+  no arena_is_slot); (2) the remaining LinkAt's is_slot from an inline per-type slot bitmap; (3) arena_visit's callers
+  on the self-compile profiled, the slot-bits path where a visit only collects linked slots. Each on a switch,
+  measured on frames, bench and the self-compile profile (SHIFT-5.md 1.2a: arena_is_slot 15.5%, arena_visit 15.6%).
+  (4) (lead DECISION 00:30, amended 00:34 per design-lead-3) the arena's group, stripe and region locks (about 7% of
+  proof 3): compile time only. A cycle group whose member allocation tokens are all Local (shift 3's
+  IThreadFacts.OfToken / TokensOf, Memory/Threads.cs) lowers its LockGroupOf, StripeLock and Region* calls to the plain
+  arena paths; a group with any Sendable or Shared member keeps every lock. No run-time processor or thread-started
+  check. The runtime side is shift 2's; the lowering hook in FunctionLowering.Threads.cs goes through design-lead-3.
+  Implementer: impl-2-arena (thread shift-2-arena).
+- **merged into work/shift-2 (00:37):** acyclic 2c23e691 (9c384854), moves 20d8d35 (7632f09f, with a6bb436, the
+  FunctionLowering.cs hook that shift 1's own replaces when it lands).
+- **__Canon cone (lead DECISION 00:20, scope 00:22), b316e01e, to main on its own:** Solver.ConeOf gives every
+  canonical form (__Canon, __UniversalCanon, any instantiation holding one) the full cone, as object. On main the
+  modules for frames, bench and single-threaded shared-code programs are byte-identical; t649's module changes by 22
+  bytes and its flakiness is unchanged (the shift-3 handoff race). The fix is for the type and token solves' sets
+  (shift 3's token solve, shift 5's TypeSets.Filter).
+- **queued Groups.cs follow-ups (design-lead-5, 00:37; tests c720, c725 on work/shift-5):** (1) site hubs per holder:
+  at a store site read HoldsIds(HolderKey(f, h)) for each h in the receiver's set instead of FieldHubs(f, static type);
+  (2) AddDependentPairs per holder key instead of creation sites, so canonical code no longer gives up.
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
