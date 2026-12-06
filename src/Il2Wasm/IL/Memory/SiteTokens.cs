@@ -22,12 +22,16 @@ namespace Il2Wasm.IL.Memory;
 /// worker's error path and its own scenes). Sound by the ordinary solve's soundness: every flow it follows carries the tokens,
 /// and what it does not follow is Top.</para>
 /// <para>Bounded: more than IL2WASM_SITE_TOKEN_MAX sites (default 60000) and the solve is not made (the type-level analysis
-/// answers). IL2WASM_NO_SITE_TOKENS=1: not made. IL2WASM_SITE_TOKENS_TRACE=1 reports it.</para></summary>
+/// answers; one stderr line says so). IL2WASM_NO_SITE_TOKENS=1: not made. IL2WASM_SITE_TOKENS_TRACE=1 reports it. The cap is
+/// not raised for the self-compile (about 100k sites on work/shift-3): there the solve costs about twice the ordinary type
+/// sets per round (20.7 s against 9.7 s in round 1, 3.5 GB allocated, about 1 GB held through lowering), far past the 3%
+/// compile-time budget (coord/shift-3-counts, the site-token cap).</para></summary>
 public sealed partial class ProgramSolution
 {
     static readonly bool s_noSiteTokens = Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_TOKENS") == "1";
     static readonly bool s_siteTrace = Environment.GetEnvironmentVariable("IL2WASM_SITE_TOKENS_TRACE") == "1";
     static readonly int s_tokenMax = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SITE_TOKEN_MAX"), out int tm) ? tm : 60000;
+    static int s_capReported;
     static readonly int s_tokCap = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SITE_TOKEN_CAP"), out int tc) ? tc : 1024;
 
     /// <summary>The token solve is running, or a query is reading its sets (the ordinary state is swapped out).</summary>
@@ -317,12 +321,15 @@ public sealed partial class ProgramSolution
         SiteTokensSolved = false;
         if (s_noSiteTokens || !Threaded && !SiteGroupsRequested || !TypeSetsSolved || s_noTypeSets) return;
         var clock = Stopwatch.StartNew();
+        long allocated0 = s_siteTrace ? GC.GetTotalAllocatedBytes() : 0;
         EnsureIndex();
         if (!RegisterTokens())
         {
             // (in every build, not only under the trace: past the cap every thread answer falls back to the types, a loss of
             // precision the program would otherwise not see; backlog 20261206-024743)
-            Console.Error.WriteLine($"site tokens: {_tokType.Count} sites over the cap {s_tokenMax}: thread answers by type");
+            // (once per process: the rounds of one compile would repeat it)
+            if (System.Threading.Interlocked.Exchange(ref s_capReported, 1) == 0)
+                Console.Error.WriteLine($"site tokens: {_tokType.Count} sites over the cap {s_tokenMax}: thread answers by type");
             _tokStore = null; _tokByType = null; _tokType.Clear(); _tokSite.Clear(); _literalTokens.Clear();
             return;
         }
@@ -357,7 +364,7 @@ public sealed partial class ProgramSolution
                     foreach (var b in tb.Blocks) foreach (var n in b.Code)
                         if (n.Kind == VK.Ref && TryTokensOfNode(m, n.Id, out var ts))
                             Console.Error.WriteLine($"clones: node {n.Id} {n.Op} {n.X} in {m}: {(ts is { } tss ? tss.Count + " " + string.Join(",", tss.Items.ToArray().Take(6).Select(t => t + "(" + TokenName(t) + ")")) : "Top")}");
-        if (s_siteTrace) Console.Error.WriteLine($"site tokens: {_tokType.Count} allocation sites ({_literalTokens.Count} literals) over {_tokN} types, {SiteTokenTime.Ms} ms, {SiteTokenTime.Evaluations} evaluations, {SiteTokenTime.TopVars} unknown variables (the type sets: {normalTime.Ms} ms, {normalTime.Evaluations} evaluations, {normalTime.TopVars} unknown)");
+        if (s_siteTrace) Console.Error.WriteLine($"site tokens: {_tokType.Count} allocation sites ({_literalTokens.Count} literals) over {_tokN} types, {SiteTokenTime.Ms} ms, {SiteTokenTime.Evaluations} evaluations, {SiteTokenTime.TopVars} unknown variables (the type sets: {normalTime.Ms} ms, {normalTime.Evaluations} evaluations, {normalTime.TopVars} unknown), {(GC.GetTotalAllocatedBytes() - allocated0) >> 20} MB allocated");
     }
 
     // ---- what ThreadEscape asks
