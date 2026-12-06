@@ -29,6 +29,12 @@ static class ValuesDataflowChecks
     sealed record Reached(Result R, IReadOnlyList<string> Violations, Dictionary<(string Method, int Offset), bool> Casts)
     {
         public bool Marked(string method) => R.NodesOf<MethodNode>().Any(n => n.Method.ToString()!.Contains(method, StringComparison.Ordinal));
+        /// <summary>The value of argument i of the marked method whose name has <paramref name="method"/> (Top: none).</summary>
+        public Val Arg(string method, int i)
+        {
+            foreach (var n in R.NodesOf<MethodNode>()) if (n.Method.ToString()!.Contains(method, StringComparison.Ordinal)) return R.Value(new Cell('a', n.Method, i));
+            return Val.Top;
+        }
         public bool Live(string method) => R.LiveNodes.OfType<MethodNode>().Any(n => n.Method.ToString()!.Contains(method, StringComparison.Ordinal));
         /// <summary>The casts in a method whose name has <paramref name="method"/>: each one's verdict in its last solve.</summary>
         public List<bool> CastsIn(string method) => Casts.Where(kv => kv.Key.Method.Contains(method, StringComparison.Ordinal)).OrderBy(kv => kv.Key.Offset).Select(kv => kv.Value).ToList();
@@ -134,6 +140,9 @@ static class ValuesDataflowChecks
         Clean(c, "779 a primitive's receiver in a block that starts to run late", recv);
         c.True("779 the late block runs: Program.G0 and the long's ToString are live", recv.Live("Program.G0(") && recv.Live("int64.ToString()"));
         c.True("779 twin: the block behind H8's false never runs, so the short's CompareTo is not marked from it", !recv.Marked("int16.CompareTo(int16)"));
+        // 779: Sccp.Bin's folds in the same program. Fail's argument is the meet over the calls made in code that runs: 5..8, the
+        // twins, when Fail(1)..Fail(4) sit behind folded conditions (1..8 without the folds)
+        c.Eq("779 Never() & dead, AllOnes() | x, Zero() * x and [5, 1000] & 0x40000000 fold; their twins keep Fail(5..8)", recv.Arg("Program.Fail(", 0).ToString(), "5..8");
         {
             // (the rule itself, on DispatchFacts.Contribute: a call in the final body whose block does not run yet, so no receiver
             // was recorded, contributes nothing to its receiver cell; once its block runs, either its receiver or Bottom)
