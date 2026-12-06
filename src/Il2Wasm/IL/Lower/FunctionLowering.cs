@@ -22,6 +22,8 @@ sealed partial class FunctionLowering
     /// without the call that checks them.</summary>
     readonly HashSet<Node> _inBounds;
     readonly Body _body;
+    /// <summary>The method lowered.</summary>
+    internal MethodDesc Method => _body.Method;
     readonly MethodPlan _own;
     readonly WasmFunction _fn;
     readonly Emitter E;
@@ -386,7 +388,7 @@ sealed partial class FunctionLowering
         foreach (var n in b.Code)
         {
             // il-runtime: each operation's file and line, from the PDB (DebugInfo.cs)
-            if (n.ILOffset >= 0) { E.CurrentPos = C.PositionOf(n.Inl?.Method ?? _body.Method, n.ILOffset); C.LoweringPos = E.CurrentPos; E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); }
+            if (n.ILOffset >= 0) { E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); E.CurrentPos = C.NodePosition(n.Inl, _body.Method, n.ILOffset); C.LoweringPos = E.CurrentPos; }
             if (n.IsTerminator) { EmitTerminator(x, b, n, ctx); return; }
             EmitOp(n);
         }
@@ -566,14 +568,23 @@ sealed partial class FunctionLowering
         {
             if (tr.Handlers.Count != 1) throw new InvalidProgramException("a try with a finally and other handlers");
             int exn = E.AddLocal(ValType.ExnRef);
+            // il-runtime: the exception in flight, if it is the program's (0 for another, or on the way through)
+            int fobj = E.AddLocal(ValType.I32);
+            E.I32(0); E.Set(fobj);
             var after = E.Block();
+            var join = E.Block();
             var caught = E.Block(ValType.ExnRef);
-            E.TryTable(null, (3, null, caught));
+            var caughtObj = E.Block(new FuncType([], [ValType.I32, ValType.ExnRef]));
+            E.TryTable(null, (1, C.ExceptionTag, caughtObj), (3, null, caught));
             EmitLevel(new Level(tr, tr.Entry), (lv, after, exits));
             E.End();
             E.Br(after);
             E.End();
-            E.Set(exn); E.I32(-1); E.Set(lv);
+            E.Set(exn); E.Set(fobj); E.Br(join);
+            E.End();
+            E.Set(exn);
+            E.End();
+            E.I32(-1); E.Set(lv);
             RestoreFrame();
             // il-runtime: the first pass's decision for this exception, kept while the finally runs
             int savedRecord = E.AddLocal(ValType.I32), savedClause = E.AddLocal(ValType.I32);
@@ -583,7 +594,19 @@ sealed partial class FunctionLowering
             if (fin.Kind == RegionKind.Fault) { E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); }
             var fend = E.Block();
             _finallyEnd[fin] = fend;
-            EmitLevel(new Level(fin, fin.Entry), null);
+            // il-runtime: an exception out of the finally takes the place of the one in flight, which goes (as a catch's)
+            {
+                int fx = E.AddLocal(ValType.ExnRef);
+                var fdone = E.Block();
+                var fcaught = E.Block(ValType.ExnRef);
+                E.TryTable(null, (3, null, fcaught));
+                EmitLevel(new Level(fin, fin.Entry), null);
+                E.End();
+                E.Br(fdone);
+                E.End();
+                E.Set(fx); E.Get(fobj); E.Call(C.Rt.Release); E.I32(0); E.Set(fobj); E.Get(fx); E.Op(WOp.ThrowRef);
+                E.End();
+            }
             E.End();
             if (fin.Kind == RegionKind.Fault) E.End();
             E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); E.Get(savedRecord); E.Get(savedClause); E.Call(C.EhRestore); E.Get(exn); E.Op(WOp.ThrowRef); E.End();
