@@ -1188,7 +1188,7 @@ public sealed partial class ProgramSolution
         // (into a parameter or a result whose addresses are unknown: what it gets goes where the solve cannot follow)
         if (old == null) { if (!s_noFieldEscapes) EscapeKeys(st, add, enqueue); return; }
         if (s_topRoots) _capped = false;
-        var nw = Join(old, add);
+        var nw = JoinKeys(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id)) _varTop[id] = NewCause("addr-unknown", st.Vars[id].ToString() + " by " + _curNode?.Op + " " + _curNode?.X + " of " + (_curNode != null && _curNode.A.Length > 0 ? _curNode.A[0].Op + " " + _curNode.A[0].X + (_curNode.A[0].A.Length > 0 ? " <- " + _curNode.A[0].A[0].Op + " " + _curNode.A[0].A[0].X : "") : "") + " in " + _curMethod);
         st.Sets[id] = nw;

@@ -155,6 +155,16 @@ public sealed partial class ProgramSolution
         return NormalizePseudo(Pool.Of(keep));
     }
 
+    /// <summary>(WriteAddr) the join of two address sets: key ids, not types, so no pseudo-types to project; the type sets'
+    /// cap as before.</summary>
+    IdSet? JoinKeys(IdSet? a, IdSet? b)
+    {
+        if (a is not { } x || b is not { } y) return null;
+        var u = Pool.Join(x, y);
+        if (u.Count > (_tokMode ? s_tokCap : s_cap)) { _capped = true; return null; }
+        return u;
+    }
+
     int PseudoId(int d, int t)
     {
         if (_pseudoIds.TryGetValue((d, t), out int id)) return id;
