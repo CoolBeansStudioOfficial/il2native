@@ -79,4 +79,26 @@ static class Build
         finally { Console.SetOut(old); if (bytes) Console.SetError(oldErr); alc.Unload(); }
         return (bytes ? System.Text.Encoding.UTF8.GetString(ms.ToArray()) : sw.ToString()).Replace("\r\n", "\n");
     }
+
+    /// <summary>The oracle as a process of its own ("// oracle: process"): the program run by the running .NET as `dotnet` runs it,
+    /// for what only a process shows: how it ends (an unhandled exception's report on stderr, then the process aborts) and its
+    /// exit code. Its output: stdout, then stderr without the report's stack (whose frames are no part of what is compared).</summary>
+    public static (string Output, int ExitCode) OracleProcess(string name, params string[] sources)
+    {
+        var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
+        var dll = Compile(name + ".proc", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        // (the runtime this process runs on, by its exact version)
+        var v = Environment.Version;
+        File.WriteAllText(Path.ChangeExtension(dll, ".runtimeconfig.json"),
+            "{ \"runtimeOptions\": { \"tfm\": \"net" + v.Major + "." + v.Minor + "\", \"framework\": { \"name\": \"Microsoft.NETCore.App\", \"version\": \"" + v + "\" } } }");
+        // (the dotnet host of that runtime: the runtime's directory is <root>/shared/Microsoft.NETCore.App/<version>/)
+        var root = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        var host = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        var psi = new System.Diagnostics.ProcessStartInfo(host, [dll]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(60_000)) { p.Kill(); throw new Exception("the .NET process did not end"); }
+        return (stdout.Result.Replace("\r\n", "\n") + EndToEnd.WithoutStack(stderr.Result.Replace("\r\n", "\n")), p.ExitCode);
+    }
 }

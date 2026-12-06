@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { UnhandledExitCode } from '../host/engine.mjs'; // (the exit code of a process an unhandled exception ended, as .NET's)
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,7 +50,7 @@ for (const checked of [false, true]) {
   for (const x of ['il2wasm_timers', 'il2wasm_work', 'il2wasm_host_complete', 'page_later']) if (!exportsOf.includes(x)) { console.error(`page: no export ${x}`); bad++; }
   const r = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), out, '--no-block', '--', 'page'], { encoding: 'utf8' });
   const got = r.stdout.replace(/\r\n/g, '\n');
-  const ok = r.status === 3 && got === expectedPage && r.stderr.startsWith(pageError) && !/event after main 17/.test(got);
+  const ok = (r.status >>> 0) === (UnhandledExitCode >>> 0) && got === expectedPage && r.stderr.startsWith(pageError) && !/event after main 17/.test(got);
   console.log(`page ${checked ? 'checked' : 'shipped'}: ${ok ? 'pass' : 'FAIL'}`);
   if (!ok) { bad++; console.log(`status ${r.status}\n` + got, r.stderr); }
 }

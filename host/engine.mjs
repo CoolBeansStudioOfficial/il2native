@@ -3,6 +3,10 @@ import { availableParallelism, hostname, tmpdir, homedir } from 'node:os';
 import { writeSync } from 'node:fs';
 import { fsImports, fsShared } from './fs.mjs';
 import { httpImports, ioShared } from './http.mjs';
+
+/** The exit code of a process an unhandled exception ended, as .NET's: on Windows the CLR's exception code (0xE0434352; a
+ * parent's Process.ExitCode reads it as -532462766), elsewhere SIGABRT's (128 + 6: .NET reports the exception, then aborts). */
+export const UnhandledExitCode = process.platform === 'win32' ? 0xE0434352 | 0 : 134;
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 // Reference implementation of the engine imports il2wasm's library calls (module "il2wasm").
 // An embedder (Bazoodle's engine) supplies the same functions; this one is used by the tests.
@@ -356,7 +360,7 @@ export function threadImports(module, memory, out, onSpawn) {
       globalThis.__il2wasmRing = new SharedArrayBuffer((2 + RingSlots * 6) * 4);
       spawner = new Worker(new URL('./spawner.mjs', import.meta.url), { workerData: { module, memory, fs: fsShared(), io: ioShared(), argv: globalThis.__il2wasmArgs, ring: globalThis.__il2wasmRing } });
       spawner.on('message', (m) => {
-        if (m.unhandled) { process.stderr.write(m.unhandled); process.exit(3); }
+        if (m.unhandled) { process.stderr.write(m.unhandled); process.exit(UnhandledExitCode); }
         if (m.error) { process.stderr.write(m.error + '\n'); process.exit(4); }
       });
       spawner.unref();

@@ -9,7 +9,7 @@
 // async Main has ended, a timer or host operation still pending no longer counts, as in .NET),
 // or at an unhandled exception; the end-of-run reports (IL2WASM_PRINT_LIVE, the heap check) are made then.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { il2wasmImports, threadImports, writeAll } from './engine.mjs';
+import { il2wasmImports, threadImports, writeAll, UnhandledExitCode } from './engine.mjs';
 import { startIo, hostDrivenCompletions } from './http.mjs';
 import { inlineNet, usesNet } from './io-core.mjs';
 import { openSnapshot } from './snapshot.mjs';
@@ -84,7 +84,7 @@ const out = {
     flush();
     reported = true;
     process.stderr.write(`Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n`);
-    process.exitCode = 3;
+    process.exitCode = UnhandledExitCode;
     if (noBlock) { ended = true; if (hostTimer) clearTimeout(hostTimer); hostTimer = null; }
   },
 };
@@ -158,7 +158,7 @@ for (let n = +(process.env.IL2WASM_REPEAT || 1), i = 1; i <= n; i++) {
   try { r = fn(); failed = false; }
   catch (e) {
     // (the module reported an exception and then trapped: it ended itself, as .NET's process ends; nothing more runs)
-    if (reported && e instanceof WebAssembly.RuntimeError) { flush(); process.exit(3); }
+    if (reported && e instanceof WebAssembly.RuntimeError) { flush(); process.exit(UnhandledExitCode); }
     throw e;
   }
   finally { flush(); }
