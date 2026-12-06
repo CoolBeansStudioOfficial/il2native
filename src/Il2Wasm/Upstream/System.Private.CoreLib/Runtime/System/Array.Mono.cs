@@ -470,7 +470,10 @@ namespace System
             // il2wasm: arrays of one type, or both of counted references (covariance is not checked yet)
             int size = Il2Wasm.Runtime.Il2WasmArrays.ElementSize(src);
             bool same = Il2Wasm.Runtime.Rt.TypeId(src) == Il2Wasm.Runtime.Rt.TypeId(dst)
-                || (Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst) && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && size == 4);
+                // (two arrays of references of one layout: a vector and a T[*] are both of rank 1 but hold their elements at different offsets, and
+                // rt.array_copy takes both from the destination's type: such a copy goes element by element below)
+                || (Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst) && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && size == 4
+                    && Il2Wasm.Runtime.Il2WasmArrays.RankOf(src) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(dst));
             if (!same && !Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && !Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst)
                 && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && Il2Wasm.Runtime.Il2WasmArrays.RankOf(src) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(dst))
             {
