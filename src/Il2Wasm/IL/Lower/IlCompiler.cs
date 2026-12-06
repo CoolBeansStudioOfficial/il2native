@@ -517,7 +517,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
+        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
@@ -525,8 +525,14 @@ public sealed partial class IlCompiler
                 if (!ResolveDispatch()) break;
             }
         _compiling = null;
+        // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
+        // function table, to call the function pointers the program hands it and to hand the program its own (stock
+        // GodotSharp's start takes the engine's functions as a table of function pointers), and the heap, for the
+        // data it hands the program by address.
+        bool embedded = main == null && HasExports(entry);
+        if (embedded) Module.TableExport = "__indirect_function_table";
         // (a native library shipped as WASM allocates from the module's heap: NativeLibraries.cs, Boundary/NativeHeap.cs)
-        if (_nativeSection)
+        if (_nativeSection || embedded)
         {
             var nm = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("NativeMemory"));
             var nalloc = nm.GetMethods().First(x => x.GetName() == "AlignedAlloc" && x.Signature.Length == 2);
@@ -1326,6 +1332,10 @@ public sealed partial class IlCompiler
             case "Rt.NullRef": e.I32(0); break;
             case "Rt.Share": e.Op(WOp.Drop); break; // (one thread: nothing is shared)
             case "Rt.Rethrow": e.Call(Rt.Retain); e.Emit(WOp.Throw, 0, 0, ExceptionTag); break;
+            // (the note of a throw in a hidden method, taken: FrameMethods.cs)
+            case "Rt.TakeThrowSite" when Ir.Constants.Frames: e.GGet(ThrowSiteGlobal); e.I32(0); e.GSet(ThrowSiteGlobal); break;
+            case "Rt.FrameMethods" when Ir.Constants.Frames: e.I32Addr(FrameMethodsTable); break;
+            case "Rt.ThrowSites" when Ir.Constants.Frames: e.I32Addr(ThrowSitesTable); break;
             case "Rt.TlsBase": case "Rt.TlsSize": case "Rt.TakeThrowSite": case "Rt.FirstChanceWanted": case "Rt.FramesWanted": case "Rt.WeakAny": case "Rt.DeadlockDump":
                 e.I32(0); break;
             case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
@@ -1379,7 +1389,7 @@ public sealed partial class IlCompiler
             case "Rt.ArrayGrow": e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); break;
             case "Rt.ReleaseThreadStatics": case "Rt.RefLock": case "Rt.RefUnlock": break;
             case "Rt.FinSwap": e.Call(FinSwapFn); break; // (FinalizerThread: Finalizers.cs)
-            case "Rt.WeakDying": case "Rt.FirstChance": case "Rt.MemStatsRecord": e.Op(WOp.Drop); if (n.HasValue) e.I32(0); break;
+            case "Rt.WeakDying": case "Rt.MemStatsRecord": e.Op(WOp.Drop); if (n.HasValue) e.I32(0); break;
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
             case "Rt.SccOf": case "Rt.GroupLocalType": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
@@ -1889,6 +1899,7 @@ public sealed partial class IlCompiler
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
         EmitDelegateMethods();
+        EmitFrameTables();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
         EmitFinSwapLate(); // (the finalizer thread's statics, once every block of thread statics is known: Finalizers.cs)

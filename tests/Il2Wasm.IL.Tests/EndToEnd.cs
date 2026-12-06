@@ -51,23 +51,32 @@ static class EndToEnd
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
+        LastExitCode = null;
         if (!p.WaitForExit(60_000)) { p.Kill(); return "(timed out)"; }
-        var err = stderr.Result.Replace("\r\n", "\n");
+        LastExitCode = p.ExitCode;
         // (an unhandled exception: the host's report, as .NET prints its first line: the oracle's has no stack, Build.Oracle)
-        if (err.Contains("Unhandled exception. ", StringComparison.Ordinal))
-        {
-            var kept = new List<string>();
-            bool inReport = false;
-            foreach (var line in err.Split('\n'))
-            {
-                if (line.StartsWith("Unhandled exception. ", StringComparison.Ordinal)) inReport = true;
-                else if (inReport && line.StartsWith("   at ", StringComparison.Ordinal)) continue;
-                else inReport = false;
-                kept.Add(line);
-            }
-            err = string.Join("\n", kept);
-        }
+        var err = WithoutStack(stderr.Result.Replace("\r\n", "\n"));
         return TakeHeapReport(stdout.Result.Replace("\r\n", "\n") + err);
+    }
+
+    /// <summary>The exit code of the last module run (null: it did not end in time).</summary>
+    public static int? LastExitCode;
+
+    /// <summary>A process's stderr without the stack of an unhandled exception's report (the lines that start "   at " after the
+    /// report's first line): the module's and .NET's frames are not compared.</summary>
+    internal static string WithoutStack(string err)
+    {
+        if (!err.Contains("Unhandled exception. ", StringComparison.Ordinal)) return err;
+        var kept = new List<string>();
+        bool inReport = false;
+        foreach (var line in err.Split('\n'))
+        {
+            if (line.StartsWith("Unhandled exception. ", StringComparison.Ordinal)) inReport = true;
+            else if (inReport && line.StartsWith("   at ", StringComparison.Ordinal)) continue;
+            else inReport = false;
+            kept.Add(line);
+        }
+        return string.Join("\n", kept);
     }
 
     /// <summary>What the heap report's mark pass said of the last module run: the live objects the statics reach and those they do
@@ -239,7 +248,16 @@ static class EndToEnd
             string expected, actual;
             // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
             // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
-            try { expected = lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex ? string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..]))) : Build.Oracle(name, src); }
+            // ("// oracle: process": .NET runs the program as a process of its own, Build.OracleProcess, and the module's exit
+            // code must be .NET's as well)
+            bool byProcess = lines.Contains("// oracle: process");
+            int expectedExit = 0;
+            try
+            {
+                if (lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex) expected = string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..])));
+                else if (byProcess) (expected, expectedExit) = Build.OracleProcess(name, src);
+                else expected = Build.Oracle(name, src);
+            }
             catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
             int live = -1;
             try
@@ -250,6 +268,7 @@ static class EndToEnd
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
                 actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
+                if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
                 LeakCheck(c, name);
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
                 // classes, by name: shared types may be reached by two threads, local ones by no more than one)

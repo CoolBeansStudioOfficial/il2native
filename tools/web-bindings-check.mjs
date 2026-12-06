@@ -13,6 +13,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { UnhandledExitCode } from '../host/engine.mjs'; // (the exit code of a process an unhandled exception ended, as .NET's)
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -117,7 +118,7 @@ for (const checked of [false, true]) {
   // (the exception that escapes the callback is reported, as an export's is: SPEC 6.2; the host's exit code says so)
   const reported = /^Unhandled exception\. System\.InvalidOperationException: from the callback\n/.test(r.stderr.replace(/\r\n/g, '\n'));
   if (!reported) fail(`${mode}: the callback's exception was not reported:\n${r.stderr}`);
-  const ok = r.status === 3 && got === expected && reported;
+  const ok = (r.status >>> 0) === (UnhandledExitCode >>> 0) && got === expected && reported;
   console.log(`${mode}: ${ok ? 'pass' : 'FAIL'}`);
   if (!ok) { bad++; console.log(`exit ${r.status}\n${got}\n${r.stderr}`); }
 }

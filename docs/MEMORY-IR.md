@@ -17,7 +17,7 @@ The owner's standing rules for this model (docs/STATUS.md lists them all):
   borrows;
 - cycles have no run-time walk; the fallback keeps its drop check and a bounded owner-chain search (section 11);
 - behaviour must not differ from .NET (finalizer timing excepted, SPEC 4.4), and NaN canonicalization on float stores
-  stays (SPEC 7.3);
+  stays (SPEC 7);
 - threads must pay for themselves; compile time matters.
 
 Literature is cited as **R** (docs/research/rc-literature-review.md, recommendations R1 to R11) and by the file names in
@@ -54,6 +54,7 @@ docs/research/rc-literature-notes/.
 
 | File | Holds |
 |---|---|
+| `IL/Memory/Pipeline.cs` | the planner's switches (naive or planned, inliner, verifier) and `PlanContext` |
 | `IL/Memory/Facts.cs` | the lattice types (section 2), dense ids, interned bit sets, `MethodPlan` |
 | `IL/Memory/Summary.cs` | the per-method local summary built from a `Body`, `ImportedMethod`, `IReachHost` |
 | `IL/Memory/Solver.cs` | reach and dispatch, the whole-program solution (`ProgramSolution`): Mods, release effects, escape |
@@ -81,7 +82,7 @@ ReachPhase   Solver.Root(entry, exports, the earlier rounds' seeds); Solver.Reac
 SolvePhase   ProgramSolution = Solver.Solve(); facts are solved when first asked for;
              Signatures.Compute(solution)
 LowerPhase   per method, in the order it is reached from main:
-               plan: Plan.Build; then Inline.Step / Canon.Run while a site is inlined; Verify.Check
+               plan: Plan.Build; then Inline.Step / Canon.Run while a site is inlined, RedundantLoads; Verify.Check
                lower: FunctionLowering reads the MethodPlan
              then GenerateLate: destroy functions per type (finalizer, group and part steps), dispatch stubs,
              arena support
@@ -93,9 +94,9 @@ gives the top), so a plan treats it as an unknown callee. The methods lowering i
 that the IR did not show seed the next round's reach phase.
 
 The rounds are the outer loop: `ImportFacts` (`Ir/ImportFacts.cs`) re-imports bodies with the decided branches removed,
-and a smaller body gives smaller summaries. `Reach/ProgramFacts.cs` carries a round's facts to the next (unwritten
-statics, constant arguments, return values, field value sets, slot implementations). Only the encoded round plans with
-the inliner (`PlanContext.FinalRound`); earlier rounds lower the naive plan. `IL2WASM_IL_ROUNDS` bounds the rounds;
+and a smaller body gives smaller summaries. `Reach/ProgramFacts.cs` collects a round's facts and `Reach/RoundFacts.cs`
+carries them to the next (unwritten statics, constant arguments, return values, field value sets, slot implementations).
+Only the encoded round runs the inliner and what follows it (`PlanContext.FinalRound`); earlier rounds plan without it. `IL2WASM_IL_ROUNDS` bounds the rounds;
 `IL2WASM_IL_SOLVE_ROUNDS=1` or `2` replaces whole rounds by solve-only rounds up to the facts' fixed point, then one
 whole round. All bodies of a round are held from the reach phase to their lowering; `IL2WASM_MEM_REIMPORT=1` keeps only
 the summary and imports the body again at lowering (less memory, more time).
@@ -108,7 +109,7 @@ Threads.cs`); a program that starts no thread is compiled once and has no atomic
 ## 2. The lattice
 
 All facts are indexed by dense ids: `MethodId` (stable order by metadata identity), `NodeId` (`Node.Id` within a body),
-field, element, static and ref-slot keys (`MemKey`: `Field`, `Elem`, `Static`, `Slot`, `Var`, `Private`), type ids, and
+field, element, static and ref-slot keys (`MemKey`, of `KeyKind` `Field`, `Elem`, `Static`, `Slot`, `Var`, `Private`), type ids, and
 site ids. Sets are sorted `int[]` that are interned, so equal sets share storage and compare by reference. Every join
 is monotone, commutative, associative and idempotent.
 
@@ -149,7 +150,7 @@ entries, each `Field(f)` or `Elem(T)` (Lobster's prefix rule, R3).
 
 | Fact | Meaning | Lowering |
 |---|---|---|
-| `FrameOwned` | a `newobj` of a class whose constructor keeps `this` in, with no finalizer, at most 256 bytes, used only as the base of field loads and stores, comparisons, branches and its own counts, never stored, passed, returned, thrown, cast or carried by a phi (`Memory/FrameObjects.cs`) | `Rt.InitFrameObject(a, size, tid)` on the shadow stack with an immortal header; the plan's release of it at its last use releases its children. `IL2WASM_NO_FRAME_OBJECTS=1` turns it off |
+| `FrameOwned` | a `newobj` of a class whose constructor keeps `this` in, with no finalizer, at most 256 bytes, used only as the base of field loads and stores, comparisons, branches and its own counts, never stored, passed, returned, thrown, cast or carried by a phi (`Memory/FrameObjects.cs`) | `Rt.InitFrameObject(a, size, typeId)` on the shadow stack with an immortal header; the plan's release of it at its last use releases its children. `IL2WASM_NO_FRAME_OBJECTS=1` turns it off |
 | `Heap` | anything else | `Rt.AllocObject` / `AllocArray`, or the arena variant for a cycle-capable type |
 | `Virtual` | scalar replacement | not implemented; nothing sets it |
 
@@ -178,7 +179,8 @@ move) is in the enum and is not produced.
 - `TypeSet`: the exact constructed types a value, parameter, result, field, static, element or ref slot can hold. It is
   capped at `TypeSet.Cap` = **64**; past the cap it saturates to `Cone(declared type)`, every constructed subtype. The
   solve is flow- and context-insensitive (`Memory/TypeSets.cs`).
-- `Val`: SCCP's lattice (`Reach/Sccp.cs`): Top, Const, NonNull, Typed, Bottom.
+- `Val`: SCCP's lattice (`Reach/Sccp.cs`): Top, Const, NonNull, Typed, Bottom, and Range (integer ranges, off unless
+  `IL2WASM_RANGES=1`).
 
 ### 2.7 Per site
 
@@ -192,7 +194,7 @@ lowers as the naive plan does.
 
 - `Mods`: the keys the method may write, transitively, with a `Wild` bit for raw pointers or a `ref` of unknown target.
 - `ReleaseEffects`: the `Mods` of every destroy and finalizer the method's releases can run (3.6).
-- `ParamEscape[]`: how each parameter escapes. Only the plugin context reads it today; frame objects use their own
+- `ParamEscapes`: how each parameter escapes. Only the plugin context reads it today; frame objects use their own
   simple rule (2.3).
 - `Signature`: the ownership signature (section 4).
 - `NotFresh` (`FreshReturn` is its absence): the ways the returned value may be held elsewhere.
@@ -209,7 +211,7 @@ lowers as the naive plan does.
 
 | Component | Bottom | Grows by |
 |---|---|---|
-| reachable methods | the roots (`Main`, exports, runtime methods marked by `ProgramFacts.Close`, the seeds of earlier rounds) | call edges from executable blocks |
+| reachable methods | the roots (`Main`, exports, plugin and state exports, the seeds of earlier rounds) | call edges from executable blocks |
 | constructed types | none | `NewObj`, `Box`, `NewArr`, activation, `TypeOf` |
 | `TypeSet` / `Val` | empty (Top) | joins from definitions |
 | `Mods`, `ReleaseEffects` | empty | stores, calls, releases |
@@ -242,14 +244,14 @@ alias.
 
 ### 3.3 Termination
 
-Every component is a finite lattice: reachable methods, `TypeSet` (capped, then one step to Cone), `Val` (height 4),
+Every component is a finite lattice: reachable methods, `TypeSet` (capped, then one step to Cone), `Val` (height 4; a range widens to Bottom after a few steps),
 `Mods` (bounded by the keys), signature demand (height 3), type-graph edges (bounded by type pairs). Generic
 instantiation is bounded as elsewhere: instantiations are reached only from executable code, under the type system's
 recursion guards.
 
 ### 3.4 Rounds
 
-The reach and solve phases subsume what a round's facts record (`WrittenStatics`, `Args`, `Returns`, `Fields`,
+The reach and solve phases subsume what a round's facts record (`RoundFacts`: `WrittenStatics`, `Args`, `Returns`, `Fields`,
 `Implementations`, `ConstructedClasses`, `Aliased`). Because the solve is optimistic and SCCP marks executable only what
 it proves reachable, a re-import adds nothing semantically; it only shrinks bodies. The rounds remain for that reason and
 for what lowering alone reaches (1.2). `IL2WASM_IL_SOLVE_ROUNDS` is the compile-time shortcut (1.2).
@@ -322,7 +324,7 @@ it fails. Only the common ones are listed; the header comment of each file names
 | `IL2WASM_NO_SCCP` | SCCP |
 | `IL2WASM_VERIFY=1` | on, not off: the pairing verifier in a shipped build |
 
-Break twins that exist: `IL2WASM_SPEC_BORROWS_BREAK`, `IL2WASM_INIT_ONLY_BREAK`, `IL2WASM_SELF_STORES_BREAK`,
+Break twins include `IL2WASM_SPEC_BORROWS_BREAK`, `IL2WASM_INIT_ONLY_BREAK`, `IL2WASM_SELF_STORES_BREAK`,
 `IL2WASM_HANDOVER_BREAK`, `IL2WASM_BORROW_RETURN_BREAK`, `IL2WASM_DOWN_BREAK`, `IL2WASM_FRESH_BREAK`,
 `IL2WASM_ISO_BREAK`, `IL2WASM_PARTS_BREAK`, `IL2WASM_PART_LISTS_BREAK`, `IL2WASM_REVERSAL_BREAK`.
 
@@ -385,7 +387,7 @@ and a borrowed-return variant `|retborrow`. Variants are created after the solve
 same and only count placement differs. A variant is called only from a planned direct site (a `Call`, or a `NewObj` of a
 class that is not a string or a delegate); virtual and interface sites use the Entry.
 
-The caps (`Signatures.SmallMethod` = 25 and `LargeMethod` = 400 IR nodes, `MaxEnumerated` = 4):
+The caps (`Signatures.SmallMethod` = 25 IR nodes, `MaxEnumerated` = 4):
 
 - a method of at most 25 nodes gets an owned variant for every non-empty subset of its `HandOver` parameters (up to four
   such parameters; past that, the full mask and the single-parameter masks);
@@ -406,7 +408,7 @@ Constant-argument specialization is separate: SCCP's interprocedural `Val` cover
 
 ### 4.5 Dispatch groups
 
-A virtual or interface call site's group is its target set (`ProgramSolution.CallTargets`: the implementations over the
+A virtual or interface call site's group is its target set (`ProgramSolution.Targets`: the implementations over the
 receiver's `TypeSet`, not every override of the slot). `GroupDemand` is the join of the targets' demand (`HandOver` >
 `Lend`); a target that lends where the join hands over adds reason `Group`. Such sites call the Entry today, so a group's
 join is reported and does not change lowering. Delegates and `calli` call the Entry.
@@ -432,7 +434,8 @@ definition (Lobster's `FlipSpeculative`). SPEC 4.1 "Retroactive owners": behavio
   before it releases the old one, so the uncounted load stays safe. It holds only while the load is the group's only
   reader of the key and the group has no phi: another read, or a phi that may carry one (a list reversal
   `next = n.Next; n.Next = prev; prev = n; n = next`: `prev` is a phi of `n`), may be the very value the store displaces
-  and releases, whose count was that slot's. That is a write to the path and the borrow flips (c217).
+  and releases, whose count was that slot's. That is a write to the path and the borrow flips (test
+  `tests/Il2Wasm.IL.Tests/CyclePrograms/c217_reverse_borrowed_next.cs`).
 - No call in the interval whose `Mods ∪ ReleaseEffects` hits a key or is `Wild`, counting the static constructors the
   call may start.
 - No release in the interval whose `DestroyEffects` hits a key (3.6), explicit or implied at a last use or a store's old
@@ -564,7 +567,7 @@ when some type is cycle-capable, so a program with no groups pays nothing (`Lowe
 
 ### 5.4 The run-time fallback
 
-The fallback is the group machinery in `Runtime.cs`: the 32-byte arena prefix; arena records with union-find merge
+The fallback is the group machinery in `Runtime.cs`: the arena prefix (32 bytes, 40 in a threaded build); arena records with union-find merge
 (`ArenaMerge`); members' inside and outside counts (a member's count word is -(outside count + 2)); `ArenaDestroyFrom`,
 `ArenaFree` and `FinPhase`. It is used only for `Link`/`LinkAt`/`Move` sites. A group is freed when its last outside
 reference goes.
@@ -622,7 +625,7 @@ collections, `ThreadLocal<T>`). Only the boundary is the compiler's own (`Lower/
 | `Interlocked`, `Volatile`, `volatile.` | `Interlocked`/`Volatile` methods lowered per site; the plain operation when the location cannot be reached by another thread (6.6) |
 | `Atomic.Wait32`/`Notify`, `MemoryBarrier` | the wasm instructions in the threaded build |
 | `[ThreadStatic]` | a block per thread at `__tls_base`; `rt.release_thread_statics` lets go of a thread's references when it ends |
-| group and place locks | `Boundary/GroupLocks.cs`: stripes by group; `rt.ref_lock`, `rt.load_retain`, `rt.store_ref` by place |
+| group and place locks | `Boundary/GroupLocks.cs`: stripes by group; `rt.ref_lock`, `rt.load_retain`, `rt.store_ref` by place (generated in `Lower/Threads.cs`) |
 | heap | a threaded heap with a heap lock and thread-local pages |
 
 `IL2WASM_NO_THREADS=1` builds for an engine without threads (`Thread.Start` throws `PlatformNotSupportedException`).
@@ -652,8 +655,8 @@ The type-level answer is refined in a threaded build by a second solve of the ty
 every allocation site of the IR (`NewObj`, `NewArr`, `Box`, a literal string by value) has a token of its own. The closure
 of the thread escape runs over tokens, so an object a worker reaches shares its own site's token, not every object of its
 type. Lowering asks per node (`MayShareNode`), per field and per element key. More than `IL2WASM_SITE_TOKEN_MAX` sites
-(default 60000) and the solve is not made. `IL2WASM_NO_SITE_TOKENS=1`, `IL2WASM_SITE_TOKEN_CAP`,
-`IL2WASM_SITE_TOKENS_TRACE=1`.
+(default 60000) and the solve is not made. `IL2WASM_NO_SITE_TOKENS=1`, `IL2WASM_SITE_TOKEN_CAP` (the token
+sets' cap, default 1024), `IL2WASM_SITE_TOKENS_TRACE=1`.
 
 What it does not separate: a field is one key for every object of its type; a helper's allocation (`new T[]` in
 `List.Grow`, `FastAllocateString`) is one token for every caller, because the solve is context-insensitive; a Top source

@@ -2028,7 +2028,7 @@ public sealed partial class ProgramSolution
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
         if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
         var r = new HashSet<MethodDesc>();
-        foreach (int i in set.Items) if (_host.Resolve(TypeOfId(i), slot) is { } impl) r.Add(impl);
+        foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
         return _targetsOver[(slot, set)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
