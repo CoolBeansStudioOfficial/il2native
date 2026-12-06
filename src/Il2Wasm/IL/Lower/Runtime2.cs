@@ -410,7 +410,11 @@ public sealed partial class IlCompiler
         return _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(name[..dot]), Encoding.UTF8.GetBytes(name[(dot + 1)..]));
     }
 
-    internal static int SizeOfAny(TypeDesc t) => Kinds.Of(t) == VK.Struct ? ((DefType)t).InstanceFieldSize.AsInt : Kinds.SizeOf(t);
+    /// <summary>A value's size; 0 for a universal value (one over __UniversalCanon: its size is its descriptor's at run time, piece B's
+    /// Kinds.IsUniversal, written here with the type system's own test so this file builds without B).</summary>
+    internal static int SizeOfAny(TypeDesc t) => Kinds.Of(t) == VK.Struct
+        ? (t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal) ? 0 : ((DefType)t).InstanceFieldSize.AsInt)
+        : Kinds.SizeOf(t);
 
     WasmFunction? _hasComponentSize;
     WasmFunction HasComponentSizeFn() => _hasComponentSize ??= Module.AddFunction("rt.has_component_size", new FuncType([ValType.I32], [ValType.I32]));
@@ -451,12 +455,19 @@ public sealed partial class IlCompiler
     /// Filled when the ids are final (EmitTypeTables); the definitions are made reflectable with their instances.</summary>
     internal Blob InstancesTable => _instances ??= DataBlob(new byte[4], 4);
 
+    Blob? _mdArrays;
+    /// <summary>The table of the constructed arrays that are not vectors (TypeInfo.MdArrays, DynArrays.ProgramMdArray reads it): [count] then
+    /// [element id, rank, array id] each. Only a constructed type can be an object's header (its destroy, copies and casts exist). Filled when the
+    /// ids are final (EmitTypeTables).</summary>
+    internal Blob MdArraysTable => _mdArrays ??= DataBlob(new byte[4], 4);
+
     /// <summary>A table by type id, filled when the module's types are known.</summary>
     internal WasmFunction TypeTable(string kind) =>
         _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new FuncType([ValType.I32], [ValType.I32]));
 
     internal bool TryTypeInfo(Emitter e, string name)
     {
+        if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
         string? kind = name switch
         {
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
@@ -513,7 +524,7 @@ public sealed partial class IlCompiler
 
     static string ShortName(TypeDesc t) => t switch
     {
-        ArrayType a => ShortName(a.ElementType) + (a.IsSzArray ? "[]" : "[" + new string(',', a.Rank - 1) + "]"),
+        ArrayType a => ShortName(a.ElementType) + (a.IsSzArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]"),
         PointerType p => ShortName(p.ParameterType) + "*",
         ByRefType r => ShortName(r.ParameterType) + "&",
         MetadataType m => m.GetName(),
@@ -725,6 +736,18 @@ public sealed partial class IlCompiler
             }
             _instances.Bytes = [.. BitConverter.GetBytes(made), .. ib];
         }
+        if (_mdArrays != null)
+        {
+            var mb = new List<byte>();
+            int made = 0;
+            foreach (var t in _constructedOrder)
+            {
+                if (t is not ArrayType { IsSzArray: false } at || !_typeIds.ContainsKey(at.ElementType)) continue;
+                mb.AddRange(BitConverter.GetBytes(final(at.ElementType))); mb.AddRange(BitConverter.GetBytes(at.Rank)); mb.AddRange(BitConverter.GetBytes(final(at)));
+                made++;
+            }
+            _mdArrays.Bytes = [.. BitConverter.GetBytes(made), .. mb];
+        }
         FillAttributeData(final);
         foreach (var (kind, fn) in _typeTables)
         {
@@ -789,8 +812,9 @@ public sealed partial class IlCompiler
                 default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
             }
             e.End();
-            // (an id above the program's: a made instance, DynTypes.cs; it answers some kinds itself, the others as its template or definition does)
-            if (CanonTemplates.Count > 0)
+            // (an id above the program's: a made instance or a made array, DynTypes.cs; it answers some kinds itself, the others as its template or
+            // definition does)
+            if (_dynEntry != null)
             {
                 e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If();
                 int dk = DynKind(kind);
@@ -871,41 +895,45 @@ public sealed partial class IlCompiler
             int tid = e.AddLocal(ValType.I32);
             // (copy: the destination's type, its third argument)
             e.Get(kind == "copy" ? 2 : 0); e.Load(WOp.I32Load, 4); e.Set(tid);
+            var cases = new List<(TypeDesc, int, Action)>();
             foreach (var a in arrays)
             {
                 var et = a.ElementType;
                 int es = SizeOfAny(et);
-                e.Get(tid); e.I32(final(a)); e.Op(WOp.I32Eq); e.If();
+                cases.Add((a, final(a), () => {
+                // (the offset of element 0: a constant, or a rank-generic template's from its rank, CanonicalArrays.cs)
+                var d = kind is "copy" or "clear" ? DataAtCase(e, a, tid) : default;
                 switch (kind)
                 {
-                    case "rank": e.I32(a.Rank); e.Op(WOp.Return); break;
+                    case "rank" when RankGeneric(a): e.Get(tid); EmitTemplateRankOfId(e); e.I32(1); e.Op(WOp.I32Shl); e.I32(1); e.Op(WOp.I32Or); e.Op(WOp.Return); break;
+                    case "rank": e.I32(ArrayLayoutCode(a)); e.Op(WOp.Return); break;
                     case "elem_size": e.I32(es); e.Op(WOp.Return); break;
                     case "counted": e.I32(Kinds.Counted(et) ? 1 : 0); e.Op(WOp.Return); break;
                     case "copy" when _groups is { } g3 && g3.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
                         // (an array of structs whose references are Inside: element by element, each a struct's copy)
-                        Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4);
+                        Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4);
                         e.Call(MoveStructsFn(et)); e.Op(WOp.Drop); e.Op(WOp.Return);
                         break;
                     case "clear" when _groups is { } g4 && g4.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
-                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(2); e.Call(ClearStructsFn(et)); e.Op(WOp.Return);
+                        Elem(e, 0, 1, es, d); e.Get(2); e.Call(ClearStructsFn(et)); e.Op(WOp.Return);
                         break;
                     case "copy" when _groups is { } g1 && g1.IsInsideElements(a):
                         // (an array whose elements can close a cycle: element by element, as stores, Lower/Groups.cs)
                         for (int k = 0; k < 5; k++) e.Get(k);
-                        e.I32(ArrayDataOffset(a));
+                        d.Push(e);
                         e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "ArenaArrayCopy"))); e.Op(WOp.Return);
                         break;
                     case "clear" when _groups is { } g2 && g2.IsInsideElements(a):
                         for (int k = 0; k < 3; k++) e.Get(k);
-                        e.I32(ArrayDataOffset(a));
+                        d.Push(e);
                         e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "ArenaArrayClear"))); e.Op(WOp.Return);
                         break;
                     case "copy" when LockedElements(et):
-                        EmitLockedCopy(e, a, et, es);
+                        EmitLockedCopy(e, a, et, es, d);
                         e.Op(WOp.Return);
                         break;
                     case "clear" when LockedElements(et) && Kinds.Of(et) == VK.Struct:
-                        EmitLockedStructClear(e, a, et, es);
+                        EmitLockedStructClear(e, a, et, es, d);
                         e.Op(WOp.Return);
                         break;
                     case "copy":
@@ -931,18 +959,18 @@ public sealed partial class IlCompiler
                                     {
                                         // (to the left: [d, d + k) overwritten, [d + n, s + n) vacated)
                                         e.Get(3); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
-                                        Elem(e, 0, ix, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, true));
-                                        Elem(e, 2, 3, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, false));
+                                        Elem(e, 0, ix, es, d); e.Get(ab); e.Call(Rt.Range(et, true));
+                                        Elem(e, 2, 3, es, d); e.Get(ab); e.Call(Rt.Range(et, false));
                                     }
                                     e.Else();
                                     {
                                         // (to the right: [s, s + k) vacated, [s + n, d + n) overwritten)
                                         e.Get(1); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
-                                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, true));
-                                        Elem(e, 2, ix, es, ArrayDataOffset(a)); e.Get(ab); e.Call(Rt.Range(et, false));
+                                        Elem(e, 0, 1, es, d); e.Get(ab); e.Call(Rt.Range(et, true));
+                                        Elem(e, 2, ix, es, d); e.Get(ab); e.Call(Rt.Range(et, false));
                                     }
                                     e.End();
-                                    Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
+                                    Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
                                     e.Op(WOp.Return);
                                 }
                                 e.End();
@@ -951,25 +979,26 @@ public sealed partial class IlCompiler
                         }
                         if (Kinds.Counted(et))
                         {
-                            Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.Call(Rt.Range(et, true));
-                            Elem(e, 2, 3, es, ArrayDataOffset(a)); e.Get(4); e.Call(Rt.Range(et, false));
+                            Elem(e, 0, 1, es, d); e.Get(4); e.Call(Rt.Range(et, true));
+                            Elem(e, 2, 3, es, d); e.Get(4); e.Call(Rt.Range(et, false));
                         }
-                        Elem(e, 2, 3, es, ArrayDataOffset(a)); Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
+                        Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
                         e.Op(WOp.Return);
                         break;
                     case "clear" when Kinds.Of(et) == VK.Ref && !s_noClearInOrder:
                         // (each slot null before its reference is released: Rt.ClearRange)
-                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(2); e.Call(Rt.ClearRange(et));
+                        Elem(e, 0, 1, es, d); e.Get(2); e.Call(Rt.ClearRange(et));
                         e.Op(WOp.Return);
                         break;
                     case "clear":
-                        if (Kinds.Counted(et)) { Elem(e, 0, 1, es, ArrayDataOffset(a)); e.Get(2); e.Call(Rt.Range(et, false)); }
-                        Elem(e, 0, 1, es, ArrayDataOffset(a)); e.I32(0); e.Get(2); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryFill);
+                        if (Kinds.Counted(et)) { Elem(e, 0, 1, es, d); e.Get(2); e.Call(Rt.Range(et, false)); }
+                        Elem(e, 0, 1, es, d); e.I32(0); e.Get(2); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryFill);
                         e.Op(WOp.Return);
                         break;
                 }
-                e.End();
+                }));
             }
+            EmitIdCases(e, tid, cases);
             if (kind is "copy" or "clear") e.Op(WOp.Unreachable); else e.I32(0);
         }
         if (_hasComponentSize != null)
@@ -993,7 +1022,7 @@ public sealed partial class IlCompiler
     /// <summary>rt.array_copy's locked form (src, si, dst, di, length, size): element by element, backwards when the
     /// ranges overlap with the destination after the source in one array; each reference read and counted under its
     /// place's lock, exchanged into the destination under its own, the old one released; the bytes between copied.</summary>
-    void EmitLockedCopy(Emitter e, ArrayType a, TypeDesc et, int es)
+    void EmitLockedCopy(Emitter e, ArrayType a, TypeDesc et, int es, DataAt d)
     {
         int k = e.AddLocal(ValType.I32), idx = e.AddLocal(ValType.I32), back = e.AddLocal(ValType.I32), sa = e.AddLocal(ValType.I32), da = e.AddLocal(ValType.I32);
         var leaves = Kinds.Of(et) == VK.Ref ? [0] : ReferenceLeaves(et).Select(l => l.Off).OrderBy(o => o).ToList();
@@ -1001,8 +1030,8 @@ public sealed partial class IlCompiler
         var brk = e.Block(); var loop = e.Loop();
         e.Get(k); e.Get(4); e.Op(WOp.I32GeU); e.BrIf(brk);
         e.Get(back); e.If(); e.Get(4); e.I32(1); e.Op(WOp.I32Sub); e.Get(k); e.Op(WOp.I32Sub); e.Set(idx); e.Else(); e.Get(k); e.Set(idx); e.End();
-        e.Get(1); e.Get(idx); e.Op(WOp.I32Add); e.Set(sa); Elem(e, 0, sa, es, ArrayDataOffset(a)); e.Set(sa);
-        e.Get(3); e.Get(idx); e.Op(WOp.I32Add); e.Set(da); Elem(e, 2, da, es, ArrayDataOffset(a)); e.Set(da);
+        e.Get(1); e.Get(idx); e.Op(WOp.I32Add); e.Set(sa); Elem(e, 0, sa, es, d); e.Set(sa);
+        e.Get(3); e.Get(idx); e.Op(WOp.I32Add); e.Set(da); Elem(e, 2, da, es, d); e.Set(da);
         int at = 0;
         void Gap(int to)
         {
@@ -1028,13 +1057,13 @@ public sealed partial class IlCompiler
     /// <summary>rt.array_clear's locked form for structs with references (a, index, length): each reference exchanged for
     /// null under its place's lock and released, the bytes between zeroed (a fill over a reference would undo another
     /// thread's store meanwhile).</summary>
-    void EmitLockedStructClear(Emitter e, ArrayType a, TypeDesc et, int es)
+    void EmitLockedStructClear(Emitter e, ArrayType a, TypeDesc et, int es, DataAt d)
     {
         int k = e.AddLocal(ValType.I32), ea = e.AddLocal(ValType.I32);
         var leaves = ReferenceLeaves(et).Select(l => l.Off).OrderBy(o => o).ToList();
         var brk = e.Block(); var loop = e.Loop();
         e.Get(k); e.Get(2); e.Op(WOp.I32GeU); e.BrIf(brk);
-        e.Get(1); e.Get(k); e.Op(WOp.I32Add); e.Set(ea); Elem(e, 0, ea, es, ArrayDataOffset(a)); e.Set(ea);
+        e.Get(1); e.Get(k); e.Op(WOp.I32Add); e.Set(ea); Elem(e, 0, ea, es, d); e.Set(ea);
         int at = 0;
         void Gap(int to)
         {
@@ -1055,6 +1084,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The address of element (local i) of the array in local a.</summary>
+    static void Elem(Emitter e, int a, int i, int es, DataAt data) { e.Get(a); data.Push(e); e.Op(WOp.I32Add); e.Get(i); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); }
     static void Elem(Emitter e, int a, int i, int es, int data = 16) { e.Get(a); e.I32(data); e.Op(WOp.I32Add); e.Get(i); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); }
 
     // ------------------------------------------------------------------ delegates

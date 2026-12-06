@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Il2Wasm.IL.Ir;
+using Il2Wasm.IL.Reach.Dataflow;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.TypeSystem;
@@ -27,7 +28,7 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _specDefSet = [];
     readonly Dictionary<TypeDesc, List<int>> _specExprs = new();
     /// <summary>The generated function rt.exact_tid(object) -> the id of the object's exact type.</summary>
-    WasmFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new FuncType([ValType.I32], [ValType.I32]));
+    internal WasmFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new FuncType([ValType.I32], [ValType.I32]));
     internal Blob CanonInfoTable => _canonInfo ??= DataBlob(new byte[12], 4);
 
     readonly List<TypeDesc> _canonTemplateList = [];
@@ -56,31 +57,90 @@ public sealed partial class IlCompiler
         get
         {
             if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
-            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod)) s_canonKnown = true;
+            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) { NoteCanon(0, true); return true; }
             return s_canonKnown;
         }
     }
 
+    /// <summary>What one compilation learns about shared code while it lowers and keeps across its rounds (each round is a fresh
+    /// IlCompiler): whether the program wants canonical code, the signatures of fat function pointers, the templates whose statics
+    /// shared code reaches, the instances the program has statics of. Any growth while a round lowers makes the round again
+    /// (IlCompiler.Compile compares the counts), so the last round's lowering only reads what was there at its start.
+    /// The sets keep insertion order (the order the ids are given in); adds are serialized. When shift 6's fixed point replaces
+    /// the rounds these become facts declared by Reach/Dataflow/Instantiation.cs.</summary>
+    internal sealed class CanonState
+    {
+        internal bool Known;
+        internal HashSet<string>? FatSigs;
+        internal HashSet<TypeDesc>? RdOwners, StaticOwners;
+        internal readonly object Lock = new();
+        /// <summary>A copy, to lower a round again from the state it started with (shift 1 piece 5b: a wave round whose sets grew is
+        /// lowered again serially; the copies keep insertion order, as nothing is ever removed).</summary>
+        internal CanonState Copy()
+        {
+            lock (Lock)
+                return new CanonState { Known = Known, FatSigs = FatSigs == null ? null : new(FatSigs), RdOwners = RdOwners == null ? null : new(RdOwners), StaticOwners = StaticOwners == null ? null : new(StaticOwners) };
+        }
+    }
+
+    /// <summary>The compilation the calling thread lowers for. The compiling thread makes one at the start of Compile (Threads.cs
+    /// resets it through the members below); a thread that lowers for it in parallel enters it first (<see cref="EnterCanonState"/>).</summary>
+    [System.ThreadStatic] static CanonState? t_canon;
+    static CanonState CanonNow => t_canon ??= new CanonState();
+
+    /// <summary>The calling thread's compilation state, to hand to the threads that lower for the same compilation.</summary>
+    internal static CanonState CurrentCanonState => CanonNow;
+    /// <summary>A lowering thread (shift 1's waves) works for the compilation whose state this is, until the scope ends. Adds made
+    /// on such a thread must go through the waves' replay (ISymbols) in queue order to keep the bytes; reads see the shared state.</summary>
+    internal static System.IDisposable EnterCanonState(CanonState state) { var old = t_canon; t_canon = state; return new CanonScope(old); }
+    sealed class CanonScope(CanonState? old) : System.IDisposable { public void Dispose() => t_canon = old; }
+
+    // (the names the rest of the compiler uses: Threads.cs resets them at the start of a compilation, IlCompiler.Compile compares
+    // the counts around a round, FunctionLowering adds and reads)
     /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
-    [System.ThreadStatic] static HashSet<string>? s_fatSigs;
+    static HashSet<string>? s_fatSigs { get => CanonNow.FatSigs; set { lock (CanonNow.Lock) CanonNow.FatSigs = value; } }
     /// <summary>The templates whose statics shared code reaches (their instances made by the program must be found by the interner: constructed, reflectable, in the instance table).</summary>
-    [System.ThreadStatic] static HashSet<TypeDesc>? s_rdOwners;
-    internal static int RdOwnerCount => (s_rdOwners?.Count ?? 0) + (s_staticOwners?.Count ?? 0);
+    static HashSet<TypeDesc>? s_rdOwners { get => CanonNow.RdOwners; set { lock (CanonNow.Lock) CanonNow.RdOwners = value; } }
+    internal static int RdOwnerCount { get { var c = CanonNow; lock (c.Lock) return (c.RdOwners?.Count ?? 0) + (c.StaticOwners?.Count ?? 0); } }
     /// <summary>The generic instances the program has statics of (with shared canonical code in the program): the interner must find them, so the program's statics and a made instance's are one.</summary>
-    [System.ThreadStatic] static HashSet<TypeDesc>? s_staticOwners;
+    static HashSet<TypeDesc>? s_staticOwners { get => CanonNow.StaticOwners; set { lock (CanonNow.Lock) CanonNow.StaticOwners = value; } }
     void NoteStaticOwner(TypeDesc owner)
     {
         if (s_canonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
-            (s_staticOwners ??= []).Add(owner);
+            NoteCanon(3, owner);
     }
-    internal static void NoteRdOwner(TypeDesc t) => (s_rdOwners ??= []).Add(t);
-    internal static int FatSigCount => s_fatSigs?.Count ?? 0;
+    internal static void NoteRdOwner(TypeDesc t) => NoteCanon(2, t);
+    internal static int FatSigCount { get { var c = CanonNow; lock (c.Lock) return c.FatSigs?.Count ?? 0; } }
     internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
-    internal static void NoteFatSig(FuncType t) => (s_fatSigs ??= []).Add(SigKey(t));
-    internal static bool FatSigPossible(FuncType t) => s_fatSigs != null && s_fatSigs.Contains(SigKey(t));
+    internal static void NoteFatSig(FuncType t) => NoteCanon(1, SigKey(t));
+    internal static bool FatSigPossible(FuncType t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
-    /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (one compilation at a time per thread: Compile clears it).</summary>
-    [System.ThreadStatic] static bool s_canonKnown;
+    // The route of the adds (shift 1 piece 5b, coord shift-4-dict 20261205-231338): a lowering thread of a wave sets it, so its adds go
+    // to its method's log and are replayed through ApplyCanonNote in queue order (the serial insertion order); a serial compile never
+    // sets it, so each add is applied where it is made, as before. Sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners,
+    // 3 StaticOwners (key: the TypeDesc).
+    [System.ThreadStatic] static System.Action<int, object>? t_canonNote;
+    static void NoteCanon(int set, object key) { if (t_canonNote is { } n) n(set, key); else ApplyCanonNote(set, key); }
+    /// <summary>The calling thread's adds go to <paramref name="note"/> until the scope ends (then the route it had before).</summary>
+    internal static System.IDisposable RouteCanonNotes(System.Action<int, object> note) { var old = t_canonNote; t_canonNote = note; return new NoteScope(old); }
+    sealed class NoteScope(System.Action<int, object>? old) : System.IDisposable { public void Dispose() => t_canonNote = old; }
+    /// <summary>One add, applied to the calling thread's compilation state (under its lock; the sets keep insertion order).</summary>
+    internal static void ApplyCanonNote(int set, object key)
+    {
+        var c = CanonNow;
+        lock (c.Lock)
+            switch (set)
+            {
+                case 0: c.Known = true; break;
+                case 1: (c.FatSigs ??= []).Add((string)key); break;
+                case 2: (c.RdOwners ??= []).Add((TypeDesc)key); break;
+                case 3: (c.StaticOwners ??= []).Add((TypeDesc)key); break;
+                default: throw new System.ArgumentOutOfRangeException(nameof(set));
+            }
+    }
+
+    /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (Compile clears it).</summary>
+    static bool s_canonKnown { get => CanonNow.Known; set => CanonNow.Known = value; }
 
     /// <summary>The templates the program constructs (Repo&lt;__Canon&gt;).</summary>
     IReadOnlyList<TypeDesc> CanonTemplates => _canonTemplateList;
@@ -105,7 +165,7 @@ public sealed partial class IlCompiler
         }
         // (a generic method made over __Canon: the argument ids of its entry name __Canon)
         if ((Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod) && !_typeIds.ContainsKey(_ctx.CanonType)) { TypeId(_ctx.CanonType); Reflectable(_ctx.CanonType); any = true; }
-        if (_canonTemplateList.Count == 0) return any;
+        if (_canonTemplateList.Count == 0 && !MadeArraysWanted()) return any;
         if (_dynEntry == null)
         {
             _dynEntry = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Entry"));
@@ -180,6 +240,7 @@ public sealed partial class IlCompiler
         if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
         {
             if (t is ArrayType { IsSzArray: true } at) { o.Add(3); Expr(at.ElementType, o, consts); return; }
+            if (t is ArrayType { IsSzArray: false } mat) { o.Add(6); o.Add(mat.Rank); Expr(mat.ElementType, o, consts); return; }
             if (t is MetadataType { HasInstantiation: true } mt)
             {
                 var def = mt.GetTypeDefinition();
@@ -245,6 +306,7 @@ public sealed partial class IlCompiler
         if (t.IsRuntimeDeterminedSubtype)
         {
             if (t is ArrayType { IsSzArray: true } at) { o.Add(3); return RdExpr(at.ElementType, o, consts); }
+            if (t is ArrayType { IsSzArray: false } mat) { o.Add(6); o.Add(mat.Rank); return RdExpr(mat.ElementType, o, consts); }
             if (t is not MetadataType { HasInstantiation: true } mt) return false;
             var def = mt.GetTypeDefinition();
             NoteSpecDef(def);
@@ -261,9 +323,60 @@ public sealed partial class IlCompiler
         return true;
     }
 
+    // ---- IL2WASM_INST_CHECK=1: what Reach/Dataflow/Instantiation.cs declares for the shared code lowered is what lowering made
+    // (no dependency the engine would mark that lowering does not need: the size side of shift 6's scanner-vs-codegen check)
+
+    internal static readonly bool InstCheck = System.Environment.GetEnvironmentVariable("IL2WASM_INST_CHECK") == "1";
+    readonly List<(string From, DepNode Node, DepNode? Condition, string Reason)> _instDeclared = [];
+    internal int InstChecked;
+
+    sealed class ListSink(List<(string, DepNode, DepNode?, string)> into, string from) : IDepSink
+    {
+        public void Static(DepNode target, string reason) { lock (into) into.Add((from, target, null, reason)); }
+        public void Conditional(DepNode condition, DepNode target, string reason) { lock (into) into.Add((from, target, condition, reason)); }
+        public void Contribute(Cell c, Il2Wasm.IL.Reach.Val v) { }
+        public void ContributeTypes(Cell c, TypeSet t) { }
+        public void Add(Cell c, object member) { }
+    }
+
+    /// <summary>A shared method's body as lowering lowers it: what the source declares for it, checked when the ids are final.</summary>
+    internal void NoteInstDeclared(Body body)
+    {
+        new InstantiationSource(_ => body).Dependencies(body.Method, null!, new ListSink(_instDeclared, body.Method.ToString()!));
+        System.Threading.Interlocked.Increment(ref InstChecked);
+    }
+
+    bool Made(DepNode n) => n switch
+    {
+        RuntimeHelperNode h => _functions.ContainsKey(h.Helper),
+        MethodNode m => _functions.ContainsKey(m.Method),
+        ConstructedNode c => _constructed.Contains(c.Type),
+        GeneratedNode { Key: CanonSpec sp } => _specDefSet.Contains(sp.Definition),
+        GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc t } => _typeIds.ContainsKey(t) && _reflectable.Contains(t),
+        GeneratedNode { Kind: GenKind.Statics, Key: TypeDesc t } => _programThreadStatic.Contains(t),
+        _ => true,
+    };
+
+    void CheckInstDeclared()
+    {
+        if (!InstCheck) return;
+        var src = new InstantiationSource(_ => null);
+        var sink = new ListSink(_instDeclared, "parts");
+        foreach (var t in new List<TypeDesc>(_constructed)) { var cn = new ConstructedNode(t); if (src.Handles(cn)) src.Dependencies(cn, null!, sink); }
+        foreach (var d in new List<TypeDesc>(_specDefs)) src.Dependencies(InstantiationSource.Spec(d), null!, sink);
+        var bad = new List<string>();
+        var seen = new HashSet<string>();
+        foreach (var x in _instDeclared)
+            if ((x.Condition == null || Made(x.Condition)) && !Made(x.Node) && $"{x.From}: {x.Node} ({x.Reason})" is var line && seen.Add(line)) bad.Add(line);
+        System.Console.Error.WriteLine($"inst-check: {InstChecked} shared bodies, {_instDeclared.Count} declared, {bad.Count} not made");
+        for (int i = 0; i < bad.Count && i < 40; i++) System.Console.Error.WriteLine("inst-check: declared but not made: " + bad[i]);
+    }
+
     /// <summary>The canonical blob and the spec blob, when the ids are final (EmitTypeTables).</summary>
     void FillCanonInfo(System.Func<TypeDesc, int> final, int count)
     {
+        CheckInstDeclared();
+        FillDictLayouts(final);
         foreach (var (blob, words, consts) in _rdPendingBlobs) blob.Bytes = [.. words.SelectMany(x => System.BitConverter.GetBytes(x < 0 && consts.TryGetValue(x, out var ct) ? final(ct) : x))];
         if (_canonInfo == null) return;
         var b = new List<byte>();
@@ -310,6 +423,7 @@ public sealed partial class IlCompiler
             case 0: case 1: return p + 4;
             case 2: { p += 4; int n = System.BitConverter.ToInt32(b.ToArray(), p); p += 4; for (int i = 0; i < n; i++) p = SkipExprBytes(b, p); return p; }
             case 3: return SkipExprBytes(b, p);
+            case 6: return SkipExprBytes(b, p + 4);
             default: return p;
         }
     }
@@ -426,13 +540,16 @@ public sealed partial class IlCompiler
             e.Get(0); e.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Op(WOp.Return);
             e.End();
         }
+        bool arraysDone = false;
+        EmitMadeArrayExactTidHook(e, tid, final, ref arraysDone);
         // (a made array: its exact id is the word after its elements)
-        foreach (var (cat, es) in CanonArrayTemplates())
-        {
-            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
-            e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
-            e.End();
-        }
+        if (!arraysDone)
+            foreach (var (cat, es) in CanonArrayTemplates())
+            {
+                e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
+                e.End();
+            }
         e.Get(tid);
     }
 
@@ -507,7 +624,20 @@ public sealed partial class IlCompiler
     {
         if (_canonArrayType is ArrayType ca && _typeIds.ContainsKey(ca)) yield return (ca, 4);
         foreach (var at in _canonStructArrays) if (_typeIds.ContainsKey(at)) yield return (at, SizeOfAny(at.ElementType));
+        var md = new List<ArrayType>();
+        MdTemplatesHook(md);
+        foreach (var at in md) yield return (at, 4);
     }
+
+    // ---- piece C's hooks (Lower/CanonicalArrays.cs implements them; without it nothing changes)
+
+    /// <summary>The made-type machinery is on for an array creator over an unfollowed element too (C: MadeArraysWanted).</summary>
+    partial void MadeArraysWantedHook(ref bool wanted);
+    bool MadeArraysWanted() { bool w = false; MadeArraysWantedHook(ref w); return w; }
+    /// <summary>rt.exact_tid's made-array cases (C: every template array, md templates included); sets emitted, else the SZ cases above are emitted here.</summary>
+    partial void EmitMadeArrayExactTidHook(Emitter e, int tid, System.Func<TypeDesc, int> final, ref bool emitted);
+    /// <summary>The md-array templates (__Canon[,], ...), whose objects the cast tests send to DynTypes.IsInstance (C: MdTemplates).</summary>
+    partial void MdTemplatesHook(List<ArrayType> into);
     WasmFunction? _arrayStore;
 
     /// <summary>Wraps Rt.StoreCheck: a store into a made array is checked against its exact element type.</summary>

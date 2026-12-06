@@ -80,6 +80,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int Nested(int id);
         /// <summary>[count, (definition id, instance id, n, argument ids...)...]: the generic instances the program makes.</summary>
         [Intrinsic] public static extern int Instances();
+        /// <summary>The constructed arrays that are not vectors: [count, (element id, rank, array id)...] (Boundary/DynArrays.cs).</summary>
+        [Intrinsic] public static extern int MdArrays();
         /// <summary>[count, (factory table slot + 1, record address)...]: the data of each kept attribute (Compiler: Lower/AttributeData.cs).</summary>
         [Intrinsic] public static extern int AttributeData();
 
@@ -493,6 +495,7 @@ namespace Il2Wasm.Runtime
         public static bool IsAssignable(int to, int from)
         {
             if (IsAssignablePlain(to, from)) return true;
+            if ((Flags(to) & 4) != 0 && (Flags(from) & 4) != 0 && to >= 0 && from >= 0) return IsArrayAssignable(to, from);
             int tv = Variance(to);
             if (tv == 0) return false;
             if (VarianceFits(to, tv, from)) return true;
@@ -517,6 +520,39 @@ namespace Il2Wasm.Runtime
                 if (v == 1 ? !IsAssignable(x, y) : !IsAssignable(y, x)) return false;
             }
             return true;
+        }
+
+        /// <summary>An array to an array (NativeAOT's TypeCast.AreTypesAssignableInternal for arrays, MIT): of one rank and both vectors or
+        /// neither, with elements of one type, of reference types assignable one to the other (array covariance), or of integral types of one size
+        /// (int[] as uint[], an enum's as its underlying type's: CoreCLR's normalized integral element type).</summary>
+        static bool IsArrayAssignable(int to, int from)
+        {
+            if (Rank(to) != Rank(from) || (CorElementType(to) == 0x1D) != (CorElementType(from) == 0x1D)) return false;
+            int te = ElementId(to), fe = ElementId(from);
+            if (te == fe) return true;
+            if (te < 0 || fe < 0) return false;
+            bool tv = (Flags(te) & 1) != 0 || (Flags2(te) & 32) != 0, fv = (Flags(fe) & 1) != 0 || (Flags2(fe) & 32) != 0;
+            if (!tv && !fv) return IsAssignable(te, fe);
+            if (!tv || !fv) return false;
+            int tk = NormalizedIntegral(te), fk = NormalizedIntegral(fe);
+            return tk != 0 && tk == fk;
+        }
+
+        /// <summary>An element type's integral kind with signedness dropped (I1 for I1 and U1, ..., I for I and U), an enum's its underlying type's;
+        /// 0 for any other type. bool, char, float and double keep their own kinds: CoreCLR's typeof(byte[]).IsAssignableFrom(typeof(bool[])) and
+        /// typeof(ushort[]).IsAssignableFrom(typeof(char[])) are false (f678).</summary>
+        static int NormalizedIntegral(int id)
+        {
+            int k = Il2WasmArrays.PrimitiveKind(id);
+            switch (k)
+            {
+                case 0x04: case 0x05: return 0x04;
+                case 0x06: case 0x07: return 0x06;
+                case 0x08: case 0x09: return 0x08;
+                case 0x0A: case 0x0B: return 0x0A;
+                case 0x18: case 0x19: return 0x18;
+                default: return k is 0x02 or 0x03 or 0x0C or 0x0D ? k : 0;
+            }
         }
 
         static bool IsAssignablePlain(int to, int from)
