@@ -71,7 +71,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **C3 `impl-2-hubs`:** hubs' default checked run and PIECE DONE (work/shift-2-hubs f684bd9a).
 - **C4 `impl-2-arena`:** arena 4b step 4 (compile-time: groups whose tokens are all Local take no lock), against t904
   and a new test; measure on the self-compile once local keys are on.
-- **C5 `impl-2-findbases`:** no FindBases rule is needed (f720, f742, f760, f761 and f16 pass on main 2e37cb3, integrator 05:02), but the four nw tests live only on work/nw-corpus, nw-suts and nw-libraries: bring them to main (tests only, numbers kept unless they clash), verified both modes; READY TO MERGE to the integrator. Small: take it between other pieces.
+- **C5 `impl-2-findbases` (done: on main in b2, 8957839c):** no FindBases rule is needed (f720, f742, f760, f761 and f16 pass on main 2e37cb3, integrator 05:02), but the four nw tests live only on work/nw-corpus, nw-suts and nw-libraries: bring them to main (tests only, numbers kept unless they clash), verified both modes; READY TO MERGE to the integrator. Small: take it between other pieces.
 - **C6 `impl-2-assembly` (lead 14:06):** shift 2's merge to main on one branch, work/shift-2-main: hubs (with address sites) merged with main, then work/shift-2-wire (core + C1 part 2), then C4; one full verification in VERIFY shards; READY TO MERGE. Details: `coord/roster/20261206-140628-lead.md`.
 
 ### Phase D, shift 4 (design lead: `design-lead-4`)
