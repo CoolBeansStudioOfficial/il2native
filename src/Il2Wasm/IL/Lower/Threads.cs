@@ -1159,10 +1159,10 @@ public sealed partial class IlCompiler
     /// <summary>The release of what a slot holds (its type set, or its declared type's cone): rt.release_plain where no
     /// object of those types can be reached by another thread, else rt.release (always rt.release without threads).</summary>
     internal WasmFunction ReleaseOfHeldField(FieldDesc f) =>
-        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType) ? ReleasePlain : Rt.Release;
+        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType, counts: true) ? ReleasePlain : Rt.Release;
 
     internal WasmFunction ReleaseOfHeldElements(TypeDesc elementType) =>
-        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareElements(elementType, false, elementType) ? ReleasePlain : Rt.Release;
+        ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareElements(elementType, false, elementType, counts: true) ? ReleasePlain : Rt.Release;
 
     /// <summary>Objects of this declared type may be reached by another thread.</summary>
     internal bool SharesType(TypeDesc? t) => ThreadBuild && (Solution is not { } sol || sol.ThreadEscape.MayShare(null, t));
@@ -1174,8 +1174,8 @@ public sealed partial class IlCompiler
         if (Solution is not { } sol) return true;
         return site.Op switch
         {
-            Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.ThreadEscape.MayShareField(f, t),
-            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ThreadEscape.MayShareElements(at.ElementType, true, t),
+            Il2Wasm.IL.Ir.Opc.StFld or Il2Wasm.IL.Ir.Opc.StSFld when site.X is FieldDesc f => sol.ThreadEscape.MayShareField(f, t, counts: true),
+            Il2Wasm.IL.Ir.Opc.StElem when site.A[0].Type is ArrayType at => sol.ThreadEscape.MayShareElements(at.ElementType, true, t, counts: true),
             _ => sol.ThreadEscape.MayShare(null, t),
         };
     }
