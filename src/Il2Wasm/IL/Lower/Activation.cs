@@ -43,6 +43,7 @@ public sealed partial class IlCompiler
         var name = m.GetName();
         if (!(name == "CreateInstanceOfT" && m.Signature.Length == 0 || name == "CreateInstanceMono" && m.Signature.Length == 2
               || name == "CallDefaultStructConstructor" && m.Signature.Length == 1)) return false;
+        CheckLoweringCall("System", "RuntimeType", "get_TypeId");
         var typeId = rtt.GetMethods().First(x => x.GetName() == "get_TypeId");
         fl.PushArgs(n);
         int a = e.AddLocal(ValType.I32), b = e.AddLocal(ValType.I32);
