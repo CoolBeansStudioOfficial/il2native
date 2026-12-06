@@ -15,8 +15,9 @@ namespace Il2Wasm.IL.Lower;
 // - An array that is not a vector (T[*], T[,], ...) has its exact type id in its header (Lower/MdArrays.cs), so a made one (Array.CreateInstance of
 //   an element the program makes no such array of, `new T[n, m]` in shared code) is an object of the program's array of __Canon of its rank (the
 //   template: its destroy, copies and casts are the template's) whose exact id rt.exact_tid reads from that word.
-// - The templates are made for the ranks the program can ask for: the ranks of the fixed CreateInstance overloads it calls (2, 3), every rank .NET
-//   allows when it calls an overload whose rank is an array's length or MakeArrayType(int), and the ranks shared code names (`new T[n, m]`).
+// - The templates are made for the ranks the program can ask for (ReflectedArrayRanks): each rank-taking creator its own code calls, takes as a
+//   function pointer or reaches by reflection gives its constant rank when the IL gives one, else every rank .NET allows (1 to 32); CoreLib's own
+//   calls add nothing by themselves; and the ranks shared code names (`new T[n, m]`) have theirs.
 // - A program that makes no instance at run time (no canonical code) has no made arrays: the exact arrays of the element types its reflection
 //   names are made instead, of those ranks (as Assemblies.cs RequestArrayTypes makes the vectors).
 
