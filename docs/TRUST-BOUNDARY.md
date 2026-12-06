@@ -33,6 +33,10 @@ lands. `IL2WASM_NO_RAW_STORES=1` ignores the contracts.
 | `TypeInfo.Set` (TypeInfo.cs, a QCall's result) | `frame` | The slot is an `ObjectHandleOnStack`. Every `ObjectHandleOnStack.Create(ref x)` in CoreLib names a local or a parameter of the QCall's caller: a frame variable whose address is taken, which the type sets already read as unknown. |
 | `MethodBaseInvoker.CheckArguments` (dotnet/runtime's own file, so the contract is given by name in `TypeSets.RawStoresOf`) | `elements` | Its store `copyOfParameters[i] = arg` goes through `Span<object?>`'s indexer. In every caller, the span is over a local, a local struct or `stackalloc` memory, never a field. |
 
+Only `modeled`, `elements` and `frame` are read (`TypeSets.RawStoresOf`). `Marshal.ValueFromNative` and
+`Marshal.FromNative` (Marshal.Mono.cs) carry `[RawStores("fields")]`, which is not one of them: the solve treats them as
+methods with no contract.
+
 The aliasing rule all of this relies on: an element store (Elem(T)) also reaches reads through references the solve
 cannot place (Slot(T), such as a span over an array). Field and static reads never see an element store.
 

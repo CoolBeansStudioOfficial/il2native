@@ -24,17 +24,18 @@ static class Build
         return s_coreLib;
     }
 
-    /// <summary>Compiles sources to Dir/name.dll (with its portable PDB) and returns the path.</summary>
-    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false)
+    /// <summary>Compiles sources to Dir/name.dll (or another directory's, `dir`) with its portable PDB and returns the path.</summary>
+    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null)
     {
-        Directory.CreateDirectory(Dir);
+        dir ??= Dir;
+        Directory.CreateDirectory(dir);
         var trees = sources.Select((s, i) => CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(s, System.Text.Encoding.UTF8), s_parse, path: $"{name}{i}.cs")).ToArray();
         var refs = references.Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
         var opts = new CSharpCompilationOptions(library ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication,
             allowUnsafe: true, optimizationLevel: debug ? OptimizationLevel.Debug : OptimizationLevel.Release, deterministic: true, nullableContextOptions: NullableContextOptions.Disable);
         var c = CSharpCompilation.Create(name, trees, refs, opts);
-        var dll = Path.Combine(Dir, name + ".dll");
-        var pdb = Path.Combine(Dir, name + ".pdb");
+        var dll = Path.Combine(dir, name + ".dll");
+        var pdb = Path.Combine(dir, name + ".pdb");
         using (var ds = File.Create(dll))
         using (var ps = File.Create(pdb))
         {
@@ -53,7 +54,9 @@ static class Build
     public static string Oracle(string name, params string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
-        var dll = Compile(name + ".net", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        // (the program's own name, as il2wasm's build of it has: what it prints of its assembly (Exception.Source, Assembly.GetName) and
+        // its source files' names are the same; in a directory of its own, beside il2wasm's build)
+        var dll = Compile(name, sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray(), dir: Path.Combine(Dir, "oracle"));
         var alc = new System.Runtime.Loader.AssemblyLoadContext(name, isCollectible: true);
         var asm = alc.LoadFromAssemblyPath(dll);
         var old = Console.Out;
@@ -78,5 +81,27 @@ static class Build
         }
         finally { Console.SetOut(old); if (bytes) Console.SetError(oldErr); alc.Unload(); }
         return (bytes ? System.Text.Encoding.UTF8.GetString(ms.ToArray()) : sw.ToString()).Replace("\r\n", "\n");
+    }
+
+    /// <summary>The oracle as a process of its own ("// oracle: process"): the program run by the running .NET as `dotnet` runs it,
+    /// for what only a process shows: how it ends (an unhandled exception's report on stderr, then the process aborts) and its
+    /// exit code. Its output: stdout, then stderr without the report's stack (whose frames are no part of what is compared).</summary>
+    public static (string Output, int ExitCode) OracleProcess(string name, params string[] sources)
+    {
+        var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
+        var dll = Compile(name + ".proc", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        // (the runtime this process runs on, by its exact version)
+        var v = Environment.Version;
+        File.WriteAllText(Path.ChangeExtension(dll, ".runtimeconfig.json"),
+            "{ \"runtimeOptions\": { \"tfm\": \"net" + v.Major + "." + v.Minor + "\", \"framework\": { \"name\": \"Microsoft.NETCore.App\", \"version\": \"" + v + "\" } } }");
+        // (the dotnet host of that runtime: the runtime's directory is <root>/shared/Microsoft.NETCore.App/<version>/)
+        var root = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        var host = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        var psi = new System.Diagnostics.ProcessStartInfo(host, [dll]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(60_000)) { p.Kill(); throw new Exception("the .NET process did not end"); }
+        return (stdout.Result.Replace("\r\n", "\n") + EndToEnd.WithoutStack(stderr.Result.Replace("\r\n", "\n")), p.ExitCode);
     }
 }

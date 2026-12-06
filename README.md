@@ -53,12 +53,21 @@ Open gaps, from docs/PRODUCT.md:
 ## Try it
 
 You need the .NET SDK 11 and Node 24 (for WebAssembly exception handling with `exnref`, and shared memory).
-Building the framework fetches dotnet/runtime's source at `v11.0.0` with `git`, into `%LOCALAPPDATA%/il2wasm` or
-`IL2WASM_CACHE`.
+Building the framework fetches dotnet/runtime's source at `v11.0.0` with `git`, into `%LOCALAPPDATA%/il2wasm`
+(`~/.local/share/il2wasm` on Linux) or `IL2WASM_CACHE`. If the SDK is not in the system location (for example
+installed by `dotnet-install.sh` into `~/.dotnet`), set `DOTNET_ROOT` to it first: the test runner and `il2wasm` are
+apphosts.
 
 ```bash
 dotnet build il2wasm.sln -c Release
 node tools/build-corelib.mjs
+```
+
+One test program, run under .NET and il2wasm with the outputs compared and the heap checked at exit, ends with
+`2 passed, 0 failed`:
+
+```bash
+tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests 01_
 ```
 
 A program:

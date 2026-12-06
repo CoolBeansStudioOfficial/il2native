@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Proof 4's sample (SPEC 10, 13; docs/SELFHOST-PROJECT.md): a project with NuGet packages, restored and built to a
+       module by host/build.mjs with no .NET install (Roslyn and il2wasm as WebAssembly), the same bytes as the build
+       by their .NET builds (tools/selfhost-project.mjs). Markdown.ColorCode brings three packages: Markdig (net9.0
+       assets), ColorCode.HTML and ColorCode.Core (netstandard2.0 assets), the last asked for by two parents. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Markdown.ColorCode" Version="3.0.1" />
+  </ItemGroup>
+</Project>

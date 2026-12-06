@@ -120,7 +120,7 @@ export class ReplayBackend {
 
 /** Plays the scene as the engine does, for a number of frames at one physics tick a frame: the scripts' instances
  * and the scene's values of their properties, _ready (children first), then each frame _physics_process and
- * _process in tree order, then the shutdown. */
+ * _process in tree order and the engine's frame callback, then the shutdown. */
 export function playScene(bridge, backend, frames, fps = 60) {
   bridge.initialize();
   const scripted = backend.nodes.filter((n) => n.script);
@@ -134,6 +134,7 @@ export function playScene(bridge, backend, frames, fps = 60) {
   for (let f = 0; f < frames; f++) {
     for (const n of scripted) bridge.callMethod(n.obj, '_physics_process', [delta]);
     for (const n of scripted) bridge.callMethod(n.obj, '_process', [delta]);
+    bridge.frame();
   }
   bridge.shutdown();
 }

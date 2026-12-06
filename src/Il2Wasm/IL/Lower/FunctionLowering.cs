@@ -66,6 +66,7 @@ sealed partial class FunctionLowering
         _frameSize = (_frameSize + 15) & ~15;
         if (body.UsesLocAlloc && _frameSize == 0) _frameSize = 16;
         if (_frameSize > 0) { _fb = E.AddLocal(ValType.I32); _spEntry = E.AddLocal(ValType.I32); }
+        if (body.UsesLocAlloc && _frameSize > 0) _spLive = E.AddLocal(ValType.I32);
         // (no frame, but handlers: the stack pointer at entry, which a catch puts back, RestoreFrame)
         else if (body.Regions.Count > 1 && !NoSpAtCatch) _spEntry = E.AddLocal(ValType.I32);
     }
@@ -86,6 +87,9 @@ sealed partial class FunctionLowering
     bool _frameBaseEscapes;
     /// <summary>The stack pointer on entry (a frame, or handlers): the frame is given back by setting it again.</summary>
     int _spEntry = -1;
+    /// <summary>A function with stackalloc: the stack pointer below its last one, which a catch puts back (the memory
+    /// stackalloc gave lives until the method returns, ECMA-335 III.3.47, a catch included).</summary>
+    int _spLive = -1;
 
     readonly Dictionary<Node, int> _slot = new();
     readonly Dictionary<(Node, int), int> _argSlot = new();
@@ -240,6 +244,7 @@ sealed partial class FunctionLowering
             // (the shape the back end's frame promotion knows: Wasm/FrameSlots.cs)
             E.GGet(C.StackPointer); E.Tee(_spEntry); E.I32(_frameSize); E.Op(WOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
             E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Emit(WOp.MemoryFill);
+            if (_spLive >= 0) { E.Get(_fb); E.Set(_spLive); }
         }
         else if (_spEntry >= 0) { E.GGet(C.StackPointer); E.Set(_spEntry); }
         // (pre-create the locals of the reference values: the cleanup below names them all)
@@ -439,6 +444,8 @@ sealed partial class FunctionLowering
                 return;
             case Opc.Throw:
                 // il-runtime: throw null is a NullReferenceException; the trace and the first pass (Filters.cs)
+                // (a throw in a method traces hide notes the method, for Exception.TargetSite: FrameMethods.cs)
+                if (C.ThrowSiteNote(n.Inl?.Method ?? _body.Method) is int note and > 0) { E.I32(note); E.GSet(C.ThrowSiteGlobal); }
                 Get(n.A[0]); E.Call(C.Rt.NonNull); E.Call(C.ThrowHook);
                 Get(n.A[0]);
                 if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Generic); E.Call(C.Rt.Retain); }
@@ -447,6 +454,8 @@ sealed partial class FunctionLowering
             case Opc.Rethrow:
             {
                 var h = Enclosing(b.Region, RegionKind.Catch) ?? throw new InvalidProgramException("rethrow outside a catch");
+                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw)
+                if (Ir.Constants.FirstChance && C.RaiseFirstChanceFn is { } fc) { E.Get(_handlerLocals[h].obj); E.Call(fc); }
                 // il-runtime: a rethrow's first pass (Filters.cs)
                 E.Get(_handlerLocals[h].obj); E.Call(C.FirstPass);
                 E.I32(0); E.Set(_handlerLocals[h].obj); // (its count goes on with the exception)
@@ -650,7 +659,8 @@ sealed partial class FunctionLowering
                     E.Get(obj); E.Call(C.IsInstFn(h.CatchType)); E.If(); open = true;
                 }
                 // il-runtime: the catch took it: the exception's trace ends at this frame (DebugInfo.cs)
-                E.Get(obj); E.Call(C.OnCatchFn);
+                // (in an async method's MoveNext: it ends at an async frame, after which .NET's trace writes no "End of stack trace" line)
+                E.Get(obj); E.Call(IlCompiler.IsAsyncStateMachineMethod(_body.Method) ? C.OnAsyncCatchFn : C.OnCatchFn);
                 // il-runtime: an exception out of the handler lets the one in flight go (a rethrow hands it on)
                 {
                     int hx = E.AddLocal(ValType.ExnRef);
@@ -706,7 +716,8 @@ sealed partial class FunctionLowering
     void RestoreFrame()
     {
         if (SpAtCatchBreak) return;
-        if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
+        if (_spLive >= 0) { E.Get(_spLive); E.GSet(C.StackPointer); }
+        else if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
         else if (_spEntry >= 0) { E.Get(_spEntry); E.GSet(C.StackPointer); }
     }
 
@@ -812,6 +823,7 @@ sealed partial class FunctionLowering
                 int sz = Temp(ValType.I32);
                 Get(n.A[0]); E.I32(15); E.Op(WOp.I32Add); E.I32(-16); E.Op(WOp.I32And); E.Set(sz);
                 E.GGet(C.StackPointer); E.Get(sz); E.Op(WOp.I32Sub); E.GSet(C.StackPointer);
+                if (_spLive >= 0) { E.GGet(C.StackPointer); E.Set(_spLive); }
                 E.GGet(C.StackPointer); E.I32(0); E.Get(sz); E.Emit(WOp.MemoryFill);
                 E.GGet(C.StackPointer); Set(n);
                 return;
@@ -1711,7 +1723,7 @@ sealed partial class FunctionLowering
                 E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.Op(WOp.Unreachable);
                 return;
             }
-            if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn)
+            if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn && !IlCompiler.IsOpenInstanceDelegate(fm0, t))
             {
                 Get(n.A[0]); E.Op(WOp.I32Eqz); E.If(); E.Call(C.DelegateNullThis()); E.End();
             }

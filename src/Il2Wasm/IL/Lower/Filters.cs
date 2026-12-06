@@ -58,6 +58,9 @@ public sealed partial class IlCompiler
         }
     }
     WasmFunction? _onThrow;
+    /// <summary>Rt.RaiseFirstChance (ex), for a rethrow when the program can add a first-chance handler (Ir.Constants.FirstChance).</summary>
+    internal WasmFunction? RaiseFirstChanceFn => _raiseFirstChance ??= TryCoreMethod("Il2Wasm.Runtime", "Rt", "RaiseFirstChance") is { } m ? FunctionFor(m) : null;
+    WasmFunction? _raiseFirstChance;
 
     internal int NewEhSite(List<(TypeDesc? type, WasmFunction? filter, bool onePass)> clauses)
     {

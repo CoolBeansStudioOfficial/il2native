@@ -22,6 +22,14 @@ public static class Constants
     /// <summary>The program asks GC.GetGeneration (a program assembly refers to it): the allocator records each object's birth (Rt.GenTrack,
     /// Boundary/GenTable.cs). Set by IlCompiler.Compile.</summary>
     public static bool Generations;
+    /// <summary>The program can add a handler to AppDomain.FirstChanceException (AppContext.add_FirstChanceException is reached):
+    /// every throw and rethrow raises it (Rt.FirstChanceWanted 1, Boundary/Runtime.cs OnThrow; a rethrow's hook, FunctionLowering).
+    /// Set by IlCompiler.Compile, as Generations is.</summary>
+    public static bool FirstChance;
+    /// <summary>The program asks a stack frame for its method (Meta.FrameMethod is reached: StackFrame.GetMethod,
+    /// Exception.TargetSite and Source, MethodBase.GetCurrentMethod): the frames' methods table and the hidden throwers' notes are
+    /// built (Rt.FramesWanted 1, Lower/FrameMethods.cs). Set by IlCompiler.Compile, as Generations is.</summary>
+    public static bool Frames;
     /// <summary>IL2WASM_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
     public static bool MemStats = Environment.GetEnvironmentVariable("IL2WASM_MEMSTATS") == "1"; // (the tests leak check turns it on for the programs it compiles)
 
@@ -41,11 +49,13 @@ public static class Constants
         switch (name)
         {
             case "GenTrack": return Generations ? 1 : 0; // GC.GetGeneration is asked (Boundary/GenTable.cs)
+            case "FirstChanceWanted": return FirstChance ? 1 : 0; // AppDomain.FirstChanceException can have a handler
+            case "FramesWanted": return Frames ? 1 : 0; // a frame's method is asked (Lower/FrameMethods.cs)
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "CanonOn": return Il2Wasm.IL.Types.IlContext.CanonEnabled ? 1 : 0; // (shared canonical code: Boundary/DynTypes.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2WASM_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
-            case "FirstChanceWanted": case "FramesWanted": case "DeadlockDump": case "ArrayMoveMode":
+            case "DeadlockDump": case "ArrayMoveMode":
             // (S2, Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
             // handle's target is the marks' answer, Rt.WeakAny, lowered)
             case "FusedDrop":

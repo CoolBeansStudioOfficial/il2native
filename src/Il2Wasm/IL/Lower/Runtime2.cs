@@ -428,6 +428,22 @@ public sealed partial class IlCompiler
     /// reflectable types of the program's assembly, in metadata order.</summary>
     internal Blob ProgramTypesBlob => _programTypes ??= DataBlob(new byte[4], 4);
 
+    /// <summary>Once the program's types are asked for (Assembly.GetTypes, GetExportedTypes, Module.GetTypes read TypeInfo.ProgramTypes): every
+    /// type of the program's assembly is one the program can get a Type object of, as .NET lists them all (generic definitions as such),
+    /// and so one Activator can make. True when any is new.</summary>
+    bool RequestProgramTypes()
+    {
+        if (_programTypes == null || (_programModule ?? ProgramModule) is not { } pm) return false;
+        bool any = false;
+        foreach (var t in pm.GetAllTypes())
+        {
+            if (t.GetName() == "<Module>" || _typeOfs.Contains(t)) continue;
+            Reflectable(t); NoteTypeOf(t);
+            any = true;
+        }
+        return any;
+    }
+
     static readonly bool s_noOpenInstanceEntries = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_INSTANCE_ENTRIES") == "1";
     Blob? _instances;
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
@@ -871,10 +887,12 @@ public sealed partial class IlCompiler
                     case "copy" when _groups is { } g1 && g1.IsInsideElements(a):
                         // (an array whose elements can close a cycle: element by element, as stores, Lower/Groups.cs)
                         for (int k = 0; k < 5; k++) e.Get(k);
+                        e.I32(ArrayDataOffset(a));
                         e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "ArenaArrayCopy"))); e.Op(WOp.Return);
                         break;
                     case "clear" when _groups is { } g2 && g2.IsInsideElements(a):
                         for (int k = 0; k < 3; k++) e.Get(k);
+                        e.I32(ArrayDataOffset(a));
                         e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "ArenaArrayClear"))); e.Op(WOp.Return);
                         break;
                     case "copy" when LockedElements(et):
@@ -1113,6 +1131,20 @@ public sealed partial class IlCompiler
             ge.Call(FunctionFor(m));
             return gf;
         }
+        // (an open instance delegate, which IL makes with newobj over a null target: the receiver is Invoke's first
+        // argument; a thunk drops the target and calls the method on the receiver, null-checked as a direct call is)
+        if (!virtualCall && IsOpenInstanceDelegate(m, delegateType))
+        {
+            if (_openThunks.TryGetValue(m, out var of)) return of;
+            var oin = Sig(m);
+            of = Module.AddFunction("open delegate thunk " + m, new FuncType([ValType.I32, .. oin.Params], oin.Results));
+            _openThunks[m] = of;
+            var oe = new Emitter(of);
+            oe.Get(1); oe.Call(Rt.NonNull);
+            for (int p = 2; p <= oin.Params.Length; p++) oe.Get(p);
+            oe.Call(FunctionFor(m));
+            return of;
+        }
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType) { if (virtualCall && m.IsVirtual && !m.IsFinal) { var ds = DispatchFor(m); _delegateVirtual.Add(ds); return ds; } return FunctionFor(m); }
         // (a static method closed over its first argument, an extension method's delegate: the target is that argument)
         if (m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
@@ -1138,6 +1170,14 @@ public sealed partial class IlCompiler
         e.Call(FunctionFor(m));
         return f;
     }
+
+    readonly Dictionary<MethodDesc, WasmFunction> _openThunks = new();
+
+    /// <summary>A delegate over an instance method whose Invoke takes the receiver as its first parameter (an open
+    /// instance delegate: Delegate.CreateDelegate's, or IL's newobj with a null target).</summary>
+    internal static bool IsOpenInstanceDelegate(MethodDesc m, TypeDesc? delegateType) =>
+        !m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
+        && inv.Signature.Length == m.Signature.Length + 1;
 
     WasmFunction? _delegateNullThis;
     /// <summary>Throws what the CLR's delegate constructor throws for an instance method with a null target.</summary>
