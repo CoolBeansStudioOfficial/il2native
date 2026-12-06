@@ -1,0 +1,30 @@
+<h1 id="proof-4">Proof 4</h1>
+<p>Built <strong>without</strong> a .NET install:</p>
+<ul>
+<li>restored from <em>nuget.org</em></li>
+<li>compiled by Roslyn as WebAssembly</li>
+<li>compiled by il2wasm as WebAssembly</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>step</th>
+<th>tool</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C#</td>
+<td><code>csc.wasm</code></td>
+</tr>
+<tr>
+<td>IL</td>
+<td><code>il2wasm.wasm</code></td>
+</tr>
+</tbody>
+</table>
+<div style="color:#DADADA;background-color:#1E1E1E;"><pre>
+record Point(<span style="color:#569CD6;">int</span> X, <span style="color:#569CD6;">int</span> Y);
+<span style="color:#569CD6;">var</span> p = <span style="color:#569CD6;">new</span> Point(<span style="color:#B5CEA8;">3</span>, <span style="color:#B5CEA8;">4</span>); <span style="color:#57A64A;">// a record</span>
+</pre></div>headings: Proof 4
+the=3, brown=1, dog=1

@@ -17,7 +17,16 @@ program. Its output module is compared with the .NET build's byte for byte (`too
    - `--max-pages 65536`: the module's largest memory, 4 GiB (the default is 1 GiB, and the compiler's own
      working set on a real program needs more: "OutOfMemoryException" after 25 s with the default).
    - Output: 12.96 MB. Built in 393 to 503 s (633 s on a loaded machine), peak 7.9 to 8.5 GB of private bytes with the
-     12 GB heap cap, six rounds (`IL2WASM_MEM_TRACE=1` reports each phase).
+     12 GB heap cap, six rounds (`IL2WASM_MEM_TRACE=1` reports each phase). Those figures are from 2026-11-29. On
+     2026-12-05 (work/proof4, a 4-core Linux container): 20.9 MB, 18 minutes, peak 5.7 GB, eight rounds of 99k to 73k
+     methods.
+   - From 2026-11-29 to 2026-12-05 the build did not finish: `DebugInfo` wrote the source map's file names with
+     `JsonSerializer.Serialize(string)`, which reaches System.Text.Json's reflection serializer; its member queries on
+     types the type flow cannot follow keep every member of every constructed type (MemberRecords), and that kept the
+     plugin API's `PluginContext.AddSource` and through it all of Roslyn (699k methods in round 1, over 12 GB). A
+     reflection warning ending "the members of the types the program constructs are kept" (`IL2WASM_DIAG_NOW=1` prints
+     each warning when it is found) names such a site; in il2wasm only `PluginLoader.Load`'s `GetConstructor` is left,
+     which keeps constructors only.
    - `IL2WASM_NAMES=1` adds the function names to the module (traps then name the compiler's method); it changes
      the module, not the programs it compiles.
 4. Run it (node; the module sees the host's files under one root, `IL2WASM_FS_ROOT`, else the current directory; on
@@ -32,9 +41,13 @@ program. Its output module is compared with the .NET build's byte for byte (`too
    modules must be equal; `--csc il2wasm-csc.wasm` compares Roslyn's own DLL the same way). The programs are plain
    `static int Main`; the conformance programs with `[UnmanagedCallersOnly]` entries are not entry points for csc.
 
-The self-hosted module is run with `IL2WASM_PROCESSORS=1` (tools/selfhost-il.mjs sets it): it has no threads yet, and the back end's
-`Parallel.For` over the functions (`WasmModule.EachFunction`) would otherwise ask the host for a thread the module cannot make
-(`__thread_entry is not a function`). The passes then run in order, to the same module.
+The self-hosted module is the threaded build (it exports `__thread_entry`), so `IL2WASM_PROCESSORS` may be more than 1: the
+back end's `Parallel.For` over the functions (`WasmModule.EachFunction`, from 4,096 functions, `IL2WASM_PARALLEL_FROM`)
+then runs on the module's threads, to the same module. Measured 2026-12-05 on hello (4-core container, IL2WASM_NO_CTOR_INIT=1
+on both sides, below): one processor 244 s, four 246 s (hello's module is under 4,096 functions, so nothing runs in
+parallel), four with `IL2WASM_PARALLEL_FROM=1` 222 s; the same bytes each time. tools/selfhost-il.mjs still defaults to
+`IL2WASM_PROCESSORS=1`; set it to use more. (The earlier `__thread_entry is not a function` came from a build that was
+not the threaded one.)
 
 Limits for any of these: the heap cap above, and a timeout and a cap on private bytes (`node tools/watch-run.mjs --gb N
 --timeout S -- command...`; the memory cap works on Windows only, elsewhere only the timeout applies).
@@ -72,11 +85,21 @@ about twice the size of il2wasm's, and the build takes several times as long.
   constructor contexts (a field that only constructors store is split by the holder's exact type,
   `IL2WASM_NO_CTOR_INIT=1`); ref-field address sets (`IL2WASM_NO_REF_FIELDS=1`); the reflection and boxing
   `Borrow<object>` rules (`IL2WASM_NO_REFLECT_RULES=1`); immortal roots (`IL2WASM_IMMORTAL_ROOTS=0`).
-- **One processor.** The self-hosted module has no threads yet (above).
+- **A miscompile in the self-hosted compiler (open, 2026-12-05).** On every program, the self-hosted il2wasm throws
+  `ArgumentNullException (source)` in `GroupBuilder.BuildGraph` (Memory/Groups.cs, the constructor-context hubs:
+  `hsx.Items.ToArray().Where(...)`): `ReadOnlySpan<int>.ToArray()` gives null, so presumably `Array.Empty<int>()` reads
+  `EmptyArray<int>.Value` as null there. Small programs with the same shape (a nullable `IdSet`-like struct, an empty
+  span's `ToArray`, threads) compile correctly; it needs the whole program. `IL2WASM_NO_CTOR_INIT=1`, given to both
+  the .NET build and the module, skips that code, and the module then equals the .NET build's byte for byte (hello).
+  Bisect it with the switches in docs/IL-FRONTEND.md (`IL2WASM_NO_EMPTY_ARRAY_STATICS`, `IL2WASM_NO_IMMORTAL_EMPTY`,
+  `IL2WASM_NO_PREINIT`, `IL2WASM_NO_STATIC_KEEPS`, ...), each a self-build of about 20 minutes.
 
 ## Diagnostics
 
 - `IL2WASM_MEM_TRACE=1`: the compiler's phase and memory report (not in the self-hosted run).
+- `IL2WASM_DIAG_NOW=1`: each warning and error written to stderr when it is found (a long build's reflection warnings
+  before it ends). `IL2WASM_IL_STACK=1`: the command line prints an error's stack (with source lines in the self-hosted
+  module too).
 - `IL2WASM_NAMES=1`: function names in the module. `node tools/wasm-stack.mjs` and `node tools/selfstack.mjs` show where
   a module that hangs or traps is; `node tools/wasm-sections.mjs` gives its section sizes.
 - `IL2WASM_MEMSTATS=1` (set when compiling; the module exports `il2wasm_memstats`, which `host/run.mjs` calls at the
