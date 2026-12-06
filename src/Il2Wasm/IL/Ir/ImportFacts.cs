@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Ir;
 
@@ -26,5 +27,12 @@ public sealed class ImportFacts
     /// <summary>The castclass and isinst instructions (by IL offset) whose operand the whole program's facts show to be of
     /// the target type or null (the dataflow engine only: docs/design/SHIFT-6.md 2.7): the cast is its operand, no test.</summary>
     public readonly HashSet<int> Casts = new();
+    /// <summary>Each virtual or interface call that can run, with its arguments' values (the dataflow engine only, for the
+    /// arguments a dispatch passes on: Reach/Dataflow/TypeSets.cs DispatchFacts). Not a decision: the importer does not read
+    /// it, and it does not count in IsEmpty.</summary>
+    public readonly List<(MethodDesc Slot, Il2Wasm.IL.Reach.Val[] Args)> Sites = new();
+    /// <summary>Each direct call of a primitive's instance method that can run, with the value behind its receiver (the
+    /// engine only: Sccp.IsPrimitiveMethod, DispatchFacts). Not a decision either.</summary>
+    public readonly List<(MethodDesc Method, Il2Wasm.IL.Reach.Val Value)> Receivers = new();
     public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0 && Casts.Count == 0;
 }

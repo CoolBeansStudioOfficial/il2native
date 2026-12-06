@@ -223,6 +223,7 @@ public sealed class Sccp
     {
         var f = new ImportFacts();
         bool engine = RoundFacts.Current != null && !s_noCastFacts;
+        bool sites = RoundFacts.Current != null && !Dataflow.DispatchFacts.Off;
         foreach (var b in body.Blocks)
         {
             if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
@@ -237,6 +238,16 @@ public sealed class Sccp
                 }
                 else if (n.Op is Opc.CastClass or Opc.IsInst && engine && Trace && n.X is TypeDesc kt)
                     Console.Error.WriteLine($"values: cast kept in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {kt}");
+                // (the engine: the value behind the receiver of a primitive's method; ReceiverValue)
+                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc pm && IsPrimitiveMethod(pm) && n.A.Length > 0)
+                    f.Receivers.Add((pm, s.Pointee(n.A[0])));
+                // (the engine: a dispatch's arguments, passed on to the slot's implementations; Dataflow/TypeSets.cs)
+                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc slot)
+                {
+                    var a = new Val[n.A.Length];
+                    for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
+                    f.Sites.Add((slot, a));
+                }
                 else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
                 // (a call whose value is a known object: the Type object of a type, a string)
@@ -257,7 +268,7 @@ public sealed class Sccp
                     if (any) f.FormatArgs[n.ILOffset] = vals;
                 }
         }
-        return f.IsEmpty ? null : f;
+        return f.IsEmpty && f.Sites.Count == 0 && f.Receivers.Count == 0 ? null : f;
     }
 
     /// <summary>IL2WASM_VALUES_TRACE=1: what the engine's facts prove (casts, dispatch arguments), on stderr.</summary>
@@ -276,6 +287,60 @@ public sealed class Sccp
         if (t.IsNullable || vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         if (vt.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
         return vt.CanCastTo(t);
+    }
+
+    /// <summary>An instance method of a primitive (int, char, bool, ...: readonly structs, whose methods never write their
+    /// value through this): its receiver is an address, and the value behind it is a fact of its own, the cell ('a', m, -1)
+    /// (the dataflow engine only; DispatchFacts contributes it). `value.ToString(provider)` in TextWriter.Write(int) is
+    /// one: the 42 of Console.WriteLine(42) reaches Number.FormatInt32 through it (docs/design/SHIFT-6.md 1.2).</summary>
+    internal static bool IsPrimitiveMethod(MethodDesc m) => !m.Signature.IsStatic && m.OwningType is MetadataType { IsPrimitive: true, IsEnum: false } o
+        && o.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute");
+
+    /// <summary>The engine reads ('a', m, -1) for a load of a primitive's value field through this (null: not that load).</summary>
+    Val? ReceiverField(Node n)
+    {
+        if (RoundFacts.Current == null || Dataflow.DispatchFacts.Off || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
+        var m = _body.Method;
+        if (!IsPrimitiveMethod(m)) return null;
+        // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)
+        if (n.Op == Opc.LdFld ? n.X is not FieldDesc { IsStatic: false } f || f.OwningType != m.OwningType : n.Type != m.OwningType) return null;
+        var v = _oracle.Arg(_body, -1);
+        if (Trace) Console.Error.WriteLine($"values: {m} reads its receiver: {v}");
+        return v;
+    }
+
+    /// <summary>The value at an address passed as a primitive method's receiver: a variable whose address goes only to such
+    /// calls (so nothing writes it but its stores), or this method's own receiver passed on; Bottom otherwise.</summary>
+    Val Pointee(Node addr)
+    {
+        if (addr is { Op: Opc.Arg, I: 0 } && IsPrimitiveMethod(_body.Method)) return _oracle.Arg(_body, -1);
+        if (addr.Op != Opc.LocA || addr.I < 0 || addr.I >= _body.Vars.Count) return Val.Bottom;
+        int slot = (int)addr.I;
+        var v = _body.Vars[slot];
+        if (v.Kind is not (VK.I32 or VK.I64)) return Val.Bottom;
+        foreach (var b in _body.Blocks)
+            foreach (var x in b.Phis.Concat(b.Code))
+            {
+                if (x.Op != Opc.LocA || x.I != slot) continue;
+                // (every use of the address: the receiver of a primitive's method, nothing else)
+                if (!_uses.TryGetValue(x, out var us)) continue;
+                foreach (var u in us)
+                    if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x && !u.A.Skip(1).Contains(x))) return Val.Bottom;
+            }
+        // (an argument's own storage starts as the argument; a local as zero; then every store that can run)
+        // (a store in the entry block before any use of the address, such as the copy of an address-taken argument into its
+        // frame slot, Importer: the zero start is never seen)
+        bool storedFirst = false;
+        foreach (var x in _body.Blocks[0].Code)
+        {
+            if (x.Op == Opc.LocA && x.I == slot) break;
+            if (x.Op == Opc.VarSt && x.I == slot) { storedFirst = true; break; }
+        }
+        var val = v.ArgIndex >= 0 ? _oracle.Arg(_body, v.ArgIndex) : storedFirst ? Val.Top : Val.Of(0);
+        if (_varStores.TryGetValue(slot, out var sts))
+            foreach (var st in sts)
+                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) val = Val.Meet(val, Operand(st, 0));
+        return val;
     }
 
     void Run()
@@ -407,7 +472,8 @@ public sealed class Sccp
             }
             case Opc.VarLd: return VarValue((int)n.I);
             case Opc.LdSFld: return _oracle.StaticField(n);
-            case Opc.LdFld: return _oracle.InstanceField(n);
+            case Opc.LdFld: return ReceiverField(n) is { } rv ? rv : _oracle.InstanceField(n);
+            case Opc.LdInd: return ReceiverField(n) ?? Val.Bottom;
             case Opc.Call:
             {
                 var args = new Val[n.A.Length];

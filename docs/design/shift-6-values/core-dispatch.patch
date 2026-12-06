@@ -1,0 +1,38 @@
+diff --git a/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs b/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
+index d222976..04e1433 100644
+--- a/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
++++ b/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
+@@ -185,6 +185,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+         // (the facts: what ProgramFacts.Merge records, as contributions to the cells)
+         foreach (var (c, args) in s.ArgMeets)
+             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
++        // (each dispatch's arguments, for the slot's implementations: DispatchFacts, values')
++        DispatchFacts.Contribute(s, u.Facts, sink);
+         // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
+         // ProgramFacts.Merge's native facts, on in the engine)
+         if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
+@@ -238,7 +240,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+         {
+             sink.Static(new MethodNode(impl), "implementation on " + t);
+             sink.Add(new Cell('i', slot), impl);
+-            Unknown(impl, sink);
++            // (the calls' arguments while every dispatch of the slot is a call the imports saw: DispatchFacts, values')
++            if (DispatchFacts.Arguments(slot, impl, facts, sink)) sink.Contribute(new Cell('u', impl), Val.Bottom);
++            else Unknown(impl, sink);
+         }
+     }
+ 
+diff --git a/src/Il2Wasm/IL/Reach/ProgramFacts.cs b/src/Il2Wasm/IL/Reach/ProgramFacts.cs
+index b46420a..75507c8 100644
+--- a/src/Il2Wasm/IL/Reach/ProgramFacts.cs
++++ b/src/Il2Wasm/IL/Reach/ProgramFacts.cs
+@@ -112,7 +112,8 @@ public sealed class ProgramFacts : ISccpOracle
+         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
+         facts = Sccp.Facts(body, s);
+         var final = body;
+-        if (facts != null)
++        // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
++        if (facts is { IsEmpty: false })
+         {
+             final = Imported(m, il, facts);
+             if (log != null) Previous!.SetLog(log);
