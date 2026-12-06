@@ -274,7 +274,31 @@ holds whichever loop drives the compile.
   takes trees out of the arena store by store; the split takes a whole side out by the graph. They compose: either
   proof makes a store not a `Link`.
 
-### 2.8 Delegates on both sides: a component tag per delegate object (proposed 20261206, for approval)
+### 2.8 Delegates on both sides: a component tag per delegate object (proposed 20261206; measured no-go, not built)
+
+**Measured no-go (20261206, impl-5-tags, coord/shift-5/20261206-062308; lead's DECISION 062342).** The gate below asked
+whether the self-compile's A->B witness after hook E's per-D union is a split delegate. It is not. Self-compile of the
+CLI's il2wasm.dll (work/shift-5 ea5a05e + work/shift-2-hooke-union 9d4cfde, round 1, 17,356 constructed types,
+IL2WASM_GROUPS_SPLIT=1):
+
+| run | GroupSplit | capable components | graph |
+|---|---|---|---|
+| pseudo on, per-D union (as designed) | FAIL: side A (17 types), B (285) in #1 | 1, 17,356 types | 64,026 nodes, 168,604 edges |
+| pseudo on, no union (`IL2WASM_GROUPS_NO_DELEGATE_UNION=1`, local switch) | FAIL, same sides | 1 | 64,026 / 168,604 |
+| pseudo off | FAIL, same sides | 1 | 63,448 / 165,733 |
+| pseudo on, IL2WASM_LOCAL_KEYS=1 | FAIL, same sides | 1 | 64,026 / 168,604 |
+
+The graph is one component before any union, so the union merges nothing and a tag per delegate object (which only
+replaces that union) cannot split it. The witness is the same in all four: IlContext -PreinitState-> PreinitManager
+-_impl-> Func`3<TypeDesc,MethodDesc,MethodDesc> -Delegate::_target: Top-> Ir.Body -Method-> EcmaMethod, where the Top
+is the type sets' rule `[init] Key Field F Delegate::_target` (every delegate's target Top), which GroupSplit reads, so
+it says nothing about pseudo nodes. Do not build this section. Next (B3's remainder): the first non-delegate edge that
+closes A to B (GroupSplit with the _target rule replaced by hook E's pseudo targets, then the closing hubs by why:
+unproven store 6,472, struct through an address 1,675, store through an address 450); then whether the _target rule can
+retire now that hook E's pseudo nodes exist.
+
+The proposal as written, kept for the record:
+
 
 **Why.** Hook E gives each delegate creation site its pseudo nodes (D, t). But the run time reads an object's component
 from its type id (`Rt.SccOf(typeId)`, a table), and every D carries D's id. So a sound Groups has to union every capable
