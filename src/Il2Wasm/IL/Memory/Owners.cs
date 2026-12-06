@@ -188,6 +188,20 @@ public sealed partial class OwnerFacts
     string?[] _sharedWhy = [];
     readonly Dictionary<MethodDesc, MethodOwners> _methods = new();
     readonly Dictionary<MethodDesc, BodyFlow> _flows = new();
+    // (after the solve the flows go, to keep its memory to the summaries: a held body's flow is made again when asked, once)
+    readonly Dictionary<MethodDesc, Body> _heldBodies = new();
+    readonly Dictionary<MethodDesc, BodyFlow> _askedFlows = new();
+
+    BodyFlow? HeldFlow(MethodDesc m)
+    {
+        if (_flows.TryGetValue(m, out var f)) return f;
+        lock (_askedFlows)
+        {
+            if (_askedFlows.TryGetValue(m, out f)) return f;
+            if (!_heldBodies.TryGetValue(m, out var b)) return null;
+            return _askedFlows[m] = new BodyFlow(this, m, b, held: true, solving: false);
+        }
+    }
     readonly HashSet<MethodDesc> _external = new();
     internal (long Ms, long Bytes, int Bodies, int Flows, int Iterations, int Keys, int Shared, int Stores, long PeakMb) Stats;
 
@@ -233,7 +247,7 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return BodyOwners.Top;
-        lock (s_bodies) return s_bodies.GetValue(ctx, c => new BodyOwners(this, new BodyFlow(this, c.Method, c.Body, held: _flows.TryGetValue(c.Method, out var hf) && hf.B == c.Body, solving: false)));
+        lock (s_bodies) return s_bodies.GetValue(ctx, c => new BodyOwners(this, new BodyFlow(this, c.Method, c.Body, held: _heldBodies.TryGetValue(c.Method, out var hb) && hb == c.Body, solving: false)));
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
@@ -243,16 +257,16 @@ public sealed partial class OwnerFacts
     public Node? TakeOverwrite(MethodDesc m, Node load)
     {
         EnsureSolved();
-        return !_top && _flows.TryGetValue(m, out var f) && f.Holds(load) ? f.TakeOverwrite(load) : null;
+        return !_top && HeldFlow(m) is { } f && f.Holds(load) ? f.TakeOverwrite(load) : null;
     }
 
     public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(MethodDesc m, Node load)
     {
         EnsureSolved();
-        return !_top && _flows.TryGetValue(m, out var f) && f.Holds(load) ? f.CallTakes(load) : [];
+        return !_top && HeldFlow(m) is { } f && f.Holds(load) ? f.CallTakes(load) : [];
     }
 
-    internal BodyOwners? HeldBody(MethodDesc m) => _flows.TryGetValue(m, out var f) ? new BodyOwners(this, f) : null;
+    internal BodyOwners? HeldBody(MethodDesc m) => HeldFlow(m) is { } f ? new BodyOwners(this, f) : null;
 
     // ------------------------------------------------------------------------------------------------ keys
 
@@ -451,6 +465,9 @@ public sealed partial class OwnerFacts
         int sharedCount = _sharedWhy.Count(x => x != null);
         Stats = (clock.ElapsedMilliseconds, GC.GetAllocatedBytesForCurrentThread() - bytes0, bodies.Count, flowsMade, iterations, _sharedWhy.Length, sharedCount,
             _flows.Values.Sum(f => f.Stores.Count), System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
+        foreach (var (m, b) in bodies) _heldBodies[m] = b;
+        _flows.Clear();
+        _flows.TrimExcess();
         if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
     }
 
