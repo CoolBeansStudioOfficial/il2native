@@ -481,6 +481,22 @@ public sealed partial class IlCompiler
         blob.Bytes = [.. w.SelectMany(BitConverter.GetBytes)];
         blob.Relocs = relocs;
     }
+
+    // ---- shift 6's IlCompiler.cs hooks (coord/shift-6 20261206-013531, confirmed 01:38): B's implementations. Their defining declarations
+    // stand here until impl-6-needs' commit on work/shift-6-needs merges; delete these six lines then.
+    partial void UniversalInfoHook(Emitter e, ref bool done);
+    partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes);
+    partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done);
+    partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done);
+    partial void FillUnivInfoHook(Func<TypeDesc, int> final);
+    partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any);
+
+    partial void UniversalInfoHook(Emitter e, ref bool done) { e.I32Addr(UnivInfoTable); done = true; }
+    partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes) => yes |= IlContext.IsUniversalTemplate(t);
+    partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done) => done |= TryUniversalDestroy(e, x);
+    partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done) => done |= TryUniversalRetainFields(e, x, tid, finalId);
+    partial void FillUnivInfoHook(Func<TypeDesc, int> final) => FillUnivInfo(final);
+    partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any) { if (RequestUniversalCases(slot)) any = true; }
 }
 
 /// <summary>Universal lowering (docs/design/SHIFT-4.md 2.2 operations table): the operations of a universal template's body whose values
