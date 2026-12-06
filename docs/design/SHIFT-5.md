@@ -726,3 +726,8 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   stays a correctness check (SPEC 13) and a no-regression measurement, so its lines are still reported at each merge.
   B10 is already on main (b4). b5 carries B7a/B7b, B13 and functargets (exact elements) as they finish. B5a, B8,
   B9/B9a, B11 and the B12 code follow in b5 or b6, in the order their PIECE DONE arrives.
+- 20261206 (owner, coord/roster/20261206-202015: code-only until phase G): a piece is done when it builds, its own
+  tests pass in shipped mode, and the design lead approves the code. Main's GitHub runs verify. b5 is B7b (7c1d2ebc),
+  B7a (31930afb), B13 (e8f0410d), the NativeAOT-LLVM fix (f7f211f6) and exact elements (c85b3a5f). B12 closes as a
+  piece with no code, and its measurement moves to phase G (impl-5-b12 202244). B8 follows once its two small changes
+  are in (design-lead-5 203020).
