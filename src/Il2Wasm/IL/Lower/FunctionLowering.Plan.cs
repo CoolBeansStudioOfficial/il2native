@@ -326,7 +326,7 @@ sealed partial class FunctionLowering
         {
             case Opc.NewObj when ((MethodDesc)n.X!).OwningType is DefType { IsValueType: false, IsString: false, IsDelegate: false } t:
                 type = t; size = IlContext.InstanceSize(t); break;
-            case Opc.Box when !((TypeDesc)n.X!).IsNullable:
+            case Opc.Box when !Kinds.BoxMayBeNull((TypeDesc)n.X!): // (a universal box: its size is known at run time only, and it may be null)
                 type = (TypeDesc)n.X!; size = IlContext.ObjectHeader + System.Math.Max(4, Kinds.SizeOf(type)); break;
             case Opc.NewArr when n.A[0].Op == Opc.Const && n.A[0].I >= 0 && n.Type is ArrayType at:
                 type = at; size = IlCompiler.ArrayDataOffset(at) + (int)n.A[0].I * Kinds.SizeOf(at.ElementType); break;

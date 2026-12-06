@@ -1801,6 +1801,17 @@ public sealed partial class IlCompiler
                     e.Op(WOp.Return);
                 }));
             }
+            // (piece B: the universal templates whose universal form implements the slot, each its own case, through its adapter; UniversalAdapters.cs)
+            foreach (var (tmpl, fn) in UniversalCases(slot))
+            {
+                bool valueThis = tmpl.IsValueType;
+                cases.Add(([Final(tmpl)], () =>
+                {
+                    for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && valueThis) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                    e.Call(fn);
+                    e.Op(WOp.Return);
+                }));
+            }
             EmitIdSwitch(e, tid, cases, s_idSwitchTrace ? "dispatch " + slot : null);
             // (a generic virtual method on a template's object: the canonical instantiation, told the arguments by the context record before the call)
             foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot).Where(p => p.MethodArgs != null))
