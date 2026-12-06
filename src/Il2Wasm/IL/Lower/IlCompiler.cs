@@ -206,6 +206,10 @@ public sealed partial class IlCompiler
     /// compile to nothing): a function's generic family, so that ShareConstants can share instances' constants.</summary>
     static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix);
 
+    /// <summary>Shift 4's dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
+    /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
+    partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);
+
     /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
     /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
     partial void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache);
@@ -1707,13 +1711,19 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            var candidates = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot)))
+                .Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot))))
+                .Where(p => p.impl != null).Select(p => (type: p.x, impl: p.impl!)).ToList();
+            IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases = null;
+            DispatchCasesHook(slot, candidates, ref cases);
+            cases ??= candidates.GroupBy(p => p.impl).Select(g => (g.Select(p => Final(p.type)).ToArray(), FunctionFor(g.Key), g.Key.OwningType.IsValueType)).ToList();
+            foreach (var (ids, fn, box) in cases)
             {
-                EmitIdTest(e, tid, g.Select(p => Final(p.x)));
+                EmitIdTest(e, tid, ids);
                 e.If();
                 // (a struct's method on its box: this is the value, after the header)
-                for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && g.Key.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
-                e.Call(FunctionFor(g.Key));
+                for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && box) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                e.Call(fn);
                 e.Op(WOp.Return);
                 e.End();
             }
