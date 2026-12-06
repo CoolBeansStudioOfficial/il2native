@@ -1402,7 +1402,8 @@ public sealed partial class ProgramSolution
                 Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
-                Opc.Box => true,
+                // (shift 4 piece B: a box of __UniversalCanon may be the argument's own object, not a fresh one)
+                Opc.Box => !(n.X is TypeDesc bt && bt == bt.Context.UniversalCanonType),
                 _ => false,
             };
 
