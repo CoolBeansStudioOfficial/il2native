@@ -728,9 +728,84 @@ public sealed class ThreadEscape : IThreadFacts
 
     public bool CountWithoutLoop(MethodDesc m, Node v) => CountWithoutLoopHook?.Invoke(m, v) ?? false;
 
-    /// <summary>False until piece monitor's rule (SHIFT-3.md 2.5) decides it from <see cref="TokensOf"/> and <see cref="OfToken"/>:
-    /// OfNode == Local alone is unsound for elision.</summary>
-    public bool MonitorLocal(MethodDesc m, Node lockArg) => false;
+    /// <summary>Lock elision's whole-program condition (SHIFT-3.md 2.4.1, Lower/MonitorElision.cs): the lock argument of the
+    /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or
+    /// not a call is inlined) has a token set, and every token of it is monitor-local (<see cref="MonitorLocalTokens"/>).
+    /// IL2WASM_NO_MONITOR_LOCAL=1: false everywhere.</summary>
+    public bool MonitorLocal(MethodDesc m, Node lockArg)
+    {
+        if (!_sol.Threaded || s_nothing || All || s_noMonitorLocal) return false;
+        var ml = MonitorLocalTokens();
+        if (ml == null) return false;
+        var (om, on) = Origin(m, lockArg);
+        if (!_sol.TryTokensOfNode(om, on.Id, out var set) || set is not { IsEmpty: false } ids) return false;
+        foreach (int t in ids.Items) if (!ml.Contains(t)) return false;
+        return true;
+    }
+
+    static readonly bool s_noMonitorLocal = Environment.GetEnvironmentVariable("IL2WASM_NO_MONITOR_LOCAL") == "1";
+    static readonly bool s_monitorWhy = Environment.GetEnvironmentVariable("IL2WASM_MONITOR_LOCAL_WHY") == "1";
+    readonly object _monitorGate = new();
+    HashSet<int>? _monitorLocal;
+    bool _monitorDone;
+
+    /// <summary>The monitor-local tokens: Local tokens such that every Rt.LocalLock site (in every body the solution holds, before
+    /// inlining) whose argument may hold the token has a token set of only Local tokens. A site with no set (its argument any object)
+    /// or a body the solve could not read (taken by lowering, or not importable) makes the set empty: the sites are a whole-program
+    /// list, and an object the two tables could both hold would lose its lock (an Exit at a shared site of a lock entered at a local
+    /// one throws). Null when there is none.</summary>
+    HashSet<int>? MonitorLocalTokens()
+    {
+        lock (_monitorGate)
+        {
+            if (_monitorDone) return _monitorLocal;
+            _monitorDone = true;
+            var sites = new List<(MethodDesc M, IdSet Set)>();
+            foreach (var m in _sol.Methods.Items)
+            {
+                Body? body;
+                try { body = _sol.HeldBody(m) ?? _sol.BodyOf(m); } catch { body = null; }
+                if (body == null)
+                {
+                    if (_sol.Summary(m) is { } su && (su.Calls.Count > 0 || su.FieldStores.Count > 0 || su.StaticsWritten.Count > 0 || su.Intrinsics.Count > 0))
+                    { if (s_monitorWhy) Console.Error.WriteLine("monitor-local: none, " + m + " unread"); return _monitorLocal = null; }
+                    continue;
+                }
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (!IsLocalLock(n)) continue;
+                        if (!_sol.TryTokensOfNode(m, n.A[0].Id, out var set) || set is not { IsEmpty: false } ids)
+                        { if (s_monitorWhy) Console.Error.WriteLine("monitor-local: none, a site with no set in " + m); return _monitorLocal = null; }
+                        sites.Add((m, ids));
+                    }
+            }
+            var ml = new HashSet<int>();
+            foreach (var (_, ids) in sites) foreach (int t in ids.Items) if (TokenClass(t) == ThreadClass.Local) ml.Add(t);
+            foreach (var (sm, ids) in sites)
+            {
+                int shared = -1;
+                foreach (int t in ids.Items) if (TokenClass(t) != ThreadClass.Local) { shared = t; break; }
+                if (shared < 0) continue;
+                foreach (int t in ids.Items)
+                    if (ml.Remove(t) && s_monitorWhy) Console.Error.WriteLine("monitor-local: not " + TokName(t) + ", locked in " + sm + " with " + TokName(shared));
+            }
+            if (s_monitorWhy) foreach (int t in ml) Console.Error.WriteLine("monitor-local: " + TokName(t));
+            return _monitorLocal = ml.Count == 0 ? null : ml;
+        }
+    }
+
+    /// <summary>For the tests: whether some allocation site of the program's class (by definition) makes a monitor-local token.</summary>
+    public bool MonitorLocalReport(TypeDesc def)
+    {
+        if (!_sol.Threaded || s_nothing || All || s_noMonitorLocal || MonitorLocalTokens() is not { } ml) return false;
+        var (_, ids) = _sol.SiteTokensOfDefinition(def);
+        foreach (int t in ids) if (ml.Contains(t)) return true;
+        return false;
+    }
+
+    static bool IsLocalLock(Node n) => n.Op == Opc.Call && n.A.Length == 1 && n.X is MethodDesc c && c.GetName() == "LocalLock"
+        && c.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime";
 
     public IdSet? TokensOf(MethodDesc m, Node v) => _sol.TryTokensOfNode(m, v.Id, out var set) ? set : null;
 
@@ -759,6 +834,7 @@ public sealed class ThreadEscape : IThreadFacts
                 foreach (var f in s.StaticsWritten) EmptyArrayStatic(f);
             }
         _handoff?.Freeze();
+        MonitorLocalTokens();
     }
 
     /// <summary>For the tests: the class of the program's class by its tokens (the join over its site tokens; Local when it has none
