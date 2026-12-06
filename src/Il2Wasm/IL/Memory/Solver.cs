@@ -316,6 +316,7 @@ public sealed class Solver
         if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Wasm.IL.Lower.PhaseLog.Mark("   site tokens"); }
         sol.SolveGroups();
         Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
+        if (sol.TypeSetsSolved) OwnerFacts.TraceSolve(sol); // (shift 2's prototype report, IL2WASM_OWNERS_TRACE=1)
         _typeSets = sol.TypeSetsSolved;
         foreach (var m in _order)
             if (_units[m] is { Summary: { } } u)
