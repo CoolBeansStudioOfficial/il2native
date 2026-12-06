@@ -11,6 +11,12 @@ using WOp = Il2Wasm.Wasm.Op;
 
 namespace Il2Wasm.IL.Lower;
 
+/// <summary>An array's offset of element 0 as a dispatcher's case has it: a constant, or a local (CanonicalArrays.cs DataAtCase).</summary>
+readonly record struct DataAt(int Const, int Local = -1)
+{
+    public void Push(Emitter e) { if (Local >= 0) e.Get(Local); else e.I32(Const); }
+}
+
 // Arrays of any element and rank (shift 4 piece C, docs/design/SHIFT-4.md 2.3), the compiler's half; the run time's is Boundary/DynArrays.cs.
 // - An array that is not a vector (T[*], T[,], ...) has its exact type id in its header (Lower/MdArrays.cs), so a made one (Array.CreateInstance of
 //   an element the program makes no such array of, `new T[n, m]` in shared code) is an object of the program's array of __Canon of its rank (the
@@ -35,18 +41,108 @@ public sealed partial class IlCompiler
     partial void EmitMadeArrayExactTidHook(Emitter e, int tid, Func<TypeDesc, int> final, ref bool emitted)
     {
         emitted = true;
+        var cases = new List<(TypeDesc, int, Action)>();
         foreach (var (cat, es) in CanonArrayTemplates())
-        {
-            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
-            if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
-            else { e.Get(0); e.Load(WOp.I32Load, MdExactIdAt(cat.Rank)); }
-            e.Op(WOp.Return);
-            e.End();
-        }
+            cases.Add((cat, final(cat), () =>
+            {
+                if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
+                // (a rank-generic template: the exact id at 16 + 8 rank)
+                else if (RankGeneric(cat)) { e.Get(0); e.Get(tid); EmitTemplateRankOfId(e); e.I32(3); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
+                else { e.Get(0); e.Load(WOp.I32Load, MdExactIdAt(cat.Rank)); }
+                e.Op(WOp.Return);
+            }));
+        EmitIdCases(e, tid, cases);
     }
 
     /// <summary>The program's arrays of __Canon that are not vectors (the templates of the made arrays of their ranks).</summary>
     partial void MdTemplatesHook(List<ArrayType> into) => into.AddRange(_constructedOrder.OfType<ArrayType>().Where(a => !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)));
+
+    // ---- rank-generic templates (design-lead-4's ruling, coord shift-4-arrays 2026-12-06 025349; lead 203901)
+    // The templates of made md arrays (__Canon[*], __Canon[,], ...) differ only in what the rank gives: the offset of element 0, the layout
+    // code, the offset of the exact id. With two or more, each run-time dispatcher's cases for them are one case: its body reads the rank of
+    // the array from a byte table by its header's id (the template's) and computes those at run time. Per rank only data is left: the
+    // type's record, its cast rows, a byte of the table. IL2WASM_NO_RANK_GENERIC=1: one case per template, its constants compiled in.
+
+    static readonly bool s_noRankGeneric = Environment.GetEnvironmentVariable("IL2WASM_NO_RANK_GENERIC") == "1";
+    HashSet<TypeDesc>? _rankGeneric;
+    Blob? _mdRankTable;
+    int _mdRankMin;
+
+    /// <summary>Whether x is a template of made md arrays whose cases are rank-generic (late: the final ids are known).</summary>
+    internal bool RankGeneric(TypeDesc x)
+    {
+        if (x is not ArrayType { IsSzArray: false, ElementType: CanonBaseType }) return false;
+        if (_rankGeneric == null)
+        {
+            var l = new List<ArrayType>();
+            MdTemplatesHook(l);
+            _rankGeneric = s_noRankGeneric || l.Count < 2 ? [] : [.. l];
+        }
+        return _rankGeneric.Contains(x);
+    }
+
+    /// <summary>The rank of the template whose id is on the stack (one of RankGeneric's): its byte in the table, by id.</summary>
+    void EmitTemplateRankOfId(Emitter e)
+    {
+        if (_mdRankTable == null)
+        {
+            var ids = _rankGeneric!.Select(t => (id: _finalIds[_typeIds[t]], rank: ((ArrayType)t).Rank)).ToList();
+            _mdRankMin = ids.Min(x => x.id);
+            var bytes = new byte[ids.Max(x => x.id) - _mdRankMin + 1];
+            foreach (var (id, rank) in ids) bytes[id - _mdRankMin] = (byte)rank;
+            _mdRankTable = DataBlob(bytes, 1);
+        }
+        e.I32(_mdRankMin); e.Op(WOp.I32Sub); e.I32Addr(_mdRankTable); e.Op(WOp.I32Add); e.Load(WOp.I32Load8U);
+    }
+
+    /// <summary>The rank of the array in local obj, of a rank-generic template (its header's id).</summary>
+    void EmitTemplateRank(Emitter e, int obj) { e.Get(obj); e.Load(WOp.I32Load, 4); EmitTemplateRankOfId(e); }
+
+    /// <summary>From a rank on the stack: the offset of element 0 (MdDataOffset), (20 + 8 rank + 7) rounded down to 8.</summary>
+    static void EmitMdDataOffsetOfRank(Emitter e) { e.I32(3); e.Op(WOp.I32Shl); e.I32(27); e.Op(WOp.I32Add); e.I32(-8); e.Op(WOp.I32And); }
+
+    /// <summary>The offset of element 0 in the array in local obj, an array of type at: a constant, or for a rank-generic template computed
+    /// from its rank.</summary>
+    internal void EmitDataOffset(Emitter e, ArrayType at, int obj = 0)
+    {
+        if (RankGeneric(at)) { EmitTemplateRank(e, obj); EmitMdDataOffsetOfRank(e); }
+        else e.I32(ArrayDataOffset(at));
+    }
+
+    /// <summary>A dispatcher's data offset for a case of array type a, with the case's id in local tid: the constant, or (a rank-generic
+    /// template) a local set here from the id's rank, so both arrays of a copy (same rank) take it.</summary>
+    internal DataAt DataAtCase(Emitter e, ArrayType a, int tid)
+    {
+        if (!RankGeneric(a)) return new DataAt(ArrayDataOffset(a));
+        int l = e.AddLocal(ValType.I32);
+        e.Get(tid); EmitTemplateRankOfId(e); EmitMdDataOffsetOfRank(e); e.Set(l);
+        return new DataAt(0, l);
+    }
+
+    /// <summary>An if-chain dispatcher's cases by final type id (`tid == id: body`). The rank-generic templates' cases are one case per class
+    /// of identical bodies (SameCases), their ids tested together, at the place of the first; every other case as it was.</summary>
+    internal void EmitIdCases(Emitter e, int tid, List<(TypeDesc x, int id, Action body)> cases)
+    {
+        var gen = cases.Where(c => RankGeneric(c.x)).ToList();
+        bool grouped = gen.Count < 2;
+        foreach (var c in cases)
+        {
+            if (!grouped && RankGeneric(c.x))
+            {
+                grouped = true;
+                var cls = SameCases(e, gen.Select(g => g.body).ToList(), out int classes);
+                for (int k = 0; k < classes; k++)
+                {
+                    int first = Array.IndexOf(cls, k);
+                    EmitIdTest(e, tid, gen.Where((_, j) => cls[j] == k).Select(g => g.id));
+                    e.If(); gen[first].body(); e.End();
+                }
+                continue;
+            }
+            if (grouped && gen.Count >= 2 && RankGeneric(c.x)) continue;
+            e.Get(tid); e.I32(c.id); e.Op(WOp.I32Eq); e.If(); c.body(); e.End();
+        }
+    }
 
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
     internal const int MaxArrayRank = 32;
@@ -86,11 +182,32 @@ public sealed partial class IlCompiler
     static bool RankTaking(MethodDesc m)
     {
         string name = m.GetName();
-        if (name is not ("MakeArrayType" or "CreateInstance") || m.HasInstantiation) return false;
+        if (name is not ("MakeArrayType" or "CreateInstance" or "GetType") || m.HasInstantiation) return false;
         var sig = m.Signature;
+        if (name == "GetType") return IsTypeGetType(m);
         if (name == "MakeArrayType") return sig.Length == 1;
         if ( m.OwningType is not MetadataType mt || mt.GetName() != "Array" || mt.GetNamespace() != "System") return false;
         return sig.Length >= 2 && (sig[1] is ArrayType || sig.Length >= 3 && sig[1].IsWellKnownType(WellKnownType.Int32));
+    }
+
+    /// <summary>Type.GetType(string, ...), any overload: an array name ("Pear[,]") makes its array (TypeInfo.GetTypeByName), so it is a rank-taking
+    /// creator (design-lead-4's rule (a), coord shift-4-arrays 2026-12-06 025349): a constant name gives its own ranks, any other every rank.</summary>
+    static bool IsTypeGetType(MethodDesc m) => m.GetName() == "GetType" && !m.HasInstantiation && m.OwningType is MetadataType mt && mt.GetName() == "Type"
+        && mt.GetNamespace() == "System" && m.Signature.IsStatic && m.Signature.Length >= 1 && m.Signature[0].IsString;
+
+    /// <summary>The ranks of the arrays that are not vectors a type name asks for, generic arguments' included: `[*]` is 1, `[,]` 2, ...; `[]` is a
+    /// vector (none). A rank .NET refuses (above 32) gives nothing (.NET's error).</summary>
+    internal static IEnumerable<int> NameRanks(string name)
+    {
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (name[i] != '[') continue;
+            int j = i + 1;
+            if (j + 1 < name.Length && name[j] == '*' && name[j + 1] == ']') { yield return 1; continue; }
+            int commas = 0;
+            while (j < name.Length && name[j] == ',') { commas++; j++; }
+            if (commas > 0 && j < name.Length && name[j] == ']' && commas + 1 <= MaxArrayRank) yield return commas + 1;
+        }
     }
 
     /// <summary>The ranks of the rank-taking creator calls in a method's IL (-1: one whose rank the IL does not give): a fixed overload's own rank,
@@ -120,9 +237,10 @@ public sealed partial class IlCompiler
             }
             rd = new Internal.IL.ILReader(bytes);
             int lastConst = int.MinValue, lastLenArray = -1;
+            string? lastStr = null; // (a constant name just before Type.GetType: constants between, its other arguments, keep it)
             while (rd.HasNext)
             {
-                if (targets.Contains(rd.Offset)) { lastConst = int.MinValue; lastLenArray = -1; }
+                if (targets.Contains(rd.Offset)) { lastConst = int.MinValue; lastLenArray = -1; lastStr = null; }
                 var op = rd.ReadILOpcode();
                 int c = op switch
                 {
@@ -134,6 +252,7 @@ public sealed partial class IlCompiler
                 };
                 // (int.MinValue itself, "no constant" here, is no rank either)
                 if (op is >= Internal.IL.ILOpcode.ldc_i4_m1 and <= Internal.IL.ILOpcode.ldc_i4) { lastConst = c; continue; }
+                if (op == Internal.IL.ILOpcode.ldstr) { lastStr = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as string; lastConst = int.MinValue; lastLenArray = -1; continue; }
                 if (op == Internal.IL.ILOpcode.newarr)
                 {
                     // (lengths as `new int[] { a, b, c }`: its size, when constant)
@@ -147,7 +266,14 @@ public sealed partial class IlCompiler
                     var callee = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as MethodDesc;
                     // (a call that may hand back another array ends the lengths array seen; RuntimeHelpers.InitializeArray fills it)
                     if (callee?.GetName() != "InitializeArray" && !(callee != null && RankTaking(callee) && callee.GetName() == "CreateInstance" && callee.Signature[1] is ArrayType)) lastLenArray = -1;
-                    if (callee is { } target && RankTaking(target))
+                    if (callee is { } gt && IsTypeGetType(gt))
+                    {
+                        // (a constant name: its ranks, none for a name with no md array; else every rank)
+                        bool known = op is not (Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn) && lastStr != null;
+                        if (known) list.AddRange(NameRanks(lastStr!)); else list.Add(-1);
+                        if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {gt}: {(known ? "\"" + lastStr + "\" ranks " + string.Join(",", NameRanks(lastStr!)) : "rank any")}");
+                    }
+                    else if (callee is { } target && RankTaking(target))
                     {
                         var sig = target.Signature;
                         int r = op is Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn ? -1
@@ -158,7 +284,7 @@ public sealed partial class IlCompiler
                         if (r != 0) list.Add(r);
                         if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {target}: rank {(r < 0 ? "any" : r == 0 ? "none (.NET throws)" : r.ToString())}");
                     }
-                    lastConst = int.MinValue;
+                    lastConst = int.MinValue; lastStr = null;
                     continue;
                 }
                 // (an element of the lengths array (dup, ldc, stelem) keeps the size seen; anything else that is not a constant ends it)
@@ -166,7 +292,7 @@ public sealed partial class IlCompiler
                     or Internal.IL.ILOpcode.ldloc_2 or Internal.IL.ILOpcode.ldloc_3 or Internal.IL.ILOpcode.ldloc_s or Internal.IL.ILOpcode.ldarg_0
                     or Internal.IL.ILOpcode.ldarg_1 or Internal.IL.ILOpcode.ldarg_2 or Internal.IL.ILOpcode.ldarg_3 or Internal.IL.ILOpcode.ldarg_s))
                     lastLenArray = -1;
-                lastConst = int.MinValue;
+                lastConst = int.MinValue; lastStr = null;
                 rd.Skip(op);
             }
         }
@@ -175,7 +301,7 @@ public sealed partial class IlCompiler
 
     List<MethodDesc>? _arrayCreators;
 
-    /// <summary>Array.CreateInstance, Array.CreateInstanceFromArrayType and RuntimeType.MakeArrayType, every overload.</summary>
+    /// <summary>Array.CreateInstance, Array.CreateInstanceFromArrayType, RuntimeType.MakeArrayType and Type.GetType(string, ...), every overload.</summary>
     IEnumerable<MethodDesc> ArrayCreators()
     {
         if (_arrayCreators != null) return _arrayCreators;
@@ -184,6 +310,8 @@ public sealed partial class IlCompiler
             _arrayCreators.AddRange(arr.GetMethods().Where(m => m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType"));
         if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is MetadataType rt)
             _arrayCreators.AddRange(rt.GetMethods().Where(m => m.GetName() == "MakeArrayType"));
+        if (_ctx.SystemModule.GetType("System"u8, "Type"u8, throwIfNotFound: false) is MetadataType ty)
+            _arrayCreators.AddRange(ty.GetMethods().Where(IsTypeGetType));
         return _arrayCreators;
     }
 
