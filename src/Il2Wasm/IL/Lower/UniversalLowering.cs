@@ -664,6 +664,14 @@ sealed partial class FunctionLowering
                         return "an element of an array of a type argument (universal arrays are not made yet)";
                     case Opc.NewArr when UnivArray(n.Type):
                         return "a new array of a type argument (universal arrays are not made yet)";
+                    // (a field of another type made over the argument, Thrower<KeyValuePair<T,int>>.V: its offset is known at run time only, and
+                    // only a universal template's own fields are laid out by DynLayout)
+                    case Opc.LdFld or Opc.StFld or Opc.LdFldA when n.X is FieldDesc f && !f.IsStatic && !UniversalField(f) && f.Offset.IsIndeterminate:
+                        return "a field of a type made over a type argument";
+                    // (an object of another class made over the argument whose size is known at run time only, Thrower<KeyValuePair<T,int>>)
+                    case Opc.NewObj when n.X is MethodDesc c && c.OwningType is DefType { IsValueType: false } ct && !IlContext.IsUniversalTemplate(ct)
+                        && ct.InstanceByteCount.IsIndeterminate:
+                        return "an object of a type made over a type argument";
                 }
         return null;
     }
@@ -726,12 +734,17 @@ sealed partial class FunctionLowering
         if (arity != 1) { UniversalTrap("a universal template of several universal arguments"); return; }
         // (a value whose type holds the argument inside another type (KeyValuePair<T,int>, T?) needs that type's made descriptor: not yet)
         var u = owner.Context.UniversalCanonType;
-        bool Inner(TypeDesc? nt) => nt != null && nt != u && Kinds.IsUniversal(nt);
+        // (an address or a pointer of one too: ldflda of a KeyValuePair<T,int> field; and a node's type operand, initobj or sizeof of one)
+        bool Inner(TypeDesc? nt)
+        {
+            while (nt is ByRefType or PointerType) nt = ((ParameterizedType)nt).ParameterType;
+            return nt != null && nt != u && Kinds.IsUniversal(nt);
+        }
         bool inner = false;
         foreach (var b in _body.Blocks)
         {
             foreach (var n in b.Phis) if (Inner(n.Type)) inner = true;
-            foreach (var n in b.Code) if (Inner(n.Type)) inner = true;
+            foreach (var n in b.Code) if (Inner(n.Type) || n.X is TypeDesc xt && Inner(xt)) inner = true;
         }
         foreach (var v in _body.Vars) if (Inner(v.Type)) inner = true;
         if (inner)
