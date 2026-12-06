@@ -126,6 +126,13 @@ public sealed partial class IlCompiler
     internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
     {
         if (DataflowNoNeeds && n is not RuntimeHelperNode) return;
+        // (a constructed type's finalizer: the generated destroy runs it on a dying object, through no recorded call
+        // (RequestFinalizers, Finalizers.cs), so its argument is unknown)
+        if (n is ConstructedNode { Type: var ft } && FinalizerOf(ft) is { } fin)
+        {
+            sink.Static(new MethodNode(fin), "finalizer");
+            Unknown(fin, sink);
+        }
         switch (n)
         {
             case RootNode:
@@ -167,6 +174,10 @@ public sealed partial class IlCompiler
                 break;
             case MethodNode { Method: var m }:
             {
+                // (once an object can be marked, the destroy and finalize hooks of the marks, and the weak handles' clear for a group:
+                // RequestFinalizers; conservative for the group's two, which a program without groups leaves unused)
+                if (m.Equals(HelperMethod("Il2Wasm.Runtime", "ObjectMarks", "SetAt")))
+                    foreach (var name in new[] { "OnDestroy", "OnFinalize", "Any", "WeakDying" }) Helper(sink, "Il2Wasm.Runtime", "ObjectMarks", name, "the marks' hooks");
                 if (m.GetTypicalMethodDefinition() is EcmaMethod em)
                 {
                     // (a P/Invoke or an internal call: the runtime's method that serves it, FunctionFor's NativeFunction)
