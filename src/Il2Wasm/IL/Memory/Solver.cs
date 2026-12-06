@@ -168,7 +168,7 @@ public sealed class Solver
             int n = _constructed.Count;
             _index ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
             foreach (int i in _index.Candidates(_constructed, slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
-                if (_host.Resolve(_constructed[i], slot) is { } impl)
+                foreach (var impl in CanonDispatch.Impls(_host, _constructed[i], slot))
                 {
                     OnResolved?.Invoke(slot, impl);
                     if (!_units.ContainsKey(impl)) { Root(impl); any = true; }
@@ -1024,7 +1024,7 @@ public sealed partial class ProgramSolution
         if (_targets.TryGetValue(slot, out var r)) return r;
         var set = new HashSet<MethodDesc>();
         // (only the constructed types the slot's owner admits can implement it: its cone)
-        foreach (int i in ConeOf(slot.OwningType)) if (_host.Resolve(_all![i], slot) is { } impl) set.Add(impl);
+        foreach (int i in ConeOf(slot.OwningType)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
         r = set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
         _targets[slot] = r;
         return r;
@@ -1036,10 +1036,10 @@ public sealed partial class ProgramSolution
     /// receiver's static type admits (all the slot's targets when the receiver's type says nothing more).</summary>
     public IReadOnlyList<MethodDesc> Targets(MethodDesc slot, TypeDesc? receiver)
     {
-        if (receiver == null || receiver.IsObject || receiver == slot.OwningType || receiver.IsGenericParameter || receiver.IsValueType || receiver.IsPointer || receiver.IsByRef) return Targets(slot);
+        if (receiver == null || receiver.IsObject || receiver == slot.OwningType || receiver.IsGenericParameter || receiver.IsValueType || receiver.IsPointer || receiver.IsByRef || receiver.IsCanonicalSubtype(CanonicalFormKind.Any)) return Targets(slot);
         if (_targetsByReceiver.TryGetValue((slot, receiver), out var r)) return r;
         var set = new HashSet<MethodDesc>();
-        foreach (int i in ConeOf(receiver)) if (_host.Resolve(_all![i], slot) is { } impl) set.Add(impl);
+        foreach (int i in ConeOf(receiver)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
         r = set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
         _targetsByReceiver[(slot, receiver)] = r;
         return r;
@@ -1054,7 +1054,7 @@ public sealed partial class ProgramSolution
         var rt = ReceiverTypes(call);
         if (rt.Saturated) return Targets(m);
         var set = new HashSet<MethodDesc>();
-        foreach (int t in rt.Types.Items) if (_host.Resolve(Types[t], m) is { } impl) set.Add(impl);
+        foreach (int t in rt.Types.Items) set.UnionWith(CanonDispatch.Impls(_host, Types[t], m));
         return set.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
@@ -1094,6 +1094,8 @@ public sealed partial class ProgramSolution
         var recv = call.A[0];
         if (recv.Op == Opc.NewObj && recv.X is MethodDesc ctor && Types.IdOf(ctor.OwningType) is int id and >= 0) return new TypeSet(Pool.Of(id), -1);
         var declared = recv.Type is { IsValueType: false } rtype ? rtype : m.OwningType;
+        // (a canonical form admits every type, as object does: ConeOf)
+        if (declared.IsCanonicalSubtype(CanonicalFormKind.Any)) declared = declared.Context.GetWellKnownType(WellKnownType.Object);
         int cone = Types.Intern(declared);
         var ids = new List<int>();
         for (int i = 0; i < _constructed.Count; i++)
@@ -1685,4 +1687,33 @@ sealed class ProgramState
     /// <summary>WeakSlots.LinkDependent or ExchangeDependent: the only ways a dependent comes to exist.</summary>
     public static bool IsDependentSetter(MethodDesc m) => m.GetName() is "LinkDependent" or "ExchangeDependent"
         && m.OwningType is MetadataType t && t.GetName() == "WeakSlots" && t.GetNamespace() == "Il2Wasm.Runtime";
+}
+
+/// <summary>A dispatch slot's implementations on an exact type, for the solve. A slot whose owner is canonical (shared code's
+/// Base&lt;__Canon&gt;::Hit, IList&lt;__Canon&gt;::Add) is called on objects of exact types that are not canonical (Sub&lt;R3&gt;), and
+/// no exact type casts to a canonical form, so the compiler's dispatch (IReachHost.Resolve) finds nothing there: the slot is
+/// taken as each of the type's own bases or interfaces with the same canonical form has it (Base&lt;R3&gt;::Hit), as the shared
+/// code's vtable or interface call reaches it at run time.</summary>
+static class CanonDispatch
+{
+    public static IEnumerable<MethodDesc> Impls(IReachHost host, TypeDesc x, MethodDesc slot)
+    {
+        if (host.Resolve(x, slot) is { } impl) return [impl];
+        var owner = slot.OwningType;
+        if (owner is not InstantiatedType || !owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return [];
+        var kind = owner.IsCanonicalSubtype(CanonicalFormKind.Universal) ? CanonicalFormKind.Universal : CanonicalFormKind.Specific;
+        var def = owner.GetTypeDefinition();
+        var canon = owner.ConvertToCanonForm(kind);
+        List<MethodDesc>? r = null;
+        void Try(TypeDesc c)
+        {
+            if (c is not InstantiatedType it || c == owner || c.GetTypeDefinition() != def || c.ConvertToCanonForm(kind) != canon) return;
+            var s = c.Context.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), it);
+            if (slot.HasInstantiation) s = c.Context.GetInstantiatedMethod(s, slot.Instantiation);
+            if (host.Resolve(x, s) is { } m && !(r ??= []).Contains(m)) r.Add(m);
+        }
+        if (owner.IsInterface) foreach (var i in x.RuntimeInterfaces) Try(i);
+        else for (var b = x.BaseType; b != null; b = b.BaseType) Try(b);
+        return r ?? (IEnumerable<MethodDesc>)[];
+    }
 }
