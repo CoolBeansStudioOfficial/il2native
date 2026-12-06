@@ -77,7 +77,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **D1 `impl-4-univ`:** piece B (work/shift-4-univ 42f1182c); the three shift 6 sites
   (`coord/shift-4/20261206-025428-impl-4-univ.md`) as partial methods.
 - **D2 `impl-4-arrays`:** piece C's GetType commit with rank-generic md-array templates (design-lead-4's ruling
-  `coord/shift-4-arrays/20261206-025349-design-lead-4.md`), then step 2 (value arrays).
+  `coord/shift-4-arrays/20261206-025349-design-lead-4.md`), then step 2 (value arrays). The type-name parser is now impl-fixes' TypeInfo.GetTypeByName (work/gettype-generic; piece C's own parser was never pushed): extend it with md-array names, don't write another. Also measured by impl-fixes: any MakeArrayType costs about 56 KB in a program with no other array reflection, because made arrays of any reflectable element (delegate types included) make components cycle-capable and pull in the cycle runtime; narrow that by pattern.
 - **D3 `impl-4-dispatch`:** backlog `coord/backlog/20261206-024702-design-lead-4.md` (virtual call in shared code over
   a made type; f694).
 - **D4 `impl-4-pointers`:** backlog `coord/backlog/20261206-025459-impl-4-arrays.md` (Type.MakePointerType).
