@@ -112,7 +112,8 @@ public sealed class ProgramFacts : ISccpOracle
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
         var final = body;
-        if (facts != null)
+        // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
+        if (facts is { IsEmpty: false })
         {
             final = Imported(m, il, facts);
             if (log != null) Previous!.SetLog(log);

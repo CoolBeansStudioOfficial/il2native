@@ -64,6 +64,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
 
     public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
     {
+        DispatchFacts.Wired = true;   // (values' receiver cells are contributed: DispatchFacts.Contribute, UnknownReceiver)
         _host = host;
         _roots = roots;
         var p = host.ProgramFacts;
@@ -108,6 +109,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     static void Unknown(MethodDesc m, IDepSink sink)
     {
         sink.Contribute(new Cell('u', m), Val.Bottom);
+        DispatchFacts.UnknownReceiver(m, sink);
         int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
     }
@@ -243,6 +245,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (the facts: what ProgramFacts.Merge records, as contributions to the cells; the arguments from the final body)
         foreach (var (c, args) in meets)
             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
+        // (each dispatch's arguments, for the slot's implementations: DispatchFacts, values')
+        DispatchFacts.Contribute(s, u.Facts, sink);
         // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
         // ProgramFacts.Merge's native facts, on in the engine)
         if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
@@ -299,7 +303,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         {
             sink.Static(new MethodNode(impl), "implementation on " + t);
             sink.Add(new Cell('i', slot), impl);
-            Unknown(impl, sink);
+            // (the calls' arguments while every dispatch of the slot is a call the imports saw: DispatchFacts, values')
+            if (DispatchFacts.Arguments(slot, impl, facts, sink)) sink.Contribute(new Cell('u', impl), Val.Bottom);
+            else Unknown(impl, sink);
         }
     }
 

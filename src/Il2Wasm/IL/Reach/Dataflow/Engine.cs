@@ -148,7 +148,11 @@ public sealed class Engine
         var sw = Stopwatch.StartNew();
         if (_runs++ > 0) Resumes++;
         int before = _nodes.Count;
-        while (_queue.Count > 0) RunBatch();
+        // (ranges are on in the engine's meets: Val.EngineThread)
+        bool wasEngine = Val.EngineThread;
+        Val.EngineThread = true;
+        try { while (_queue.Count > 0) RunBatch(); }
+        finally { Val.EngineThread = wasEngine; }
         sw.Stop();
         Ticks += sw.ElapsedTicks;
         if (_o.Trace) Console.Error.WriteLine($"dataflow: run {_runs}: {_nodes.Count - before} nodes marked, {_nodes.Count} in all; {Batches} batches, {Processed} processed, {Redone} redone, {Cutoffs} cut off; {sw.ElapsedMilliseconds} ms");
