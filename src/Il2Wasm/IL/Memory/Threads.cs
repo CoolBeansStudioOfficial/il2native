@@ -191,20 +191,24 @@ public sealed class ThreadEscape : IThreadFacts
     }
 
     /// <summary>What a field (or static) holds, of declared type t, may be reached by two threads.</summary>
-    public bool MayShareField(FieldDesc f, TypeDesc t)
+    /// <summary>What the field holds, declared type t, may be shared. counts: for the count of a held value only (the old value's
+    /// release), where an immortal literal is skipped (<see cref="ImmortalToken"/>); the slot, lock, place and region decisions ask
+    /// without it, since other threads still write the slot.</summary>
+    public bool MayShareField(FieldDesc f, TypeDesc t, bool counts = false)
     {
         if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
-        if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t);
+        if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t, counts);
         return MayShare(_sol.FieldHolds(f), t);
     }
 
     /// <summary>What the elements of arrays of an element type hold (exact: those of an array of exactly that type), declared type t, may be shared.</summary>
-    public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t)
+    /// <summary>(counts: as <see cref="MayShareField"/>'s.)</summary>
+    public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t, bool counts = false)
     {
         if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
-        if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t);
+        if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t, counts);
         return MayShare(exact ? _sol.ElementsHoldExact(elementType) : _sol.ElementsHold(elementType), t);
     }
 
