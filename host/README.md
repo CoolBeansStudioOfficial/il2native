@@ -12,7 +12,7 @@ this repository:
 | Node | `run.mjs` (entry), `engine.mjs`, `fs.mjs`, `http.mjs` + `io.mjs` (+ `io-core.mjs`), `spawner.mjs` + `worker.mjs` | console, time, files (a directory of the machine as `/`), HTTP and WebSockets (Node's fetch and WebSocket), threads |
 | Browser | `web/run-module.mjs` (page), `web/module-worker.mjs`, `web/il2wasm-web.mjs`, `web/io-worker.mjs` (+ `io-core.mjs`), `web/vfs.mjs`, `web/server.mjs` | console, time, files in memory (packs), threads from a fixed pool, HTTP and WebSockets (the page's fetch and WebSocket; for a module on the page's own thread, see below) |
 | Browser page's main thread | `web/run-page.mjs`, `web/il2wasm-web.mjs` | a module with one thread driven by the page's event loop (below); console, time, the packages' host imports, HTTP and WebSockets (the page's fetch and WebSocket, `pageNet`) |
-| Godot | `godot-bridge.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | the `godot.*` imports (GodotSharp's `NativeFuncs`) |
+| Godot | `godot-bridge.mjs` + `table.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | stock GodotSharp's engine functions, handed to the game's `godotsharp_game_main_init` as a table of function pointers (tests/Godot/proof5_hello2d/README.md) |
 
 ## Threads: never start a thread from a busy worker
 

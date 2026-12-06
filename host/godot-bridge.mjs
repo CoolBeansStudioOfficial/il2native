@@ -1,7 +1,12 @@
-// The `godot.*` imports of a module built from Godot C# scripts (stock GodotSharp's NativeFuncs, as il2wasm compiles
-// them), over an engine that is not in the module's address space (SPEC section 10, proof 5). The engine's values
-// that live on the module's side (strings, string names, node paths) are kept here; everything that is the engine's
-// own (objects, method calls, singletons, printing) goes to a backend:
+// The engine's side of stock GodotSharp's boundary for a game compiled by il2wasm, over an engine that is not in the
+// module's address space (SPEC section 10, proof 5). The game's project is compiled as it is (its assembly, stock
+// GodotSharp.dll from NuGet, Godot's source generators); the module starts as stock Godot starts a NativeAOT game:
+// godotsharp_game_main_init (the game assembly's generated GodotPlugins.Game.Main) is handed the engine's functions as
+// a table of function pointers (NativeFuncs.UnmanagedCallbacks) and fills in the managed functions the engine calls
+// (Godot.Bridge.ManagedCallbacks). Both tables' layouts and wasm types come from the stock assembly
+// (tools/GodotAbi: godot-abi.json); the engine's functions enter the module's exported function table through
+// host/table.mjs. The engine's values that live on the module's side (strings, string names, node paths) are kept
+// here; everything that is the engine's own (objects, method calls, singletons, printing) goes to a backend:
 //
 //   backend.call(obj, cls, method, args, sig) -> value   a method bind's ptrcall: args and the result are JavaScript
 //                                                        values by their extension_api.json types (see read/write)
@@ -13,6 +18,8 @@
 // JavaScriptBridge and a GDScript proxy (host/web/godot-web.mjs), and the oracle's log replayed (host/godot-replay.mjs).
 // Each ptrcall and print is logged as the oracle's call log has it (tests/Godot/proof5_hello2d/Oracle/CallLog.cs).
 // No Node or browser API is used here: the file loads in both.
+
+import { addHostFunctions } from './table.mjs';
 
 const dv = (m) => new DataView(m.buffer);
 
@@ -45,8 +52,10 @@ export function signatures(api) {
 }
 
 export class GodotBoundary {
-  constructor(module, sigs, backend, out) {
+  /** abi: tools/GodotAbi's description of the two tables ({ unmanaged, managed }). */
+  constructor(module, sigs, backend, out, abi) {
     this.module = module;
+    this.abi = abi;
     this.sigs = sigs;        // Map or plain object of signatures
     this.backend = backend;
     this.out = out;          // { log(line) }
@@ -60,7 +69,18 @@ export class GodotBoundary {
     this.calls = 0;
   }
 
-  attach(instance, memory) { this.x = instance.exports; this.memory = memory; }
+  /** The module instantiated (and its init run): the engine's functions go into its function table. */
+  attach(instance, memory) {
+    this.x = instance.exports; this.memory = memory;
+    const fns = this.hostFunctions();
+    const indices = addHostFunctions(this.x.__indirect_function_table, this.abi.unmanaged.map((e) => ({ ...e, fn: fns[e.name] })));
+    // the table GodotSharp is handed (NativeFuncs.Initialize checks its size: one function pointer, 4 bytes, a field)
+    this.unmanagedSize = 4 * indices.length;
+    this.unmanaged = this.alloc(this.unmanagedSize);
+    indices.forEach((ix, i) => dv(this.memory).setUint32(this.unmanaged + 4 * i, ix, true));
+  }
+  alloc(n) { const p = this.x.il2wasm_native_alloc(n); if (!p) throw new Error('godot bridge: the module\'s heap is out of memory'); return p; }
+  free(p) { this.x.il2wasm_native_free(p); }
   sig(key) { return (this.sigs instanceof Map ? this.sigs.get(key) : this.sigs[key]) ?? null; }
   object(obj) { let o = this.objects.get(obj); if (!o) this.objects.set(obj, o = {}); return o; }
 
@@ -75,14 +95,14 @@ export class GodotBoundary {
   readPath(p) { return this.paths[dv(this.memory).getUint32(p, true)] ?? ''; }
   newString(text, dest) {
     const cps = [...text].map((c) => c.codePointAt(0));
-    const p = this.x.godot_alloc(4 * (cps.length + 1));
+    const p = this.alloc(4 * (cps.length + 1));
     const d = dv(this.memory);
     cps.forEach((c, i) => d.setUint32(p + 4 * i, c, true));
     d.setUint32(p + 4 * cps.length, 0, true);
     this.strings.set(p, text);
     d.setUint32(dest, p, true);
   }
-  freeString(p) { const a = dv(this.memory).getUint32(p, true); if (a) { this.strings.delete(a); this.x.godot_free(a); } }
+  freeString(p) { const a = dv(this.memory).getUint32(p, true); if (a) { this.strings.delete(a); this.free(a); } }
   readString(p) { const a = dv(this.memory).getUint32(p, true); return a === 0 ? '' : this.strings.get(a); }
 
   /** A value in ptrcall's encoding at p, as a JavaScript value: bool a boolean; int and enums a number; float a
@@ -142,8 +162,8 @@ export class GodotBoundary {
     return m.getUint32(p, true) === 0 ? 'null' : `<${type}>`;
   }
 
-  // ---- the imports ----
-  imports() {
+  // ---- the engine's functions (NativeFuncs.UnmanagedCallbacks, by name) ----
+  hostFunctions() {
     const g = {};
     const self = this;
     const d = () => dv(this.memory);
@@ -154,7 +174,7 @@ export class GodotBoundary {
       self.newString(s, dest);
     };
     g.godotsharp_string_size = (s) => { const t = self.readString(s); return BigInt(t === '' && u32(s) === 0 ? 0 : [...t].length + 1); };
-    g.godotsharp_string_destroy = (s) => { const a = u32(s); if (a) { self.strings.delete(a); self.x.godot_free(a); } };
+    g.godotsharp_string_destroy = (s) => { const a = u32(s); if (a) { self.strings.delete(a); self.free(a); } };
     g.godotsharp_string_name_new_from_string = (dest, s) => d().setUint32(dest, self.name(self.readString(s)), true);
     g.godotsharp_string_name_new_copy = (dest, src) => d().setUint32(dest, u32(src), true);
     g.godotsharp_string_name_as_string = (dest, n) => self.newString(self.readName(n), dest);
@@ -184,9 +204,9 @@ export class GodotBoundary {
     g.godotsharp_internal_unmanaged_instance_binding_create_managed = (obj, old) => {
       const o = self.object(obj);
       if (!o.binding) {
-        const p = self.x.godot_alloc(4); d().setUint32(p, self.name(self.backend.classOf(obj)), true);
-        o.binding = self.x.ScriptManagerBridge_CreateManagedForGodotObjectBinding(p, obj);
-        self.x.godot_free(p);
+        const p = self.alloc(4); d().setUint32(p, self.name(self.backend.classOf(obj)), true);
+        o.binding = self.mc.ScriptManagerBridge_CreateManagedForGodotObjectBinding(p, obj);
+        self.free(p);
       }
       return o.binding;
     };
@@ -200,8 +220,8 @@ export class GodotBoundary {
       self.backend.printError(`${e}${ds ? ' ' + ds : ''}\n   at: ${self.readString(fn)} (${self.readString(file)}:${line})`);
     };
     // anything else: not carried by this bridge yet
-    for (const imp of WebAssembly.Module.imports(this.module))
-      if (imp.module === 'godot' && !g[imp.name]) g[imp.name] = () => { throw new Error(`godot bridge: godot.${imp.name} is not implemented`); };
+    for (const e of this.abi.unmanaged)
+      if (!g[e.name]) g[e.name] = () => { throw new Error(`godot bridge: ${e.name} is not implemented`); };
     return g;
   }
 
@@ -220,32 +240,51 @@ export class GodotBoundary {
   }
 
   // ---- the engine's side: what a host tells the module ----
-  /** Stock GodotPlugins' start. The log starts here: stock Godot makes its start-up calls before the oracle's
-   * logger (in the game's assembly) is installed. */
-  initialize() {
-    if (!this.x.godot_initialize()) throw new Error('godot_initialize failed');
+  /** Stock Godot's start of a game's managed code (modules/mono/mono_gd/gd_mono.cpp, the NativeAOT path):
+   * godotsharp_game_main_init(dll handle, out ManagedCallbacks, the engine's table, its size), then
+   * GD_OnCoreApiAssemblyLoaded(debug). debug is the engine build's DEBUG_ENABLED: the oracle runs in the editor, a
+   * debug build. The log starts here: stock Godot makes its start-up calls before the oracle's logger (in the game's
+   * assembly) is installed. */
+  initialize({ debug = true } = {}) {
+    // (the engine's copy of ManagedCallbacks: filled in by the start, which itself already calls back through it, as
+    // stock Godot's engine does: GodotSharp's start-up asks for the managed side of engine singletons)
+    const names = this.abi.managed.map((e) => e.name);
+    const out = this.alloc(4 * names.length);
+    names.forEach((_, i) => dv(this.memory).setUint32(out + 4 * i, 0, true));
+    const table = this.x.__indirect_function_table, fns = new Map();
+    this.mc = {};
+    names.forEach((n, i) => Object.defineProperty(this.mc, n, { get: () => {
+      const ix = dv(this.memory).getUint32(out + 4 * i, true);
+      if (!ix) throw new Error(`godot bridge: ManagedCallbacks.${n} is not filled in yet`);
+      if (!fns.has(ix)) fns.set(ix, table.get(ix));
+      return fns.get(ix);
+    } }));
+    if (!this.x.godotsharp_game_main_init(0, out, this.unmanaged, this.unmanagedSize)) throw new Error('godotsharp_game_main_init failed');
+    this.mc.GD_OnCoreApiAssemblyLoaded(debug ? 1 : 0);
     this.logging = true;
   }
+  /** The engine's frame (CSharpLanguage::frame): pending continuations of the game's tasks. */
+  frame() { this.mc.ScriptManagerBridge_FrameCallback(); }
   /** The script at a res:// path: its handle. */
   script(path) {
     this.scripts ??= new Map();
     if (this.scripts.has(path)) return this.scripts.get(path);
     const script = this.nextOwn; this.nextOwn += 16;
-    const p = this.x.godot_alloc(4); this.newString(path, p);
-    const ok = this.x.ScriptManagerBridge_AddScriptBridge(script, p);
-    this.freeString(p); this.x.godot_free(p);
+    const p = this.alloc(4); this.newString(path, p);
+    const ok = this.mc.ScriptManagerBridge_AddScriptBridge(script, p);
+    this.freeString(p); this.free(p);
     if (!ok) throw new Error('no script at ' + path);
     this.scripts.set(path, script);
     return script;
   }
   /** A script's instance on an engine object. */
   createInstance(scriptPath, obj) {
-    if (!this.x.ScriptManagerBridge_CreateManagedForGodotObjectScriptInstance(this.script(scriptPath), obj, 0, 0)) throw new Error('script instance not created: ' + scriptPath);
+    if (!this.mc.ScriptManagerBridge_CreateManagedForGodotObjectScriptInstance(this.script(scriptPath), obj, 0, 0)) throw new Error('script instance not created: ' + scriptPath);
     return this.objects.get(obj)?.handle ?? 0;
   }
   // a Variant in the module's memory from a JavaScript value: { type, value } or a boolean, a number (a float) or a string
   variant(v) {
-    const p = this.x.godot_alloc(24), m = dv(this.memory);
+    const p = this.alloc(24), m = dv(this.memory);
     m.setBigUint64(p, 0n, true); m.setBigUint64(p + 8, 0n, true); m.setBigUint64(p + 16, 0n, true);
     const t = v?.type ?? (typeof v === 'boolean' ? VARIANT.BOOL : typeof v === 'number' ? VARIANT.FLOAT : typeof v === 'string' ? VARIANT.STRING : VARIANT.NIL);
     const val = v?.type !== undefined ? v.value : v;
@@ -260,44 +299,43 @@ export class GodotBoundary {
   }
   freeVariant(p) {
     const m = dv(this.memory);
-    if (m.getUint32(p, true) === VARIANT.STRING) { const a = m.getUint32(p + 8, true); if (a) { this.strings.delete(a); this.x.godot_free(a); } }
-    this.x.godot_free(p);
+    if (m.getUint32(p, true) === VARIANT.STRING) { const a = m.getUint32(p + 8, true); if (a) { this.strings.delete(a); this.free(a); } }
+    this.free(p);
   }
   /** Sets a script property of the instance on obj (the scene's value of an exported field): whether it has it. */
   setProperty(obj, name, value) {
     const handle = this.objects.get(obj)?.handle;
     if (!handle) return false;
-    const n = this.x.godot_alloc(4), v = this.variant(value);
+    const n = this.alloc(4), v = this.variant(value);
     dv(this.memory).setUint32(n, this.name(name), true);
-    const r = this.x.CSharpInstanceBridge_Set(handle, n, v);
-    this.freeVariant(v); this.x.godot_free(n);
+    const r = this.mc.CSharpInstanceBridge_Set(handle, n, v);
+    this.freeVariant(v); this.free(n);
     return r !== 0;
   }
   /** Calls a method of the script instance on obj (_ready, _process...): whether the script has it. */
   callMethod(obj, method, args = []) {
     const handle = this.objects.get(obj)?.handle;
     if (!handle) return false;
-    const x = this.x;
-    this.scratch ??= { callError: x.godot_alloc(12), ret: x.godot_alloc(24), name: x.godot_alloc(4), argv: x.godot_alloc(4 * 8) };
+    this.scratch ??= { callError: this.alloc(12), ret: this.alloc(24), name: this.alloc(4), argv: this.alloc(4 * 8) };
     const s = this.scratch, vs = args.map((a) => this.variant(a));
     let m = dv(this.memory);
     m.setUint32(s.name, this.name(method), true);
     vs.forEach((v, i) => m.setUint32(s.argv + 4 * i, v, true));
     m.setBigUint64(s.ret, 0n, true);
-    const r = x.CSharpInstanceBridge_Call(handle, s.name, vs.length ? s.argv : 0, vs.length, s.callError, s.ret);
+    const r = this.mc.CSharpInstanceBridge_Call(handle, s.name, vs.length ? s.argv : 0, vs.length, s.callError, s.ret);
     vs.forEach((v) => this.freeVariant(v));
     return r !== 0;
   }
   hasMethod(obj, method) {
     const handle = this.objects.get(obj)?.handle;
     if (!handle) return false;
-    const n = this.x.godot_alloc(4);
+    const n = this.alloc(4);
     dv(this.memory).setUint32(n, this.name(method), true);
-    const r = this.x.CSharpInstanceBridge_HasMethodUnknownParams(handle, n);
-    this.x.godot_free(n);
+    const r = this.mc.CSharpInstanceBridge_HasMethodUnknownParams(handle, n);
+    this.free(n);
     return r !== 0;
   }
-  shutdown() { this.x.DisposablesTracker_OnGodotShuttingDown(); }
+  shutdown() { this.mc.DisposablesTracker_OnGodotShuttingDown(); }
 }
 
 /** A call-log line as it is compared: what depends on where the runtime's sources were built is left out (the

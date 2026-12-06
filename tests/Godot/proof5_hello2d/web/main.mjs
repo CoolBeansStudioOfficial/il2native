@@ -56,6 +56,7 @@ async function play(wasm) {
   status('starting the engine');
   result.wasm = wasm;
   const sigs = await (await fetch('toolchain/signatures.json')).json();
+  const abi = await (await fetch('toolchain/godot-abi.json')).json();
   const module = await WebAssembly.compile(wasm);
   const limits = memoryLimits(wasm);
   let ended;
@@ -69,9 +70,9 @@ async function play(wasm) {
     failed: (e) => { result.error ??= String(e?.stack ?? e); },
     ended: () => ended(),
   };
-  const game = await attachGame(module, sigs, out, async (godot) => {
+  const game = await attachGame(module, sigs, abi, out, async () => {
     const memory = new WebAssembly.Memory({ initial: limits.initial, maximum: limits.maximum, shared: true });
-    const instance = await WebAssembly.instantiate(module, { env: { memory }, il2wasm: webImports(module, () => memory, out, {}), godot });
+    const instance = await WebAssembly.instantiate(module, { env: { memory }, il2wasm: webImports(module, () => memory, out, {}) });
     return { instance, memory };
   });
   const config = await (await fetch('godot/config.json')).json();
@@ -92,6 +93,7 @@ async function play(wasm) {
   result.log = game.log;
   result.calls = game.bridge.calls;
   result.rounds = game.backend.round;
+  result.frames = game.frames.slice(1); // (the first entry: the start, before the first frame)
   // stock Godot .NET's log of the same input (the site has a copy): the verdict on the page, for a person watching
   // (check/browser.mjs compares again on its own side)
   const oracle = await fetch(drive === 'panic' ? 'oracle-calls-panic.txt' : 'oracle-calls.txt');
