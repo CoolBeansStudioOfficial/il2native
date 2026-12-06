@@ -74,6 +74,8 @@ static class ReflectChecks
             c.True("794 a DAM generic parameter: its instantiation is a node", methodsG1 != null);
             c.True("794 a DAM generic parameter keeps the argument's public methods and its constructor", Marked(x, M(g1, "Hello")) && Marked(x, M(g1, "Twice")) && Marked(x, M(g1, ".ctor")) && x.R.IsMarked(new ConstructedNode(g1)));
             c.True("794 a reflected method's arguments are not known", x.R.Value(new Cell('a', M(g1, "Twice"), 1)).State == Val.S.Bottom);
+            var toString = M(W(x, WellKnownType.Object), "ToString");
+            c.True("794 a reflected virtual method's slot has no dispatch facts (Invoke dispatches it with arguments no call site holds)", x.R.Value(new Cell('v', toString)).State == Val.S.Bottom);
             c.True("794 a field reflection can write has no value fact", x.R.Value(new Cell('f', w.GetFields().First(f => f.GetName() == "Flag"))).State == Val.S.Bottom
                 && x.R.Value(new Cell('w', w.GetFields().First(f => f.GetName() == "Count"))).State == Val.S.Bottom);
             mine.AddRange(Mine(x));
@@ -114,6 +116,8 @@ static class ReflectChecks
             c.True("797 an argument chosen at run time: each it can be", Made(Inst(x, box, W(x, WellKnownType.Int64))) && Made(Inst(x, box, W(x, WellKnownType.String))));
             c.True("797 two arguments, and a definition and argument passed in", Made(Inst(x, pair, W(x, WellKnownType.Byte), W(x, WellKnownType.Char))) && Made(Inst(x, box, W(x, WellKnownType.Double))));
             c.True("797 Activator makes the made types: constructed, their overrides reached", x.R.IsMarked(new ConstructedNode(Inst(x, box, W(x, WellKnownType.Int64)))) && Marked(x, M(Inst(x, box, W(x, WellKnownType.Int64)), "ToString")));
+            var typeId = M(T(x, "RuntimeType", "System"), "get_TypeId");
+            c.True("797 the activation switch takes the Type's id: RuntimeType.get_TypeId, its receiver not known", Marked(x, typeId) && x.R.Value(new Cell('a', typeId, 0)).State == Val.S.Bottom);
             c.True("797 an argument the flow cannot follow: the open definition", x.R.IsMarked(new OpenGenericNode(box)) && !x.R.IsMarked(new OpenGenericNode(pair)));
             mine.AddRange(Mine(x));
             var sw = new StringWriter(); x.R.WriteGraph(sw); graph1 = sw.ToString();
