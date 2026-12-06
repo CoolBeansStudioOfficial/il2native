@@ -33,7 +33,16 @@ public readonly struct Val : IEquatable<Val>
     /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time
     /// (docs/SIZE-HELLO.md 7.7); IL2WASM_NO_RANGES=1 keeps them off.</summary>
     public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
-    public static readonly bool NoRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1" || Environment.GetEnvironmentVariable("IL2WASM_RANGES") != "1";
+    /// <summary>Ranges are off for the rounds unless IL2WASM_RANGES=1; inside the dataflow engine they are on
+    /// (docs/design/SHIFT-6.md 2.2, 4.4: their cost was rounds, not the analysis): on a thread processing a node
+    /// (RoundFacts.Current) or marked as the engine's (<see cref="EngineThread"/>, its replay). IL2WASM_NO_RANGES=1: off
+    /// everywhere.</summary>
+    public static bool NoRanges => s_noRanges || s_roundsNoRanges && !t_engine && RoundFacts.Current == null;
+    static readonly bool s_noRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1";
+    static readonly bool s_roundsNoRanges = Environment.GetEnvironmentVariable("IL2WASM_RANGES") != "1";
+    [ThreadStatic] static bool t_engine;
+    /// <summary>This thread meets the dataflow engine's cells (Engine.Run sets it around its loop), so ranges are on.</summary>
+    public static bool EngineThread { get => t_engine; set => t_engine = value; }
     public bool IsConst => State == S.Const;
     /// <summary>An integer constant or range: its ends.</summary>
     public bool IsInt(out long lo, out long hi)
@@ -100,7 +109,8 @@ public sealed class Sccp
     /// the frame) or a struct argument's storage: anything. IL2WASM_NO_VAR_VALUES=1: anything.</summary>
     readonly Dictionary<int, List<Node>> _varLoads = new();
     readonly Dictionary<int, List<Node>> _varStores = new();
-    static readonly bool s_noVarValues = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
+    readonly bool _noVarValues = Val.NoRanges || s_noVarValuesEnv;
+    static readonly bool s_noVarValuesEnv = Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
 
     static readonly bool s_noExactBox = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_BOX") == "1";
 
@@ -121,7 +131,7 @@ public sealed class Sccp
     {
         var x = n.A[i];
         var v = ValueOf(x);
-        if (s_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
+        if (_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
         if (n.Op == Opc.Phi) return i < b.Preds.Count ? Refined(x, v, b.Preds[i], b) : v;
         return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
     }
@@ -129,7 +139,8 @@ public sealed class Sccp
     /// <summary>IL2WASM_NO_TYPE_OBJECTS=1: a Type object or a literal is only a non-null reference (no GetType and
     /// FullName folds).</summary>
     internal static readonly bool s_noTypeObjects = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_OBJECTS") == "1";
-    static readonly bool s_noRefine = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
+    readonly bool _noRefine = Val.NoRanges || s_noRefineEnv;
+    static readonly bool s_noRefineEnv = Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
     HashSet<Block>? _regionEntries;
 
     /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
@@ -211,12 +222,37 @@ public sealed class Sccp
     public static ImportFacts? Facts(Body body, Sccp s)
     {
         var f = new ImportFacts();
+        bool engine = RoundFacts.Current != null && !s_noCastFacts;
+        bool sites = RoundFacts.Current != null && !Dataflow.DispatchFacts.Off;
         foreach (var b in body.Blocks)
         {
             if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
             if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && s.Taken(b) is int i && b.Succs.Distinct().Count() > 1) f.BranchTo[b.ILStart] = b.Succs[i].ILStart;
+            // (the engine: a branch whose condition is Top runs neither way yet, ImportFacts.NoWay)
+            else if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && RoundFacts.Current != null && s.ValueOf(t.A[0]).State == Val.S.Top) f.BranchTo[b.ILStart] = ImportFacts.NoWay;
             foreach (var n in b.Code)
-                if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
+                if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.ILOffset >= 0 && n.X is TypeDesc ct && CastProven(s.Operand(n, 0), ct))
+                {
+                    f.Casts.Add(n.ILOffset);
+                    CastObserver?.Invoke(body.Method, n.ILOffset, true);
+                    if (Trace) Console.Error.WriteLine($"values: cast proved in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {ct}");
+                }
+                else if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.X is TypeDesc kt && (Trace || CastObserver != null))
+                {
+                    CastObserver?.Invoke(body.Method, n.ILOffset, false);
+                    if (Trace) Console.Error.WriteLine($"values: cast kept in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {kt}");
+                }
+                // (the engine: the value behind the receiver of a primitive's method; ReceiverValue)
+                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc pm && IsPrimitiveMethod(pm) && n.A.Length > 0)
+                    f.Receivers.Add((pm, s.Pointee(n.A[0])));
+                // (the engine: a dispatch's arguments, passed on to the slot's implementations; Dataflow/TypeSets.cs)
+                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc slot)
+                {
+                    var a = new Val[n.A.Length];
+                    for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
+                    f.Sites.Add((slot, a));
+                }
+                else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
                 // (a call whose value is a known object: the Type object of a type, a string)
                 else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
@@ -226,11 +262,111 @@ public sealed class Sccp
                 {
                     var vals = new Val[n.A.Length - 1];
                     bool any = false;
-                    for (int k = 1; k < n.A.Length; k++) { vals[k - 1] = s.Operand(n, k); any |= vals[k - 1].Type != null; }
+                    // (in the engine also a value that is Top (no contribution yet) or null: the format lowering takes it as a null
+                    // hole, so it only gains code as the value descends; docs/design/SHIFT-6.md 2.2, shift-6-idioms DECISION 23:36)
+                    for (int k = 1; k < n.A.Length; k++)
+                    {
+                        vals[k - 1] = s.Operand(n, k);
+                        any |= vals[k - 1].Type != null || (RoundFacts.Current != null && (vals[k - 1].State == Val.S.Top || vals[k - 1].Equals(Val.Null)));
+                    }
                     if (any) f.FormatArgs[n.ILOffset] = vals;
                 }
         }
-        return f.IsEmpty ? null : f;
+        return f.IsEmpty && f.Sites.Count == 0 && f.Receivers.Count == 0 ? null : f;
+    }
+
+    /// <summary>IL2WASM_VALUES_TRACE=1: what the engine's facts prove (casts, dispatch arguments), on stderr.</summary>
+    /// <summary>Tests (ValuesDataflowChecks): each engine solve's verdict on a castclass/isinst, (method, IL offset, proved).</summary>
+    public static Action<MethodDesc, int, bool>? CastObserver;
+    internal static readonly bool Trace = Environment.GetEnvironmentVariable("IL2WASM_VALUES_TRACE") == "1";
+    /// <summary>IL2WASM_NO_CAST_FACTS=1: the engine proves no cast.</summary>
+    static readonly bool s_noCastFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_FACTS") == "1";
+
+    /// <summary>A cast to t of a value with this fact succeeds without a test: the value is null, or an object of a type
+    /// that converts to t (an exact type, or null-or-that-type); or Top, read as the optimistic end (no value has reached
+    /// the cast yet: as values arrive the fact can only fail, which brings the test back, more code, never less).
+    /// Not across shared generic code (a canonical type stands for many).</summary>
+    public static bool CastProven(Val v, TypeDesc t)
+    {
+        if (v.State == Val.S.Top || v.Equals(Val.Null)) return true;
+        if (v.Type is not { } vt || v.State is not (Val.S.NonNull or Val.S.Typed) || v.Obj != null) return false;
+        if (t.IsNullable || vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
+        if (vt.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        return vt.CanCastTo(t);
+    }
+
+    /// <summary>An instance method of a primitive (int, char, bool, ...: readonly structs, whose methods never write their
+    /// value through this): its receiver is an address, and the value behind it is a fact of its own, the cell ('a', m, -1)
+    /// (the dataflow engine only; DispatchFacts contributes it). `value.ToString(provider)` in TextWriter.Write(int) is
+    /// one: the 42 of Console.WriteLine(42) reaches Number.FormatInt32 through it (docs/design/SHIFT-6.md 1.2).</summary>
+    internal static bool IsPrimitiveMethod(MethodDesc m) => !m.Signature.IsStatic && m.OwningType is MetadataType { IsPrimitive: true, IsEnum: false } o
+        && o.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute");
+
+    /// <summary>The engine reads ('a', m, -1) for a load of a primitive's value field through this (null: not that load).</summary>
+    Val? ReceiverField(Node n)
+    {
+        if (RoundFacts.Current == null || Dataflow.DispatchFacts.Off || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
+        var m = _body.Method;
+        if (!IsPrimitiveMethod(m)) return null;
+        // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)
+        if (n.Op == Opc.LdFld ? n.X is not FieldDesc { IsStatic: false } f || f.OwningType != m.OwningType : n.Type != m.OwningType) return null;
+        var v = _oracle.Arg(_body, -1);
+        if (Trace) Console.Error.WriteLine($"values: {m} reads its receiver: {v}");
+        return v;
+    }
+
+    /// <summary>The value at an address passed as a primitive method's receiver: a variable whose address goes only to such
+    /// calls (so nothing writes it but its stores), or this method's own receiver passed on; Bottom otherwise.</summary>
+    Val Pointee(Node addr)
+    {
+        if (addr is { Op: Opc.Arg, I: 0 } && IsPrimitiveMethod(_body.Method)) return _oracle.Arg(_body, -1);
+        if (addr.Op != Opc.LocA || addr.I < 0 || addr.I >= _body.Vars.Count) return Val.Bottom;
+        int slot = (int)addr.I;
+        var v = _body.Vars[slot];
+        if (!AddressOnlyToPrimitives(slot)) return Val.Bottom;
+        // (an argument's own storage starts as the argument; a local as zero; then every store that can run)
+        // (the copy of an address-taken argument into its frame slot, Importer, is such a first store)
+        var val = v.ArgIndex >= 0 ? _oracle.Arg(_body, v.ArgIndex) : StoredFirst(slot, Opc.LocA) ? Val.Top : Val.Of(0);
+        if (_varStores.TryGetValue(slot, out var sts))
+            foreach (var st in sts)
+                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) val = Val.Meet(val, Operand(st, 0));
+        return val;
+    }
+
+    /// <summary>Whether an integer variable's address goes only to primitives' methods as their receiver (readonly: they never
+    /// write through it), so that nothing writes the variable but its own stores.</summary>
+    bool AddressOnlyToPrimitives(int slot)
+    {
+        if (_body.Vars[slot].Kind is not (VK.I32 or VK.I64)) return false;
+        foreach (var b in _body.Blocks)
+            foreach (var x in b.Phis.Concat(b.Code))
+            {
+                if (x.Op != Opc.LocA || x.I != slot || !_uses.TryGetValue(x, out var us)) continue;
+                foreach (var u in us)
+                    if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x && !u.A.Skip(1).Contains(x))) return false;
+            }
+        return true;
+    }
+
+    /// <summary>Whether a variable is stored in the entry block before any use of it there (a load, or its address: use), so
+    /// that its zero start is never seen: every path from the entry passes the store first. (The engine only: the rounds keep
+    /// their zero start, so the default build is unchanged.)</summary>
+    bool StoredFirst(int slot, Opc use)
+    {
+        if (_body.Blocks.Count == 0) return false;
+        // (the entry's straight line: each block the only successor of the one before, and that one its only predecessor)
+        var b = _body.Blocks[0];
+        for (var seen = new HashSet<Block>(); seen.Add(b); b = b.Succs[0])
+        {
+            if (b.Phis.Count > 0) return false;
+            foreach (var x in b.Code)
+            {
+                if ((x.Op == use || x.Op is Opc.LocA or Opc.VarLd) && x.I == slot) return false;
+                if (x.Op == Opc.VarSt && x.I == slot) return true;
+            }
+            if (b.Succs.Count != 1 || b.Succs[0].Preds.Count != 1) return false;
+        }
+        return false;
     }
 
     void Run()
@@ -324,7 +460,8 @@ public sealed class Sccp
             case Opc.LdNull: return Val.Null;
             // (a box of a Nullable<T> without a value is null)
             // (a box of a value type is an object of exactly that type; IL2WASM_NO_EXACT_BOX=1: only not null)
-            case Opc.Box: return n.X is TypeDesc bt && bt.IsNullable || n.Type is { IsNullable: true } ? Val.Bottom
+            // (a box of __UniversalCanon may be null, like a Nullable's: shift 4's universal code, coord/shift-4-univ 01:49)
+            case Opc.Box: return n.X is TypeDesc bt && (bt.IsNullable || bt == bt.Context.UniversalCanonType) || n.Type is { IsNullable: true } ? Val.Bottom
                 : !s_noExactBox && n.X is TypeDesc { IsValueType: true } vt && !vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? Val.Exact(vt) : Val.NonNull;
             case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
             case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);
@@ -362,7 +499,8 @@ public sealed class Sccp
             }
             case Opc.VarLd: return VarValue((int)n.I);
             case Opc.LdSFld: return _oracle.StaticField(n);
-            case Opc.LdFld: return _oracle.InstanceField(n);
+            case Opc.LdFld: return ReceiverField(n) is { } rv ? rv : _oracle.InstanceField(n);
+            case Opc.LdInd: return ReceiverField(n) ?? Val.Bottom;
             case Opc.Call:
             {
                 var args = new Val[n.A.Length];
@@ -377,13 +515,15 @@ public sealed class Sccp
 
     Val VarValue(int slot)
     {
-        if (s_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
+        if (_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
         var var = _body.Vars[slot];
-        if (var.InFrame || var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
+        if (var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
+        // (a variable in the frame: its address taken. The engine follows one whose address only primitives' methods read)
+        if (var.InFrame && !(RoundFacts.Current != null && !Dataflow.DispatchFacts.Off && AddressOnlyToPrimitives(slot))) return Val.Bottom;
         // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start
         // with; a local starts as zero)
         bool isArg = _varStores.TryGetValue(slot, out var first) && first.Any(st => st.A.Length > 0 && st.A[0].Op == Opc.Arg && _blockOf[st] == _body.Blocks[0]);
-        var v = isArg ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
+        var v = isArg || RoundFacts.Current != null && StoredFirst(slot, Opc.VarLd) ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
         if (_varStores.TryGetValue(slot, out var sts))
             foreach (var st in sts)
                 if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));
