@@ -95,11 +95,27 @@ public sealed partial class ProgramSolution
     {
         if (s_noRootSpans || _tokMode || call.A.Length == 0 || !IsRef(call.A[0])) return null;
         if (!ElementArithmetic(callee, callee) || callee.Signature[0] is not ByRefType { ParameterType: var et } || Kinds.Of(et) != VK.Ref) return null;
-        return addrOf(call.A[0]) is { } inner ? BlockKeys(inner) : null;
+        return addrOf(call.A[0]) is { } inner ? BlockKeys(inner, ForwardMove(callee, call)) : null;
+    }
+
+    static readonly bool s_noForwardSiblings = Environment.GetEnvironmentVariable("IL2WASM_NO_FORWARD_SIBLINGS") == "1";
+
+    /// <summary>An element move that can only go forward from its ref: Unsafe.Add or AddByteOffset whose ref is a span's start
+    /// (a load of Span&lt;T&gt;._reference or ReadOnlySpan&lt;T&gt;._reference: a span's index and its slices' starts are unsigned, never
+    /// below the start), or whose offset is a constant of 0 or more. Subtract, a negative or unknown offset from any other ref: not
+    /// forward. IL2WASM_NO_FORWARD_SIBLINGS=1: never forward (the full set of same-typed fields, the rule before).</summary>
+    static bool ForwardMove(MethodDesc callee, Node call)
+    {
+        if (s_noForwardSiblings || callee.GetName() is not ("Add" or "AddByteOffset") || call.A.Length != 2) return false;
+        if (call.A[0] is { Op: Opc.LdFld, X: FieldDesc rf } && rf.GetName() == "_reference" && rf.OwningType is MetadataType st
+            && st.GetName() is "Span`1" or "ReadOnlySpan`1" && st.GetNamespace() == "System") return true;
+        var off = call.A[1];
+        while (off.Op == Opc.Conv && off.A.Length == 1) off = off.A[0];
+        return off.Op == Opc.Const && off.I is >= 0 and <= int.MaxValue;
     }
 
     /// <summary>The keys of the blocks an address set names (an element moved on stays in its block); null: one key is not a block.</summary>
-    IdSet? BlockKeys(IdSet keys)
+    IdSet? BlockKeys(IdSet keys, bool forward)
     {
         if (keys.IsEmpty) return keys;
         var ids = new List<int>();
@@ -115,16 +131,27 @@ public sealed partial class ProgramSolution
                 case KeyKind.Field or KeyKind.Static when key.Target is FieldDesc f:
                     ids.Add(k);
                     if (InlineElementField(f.FieldType) is { } ef) { ids.Add(Keys.Intern(FKey(ef))); break; }
-                    // (a span over a field: the owner's other fields of the same type, which a span of several fields may also name)
+                    // (a span over a field: the owner's other fields of the same type, which a span of several fields may also name; a
+                    // forward move (ForwardMove) only those of an instance field at or after f's offset in our layout, where element
+                    // arithmetic over the object lands; a static, or an offset the layout cannot give: every one of them)
                     if (f.OwningType is MetadataType owner)
+                    {
+                        int at = forward && !f.IsStatic ? OffsetOrMinus(f) : -1;
                         foreach (var g in owner.GetFields())
-                            if (g.IsStatic == f.IsStatic && g != f && g.FieldType == f.FieldType) ids.Add(Keys.Intern(FKey(g)));
+                            if (g.IsStatic == f.IsStatic && g != f && g.FieldType == f.FieldType && (at < 0 || OffsetOrMinus(g) is var go && (go < 0 || go >= at)))
+                                ids.Add(Keys.Intern(FKey(g)));
+                    }
                     break;
                 default: return null;
             }
         }
         return Pool.Of(ids);
     }
+
+    /// <summary>An instance field's offset in our layout (FieldDesc.Offset, as Types/IlContext.FieldOffset reads it), or -1 when the
+    /// layout cannot give one: LayoutInt.Indeterminate, the offset of a field after a field whose size depends on a shared type
+    /// argument. Any other failure of the layout is the layout's error and is not caught.</summary>
+    static int OffsetOrMinus(FieldDesc f) => f.Offset is var o && o.IsIndeterminate ? -1 : o.AsInt;
 
     static readonly bool s_noEscapeSiblings = Environment.GetEnvironmentVariable("IL2WASM_NO_ESCAPE_SIBLINGS") == "1";
 
