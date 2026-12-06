@@ -586,7 +586,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         if (DamMasks(x) is not { } masks) return;
         var inst = x is TypeDesc t ? t.Instantiation : ((MethodDesc)x).Instantiation;
         for (int i = 0; i < masks.Length && i < inst.Length; i++)
-            if (masks[i] != 0) Dam(inst[i], masks[i], "annotated generic parameter of " + x, sink);
+            // (a canonical argument stands for any type, made ones included: the queries of any type, never those of __Canon)
+            if (masks[i] != 0) Dam(GenericsSource.Canonical(inst[i]) ? null : inst[i], masks[i], "annotated generic parameter of " + x, sink);
     }
 
     // ------------------------------------------------------------------ annotations

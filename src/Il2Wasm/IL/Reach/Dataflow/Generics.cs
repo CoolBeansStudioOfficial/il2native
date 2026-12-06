@@ -78,8 +78,10 @@ public sealed class GenericsSource : IDependencySource
         if (st.UpTo < all.Count)
         {
             var owner = slot.OwningType;
+            // (a canonical owner filters as object, design-lead-6 DECISION 2026-12-06 00:21: no narrowing by CanCastTo; Resolve decides)
+            bool canon = Canonical(owner);
             foreach (var x in all.Skip(st.UpTo))
-                if (x is TypeDesc t && t.CanCastTo(owner) && _host.Resolve(t, slot) is { } impl) st.Impls.Add((t, impl));
+                if (x is TypeDesc t && (canon || t.CanCastTo(owner)) && _host.Resolve(t, slot) is { } impl) st.Impls.Add((t, impl));
             _gvms[g] = st = (all.Count, st.Impls);
         }
         var cell = new Cell('i', slot);
@@ -93,6 +95,10 @@ public sealed class GenericsSource : IDependencySource
             sink.Contribute(new Cell('u', impl), Val.Bottom);
         }
     }
+
+    /// <summary>A canonical form (__Canon, __UniversalCanon) or a type over one: it stands for types made at run time too, so no
+    /// compile-time set is complete for it and a filter by it is identity (design-lead-6 DECISION 2026-12-06 00:21/00:22).</summary>
+    public static bool Canonical(TypeDesc t) => t is CanonBaseType || t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     /// <summary>The generic part of an import: the dictionary dependencies of generic code, through shift 4's source (MethodSource
     /// declares each generic virtual call a GvmUseNode).</summary>
