@@ -102,6 +102,8 @@ public sealed partial class IlCompiler : IReachHost
 
     DispatchIndex.Defs IReachHost.DispatchDefs => _dispatchDefs;
 
+    bool IReachHost.FinalRound => FinalRound;
+
     /// <summary>A method's plan, between the solve and lowering (section 1.2's per-method phase). The naive plan
     /// (Ir/Ownership.cs) only with IL2WASM_MEM_NAIVE=1; the planner is the default; IL2WASM_MEM_NAIVE=1 always means the naive
     /// plan (the baseline the removal share is measured against).</summary>

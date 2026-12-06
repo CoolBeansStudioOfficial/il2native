@@ -459,6 +459,7 @@ public sealed partial class IlCompiler
     /// <summary>Marshal.PtrToStringUTF8(IntPtr) or PtrToStringUni(IntPtr): the overload of one parameter.</summary>
     MethodDesc StringConverter(string name)
     {
+        CheckLoweringCall("System.Runtime.InteropServices", "Marshal", name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("Marshal"));
         return t.GetMethods().First(x => x.GetName() == name && x.Signature.Length == 1);
     }

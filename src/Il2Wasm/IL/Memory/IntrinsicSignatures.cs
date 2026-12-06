@@ -96,7 +96,9 @@ public static class IntrinsicSignatures
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
             + "Rt.DeadlockDump Rt.GcStress Rt.MemStatsOn Rt.CanonOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
             + "Rt.NoPlainParents Rt.NoPlainParts Rt.PlainPartsBreak Rt.NoNodePath Rt.NodePathBreak Rt.NoDyingUp Rt.NoDyingNote "
-            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk Rt.StateWanted"),
+            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk Rt.StateWanted "
+            // (Monitor.Mono.cs: the old monitor switch; a lock elision's per-site answer, Lower/MonitorElision.cs)
+            + "Rt.OldMonitor Rt.LocalLock"),
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock "
@@ -110,7 +112,7 @@ public static class IntrinsicSignatures
         // finalizer)
         (Pure, "Rt.ArenaClearObject Rt.ArrayGrow Rt.MoveRefs Rt.ReleaseThreadStatics Rt.FinSwap Rt.WeakDying Rt.PartWeak Rt.ArenaFreeObject Rt.ArenaFinalizeObject"),
         // runs code the compiler does not see as an edge: first-chance handlers, a delegate
-        (RunsCode, "Rt.FirstChance Rt.DynamicInvokeRaw Rt.DynamicArguments"),
+        (RunsCode, "Rt.DynamicInvokeRaw Rt.DynamicArguments"),
         // ---- Atomic (15): through ref int / ref long
         (Pure, "Atomic.Load32 Atomic.Load64 Atomic.Fence Atomic.Notify"),
         (RefSlot, "Atomic.Store32 Atomic.Add32 Atomic.Exchange32 Atomic.CompareExchange32 Atomic.CountAdd32 Atomic.CountCompareExchange32 "
@@ -182,6 +184,12 @@ public static class IntrinsicSignatures
     public static bool WritesThroughFirstRef(MethodDesc m) => Of(m).Writes == IntrinsicWrites.RefSlot;
     /// <summary>The block moves and fills over bytes (SpanHelpers.Memmove, memmove, memset): they write the memory their first argument names.</summary>
     public static bool IsRawBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t && t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset";
+
+    /// <summary>The block copies and fills whose first argument is the destination (Unsafe.CopyBlock, InitBlock, Copy;
+    /// SpanHelpers.Memmove, memset): SHIFT-2 wiring (1) places them by that address (MethodSummary.RawTargetOf).</summary>
+    public static bool IsBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t
+        && (t.GetNamespace() == "System.Runtime.CompilerServices" && t.GetName() == "Unsafe" && m.GetName() is "Copy" or "CopyBlock" or "CopyBlockUnaligned" or "InitBlock" or "InitBlockUnaligned"
+            || t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset");
 
     public static IntrinsicSignature Of(MethodDesc m)
     {

@@ -19,6 +19,33 @@ The solver does not solve the body. It takes these effects instead:
 | `Rt.Free`, `Rt.FreeObject`, `Rt.FreeFixed` | Runtime.cs | They give a dead block back to the heap. |
 | `RuntimeType.FromId`, `RuntimeType.ByRefOf` | Type.Il2Wasm.cs | They fill only `s_byId`, `s_byRef` and `s_retired`, the type's tables of immortal type objects. No code outside that file names these tables. A table replaced by a bigger one is kept, and an entry once set is never replaced. |
 
+## `[Il2Wasm.Runtime.ImmortalInstances]`: classes whose every instance is immortal
+
+Unlike the contracts above, this one is proven, not taken on trust (Memory/ImmortalInstances.cs). Every `newobj` of a
+marked class goes through a `[MakesImmortal]` method (whose body the compiler checks is
+`Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`), or stores the -1 itself as its next statement. The one exception
+is a constructor that always throws. The constructors along the class's chain must not leak `this`, and no code may
+reinterpret a value as a marked class (`Unsafe.As`, `AsRef`). A site that breaks any of these fails the build.
+`MemberwiseClone`, `RuntimeHelpers.GetUninitializedObject` and reflection's `rt.create_instance` store the -1 in what they
+make when the type's flags2 has 512. The compiler then counts no value that can only be such an instance, puts the class
+in no cycle group, and never share-counts it because of one. Each of these consumers has its own switch:
+`IL2WASM_NO_IMMORTAL_COUNTS`, `IL2WASM_NO_IMMORTAL_GROUPS` and `IL2WASM_NO_IMMORTAL_THREADS`.
+
+| Class | File | Its instances |
+|---|---|---|
+| `RuntimeType` | Type.Il2Wasm.cs | The one type object of each id, made by `Make` and `ByRefOf` through `Immortal` (`[MakesImmortal]`). Its parameterless constructor always throws `NotSupportedException`, as CoreCLR's does, so reflection reaches it as .NET does. |
+| `DynContext` | DynTypes.cs | The one context object of a made instance or a generic method's record, made by `ContextFor` and `ContextObject`, each storing the -1 itself. |
+
+## `[Il2Wasm.Runtime.NotReflected]`: members .NET's type does not have
+
+The runtime boundary adds a few members to .NET's types for its own use. Reflection does not list a member with this
+marker: Lower/MemberRecords.cs makes no record and no thunk for it. So `GetConstructors`, `GetMethods` and the binder
+see the members .NET's type has.
+
+| Member | File | Why .NET's type lacks it |
+|---|---|---|
+| `RuntimeType(int)` | Type.Il2Wasm.cs | il2wasm's type objects are made from their type id. CoreCLR's `RuntimeType` has only the parameterless constructor, which throws `NotSupportedException`. |
+
 ## `[Il2Wasm.Runtime.RawStores(into)]`: where raw reference stores land
 
 Some stores of a reference go through an address the memory model cannot place, such as one made from an integer
@@ -33,6 +60,10 @@ lands. `IL2WASM_NO_RAW_STORES=1` ignores the contracts.
 | `TypeInfo.Set` (TypeInfo.cs, a QCall's result) | `frame` | The slot is an `ObjectHandleOnStack`. Every `ObjectHandleOnStack.Create(ref x)` in CoreLib names a local or a parameter of the QCall's caller: a frame variable whose address is taken, which the type sets already read as unknown. |
 | `MethodBaseInvoker.CheckArguments` (dotnet/runtime's own file, so the contract is given by name in `TypeSets.RawStoresOf`) | `elements` | Its store `copyOfParameters[i] = arg` goes through `Span<object?>`'s indexer. In every caller, the span is over a local, a local struct or `stackalloc` memory, never a field. |
 
+Only `modeled`, `elements` and `frame` are read (`TypeSets.RawStoresOf`). `Marshal.ValueFromNative` and
+`Marshal.FromNative` (Marshal.Mono.cs) carry `[RawStores("fields")]`, which is not one of them: the solve treats them as
+methods with no contract.
+
 The aliasing rule all of this relies on: an element store (Elem(T)) also reaches reads through references the solve
 cannot place (Slot(T), such as a span over an array). Field and static reads never see an element store.
 
@@ -44,3 +75,49 @@ cannot place (Slot(T), such as a span over an array). Field and static reads nev
 | `Array.Clear(Array)`, `Array.Clear(Array, int, int)`, `Il2WasmArrays.ClearCounted` | `Solver.ClearsElements` | On the runs that return, each writes only the elements of the array it is given: zeros over them, after releasing their old values (Array.Mono.cs, Boundary/Arrays.cs). |
 
 Tests: tests/Il2Wasm.IL.Tests/SolverChecks.cs covers the raw-store and clear contracts.
+
+## The handoff proof's boundary (Memory/Handoff.cs, shift 3)
+
+The handoff proof (docs/design/SHIFT-3.md 2.3) decides which slots are handoff slots and which objects are Sendable: at
+every moment, each is held by one thread. It reads every method's IR. It takes the runtime's own code as declared:
+
+- **Trusted:** the methods of the namespace `Il2Wasm.Runtime`, nested types included (Boundary/*.cs, Runtime.cs), and
+  `System.Threading.Interlocked`.
+  - Their own intrinsics are not raw for the proof, and their own stores are not indexed. They act only on the objects
+    and addresses they are given, as the operation that called them says: a clear clears, a copy copies, a count counts.
+  - Generated code calls them while lowering an IR operation that the index already has, such as a store's unlink or a
+    load's retain.
+- **A call into the boundary from outside is raw by its signature** (`Handoff.RawCallee`), as a call of an intrinsic
+  is. That holds when the callee does any of these:
+  - returns an address (a byref or pointer: `GetArrayDataReference`, `GetRawData`);
+  - writes a reference slot, raw memory or chars by its intrinsic-table entry;
+  - is an element clear (`ClearCounted`, `ClearElements`);
+  - is a stub without a body whose summary does something.
+
+  There is one exception. An address used in the caller only to read numbers is no raw access: loads of a kind that is
+  no reference, through arithmetic, phis, locals and reinterpretations. Enum.Equals compares two boxes so.
+- **A boundary call that stores a reference argument** (`StoresParam`) counts as a store of that argument. Such a store
+  is an IR store, a boundary callee that stores it, or an intrinsic that writes it through an address. The argument
+  must then be a unique value, as at any put.
+- **A boundary call that keeps a reference** another thread can read back makes the object no unique value: not
+  Sendable. It is enumerated from the code, not by method name, in two cases:
+  - `Rt.Share(o)`: the runtime's declaration that o is kept where another thread reads it. GCHandle's and
+    DependentHandle's stores call it before they store, so weak and strong handles, ConditionalWeakTable and
+    `ObjectMarks` through `WeakSlots` are covered.
+  - A number an intrinsic makes of a reference (`Rt.AddressOf`) that is kept: stored to memory, returned, or given to a
+    method that keeps that parameter (`NumberKept`). Only the argument's known tokens count. A kept number with no token
+    set is no evidence alone: Monitor's lock table is keyed by the address of any object locked, and never reads that
+    key back as a reference.
+- **Block moves** (`Array.Copy` and its overloads, `Rt.MoveRotated`, `Rt.MoveRange`) and the methods of `System.Array`
+  and `System.Buffer` they run form the move cone.
+  - A move takes from its source only when the source is dropped right after it. Otherwise it is a copy, and the copied
+    objects are not uniquely stored.
+  - The cone's own intrinsics and stores are the move's.
+
+A method whose body neither the solve holds nor `BodyOf` gives back, but which does something by its summary, is opaque.
+Then no key is proven and no parameter is consumed. Lowering takes each body as it lowers it, so the escape must be built
+before lowering starts (ProgramSolution.Freeze). `IL2WASM_NO_HANDOFF=1` turns the proof off: every object reached by
+another thread is Shared, as before shift 3.
+
+Tests: t600–t609 (tests/Il2Wasm.IL.Tests/ThreadPrograms). t605 covers the weak-handle case: a job handed over a queue
+while its maker's weak handle is read back by the taker stays Shared.

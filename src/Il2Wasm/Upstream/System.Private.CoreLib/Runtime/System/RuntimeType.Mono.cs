@@ -1464,13 +1464,30 @@ namespace System
                 instantiationRuntimeType[i] = rtInstantiationElem;
             }
 
+            return MakeGenericTypeOf(instantiationRuntimeType, genericParameters);
+        }
+
+        // il2wasm: MakeGenericType's end, for arguments that are all runtime types (TypeInfo.GetTypeByName's resolver, whose
+        // arguments always are: it needs none of the signature or builder types the public overload can make)
+        internal RuntimeType MakeGenericTypeOf(RuntimeType[] typeArguments)
+        {
+            if (!IsGenericTypeDefinition)
+                throw new InvalidOperationException(SR.Format(SR.Arg_NotGenericTypeDefinition, this));
+            RuntimeType[] genericParameters = GetGenericArgumentsInternal();
+            if (genericParameters.Length != typeArguments.Length)
+                throw new ArgumentException(SR.Argument_GenericArgsCount, nameof(typeArguments));
+            return MakeGenericTypeOf(typeArguments, genericParameters);
+        }
+
+        RuntimeType MakeGenericTypeOf(RuntimeType[] instantiationRuntimeType, RuntimeType[] genericParameters)
+        {
             SanityCheckGenericArguments(instantiationRuntimeType, genericParameters);
 
             Type? ret = null;
             MakeGenericType(this, instantiationRuntimeType, ObjectHandleOnStack.Create(ref ret));
             if (ret == null)
                 throw new TypeLoadException();
-            return ret;
+            return (RuntimeType)ret;
         }
 
         public override int GenericParameterPosition
@@ -1753,10 +1770,9 @@ namespace System
                 UpdateCached(flag);
         }
 
-        internal RuntimeType(object obj)
-        {
-            throw new NotImplementedException();
-        }
+        // il2wasm: Mono's RuntimeType(object), which only threw NotImplementedException and nothing calls, is left out: reflection found it where
+        // .NET has no such constructor (Activator.CreateInstance(rt, nonPublic binding, [object]) is "Constructor on type 'System.RuntimeType'
+        // not found." in .NET, t686)
 
         internal RuntimeConstructorInfo? GetDefaultConstructor()
         {
@@ -2056,19 +2072,27 @@ namespace System
             return null;
         }
 
-        // il2wasm: the module's one-dimensional array type of the element (rank 0: a vector), when the program has it
+        // il2wasm: the module's array type of the element (rank 0: a vector; 1: T[*]; ...), the program's own or a made one (Boundary/DynArrays.cs)
         private static void make_array_type(QCallTypeHandle type, int rank, ObjectHandleOnStack res)
         {
             int id = Il2Wasm.Runtime.TypeInfo.Id(type);
-            int a = rank == 0 ? Il2Wasm.Runtime.DynTypes.ArrayFor(id) : -1;
+            if (rank > 32) throw Il2Wasm.Runtime.Il2WasmArrays.RankTooLarge(FromId(id), rank);
+            int a = Il2Wasm.Runtime.DynTypes.ArrayForRank(id, rank);
             // (an array type the program names but makes no arrays of: the type is the one it names, one type one id)
             if (a < 0 && rank == 0 && !Il2Wasm.Runtime.DynTypes.IsDynamic(id)) a = Il2Wasm.Runtime.TypeInfo.ArrayDeclared(id);
-            if (a < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + (rank == 0 ? "[]" : "[" + new string(',', rank - 1) + "]") + " is not an array type the program makes (no code exists for it)");
+            if (a < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + (rank == 0 ? "[]" : rank == 1 ? "[*]" : "[" + new string(',', rank - 1) + "]") + " is not an array type the program makes (no code exists for it)");
             Il2Wasm.Runtime.TypeInfo.Set(res, FromId(a));
         }
 
+        // (CoreCLR's type loader: an array, a by-ref or a pointer of a by-ref is a TypeLoadException naming the by-ref type and its element's assembly)
+        private TypeLoadException ByRefElement(string what) => new TypeLoadException(what == "array"
+            ? "Could not create array type '" + FullName + "' from assembly '" + GetElementType()!.Assembly.FullName + "' because the element type is ByRef."
+            : "Could not create " + what + ". Type: '" + FullName + "'. Assembly: '" + GetElementType()!.Assembly.FullName + "'.");
+
         public override Type MakeArrayType()
         {
+            if (IsByRef)
+                throw ByRefElement("array");
             Type? type = null;
             var base_type = this;
             make_array_type(new QCallTypeHandle(ref base_type), 0, ObjectHandleOnStack.Create(ref type));
@@ -2079,6 +2103,8 @@ namespace System
         {
             if (rank < 1)
                 throw new IndexOutOfRangeException();
+            if (IsByRef)
+                throw ByRefElement("array");
 
             Type? type = null;
             var base_type = this;
@@ -2091,7 +2117,7 @@ namespace System
         public override Type MakeByRefType()
         {
             if (IsByRef)
-                throw new TypeLoadException(SR.Format(SR.CannotCreateByRefOfByRef, GetType()));
+                throw ByRefElement("a ByRef of a ByRef");
             Type? type = null;
             var base_type = this;
             make_byref_type(new QCallTypeHandle(ref base_type), ObjectHandleOnStack.Create(ref type));
@@ -2103,7 +2129,7 @@ namespace System
         public override Type MakePointerType()
         {
             if (IsByRef)
-                throw new TypeLoadException(SR.Format(SR.CannotCreatePointerOfByRef, GetType()));
+                throw ByRefElement("a pointer to a ByRef");
             Type? type = null;
             var base_type = this;
             make_pointer_type(new QCallTypeHandle(ref base_type), ObjectHandleOnStack.Create(ref type));

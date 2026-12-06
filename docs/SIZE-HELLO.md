@@ -19,7 +19,7 @@ of this work, 1,157,045 B.
   subtree's size is only an upper bound on what cutting it removes.
 - `IL2WASM_SIZE_CUT=text|text...` is a measurement aid that **changes behaviour**: a method whose name contains one of
   the texts gets no body, so it traps, and nothing that only it reached is imported (`Lower/Phases.cs`,
-  `ImportMethod`). It measures what a rule that makes a path unreachable would remove.
+  `ImportMethod`; source paths in this file are under `src/Il2Wasm/IL/`). It measures what a rule that makes a path unreachable would remove.
 
 ## 2. Where the bytes went, and where they go now
 
@@ -81,7 +81,7 @@ rule that a type is reflectable only if a Type object of it can reach code that 
 about 199 KB. Integer ranges, branch refinement, variable values and native facts (IL2WASM_NO_RANGES / IL2WASM_RANGES,
 IL2WASM_NO_BRANCH_REFINE, IL2WASM_NO_VAR_VALUES, IL2WASM_NO_NATIVE_FACTS / IL2WASM_NATIVE_FACTS) together close the
 console write's `bytesWritten < 0` error path, which needs about nine rounds of facts to chain. At the default of six
-rounds each saves under 50 B of hello, so ranges and native facts are opt-in. `IL2WASM_RANGES=1 IL2WASM_NATIVE_FACTS=1
+rounds then (8 now: `Reach/RoundFacts.cs`) each saves under 50 B of hello, so ranges and native facts are opt-in. `IL2WASM_RANGES=1 IL2WASM_NATIVE_FACTS=1
 IL2WASM_IL_ROUNDS=12` gave 199,011 B against 206,006 B by default (2026-11-28).
 
 Already in and measured on the base: the ownership planner -89 KB (`IL2WASM_MEM_NAIVE=1` is the naive plan), the final
@@ -99,11 +99,11 @@ WebAssembly pass -453 KB (`IL2WASM_IL_NO_OPT=1` turns it off).
 - **Removing the encoders' and decoders' fallback paths (L6).** 14 KB, but that is real .NET behaviour for unpaired
   surrogates, so no proof removes it.
 - **An il2wasm Console boundary (decision D2).** A TextWriter that writes UTF-16 to the host with no StreamWriter,
-  encoder or SafeFileHandle is how NetWasm and the retired compiler reached 28 KB. The owner ruled that System.Console
+  encoder or SafeFileHandle is how NetWasm reaches 28 KB. The owner ruled that System.Console
   stays the stock IL (SPEC 9); its write path is shortened only by the IL pattern rule of section 8. With the stock
   Console the 28,383 B goal is out of reach by analysis alone.
 - **12 rounds by default.** Hello world compiles in 11.7 s with 12 rounds against 10.1 s with 6, and the large
-  library program (section 7) takes 273 s longer: the default went back to 6.
+  library program (section 7) takes 273 s longer: the default went back to 6 (since raised to 8, `Reach/RoundFacts.cs`).
 - **Packing the data segment by deflate.** Deflate-raw level 9 of the base payload was estimated at 59,841 B; the
   module's own LZ is slightly worse and is the one used.
 
@@ -131,7 +131,7 @@ shared: the large program's times vary by about 40 s from one run to the next.
 | 6 rounds | 10,047 | 158,245 | 5,379,494 |
 | 6 rounds, every new analysis off | 7,013 to 8,756 | 140,552 to 195,758 | 5,396,721 |
 
-- 12 rounds cost far more than the 0.5 s the large program could spare, so six is the default.
+- 12 rounds cost far more than the 0.5 s the large program could spare, so six became the default (8 now).
 - At six rounds, ranges, branch refinement, variable values and native facts save under 50 B of hello each, so they are
   opt-in. Exact receivers and the Type-object folds save 23 KB of hello and cost nothing measurable, so they stay on.
 - The rules made hello world faster to compile (10.0 s against 23.9 s) and the large program's module 28% smaller,

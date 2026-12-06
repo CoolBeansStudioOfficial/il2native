@@ -9,6 +9,8 @@ namespace System
         internal static Type FromId(int id) => RuntimeType.FromId(id);
     }
 
+    // (every instance is the one type object of an id, made by Make or ByRefOf through Immortal: Memory/ImmortalInstances.cs)
+    [Il2Wasm.Runtime.ImmortalInstances]
     internal partial class RuntimeType
     {
         static RuntimeType?[] s_byId = new RuntimeType?[64];
@@ -35,10 +37,15 @@ namespace System
             finally { Atomic.Store32(ref s_lock, 0); }
         }
 
+        // (il2wasm's own: .NET's RuntimeType has only the parameterless constructor, so reflection does not list this one)
+        [Il2Wasm.Runtime.NotReflected]
         private RuntimeType(int id) => _impl = new RuntimeTypeHandle((IntPtr)id);
 
-        // a type's object lives as long as the program (the table keeps it): its count is made immortal, so the
-        // compiler counts no RuntimeType value (Compiler/Types.cs: IsImmortalType) and no retain or release changes it
+        // a type's object lives as long as the program (the table keeps it): its count is made immortal, so no retain or
+        // release changes it. (The compiler still counts RuntimeType values like any others: Memory/Immortals.cs's immortal
+        // types are the entry method's one-off objects, not these. The tables are counted too, by every thread that makes a
+        // type object: Type.FromId is a worker's root, Memory/LoweringCalls.cs)
+        [Il2Wasm.Runtime.MakesImmortal]
         static RuntimeType Immortal(RuntimeType t) { Mem.StoreI32(Rt.AddressOf(t), -1); return t; }
 
         internal int TypeId => (int)_impl.Value;

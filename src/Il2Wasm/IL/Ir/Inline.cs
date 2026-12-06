@@ -125,6 +125,20 @@ public static class Inline
     public static SourceFact? SourceFactOf(Body body, Node n) =>
         s_sourceFacts.TryGetValue(body, out var d) && d.TryGetValue(n, out var f) ? f : null;
 
+    /// <summary>A pass after the splice rewrote the body's uses: each removed node's uses now go to its kept node
+    /// (RedundantLoads: a second load of a field is the first). The callee plan's facts were proved for the callee's own
+    /// uses of a node, so a kept node with more uses than its callee had has none of them any more (a load the callee
+    /// borrowed for a test, now also the value a loop's phi carries on: c596), and neither has a fact rooted in a
+    /// removed node. Plan.Build then decides those nodes from the caller's own analysis, as for a node of its own.</summary>
+    public static void Rewired(Body body, IReadOnlyDictionary<Node, Node> replaced)
+    {
+        if (replaced.Count == 0 || !s_sourceFacts.TryGetValue(body, out var facts) || facts.Count == 0) return;
+        var gone = new HashSet<int>();
+        foreach (var (removed, kept) in replaced) { facts.Remove(removed); facts.Remove(kept); gone.Add(removed.Id); }
+        foreach (var n in facts.Where(kv => kv.Value.Own.Path is { Root: RootKind.Val } vp && gone.Contains(vp.Index)).Select(kv => kv.Key).ToList())
+            facts.Remove(n);
+    }
+
     /// <summary>Per caller plan: whether its step ran, and the methods inlined into it.</summary>
     sealed class State
     {
@@ -627,6 +641,10 @@ public static class Inline
                 if (s_valRootTrace) Console.Error.WriteLine($"inline: val-rooted fact of {p.Body.Method} node {src.Op} (root id {vp.Index} -> {(copyOfId.TryGetValue(vp.Index, out var rr) ? rr.Id.ToString() : "none")}, frames {(NoScopes ? "off" : "on")}, may throw {p.MayThrow})");
                 facts[copy] = sf0 with { Own = copyOfId.TryGetValue(vp.Index, out var rc) ? new OwnFact(sf0.Own.Kind, new BorrowPath(RootKind.Val, rc.Id, vp.Steps)) : new OwnFact(OwnKind.Owned, null) };
             }
+            // (a Next borrow names the callee's next operation by Id as well: the caller's plan finds the shape again in its
+            // own Kinds and never starts from it, Plan.Kinds' carry-over; the fact goes, so no stale Id stays, B10)
+            else if (facts.TryGetValue(copy, out var sf1) && sf1.Own.Path is { Root: RootKind.Next })
+                facts[copy] = sf1 with { Own = new OwnFact(OwnKind.Owned, null) };
         // the call's block branches into the callee's entry
         var entry = cb.Blocks[0];
         blk.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = blk, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
