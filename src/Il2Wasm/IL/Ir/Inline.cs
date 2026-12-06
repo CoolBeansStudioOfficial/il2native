@@ -125,6 +125,20 @@ public static class Inline
     public static SourceFact? SourceFactOf(Body body, Node n) =>
         s_sourceFacts.TryGetValue(body, out var d) && d.TryGetValue(n, out var f) ? f : null;
 
+    /// <summary>A pass after the splice rewrote the body's uses: each removed node's uses now go to its kept node
+    /// (RedundantLoads: a second load of a field is the first). The callee plan's facts were proved for the callee's own
+    /// uses of a node, so a kept node with more uses than its callee had has none of them any more (a load the callee
+    /// borrowed for a test, now also the value a loop's phi carries on: c596), and neither has a fact rooted in a
+    /// removed node. Plan.Build then decides those nodes from the caller's own analysis, as for a node of its own.</summary>
+    public static void Rewired(Body body, IReadOnlyDictionary<Node, Node> replaced)
+    {
+        if (replaced.Count == 0 || !s_sourceFacts.TryGetValue(body, out var facts) || facts.Count == 0) return;
+        var gone = new HashSet<int>();
+        foreach (var (removed, kept) in replaced) { facts.Remove(removed); facts.Remove(kept); gone.Add(removed.Id); }
+        foreach (var n in facts.Where(kv => kv.Value.Own.Path is { Root: RootKind.Val } vp && gone.Contains(vp.Index)).Select(kv => kv.Key).ToList())
+            facts.Remove(n);
+    }
+
     /// <summary>Per caller plan: whether its step ran, and the methods inlined into it.</summary>
     sealed class State
     {
