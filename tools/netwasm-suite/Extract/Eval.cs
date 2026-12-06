@@ -5,6 +5,8 @@
 // and the case is reported as not extracted, with the reason.
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -45,6 +47,13 @@ sealed class Dict : List<(object? Key, Cell Value)>
 }
 
 sealed record Lambda(IReadOnlyList<string> Params, CSharpSyntaxNode Body, Scope Scope);
+
+// A method group used as a delegate (`Sizes.Select(Create)`): the methods of that name in the type.
+sealed record MethodGroup(TypeDeclarationSyntax Type, string Name);
+
+// A value that could not be computed, kept in a collection so that the rest of the collection stays usable: any use of
+// it is unsupported (no operation of the evaluator knows the type).
+sealed record Poison(string Why);
 
 // A variable: a thunk until first read (or assigned).
 sealed class Cell
@@ -93,6 +102,10 @@ sealed class Evaluator
     // Where an embedded resource of the test project is read from: the project's directory (its resources are named by
     // their path in it).
     public string? ResourceRoot { get; set; }
+
+    // The checkout's root: what the harness's environment discovery (`CompilerCorrectnessEnvironment.Discover()`)
+    // reports as the repository root, and the only directory File.ReadAllText reads from.
+    public string? RepositoryRoot { get; set; }
 
     public Evaluator(IEnumerable<SyntaxTree> trees)
     {
@@ -144,7 +157,10 @@ sealed class Evaluator
                     case FieldDeclarationSyntax f:
                         foreach (var v in f.Declaration.Variables)
                             if (v.Identifier.ValueText == name && v.Initializer is not null)
-                                return Cached(v, () => Eval(v.Initializer.Value, new Scope(null, t)));
+                            {
+                                var declared = f.Declaration.Type.ToString();
+                                return Cached(v, () => Retype(Eval(v.Initializer.Value, new Scope(null, t)), declared));
+                            }
                         break;
                     case PropertyDeclarationSyntax p when p.Identifier.ValueText == name:
                         if (p.ExpressionBody is not null) return Cached(p, () => Eval(p.ExpressionBody.Expression, new Scope(null, t)));
@@ -189,12 +205,31 @@ sealed class Evaluator
         throw new Unsupported($"no member data {name}");
     }
 
+    // A target-typed `new(...)` takes its type from where it lands: a method's return type, a field's type. A Regex
+    // field becomes a regular expression (the only object of the BCL the test sources build that way and call).
+    object? Retype(object? v, string declared)
+    {
+        if (v is not Obj o || o.Type != "CorpusFixture?") return v;
+        var simple = declared.TrimEnd('?');
+        if (simple is "Regex" or "System.Text.RegularExpressions.Regex") return MakeRegex(o.Args);
+        return TypeByName(simple) is not null ? new Obj(simple, o.Args, o.Props) : v;
+    }
+
+    static Regex MakeRegex(List<Cell> args)
+    {
+        var options = RegexOptions.None;
+        if (args.Count > 1)
+            foreach (var part in Str(args[1].Get()).Split('|', StringSplitOptions.TrimEntries))
+                options |= Enum.Parse<RegexOptions>(part[(part.LastIndexOf('.') + 1)..]);
+        return new Regex(Str(args[0].Get()), options);
+    }
+
     TypeDeclarationSyntax? TypeByName(string name) => TypesNamed(name).OfType<TypeDeclarationSyntax>().FirstOrDefault();
     bool IsEnumType(string name) => TypesNamed(name).OfType<EnumDeclarationSyntax>().Any();
 
     public object? CallMethod(MethodDeclarationSyntax m, IReadOnlyList<Cell> args, Scope caller)
     {
-        if (++depth > 200) { depth--; throw new Unsupported("recursion too deep"); }
+        if (++depth > 1000) { depth--; throw new Unsupported("recursion too deep"); }
         try
         {
             var scope = new Scope(null, m.Parent as TypeDeclarationSyntax);
@@ -210,8 +245,9 @@ sealed class Evaluator
                 if (i < args.Count) scope.Declare(p.Identifier.ValueText, args[i]);
                 else if (p.Default is not null) { var d = p.Default.Value; scope.Declare(p.Identifier.ValueText, new Cell(() => Eval(d, scope))); }
             }
-            if (m.ExpressionBody is not null) return Eval(m.ExpressionBody.Expression, scope);
-            if (m.Body is not null) return RunBody(m.Body, scope);
+            var returnType = m.ReturnType.ToString();
+            if (m.ExpressionBody is not null) return Retype(Eval(m.ExpressionBody.Expression, scope), returnType);
+            if (m.Body is not null) return Retype(RunBody(m.Body, scope), returnType);
             throw new Unsupported($"method {m.Identifier} has no body");
         }
         finally { depth--; }
@@ -316,6 +352,18 @@ sealed class Evaluator
         switch (e)
         {
             case AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: "_" } }: return;
+            // var (a, b) = f(): each name reads its element of the value, computed once
+            case AssignmentExpressionSyntax { Left: DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax pd } } da:
+            {
+                var whole = new Cell(() => AsList(Eval(da.Right, scope)));
+                for (var i = 0; i < pd.Variables.Count; i++)
+                {
+                    var index = i;
+                    if (pd.Variables[i] is SingleVariableDesignationSyntax sv)
+                        scope.Declare(sv.Identifier.ValueText, new Cell(() => ((List<object?>)whole.Get()!)[index]));
+                }
+                return;
+            }
             case AssignmentExpressionSyntax a when a.Left is IdentifierNameSyntax id:
             {
                 var cell = scope.Find(id.Identifier.ValueText) ?? throw new Unsupported($"assignment to {id}");
@@ -356,7 +404,14 @@ sealed class Evaluator
                 {
                     object? target;
                     try { target = rc.Get(); } catch (Unsupported) { return; }
-                    if (target is StringBuilder or List<object?>) { Eval(inv, scope); return; }
+                    if (target is StringBuilder) { Eval(inv, scope); return; }
+                    if (target is List<object?> list)
+                    {
+                        // an element that cannot be computed (a file the harness wrote, say) poisons only itself
+                        try { Eval(inv, scope); }
+                        catch (Unsupported u) when (ma.Name.Identifier.ValueText == "Add" && inv.ArgumentList.Arguments.Count == 1) { list.Add(new Poison(u.Message)); }
+                        return;
+                    }
                 }
                 var (name, argc) = (inv.Expression switch { IdentifierNameSyntax i => i.Identifier.ValueText, _ => null }, inv.ArgumentList.Arguments.Count);
                 if (name is not null && FindMethod(scope.Type, name, argc) is { } m)
@@ -376,7 +431,11 @@ sealed class Evaluator
     {
         arg = null;
         if (e is AwaitExpressionSyntax aw) e = aw.Expression;
-        if (e is not InvocationExpressionSyntax inv || inv.ArgumentList.Arguments.Count != 1) return false;
+        if (e is not InvocationExpressionSyntax inv) return false;
+        // (a second argument that is a cancellation token does not change what runs)
+        var argc = inv.ArgumentList.Arguments.Count;
+        if (argc == 2 && !IsCancellationToken(inv.ArgumentList.Arguments[1].Expression)) return false;
+        if (argc is not (1 or 2)) return false;
         var ok = inv.Expression switch
         {
             MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Run", Expression: IdentifierNameSyntax r } => r.Identifier.ValueText.Contains("runner", StringComparison.OrdinalIgnoreCase),
@@ -386,6 +445,9 @@ sealed class Evaluator
         if (ok) arg = inv.ArgumentList.Arguments[0].Expression;
         return ok;
     }
+
+    public static bool IsCancellationToken(ExpressionSyntax x) =>
+        x.ToString() is var t && (t.EndsWith("CancellationToken", StringComparison.Ordinal) || t is "default" or "cancellationToken" or "token" or "ct");
 
     bool IsSemanticBase(TypeDeclarationSyntax? type)
     {
@@ -398,7 +460,7 @@ sealed class Evaluator
 
     public object? Eval(ExpressionSyntax e, Scope scope)
     {
-        if (++depth > 400) { depth--; throw new Unsupported("expression too deep"); }
+        if (++depth > 1000) { depth--; throw new Unsupported("expression too deep"); }
         try { return EvalCore(e, scope); }
         finally { depth--; }
     }
@@ -450,6 +512,8 @@ sealed class Evaluator
                 var name = id.Identifier.ValueText;
                 if (scope.Find(name) is { } cell) return cell.Get();
                 if (FindMember(scope.Type, name) is { } m) return m.Get();
+                if (LookupChain(scope.Type).FirstOrDefault(t => t.Members.OfType<MethodDeclarationSyntax>().Any(x => x.Identifier.ValueText == name)) is { } mt)
+                    return new MethodGroup(mt, name);
                 throw new Unsupported($"unknown name {name}");
             }
             case MemberAccessExpressionSyntax ma: return MemberAccess(ma, scope);
@@ -489,6 +553,7 @@ sealed class Evaluator
                     }
                 return list;
             }
+            case TupleExpressionSyntax te: return te.Arguments.Select(a => Eval(a.Expression, scope)).ToList();
             case ImplicitArrayCreationExpressionSyntax ia: return ia.Initializer.Expressions.Select(x => Eval(x, scope)).ToList();
             case ArrayCreationExpressionSyntax ac:
                 if (ac.Initializer is null) throw new Unsupported("array without initializer");
@@ -498,6 +563,10 @@ sealed class Evaluator
             {
                 var tn = oc.Type.ToString();
                 if (tn is "StringBuilder" or "System.Text.StringBuilder") return new StringBuilder();
+                if (tn is "string" or "String" && oc.ArgumentList?.Arguments.Count == 2)
+                    return new string(Convert.ToChar(Eval(oc.ArgumentList.Arguments[0].Expression, scope)), Convert.ToInt32(Eval(oc.ArgumentList.Arguments[1].Expression, scope)));
+                if (tn is "Regex" or "System.Text.RegularExpressions.Regex" && oc.ArgumentList is { } ra)
+                    return MakeRegex(ra.Arguments.Select(x => new Cell(() => Eval(x.Expression, scope))).ToList());
                 if (tn is "StreamReader" && oc.ArgumentList?.Arguments.Count == 1) return Eval(oc.ArgumentList.Arguments[0].Expression, scope) as Resource ?? throw new Unsupported("a reader of something else than a resource");
                 if (tn.StartsWith("List<", StringComparison.Ordinal)) return oc.Initializer is null ? new List<object?>() : oc.Initializer.Expressions.Select(x => Eval(x, scope)).ToList();
                 return Create(tn, oc.ArgumentList, oc.Initializer, scope);
@@ -513,7 +582,7 @@ sealed class Evaluator
                 var key = Eval(ea.ArgumentList.Arguments[0].Expression, scope);
                 if (target is Dict dict) return dict.Get(key);
                 var index = Convert.ToInt32(key);
-                return target switch { List<object?> l => l[index], string s => s[index], _ => throw new Unsupported("indexing") };
+                return target switch { List<object?> l => l[index], string s => s[index], GroupCollection g => g[index], _ => throw new Unsupported("indexing") };
             }
             case SimpleLambdaExpressionSyntax sl: return new Lambda([sl.Parameter.Identifier.ValueText], sl.Body, scope);
             case ParenthesizedLambdaExpressionSyntax pl: return new Lambda(pl.ParameterList.Parameters.Select(p => p.Identifier.ValueText).ToList(), pl.Body, scope);
@@ -612,6 +681,11 @@ sealed class Evaluator
             (List<object?> l, "IsDefaultOrEmpty") => l.Count == 0,
             (null, "IsDefault" or "IsDefaultOrEmpty") => true,
             (Obj o, _) => ObjProperty(o, name),
+            (Match m, "Success") => m.Success,
+            (Match m, "Groups") => m.Groups,
+            (Match m, "Value") => m.Value,
+            (Group g, "Value") => g.Value,
+            (Group g, "Success") => g.Success,
             (Dict d, "Keys") => d.Select(x => x.Key).ToList(),
             (Dict d, "Values") => d.Select(x => x.Value.Get()).ToList(),
             (Dict d, "Count") => d.Count,
@@ -619,7 +693,15 @@ sealed class Evaluator
         };
     }
 
-    static object? ObjProperty(Obj o, string name) => o.Props.TryGetValue(name, out var c) ? c.Get() : throw new Unsupported($"property {name} of {o.Type}");
+    object? ObjProperty(Obj o, string name)
+    {
+        if (o.Props.TryGetValue(name, out var c)) return c.Get();
+        // a positional record's property: its constructor argument of the same name
+        if (TypeByName(o.Type) is RecordDeclarationSyntax { ParameterList: { } pl } && pl.Parameters.Count == o.Args.Count)
+            for (var i = 0; i < pl.Parameters.Count; i++)
+                if (pl.Parameters[i].Identifier.ValueText == name) return o.Args[i].Get();
+        throw new Unsupported($"property {name} of {o.Type}");
+    }
 
     object? Invoke(InvocationExpressionSyntax inv, Scope scope)
     {
@@ -663,6 +745,13 @@ sealed class Evaluator
                 return argx.Select(a => Eval(a, scope)).ToList();
             case ("ImmutableArray", "CreateRange"): return AsList(Arg(0)).ToList();
             case ("Environment", "NewLine"): throw new Unsupported("Environment.NewLine");
+            case ("Path", "Combine"): return Path.Combine(argx.Select(a => Str(Eval(a, scope))).ToArray());
+            case ("File", "ReadAllText"): return ReadCheckoutFile(Str(Arg(0)));
+            case ("CompilerCorrectnessEnvironment", "Discover"):
+                // the harness's environment: only its repository root is modelled (the checkout)
+                return new Obj("CompilerCorrectnessEnvironment", [], new() { ["RepositoryRoot"] = Cell.Of(RepositoryRoot ?? throw new Unsupported("no repository root")) });
+            case ("JsonSerializer", "Deserialize") when ma.Name is GenericNameSyntax { TypeArgumentList.Arguments.Count: 1 } g:
+                return FromJson(JsonNode.Parse(Str(Arg(0))), g.TypeArgumentList.Arguments[0].ToString());
             case ("Math", "Max"): return Binary(SyntaxKind.GreaterThanExpression, Arg(0), Arg(1)) is true ? Arg(0) : Arg(1);
             case ("Math", "Min"): return Binary(SyntaxKind.LessThanExpression, Arg(0), Arg(1)) is true ? Arg(0) : Arg(1);
             case ("Math", "Abs"): { var v = Arg(0); return Binary(SyntaxKind.LessThanExpression, v, 0) is true ? Binary(SyntaxKind.SubtractExpression, 0, v) : v; }
@@ -678,13 +767,27 @@ sealed class Evaluator
             var path = Path.Combine(ResourceRoot ?? throw new Unsupported("no resource root"), Str(Arg(0)));
             return File.Exists(path) ? new Resource(path) : throw new Unsupported($"resource {Str(Arg(0))} not found");
         }
+        // a service of the harness's container: an implementation the test sources declare, or the service itself
+        if (mname == "GetRequiredService" && ma.Name is GenericNameSyntax { TypeArgumentList.Arguments.Count: 1 } sg)
+            return Service(sg.TypeArgumentList.Arguments[0].ToString());
         var target = Eval(ma.Expression, scope);
+        if (target is Obj { Type: var ot } so && ot.StartsWith("service:", StringComparison.Ordinal))
+        {
+            // a corpus compiler's compilation carries its fixture (the program is the fixture's sources)
+            if (mname == "Compile" && argx.Count >= 1 && Arg(0) is Obj fixture)
+                return new Obj("CorpusCompilation", [], new() { ["Fixture"] = Cell.Of(fixture) });
+            throw new Unsupported($"call {mname} on {ot}");
+        }
+        if (target is Obj io && TypeByName(io.Type) is { } it && FindMethod(it, mname, argx.Count) is { } im && !im.Modifiers.Any(SyntaxKind.StaticKeyword))
+            return CallMethod(im, argx.Select(a => new Cell(() => Eval(a, scope))).ToList(), scope);
         // an extension method of the test sources (fixture.WithFullExecutionMatrix())
         if (target is Obj && FindExtension(mname, argx.Count + 1) is { } ext)
             return CallMethod(ext, new[] { Cell.Of(target) }.Concat(argx.Select(a => new Cell(() => Eval(a, scope)))).ToList(), scope);
         switch (target)
         {
             case Resource res when mname == "ReadToEnd": return File.ReadAllText(res.Path);
+            case Regex rx when mname == "Match" && argx.Count == 1: return rx.Match(Str(Arg(0)));
+            case Regex rx when mname == "IsMatch" && argx.Count == 1: return rx.IsMatch(Str(Arg(0)));
             case string s:
                 return mname switch
                 {
@@ -699,11 +802,17 @@ sealed class Evaluator
                     "Substring" when argx.Count == 1 => s[Convert.ToInt32(Arg(0))..],
                     "Substring" => s.Substring(Convert.ToInt32(Arg(0)), Convert.ToInt32(Arg(1))),
                     "Contains" => s.Contains(Str(Arg(0)), StringComparison.Ordinal),
+                    "Split" when argx.Count == 1 => s.Split(Str(Arg(0))).Select(x => (object?)x).ToList(),
+                    "StartsWith" => s.StartsWith(Str(Arg(0)), StringComparison.Ordinal),
+                    "EndsWith" => s.EndsWith(Str(Arg(0)), StringComparison.Ordinal),
                     _ => throw new Unsupported($"string.{mname}"),
                 };
             case StringBuilder sb:
                 switch (mname)
                 {
+                    // (Append(provider, $"...") and AppendLine(provider, $"..."): the provider is the invariant culture)
+                    case "Append" when argx.Count == 2 && argx[0].ToString().EndsWith("InvariantCulture", StringComparison.Ordinal): sb.Append(Str(Arg(1))); return sb;
+                    case "AppendLine" when argx.Count == 2 && argx[0].ToString().EndsWith("InvariantCulture", StringComparison.Ordinal): sb.Append(Str(Arg(1))); sb.Append('\n'); return sb;
                     case "Append": foreach (var a in argx) sb.Append(Str(Eval(a, scope))); return sb;
                     case "AppendLine": if (argx.Count > 0) sb.Append(Str(Arg(0))); sb.Append('\n'); return sb;
                     case "ToString": return sb.ToString();
@@ -724,6 +833,7 @@ sealed class Evaluator
                     case "Reverse": { var r = list.ToList(); r.Reverse(); return r; }
                     case "Select" when Arg(0) is Lambda f:
                         return list.Select((x, i) => Apply(f, f.Params.Count == 2 ? [x, i] : [x])).ToList();
+                    case "Select" when Arg(0) is MethodGroup g: return list.Select(x => Apply(g, [x])).ToList();
                     case "SelectMany" when Arg(0) is Lambda f: return list.SelectMany(x => AsList(Apply(f, [x]))).ToList();
                     case "Where" when Arg(0) is Lambda f: return list.Where(x => Truth(Apply(f, [x]))).ToList();
                     case "Contains": { var v = Normalize(Arg(0)); return list.Any(x => Equals(Normalize(x), v)); }
@@ -750,7 +860,15 @@ sealed class Evaluator
         return null;
     }
 
-    object? Apply(Lambda f, object?[] args)
+    object? Apply(object? f, object?[] args)
+    {
+        if (f is MethodGroup g)
+            return CallMethod(FindMethod(g.Type, g.Name, args.Length) ?? throw new Unsupported($"no overload of {g.Name} for {args.Length}"), args.Select(Cell.Of).ToList(), new Scope(null, g.Type));
+        if (f is not Lambda l) throw new Unsupported("not a delegate");
+        return ApplyLambda(l, args);
+    }
+
+    object? ApplyLambda(Lambda f, object?[] args)
     {
         var scope = new Scope(f.Scope, null);
         for (var i = 0; i < f.Params.Count; i++) scope.Declare(f.Params[i], Cell.Of(i < args.Length ? args[i] : null));
@@ -760,6 +878,62 @@ sealed class Evaluator
             BlockSyntax b => RunBody(b, scope),
             _ => throw new Unsupported("lambda body"),
         };
+    }
+
+    // A service the test resolves from the harness's container: the one class of the test sources that implements it
+    // (its methods are interpreted), or else an opaque service of the harness.
+    object Service(string name)
+    {
+        var impls = AllTypes.Where(t => t is ClassDeclarationSyntax && !t.Modifiers.Any(SyntaxKind.AbstractKeyword) && t.Parent is not TypeDeclarationSyntax
+            && t.BaseList?.Types.Any(b => b.Type.ToString() == name) == true).Select(t => t.Identifier.ValueText).Distinct().ToList();
+        // (a fixture factory is interpreted; a runner, compiler or comparer is the harness itself)
+        if (impls.Count == 1 && name.EndsWith("Factory", StringComparison.Ordinal)) return new Obj(impls[0], [], new());
+        return new Obj("service:" + name, [], new());
+    }
+
+    string ReadCheckoutFile(string path)
+    {
+        var root = Path.GetFullPath(RepositoryRoot ?? throw new Unsupported("no repository root"));
+        var full = Path.GetFullPath(path);
+        if (!full.StartsWith(root, StringComparison.Ordinal) || !File.Exists(full)) throw new Unsupported($"file {path} is not in the checkout");
+        return File.ReadAllText(full);
+    }
+
+    // JSON read into the shape of a record of the test sources: each positional parameter from the property of the same
+    // name (case ignored), a missing one at its type's default, as System.Text.Json reads it.
+    object? FromJson(JsonNode? node, string type)
+    {
+        type = type.Trim().TrimEnd('?');
+        if (node is null) return type is "bool" ? false : type is "int" or "long" ? 0 : null;
+        var elem = System.Text.RegularExpressions.Regex.Match(type, @"^(?:ImmutableArray|List|IReadOnlyList|IEnumerable)<(.+)>$|^(.+)\[\]$");
+        if (elem.Success)
+        {
+            var et = elem.Groups[1].Success ? elem.Groups[1].Value : elem.Groups[2].Value;
+            return node.AsArray().Select(x => FromJson(x, et)).ToList();
+        }
+        switch (type)
+        {
+            case "string": return (string?)node;
+            case "bool": return (bool)node;
+            case "int": return (int)node;
+            case "long": return (long)node;
+            case "double": return (double)node;
+        }
+        if (TypeByName(type) is RecordDeclarationSyntax { ParameterList: { } pl } && node is JsonObject jo)
+        {
+            var args = new List<Cell>();
+            var props = new Dictionary<string, Cell>(StringComparer.Ordinal);
+            foreach (var p in pl.Parameters)
+            {
+                var hit = jo.FirstOrDefault(kv => string.Equals(kv.Key, p.Identifier.ValueText, StringComparison.OrdinalIgnoreCase));
+                var ptype = p.Type!.ToString();
+                var value = FromJson(hit.Value, ptype);
+                args.Add(Cell.Of(value));
+                props[p.Identifier.ValueText] = Cell.Of(value);
+            }
+            return new Obj(type, args, props);
+        }
+        throw new Unsupported($"JSON as {type}");
     }
 
     // ---- values ----

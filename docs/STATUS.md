@@ -57,6 +57,13 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    - Compile timeouts on the ComponentModel, Runtime and Text.Json library cases.
    - ImageSharp's WebP output: check it against 64-bit .NET.
    - Cases that need native libraries.
+   - 27 cases the extractor used to leave out (work/nw-extract: the RuntimeJit corpus, the complexity-growth programs
+     and the 10 emitted-IL fixtures) pass on linux-x64 except 4 emitted fixtures: rtti.rank-one-operations,
+     rtti.rank-one-zero-bound and rtti.rank-one-nonzero-address (rank-one `T[*]` arrays: CoreCLR makes an SZARRAY of
+     a zero-lower-bound one, and Address checks the exact element type), and rtti.member-handles (ldtoken of a method
+     or field and Method/FieldBase.GetXFromHandle: "The handle is invalid"). Their win-x86 oracle records are not
+     made yet (the netwasm-oracle workflow). Left out still: System.Net.Http.Desktop.Tests (an xUnit project over
+     NetWasm's own System.Net.Http sources).
 
    `node tools/netwasm-triage.mjs` sorts the failures of the last run.
 2. **Ported old-suite programs that fail.** 231 of tests/Conformance's 233 programs are ported into the IL tests
