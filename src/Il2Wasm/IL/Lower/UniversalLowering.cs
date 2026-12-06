@@ -408,6 +408,7 @@ public sealed partial class IlCompiler
     internal void FillUnivInfo(Func<TypeDesc, int> final)
     {
         if (_univInfo == null) return;
+        if (s_traceUniv) Console.Error.WriteLine($"universal: {_univTemplates.Count} templates, {_univValueTypes.Count} value types, {UniversalAdapterCount} adapters");
         var w = new List<int>();
         var relocs = new List<(int, IAddress)>();
         var blob = _univInfo;
