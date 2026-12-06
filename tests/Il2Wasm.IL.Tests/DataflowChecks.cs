@@ -12,7 +12,7 @@ namespace Il2Wasm.IL.Tests;
 /// when the type is never constructed;</item>
 /// <item>a fact that keeps descending is widened, so the run ends;</item>
 /// <item>the check finds a source that is not monotone;</item>
-/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor, and code after an inline-expanded intrinsic stays executable (the IL CoreLib);</item>
+/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor, code after an inline-expanded intrinsic stays executable, and a call only the final body makes passes its arguments (the IL CoreLib);</item>
 /// <item>(core) a batch's reads are registered before its sink calls are replayed, and the order its sources run in does
 /// not change the graph; a coarse read runs its reader again only when its answer changes; a resumed run equals a run with
 /// every root from the start; each node's reads are recorded with their answers; a node no longer depended on is not live;
@@ -159,6 +159,13 @@ static class DataflowChecks
             bool edge = toString != null && ctor != null && gw.ToString().Split('\n').Any(l => l.StartsWith($"E\t{r755.IdOf(toString)}\t{r755.IdOf(ctor)}\t"));
             c.True("755 ReadOnlySpan<char>.ToString needs string.Ctor (newobj string: the constructor target), and is monotone",
                 edge && !r755.NotMonotone.Any(v => v.Contains("ReadOnlySpan`1<char>.ToString")));
+            // (a call's arguments come from the body the call is in, the final one: string.Format over string arguments is
+            // lowered to string.Concat8 only by the import with facts (the idioms' format lowering), so Concat8 is called by the
+            // final body alone; its first argument is the literal piece "[", not the Bottom the first body's arguments gave)
+            var r755c = OnFramework("df755c", "class P { static int Main(string[] a) { return string.Format(\"[{0}]\", a.Length > 0 ? a[0] : \"x\").Length; } }");
+            var concat = Live(r755c, "String", "Concat8") ?? r755c.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Concat8");
+            c.True("755 a call only the final body makes passes the final body's arguments",
+                concat != null && r755c.Value(new Cell('a', concat.Method, 0)).State != Val.S.Bottom && !r755c.NotMonotone.Any(v => v.Contains("df755c")));
             // (an intrinsic expanded where it is called (RuntimeType.CreateInstanceMono) has a return fact of Bottom, so the
             // code after a call to it is not waiting on a Top return: RuntimeType.CreateInstanceDefaultCtor, rooted alone,
             // returns what CreateInstanceMono gives, Bottom; without it, Top, and its callers' code after the call never runs)

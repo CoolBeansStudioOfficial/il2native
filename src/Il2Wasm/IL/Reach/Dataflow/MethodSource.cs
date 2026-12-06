@@ -115,23 +115,30 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// <summary>Which of the final body's calls (MethodSummary.Calls) lie in a block its constant propagation found executable:
     /// the first import's, when the final body is the first (no facts to import it again with), else the final body solved
     /// under the facts as they stand. A call whose node lies only in blocks found not executable is out; one no node names
-    /// (Generics.New's constructor) stays.</summary>
-    Func<MethodDesc, bool> ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
+    /// (Generics.New's constructor) stays. Meets: each executable direct call's and constructor call's argument values under
+    /// that propagation, in node order (what MethodSummary.ArgMeets records of the first body, here of the final one:
+    /// a call's arguments come from the body the call is in, SHIFT-6.md 2.4).</summary>
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
     {
         var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
         HashSet<MethodDesc> yes = [], no = [];
+        var meets = new List<(MethodDesc, Val[])>();
         foreach (var b in body.Blocks)
         {
-            var into = exec.Contains(b) ? yes : no;
+            bool runs = exec.Contains(b);
+            var into = runs ? yes : no;
             foreach (var n in b.Code)
                 if (n.X is MethodDesc md)
                 {
                     into.Add(md);
                     if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) into.Add(_host.ConstructorTarget(md));
+                    if (!runs) continue;
+                    if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct) meets.Add((md, n.A.Select((_, i) => sccp.Operand(n, i)).ToArray()));
+                    else if (n.Op == Opc.NewObj) meets.Add((md, [Val.NonNull, .. n.A.Select((_, i) => sccp.Operand(n, i))]));
                 }
         }
-        return c => yes.Contains(c) || !no.Contains(c);
+        return (c => yes.Contains(c) || !no.Contains(c), meets);
     }
 
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
@@ -149,7 +156,11 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
-        var executable = u.Body != null ? ExecutableCalls(u.Body, first) : null;
+        Func<MethodDesc, bool>? executable = null;
+        var meets = s.ArgMeets;
+        if (u.Body != null) (executable, meets) = ExecutableCalls(u.Body, first);
+        // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
+        var met = new HashSet<MethodDesc>(meets.Select(x => x.Callee));
         u.Body = null;
         _summaries[m] = s;
         // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
@@ -160,10 +171,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         {
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
-            // (a helper the first import's propagation saw called has its arguments met there (ArgMeets): the first body has
-            // fewer facts, so those arguments are the same or weaker, which is sound; one only the final import has (format
-            // lowering under facts) has none: unknown. Refines DECISION 23:44 item 2, approved 00:13.)
-            if (!s.Direct.Contains(c)) Unknown(c, sink);
+            // (a helper the final body calls in executable code has its arguments met there; one called only in code its
+            // propagation found not executable has none: unknown. DECISION 23:44 item 2, as refined 00:13 and 00:41.)
+            if (!met.Contains(c)) Unknown(c, sink);
         }
         foreach (var c in s.Calls)
         {
@@ -171,7 +181,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             if (executable != null && !executable(c) && !s.FunctionPointers.Contains(c)) continue;
             declared.Add(c);
             sink.Static(new MethodNode(c), "call");
-            if (!s.Direct.Contains(c)) Unknown(c, sink);
+            if (!met.Contains(c)) Unknown(c, sink);
         }
         foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
         foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
@@ -183,13 +193,13 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (m.GetName() == "SetAt" && m.OwningType is MetadataType om && om.GetName() == "ObjectMarks" && om.GetNamespace() == "Il2Wasm.Runtime")
             foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.Static(new MethodNode(x), "object marks"); Unknown(x, sink); }
 
-        // (the facts: what ProgramFacts.Merge records, as contributions to the cells)
-        foreach (var (c, args) in s.ArgMeets)
+        // (the facts: what ProgramFacts.Merge records, as contributions to the cells; the arguments from the final body)
+        foreach (var (c, args) in meets)
             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
         // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
         // ProgramFacts.Merge's native facts, on in the engine)
         if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
-            foreach (var (c, args) in s.ArgMeets)
+            foreach (var (c, args) in meets)
                 if (ProgramFacts.Opaque(c) && native(c) is { } nt && !ProgramFacts.Opaque(nt) && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
                 {
                     sink.Static(new MethodNode(nt), "native server of " + c);
@@ -314,6 +324,14 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var cache = h.ProgramFacts.Cache;
         Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots, {r.NodesOf<InitNode>().Count()} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} nodes not monotone" : "")}; {sw.ElapsedMilliseconds} ms");
         if (e.ViolationsOf.Count > 0) Console.Error.WriteLine("dataflow: not monotone: " + string.Join("; ", e.ViolationsOf.Take(20)) + (e.ViolationsOf.Count > 20 ? "; ..." : ""));
+        // (IL2WASM_DATAFLOW_READS=text: each marked node whose name contains text, its arguments' cells and its last reads)
+        if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_READS") is { Length: > 0 } rt)
+            foreach (var n in r.Nodes)
+                if (n.ToString()!.Contains(rt, StringComparison.Ordinal))
+                {
+                    var args = n is MethodNode { Method: var mm } ? string.Join(", ", Enumerable.Range(0, mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1)).Select(i => r.Value(new Cell('a', mm, i)).ToString())) : "";
+                    Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
+                }
         if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g)
         {
             using var w = new System.IO.StreamWriter(g);
