@@ -1599,7 +1599,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>What a constructed type's destroy can release: its counted children (ChildTypes), with a reference field
     /// of a class, or an array's reference elements, narrowed to the types the type sets say a load of it gives
-    /// (FieldHolds, ElementsHold: what was stored into it, or into the slots it may alias), when they are solved and know it. A destroy releases what a load would see:
+    /// (FieldHolds, ElementsHoldExact: what was stored into it, or into the slots it may alias), when they are solved and know it. A destroy releases what a load would see:
     /// Exception._data, an IDictionary, is null or a ListDictionaryInternal, not every finalizable type there is.
     /// IL2WASM_NO_DESTROY_FIELD_SETS=1: the declared types.</summary>
     IEnumerable<TypeDesc> HeldTypes(TypeDesc x)
@@ -1608,7 +1608,9 @@ public sealed partial class ProgramSolution
         if (x is ArrayType at)
         {
             if (!Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)) yield break;
-            if (!at.ElementType.IsValueType && ElementsHold(at.ElementType) is { } eh) { foreach (var h in eh) yield return h; }
+            // (x is a constructed type, an array object's exact type: its elements are what ElementsHoldExact gives, not every
+            // reference array's that a read of the element type may see)
+            if (!at.ElementType.IsValueType && ElementsHoldExact(at.ElementType) is { } eh) { foreach (var h in eh) yield return h; }
             else yield return at.ElementType;
             yield break;
         }
