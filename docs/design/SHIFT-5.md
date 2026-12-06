@@ -274,6 +274,68 @@ holds whichever loop drives the compile.
   takes trees out of the arena store by store; the split takes a whole side out by the graph. They compose: either
   proof makes a store not a `Link`.
 
+### 2.8 Delegates on both sides: a component tag per delegate object (proposed 20261206, for approval)
+
+**Why.** Hook E gives each delegate creation site its pseudo nodes (D, t). But the run time reads an object's component
+from its type id (`Rt.SccOf(typeId)`, a table), and every D carries D's id. So a sound Groups has to union every capable
+component that holds a node of D (section 8, hook E). When one delegate type sits on a cycle on both sides, that union
+puts the sides back together. c707 shows it, and so does the self-compile's only known A->B witness:
+`Func<TypeDesc,MethodDesc,MethodDesc>` closes `IlContext -> PreinitManager -> Func@closure -> closure -> IlContext` and
+also cycles over per-round objects. Pseudo ids remove the edge statically. The run time still can't tell the two
+Func groups apart.
+
+**The rule.** A delegate object carries the number of its own component. It is written once, when the delegate is
+made, and read only by the arena runtime. Type ids, GetType, casts, dispatch, equality and reflection don't change.
+- The tag is a new `int _scc` field in Delegate (Delegate.Mono.cs). A delegate is a header (8 bytes) plus _target,
+  _fn and _list (12 bytes), allocated at 24 at least (`WithList`: `size < 24 ? 24 : size`). So the field takes 4
+  bytes that are padding today. No delegate grows.
+- Where D is cycle-capable in more than one component, Groups gives D a split entry in the run-time table:
+  `SccOf(D) = SplitBit | c0`, where c0 is the component of D's own node (a D whose target is unknown).
+- `Rt.SccOfObj(o)` is `g = SccOf(typeId(o)); if ((g & SplitBit) != 0) g = o._scc != 0 ? o._scc : g & ~SplitBit`.
+  It takes the place of every SccOf of an object's type id in Boundary/Runtime.cs (nine sites today: JoinOwned, the
+  visit and is_slot walks, ArenaOf's members, Dropped). A type that isn't split pays one AND and a branch, with the
+  same table load as today.
+- Creation sites: lowering a `newobj D(target, fn)` whose Groups facts give the site a tag stores that constant into
+  `_scc` after the constructor (`IGroupFacts.DelegateTag(site)`, 0 = none). Sites of unsplit types store nothing, so a
+  program with no split D stays byte for byte as today. Delegates the runtime makes without a site (CreateDelegate,
+  GetDelegateForFunctionPointer) keep 0, which reads as c0.
+- Copies: `WithList` (Combine and Remove) copies `this._scc` into the new delegate. MemberwiseClone copies the field.
+
+**The static side (Groups, hook E's replacement for the per-D union).** Components are computed over the pseudo
+nodes as today. Then, for each split D:
+1. Each creation site gets the component of its pseudo nodes. A site whose nodes fall in several components unions
+   just those components.
+2. Each site that copies a delegate unions the components of every pseudo node in its input sets: the runtime's
+   WithList (through Delegate.Combine and Remove callers) and MemberwiseClone of a delegate. A copy carries its
+   source's tag, so any tag a copy can carry names one merged component.
+3. D's own node (unknown targets) is c0, and every site with an unknown target set is tagged c0.
+
+D's arena tables (ArenaSlots, visit, is_slot) are the union over its components. That is sound because each run-time
+walk already skips a child whose component differs from the group's (`SccOf(child) != g`, now SccOfObj).
+
+**Soundness.** Each delegate object's tag is the component of every pseudo node it can be, so the run-time check
+`SccOfObj(val) == SccOfObj(container)` holds exactly when Groups' graph puts the two in one component. That is the
+same invariant the type-id table gives every other type. No run-time cycle walk is added, and nothing is freed
+partially or later. A cross-component store remains a counted outside reference, as for any two types in different
+components.
+
+**What it costs.** No memory, since the field is in existing padding. Code: one constant store at each creation site
+of a split D, and the SccOfObj branch in the arena runtime. When nothing is split, modules are byte-identical, and
+`IL2WASM_NO_DELEGATE_TAGS=1` forces the per-D union.
+
+**Files and owners.**
+- Memory/Groups.cs, steps 1-3 and DelegateTag: shift 2 (design-lead-2). It replaces the per-D union, which stays
+  under the switch.
+- Delegate.Mono.cs (`_scc`, WithList) and Boundary/Runtime.cs (SccOfObj and its sites): CoreLib runtime, asked
+  of their owners.
+- The newobj lowering: the lowering file's owner (shift 6's IlCompiler.cs: a partial-method hook, as SetFamilyHook).
+- Tests: c708 (c707's pattern, where the split holds and nothing leaks under IL2WASM_DELEGATE_PSEUDO=1); c709 (Combine
+  across the sides joins exactly the components rule 2 names, live 0); c718 (CreateDelegate of a split D gets tag 0
+  and c0).
+
+**Order.** This comes after hook E's per-D union is fixed (impl-5-wide, lead 02:46), because that union is what this
+replaces. If the self-compile's next A->B witness after hook E is not a split delegate, this section waits.
+
 ## 3. Interfaces
 
 Shift 5 owns `Memory/TypeSets.cs`, `Memory/TypeSetsDump.cs` and new files. Two hooks go into shift 2's files and are
