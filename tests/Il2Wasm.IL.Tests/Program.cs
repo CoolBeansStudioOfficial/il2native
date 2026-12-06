@@ -54,6 +54,7 @@ try
         if (c.Wants("borrows")) BorrowChecks.Run(c);
         if (c.Wants("sigs")) SignatureChecks.Run(c);
         if (c.Wants("groups")) GroupChecks.Run(c);
+        if (c.Wants("groups")) LocalGroupChecks.Run(c);
         if (c.Wants("split")) SplitChecks.Run(c);
         if (c.Wants("holder")) HolderChecks.Run(c);
         if (c.Wants("solver") || c.Wants("idswitch")) IdSwitchChecks.Run(c);   // (with the solver checks: shard 0)

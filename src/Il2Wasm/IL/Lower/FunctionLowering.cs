@@ -235,7 +235,8 @@ sealed partial class FunctionLowering
         // (a handler around the body when the function holds counts an exception must let go; a frame alone is put
         // back where the exception is caught: RestoreFrame)
         FindGcRegions();
-        bool hasRefs = _own.CountedValues.Count > 0 || _frameObjOrder.Count > 0 || _gcRegions.Count > 0
+        FindUnwindFree();
+        bool hasRefs = _own.CountedValues.Any(v => !IsUnwindFree(v)) || _frameObjOrder.Count > 0 || _gcRegions.Count > 0
             || _body.Vars.Any(v => v.Kind == VK.Ref || v.Kind == VK.Struct && v.ArgIndex < 0 && Kinds.Counted(v.Type))
             || _fb >= 0 && NoSpAtCatch
             || !s_noArgCopyUnwind && _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
@@ -272,7 +273,7 @@ sealed partial class FunctionLowering
             foreach (var v in _own.CountedValues)
             {
                 // (a borrowed value holds no count; a frame object's children go below)
-                if (!Holds(v) || _frameObj.ContainsKey(v)) continue;
+                if (!Holds(v) || _frameObj.ContainsKey(v) || IsUnwindFree(v)) continue;
                 if (v.Kind == VK.Struct) { Rc(v, RcCategory.Unwind); Get(v); StructCounts(v.Type!, false); }
                 else if (!CountElided(v) && _local.TryGetValue(v, out int l)) { Rc(v, RcCategory.Unwind); E.Get(l); E.Call(ReleaseFn(v)); }
             }
@@ -510,8 +511,13 @@ sealed partial class FunctionLowering
     void Clear(Node v)
     {
         if (v.Kind == VK.Struct) { Get(v); E.I32(0); E.I32(SizeOfStruct(v.Type!)); E.Emit(WOp.MemoryFill); return; }
-        if (v.Kind == VK.Ref && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr)) { E.I32(0); E.Set(L(v)); }
+        if (v.Kind == VK.Ref && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr) && !IsUnwindFree(v)) { E.I32(0); E.Set(L(v)); }
     }
+
+    partial void FindUnwindFree();
+    /// <summary>v's count is never held at an operation that can throw (shift 2, FunctionLowering.Plan.cs).</summary>
+    partial void UnwindFree(Node v, ref bool free);
+    bool IsUnwindFree(Node v) { bool f = false; UnwindFree(v, ref f); return f; }
 
     // ---- GC-reported frame memory
     // (an idiom of the runtime's own code: `new GCFrameRegistration(p, n, areByRefs: false)` declares n object
@@ -786,6 +792,12 @@ sealed partial class FunctionLowering
                 if (n.A[0].Op is Opc.LdStr or Opc.LdNull) return;
                 // (a frame object's last use: its children go and its slot is emptied, 2.3)
                 if (_frameObj.ContainsKey(n.A[0])) { Rc(n, RcCategory.Naive); FrameDrop(n.A[0]); E.I32(0); E.Set(L(n.A[0])); return; }
+                if (IsUnwindFree(n.A[0]))
+                {
+                    // (a handler's entry releases what its try may hold; an exception never finds this value holding a count)
+                    if (_own.Categories[n] == RcCategory.Unwind) return;
+                    Rc(n, RcCategory.Naive); Get(n.A[0]); E.Call(ReleaseFn(n.A[0])); return;
+                }
                 Rc(n, RcCategory.Naive); Get(n.A[0]); E.Call(ReleaseFn(n.A[0])); E.I32(0); E.Set(L(n.A[0])); return;
             case Opc.CatchVal:
             {
@@ -1385,7 +1397,11 @@ sealed partial class FunctionLowering
         // The plain way's old value is a plain container's, a plain counted reference (Rt.ArenaUnlinkFresh's first
         // case). Otherwise the fallback's link and unlink, as before.
         bool owned = gk == StoreKind.Link && Holds(site.A[0]) && site.A[0].Op is not (Opc.Const or Opc.LdNull);
-        if (!s_noInlineLinks && !IlCompiler.ThreadBuild && (gk == StoreKind.Fresh || owned))
+        // (threads: a container of a group no other thread can reach, Lower/LocalGroups.cs: its store is the unthreaded build's,
+        // the first question inline and the link and unlink without a lock, Rt.ArenaLinkLocal)
+        bool local = false;
+        LocalGroupStore(site, gk, ref local);
+        if (!s_noInlineLinks && (!IlCompiler.ThreadBuild || local && !IlCompiler.NoLocalInline) && (gk == StoreKind.Fresh || owned))
         {
             Container(); E.Load(WOp.I32Load); E.I32(owned ? 1 : 0); E.Op(owned ? WOp.I32Eq : WOp.I32GtS);
             E.Get(val); Container(); E.Op(WOp.I32Ne); E.Op(WOp.I32And);
@@ -1394,18 +1410,19 @@ sealed partial class FunctionLowering
             E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
             E.Else();
-            E.Get(val); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaLinkFn); E.Set(val);
+            E.Get(val); Container(); if (element) E.I32(0); else Slot(); E.Call(local ? C.ArenaLinkLocalFn : C.ArenaLinkFn); E.Set(val);
             if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
             E.Set(old);
             E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
-            E.Get(old); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaUnlinkFn);
+            E.Get(old); Container(); if (element) E.I32(0); else Slot(); E.Call(local ? C.ArenaUnlinkLocalFn : C.ArenaUnlinkFn);
             E.End();
             return;
         }
         // (threads: the link, the exchange and the unlink one step, the store's region: FunctionLowering.Threads.cs)
-        int took = StoreRegionEnter(addr, offset, site, gk);
+        // (a local store has no region: no other thread reaches its container, so the exchange is a plain one)
+        int took = local ? -2 : StoreRegionEnter(addr, offset, site, gk);
         E.Get(val);
-        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaLinkFreshFn : C.ArenaLinkFn); }
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? (local ? C.ArenaLinkFreshLocalFn : C.ArenaLinkFreshFn) : (local ? C.ArenaLinkLocalFn : C.ArenaLinkFn)); }
         else { Slot(); E.Call(C.LinkAtFn); }
         E.Set(val);
         if (oldGoes && IlCompiler.ThreadBuild) { StoreRegionExchange(addr, offset, val, took); E.Set(old); }
@@ -1417,11 +1434,13 @@ sealed partial class FunctionLowering
         }
         if (oldGoes) Rc(site, RcCategory.StoreOld);
         E.Get(old);
-        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaUnlinkFreshFn : C.ArenaUnlinkFn); }
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? (local ? C.ArenaUnlinkFreshLocalFn : C.ArenaUnlinkFreshFn) : (local ? C.ArenaUnlinkLocalFn : C.ArenaUnlinkFn)); }
         else { Slot(); E.Call(C.UnlinkAtFn); }
         StoreRegionExit(took);
     }
     static readonly bool s_noInlineLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_LINKS") == "1";
+    /// <summary>Shift 2's hook (Lower/LocalGroups.cs): the store's container is in a group no other thread can reach.</summary>
+    partial void LocalGroupStore(Node site, StoreKind gk, ref bool local);
 
     static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2WASM_NO_CONST_DIV") == "1";
 
