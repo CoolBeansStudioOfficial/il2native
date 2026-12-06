@@ -152,14 +152,14 @@ public sealed partial class ProgramSolution
                         var ids = new List<int>();
                         foreach (var ft in fr.Types) if (IndexOf(ft) is var fi and >= 0) ids.Add(NewToken(fi));
                         if (ids.Count == fr.Types.Length && ids.Count > 0) { _callTok[(m, n.Id)] = [.. ids]; _freshCalls.Add((m, n, fcm)); }
-                        if (_tokType.Count > s_tokenMax) return false;
                         continue;
                     }
                     if (ti < 0) continue;
                     _tokSite[(m, n.Id)] = NewToken(ti);
-                    if (_tokType.Count > s_tokenMax) return false;
                 }
         }
+        // (every site counted before the cap is tested, so that the line past it names the real number)
+        if (_tokType.Count > s_tokenMax) return false;
         // (the clones of the fresh calls whose results are isolated structures: CloneTokens.cs)
         if (!RegisterClones()) return false;
         return _tokType.Count <= s_tokenMax;
@@ -320,7 +320,9 @@ public sealed partial class ProgramSolution
         EnsureIndex();
         if (!RegisterTokens())
         {
-            if (s_siteTrace) Console.Error.WriteLine($"site tokens: more than {s_tokenMax} allocation sites: not made");
+            // (in every build, not only under the trace: past the cap every thread answer falls back to the types, a loss of
+            // precision the program would otherwise not see; backlog 20261206-024743)
+            Console.Error.WriteLine($"site tokens: {_tokType.Count} sites over the cap {s_tokenMax}: thread answers by type");
             _tokStore = null; _tokByType = null; _tokType.Clear(); _tokSite.Clear(); _literalTokens.Clear();
             return;
         }
