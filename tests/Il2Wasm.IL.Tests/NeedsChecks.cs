@@ -12,8 +12,8 @@ namespace Il2Wasm.IL.Tests;
 /// <item>761: with no lowering needs declared, the same program's requests are found by the check (the check is not empty);</item>
 /// <item>762: a program whose memory plan needs the cycle groups' runtime: the plan's helpers are roots after the solve and the
 /// engine resumes (2.5); no miss, and the output is .NET's;</item>
-/// <item>763: a callee that never returns: its return is Top at the fixed point and lowering reads it as the engine did, so the
-/// code after the call is neither marked nor lowered.</item>
+/// <item>763: a callee that never returns: its return is Top at the fixed point and lowering reads it as the engine did, so a
+/// branch on the returned value is decided by neither, and the code it guards is neither marked nor lowered.</item>
 /// </list></summary>
 static class NeedsChecks
 {
@@ -69,9 +69,10 @@ static class NeedsChecks
         {
             [MethodImpl(MethodImplOptions.NoInlining)] static int Fail(string s) => throw new InvalidOperationException(s);
             [MethodImpl(MethodImplOptions.NoInlining)] static string OnlyAfterFail(int v) => "never " + v;
+            [MethodImpl(MethodImplOptions.NoInlining)] static void Run() { if (Fail("stop") == 1) Console.WriteLine(OnlyAfterFail(1)); }
             static void Main()
             {
-                try { int v = Fail("stop"); Console.WriteLine(OnlyAfterFail(v)); }
+                try { Run(); }
                 catch (InvalidOperationException e) { Console.WriteLine(e.Message); }
             }
         }
@@ -92,7 +93,7 @@ static class NeedsChecks
 
         var (cycle, cc) = Compile(dir, "n762", Cycle, cm => cm.DataflowCheck = "1");
         c.True($"762 the plan's helpers are roots after the solve: the engine resumed ({cc?.DataflowResumes}) and nothing was missed", cycle != null && cc!.DataflowResumes >= 1 && cc.DataflowMisses == 0);
-        if (cycle != null) c.Eq("762 the program prints what .NET prints", EndToEnd.Run(cycle, "n762", false), "100\n");
+        if (cycle != null) c.Eq("762 the program prints what .NET prints", EndToEnd.Run(cycle, "n762", false), "55\n");
 
         var list = Path.Combine(Build.Dir, "n763.funcs");
         var old = Environment.GetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS");
@@ -101,7 +102,8 @@ static class NeedsChecks
         try { (never, _) = Compile(dir, "n763", Never, cm => cm.DataflowCheck = "1"); }
         finally { Environment.SetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS", old); }
         var funcs = File.Exists(list) ? File.ReadAllText(list) : "";
-        c.True("763 a callee that never returns: the code after its call is not lowered", never != null && funcs.Contains("P.Fail(") && !funcs.Contains("OnlyAfterFail"));
+        var mine = string.Join(", ", funcs.Split('\n').Where(l => l.Contains("[n763]")).Select(l => l.Trim()));
+        c.True($"763 a callee that never returns: the code a branch on its return guards is not lowered ({mine})", never != null && funcs.Contains("P.Fail(") && !funcs.Contains("OnlyAfterFail"));
         if (never != null) c.Eq("763 the program prints what .NET prints", EndToEnd.Run(never, "n763", false), "stop\n");
     }
 

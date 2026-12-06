@@ -12,8 +12,10 @@ using Internal.TypeSystem.Ecma;
 // NativeAOT's scanner/codegen split (dotnet/runtime src/coreclr/tools/aot/ILCompiler: ILScanner declares every dependency
 // codegen will have, and codegen's requests are checked against the scanner's result; MIT, (c) .NET Foundation and
 // Contributors). il2wasm's code, written to that design:
-// - LoweringDependencies: an IDependencySource that runs the import's own source (MethodSource) and adds, per node, what
-//   lowering of that node will ask for that the IR does not show (generated parts, runtime helpers, idiom helpers);
+// - LoweringNeedsSource: an IDependencySource beside the import's own (MethodSource; the engine runs every source that
+//   handles a node) that adds, per node, what lowering of that node will ask for that the IR does not show (generated
+//   parts, runtime helpers, the memory plan's helpers);
+// - ShapeFacet: an IImportFacet that adds, per import, the runtime helpers its IR's shape makes lowering call;
 // - IlCompiler.Require: every request lowering makes (a function, a variant, a constructed type, a dispatch stub) is
 //   checked against the result; a request for an unmarked node is a compiler bug: IL2WASM_DATAFLOW_CHECK=1 fails the
 //   compile naming it and its requester, a shipped compile serves it soundly (imported with every fact it reads at Bottom:
@@ -46,17 +48,26 @@ sealed class FinalView(Result r) : IFactView
     public bool IsMarked(DepNode n) => r.IsMarked(n);
 }
 
-/// <summary>The import's own source (MethodSource) and, on top of it, what each node's lowering will ask for that the IR's
-/// summaries do not show (docs/design/SHIFT-6.md 2.4). One source for the node kinds both handle, so the engine (which runs
-/// the first source that handles a node) runs both.</summary>
-sealed class LoweringDependencies(IDependencySource inner, ISummarySource summaries, IlCompiler c) : IDependencySource
+/// <summary>What each node's lowering will ask for that the IR's summaries do not show (docs/design/SHIFT-6.md 2.4), beside
+/// the import's own source (the engine runs both for the node kinds both handle).</summary>
+sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => inner.Handles(n) || n is GeneratedNode or RuntimeHelperNode or KeyNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode;
+    public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
+}
 
-    public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
+/// <summary>The runtime helpers an import's IR shape makes lowering call (the facet of docs/design/SHIFT-6.md 3.1 for needs):
+/// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
+/// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
+sealed class ShapeFacet(IlCompiler c) : IImportFacet
+{
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode Node, string Why)>> _seen = new();
+    public void Imported(MethodDesc m, Il2Wasm.IL.Memory.ImportedMethod u, Il2Wasm.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink)
     {
-        if (inner.Handles(n)) inner.Dependencies(n, facts, sink);
-        c.LoweringNeeds(n, facts, summaries, sink);
+        if (c.DataflowNoNeeds || u.Body == null) return;
+        var add = c.ShapeNeeds(u.Body);
+        var all = _seen.AddOrUpdate(m, add, (_, old) => { var r = new List<(DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
+        foreach (var (node, why) in all) sink.Static(node, why);
     }
 }
 
@@ -112,7 +123,7 @@ public sealed partial class IlCompiler
 
     /// <summary>What lowering of a node will ask for that the IR does not show (docs/design/SHIFT-6.md 2.4). The node's
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
-    internal void LoweringNeeds(DepNode n, IFactView facts, ISummarySource summaries, IDepSink sink)
+    internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
     {
         if (DataflowNoNeeds && n is not RuntimeHelperNode) return;
         switch (n)
@@ -148,26 +159,19 @@ public sealed partial class IlCompiler
                 // (a value element's box is made by the runtime: Constructed's rule)
                 sink.Static(new ConstructedNode(at.ElementType), "element box");
                 break;
+            case ConstructedNode { Type: var dt } when dt.IsDelegate && !s_noDelegateLists && !dt.IsGenericDefinition
+                && !dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !dt.IsCanonicalSubtype(CanonicalFormKind.Any)
+                && TryCoreMethod("System", "Delegate", "NewList") is not null:
+                // (a delegate type's invocation lists are arrays of the type itself: RequestArrayTypes, Assemblies.cs)
+                sink.Static(new ConstructedNode(dt.MakeArrayType()), "invocation list");
+                break;
             case MethodNode { Method: var m }:
             {
-                if (_shapeNeeds?.TryGetValue(m, out var shape) == true)
-                    foreach (var (node, why) in shape) sink.Static(node, why);
                 if (m.GetTypicalMethodDefinition() is EcmaMethod em)
                 {
                     // (a P/Invoke or an internal call: the runtime's method that serves it, FunctionFor's NativeFunction)
                     if ((em.IsPInvoke || em.IsInternalCall) && NativeMethod(m) is { } server) RuntimeHelper(sink, server, "native server");
                 }
-                var sum = summaries.Summary(m);
-                // (string's constructors are its static Ctor methods, as NewObj lowers them: the summary has the .ctor in Direct and the
-                // Ctor in Calls, so the import's source does not follow it; TEMPORARY until core's MethodSource does)
-                if (sum != null)
-                    foreach (var d in sum.Direct)
-                        if (d.OwningType.IsString && d.IsConstructor && ((Il2Wasm.IL.Memory.IReachHost)this).ConstructorTarget(d) is { } ctor && ctor != d) RuntimeHelper(sink, ctor, "string constructor");
-                // (a method the import's source does not import (an intrinsic, a P/Invoke, no IL) has no return fact: Bottom, not Top, or its
-                // callers read the optimistic end forever while lowering reads Bottom; TEMPORARY until core's MethodSource contributes it)
-                // (once given it stays given: a later visit that finds a summary must not raise the contribution, the engine's sources being monotone)
-                if (!m.Signature.ReturnType.IsVoid && (sum == null ? _bottomReturns.TryAdd(m, 0) || true : _bottomReturns.ContainsKey(m)))
-                    sink.Contribute(new Cell('r', m), Val.Bottom);
                 break;
             }
         }
@@ -187,9 +191,6 @@ public sealed partial class IlCompiler
 
     /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
     MethodDesc? _flowEntry;
-    /// <summary>The engine's host: what each import's IR shape needs of lowering, recorded at import (Phases.cs).</summary>
-    System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode, string)>>? _shapeNeeds;
-    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, byte> _bottomReturns = new();
 
     static void Unknown(MethodDesc m, IDepSink sink)
     {
@@ -277,7 +278,6 @@ public sealed partial class IlCompiler
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;
         x._flowEntry = entry;
-        x._shapeNeeds = new();
         IDataflowHost h = x;
         var roots = h.Roots(entry).Distinct().ToList();
         if (ImportCache.On) x.Facts.Cache ??= Facts.Cache ?? new ImportCache();
@@ -285,7 +285,8 @@ public sealed partial class IlCompiler
         var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
-        var e = new Engine([new LoweringDependencies(src, src, x)], o);
+        src.Facets.Add(new ShapeFacet(x));
+        var e = new Engine([src, new LoweringNeedsSource(x)], o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         bool trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
