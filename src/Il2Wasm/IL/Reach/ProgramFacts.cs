@@ -381,11 +381,12 @@ public sealed class ProgramFacts : ISccpOracle
             || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || ContainsByRefOrPointer(t)) return null;
         return Val.Object(t, null);
 
+        // (a by-ref or a pointer anywhere, or a generic instance: an instance a name gives may be one the program never makes,
+        // whose type object has no reflection data of its own here (its name, its arguments); the runtime's call makes it whole)
         static bool ContainsByRefOrPointer(TypeDesc t)
         {
             if (t is Internal.TypeSystem.ParameterizedType p) return p.IsByRef || p.IsPointer || ContainsByRefOrPointer(p.ParameterType);
-            for (int i = 0; i < t.Instantiation.Length; i++) if (ContainsByRefOrPointer(t.Instantiation[i])) return true;
-            return false;
+            return t.HasInstantiation;
         }
     }
 
