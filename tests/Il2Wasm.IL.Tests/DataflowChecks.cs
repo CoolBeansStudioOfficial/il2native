@@ -35,7 +35,7 @@ static class DataflowChecks
     }
 
     static KeyNode K(string s) => new(s);
-    static EngineOptions Checked => new() { Check = true };
+    static EngineOptions Checked => new() { Check = true, CheckLog = false };
     static Cell Arg(string m, int i = 0) => new('a', m, i);
     static Cell Ret(string m) => new('r', m);
 
@@ -129,7 +129,7 @@ static class DataflowChecks
             if (k == "X" && f.Value(Arg("X")).IsConst) s.Static(K("OnlyWhenConst"), "wrong way round");
             return true;
         });
-        var e6 = new Engine([bad], new EngineOptions { Check = true });
+        var e6 = new Engine([bad], new EngineOptions { Check = true, CheckLog = false });
         e6.Root(K("Main"), "entry");
         string? err = null;
         try { e6.Run(); } catch (DataflowCheckException x) { err = x.Message; }
@@ -183,6 +183,14 @@ static class DataflowChecks
             var f07Rel = System.IO.Path.Combine("tests", "Il2Wasm.IL.Tests", "FrameworkPrograms", "f07_boxed_structs.cs");
             var f07 = System.IO.File.ReadAllText(System.IO.File.Exists(f07Rel) ? f07Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f07Rel));
             var r755e = OnFramework("df755e", f07);
+            // (759: a value rise downstream of a lost replacement. f750's format hole holds a boxed int at first, so the format
+            // lowering takes string.Format to Concat8, whose "" reaches the Concat after it; once a Point is stored the lowering
+            // is given up and Format, its return still Top, comes back. The check accepts the rise and counts it: no node not
+            // monotone. The program's output against .NET is f750 in the end-to-end group.)
+            var f750Rel = System.IO.Path.Combine("tests", "Il2Wasm.IL.Tests", "FrameworkPrograms", "f750_format_hole_falls.cs");
+            var r759v = OnFramework("df759v", System.IO.File.ReadAllText(System.IO.File.Exists(f750Rel) ? f750Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f750Rel)));
+            c.True("759 a value rise downstream of a lost replacement is accepted and counted, not a node not monotone",
+                r759v.ValueRises > 0 && r759v.NotMonotone.Count == 0);
             var set = r755e.NodesOf<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Set" && n.Method.OwningType.ToString()!.Contains("ManualResetEventSlim") && n.Method.Signature.Length == 1);
             c.True("755 a marked instance method no way in passes a receiver to is not imported, and what it would call is not marked",
                 set != null && r755e.NoReceiver(set.Method) && !r755e.NodesOf<MethodNode>().Any(n => n.Method.GetName() == "TryEnterSlow"));
@@ -229,7 +237,7 @@ static class DataflowChecks
         });
         string BatchGraph(bool reverse, IDependencySource src, params string[] roots)
         {
-            var g = new Engine([src], new EngineOptions { Check = true, ReverseOrder = reverse });
+            var g = new Engine([src], new EngineOptions { Check = true, CheckLog = false, ReverseOrder = reverse });
             foreach (var r in roots) g.Root(K(r), "entry");
             var res = g.Run();
             var w = new StringWriter();
@@ -357,6 +365,51 @@ static class DataflowChecks
         var r11 = e11.Run();
         c.True("759 the check accepts losing a fact-guarded replacement once a cell the node read changed", r11.IsMarked(K("H")) && !r11.IsLive(K("H")) && r11.IsLive(K("C")) && e11.Violations == 0);
         c.True("759 every source that handles a node runs for it", r11.IsLive(K("FromExtra")));
+        // (the same with two questions of one cell: only the second answer changes, and that is a changed read: the reads of
+        // a cell are compared in order, not the first alone. DECISION shift-6-core 01:16.)
+        var asked = new Cell('c', "S");
+        var twice = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Add(asked, "A"); s.Static(K("Guarded"), "call"); s.Static(K("Adder"), "call"); break;
+                case "Adder": s.Add(asked, "B"); break;
+                case "Guarded":
+                    bool hasA = f.Ask(asked, x => Coarse.Contains(x, "A"));
+                    bool hasB = f.Ask(asked, x => Coarse.Contains(x, "B"));
+                    if (hasA && !hasB) s.Replacement(K("H"), "idiom");
+                    else s.Static(K("C"), "call");
+                    break;
+            }
+            return true;
+        });
+        var e12 = new Engine([twice], Checked);
+        e12.Root(K("Main"), "entry");
+        string? err12 = null;
+        Result? r12 = null;
+        try { r12 = e12.Run(); } catch (DataflowCheckException x) { err12 = x.Message; }
+        c.True("759 a changed answer to a second question of one cell is a changed read", err12 == null && r12 != null && r12.IsMarked(K("H")) && !r12.IsLive(K("H")) && r12.IsLive(K("C")));
+        // (one of two calls folded on the callee's known return: the meet of the calls left can be narrower, and the check
+        // accepts it, as it accepts losing the call (ruling C); a contribution that narrows with no such read it does not.)
+        var twoSites = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("Two"), "call"); break;
+                case "Two":
+                    s.Static(K("F"), "call");
+                    if (f.Value(Ret("F")).State == Val.S.Top) s.Contribute(Arg("F"), Val.Of(1));
+                    s.Contribute(Arg("F"), Val.Of(2));
+                    break;
+                case "F": s.Contribute(Ret("F"), Val.Of(7)); break;
+            }
+            return true;
+        });
+        var e13 = new Engine([twoSites], Checked);
+        e13.Root(K("Main"), "entry");
+        string? err13 = null;
+        try { e13.Run(); } catch (DataflowCheckException x) { err13 = x.Message; }
+        c.True("759 the check accepts a callee's argument meet that narrows when one of its calls folded", err13 == null);
         var narrow = new Fn((k, f, s) =>
         {
             if (k == "Main") { s.Static(K("N"), "call"); s.Static(K("M"), "call"); }
