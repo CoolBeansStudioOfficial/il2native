@@ -2124,7 +2124,14 @@ namespace System
             return type!;
         }
 
-                private static void make_pointer_type(QCallTypeHandle type, ObjectHandleOnStack res) => throw Il2Wasm.Runtime.TypeInfo.NotYet("Type.MakePointerType");
+        // il2wasm: the program's pointer type of the element, or a made one (Boundary/DynPointers.cs)
+        private static void make_pointer_type(QCallTypeHandle type, ObjectHandleOnStack res)
+        {
+            int id = Il2Wasm.Runtime.TypeInfo.Id(type);
+            int p = Il2Wasm.Runtime.DynTypes.PointerFor(id);
+            if (p < 0) throw new PlatformNotSupportedException("il2wasm: " + FromId(id) + "* is not a pointer type the program makes (no shared canonical code to make it from)");
+            Il2Wasm.Runtime.TypeInfo.Set(res, FromId(p));
+        }
 
         public override Type MakePointerType()
         {

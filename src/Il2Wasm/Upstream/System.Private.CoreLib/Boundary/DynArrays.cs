@@ -22,7 +22,7 @@ namespace Il2Wasm.Runtime
         static int MdDef(int rank) => ArrayDef - rank;
 
         /// <summary>Whether a record's definition is an array's.</summary>
-        static bool IsArrayDef(int def) => def <= ArrayDef;
+        static bool IsArrayDef(int def) => def <= ArrayDef && def >= MdDef(MaxRank);
 
         /// <summary>The rank of an array record's definition: 0 for a vector.</summary>
         static int RankOfDef(int def) => ArrayDef - def;
@@ -70,6 +70,7 @@ namespace Il2Wasm.Runtime
         static int ArrayTemplateFor(int def, int elem)
         {
             if (def == ArrayDef) return ArrayTemplateFor(elem);
+            if (IsPointerType(elem)) return -1; // (an array of pointers that is not a vector: no template, DynPointers.cs)
             if (IsDynamic(elem) ? (TypeInfo.Flags(Forward(elem)) & 1) != 0 : (TypeInfo.Flags(elem) & 1) != 0 || (TypeInfo.Flags2(elem) & 32) != 0) return -1;
             return CanonMdArray(RankOfDef(def));
         }
@@ -129,6 +130,8 @@ namespace Il2Wasm.Runtime
         {
             int a = IsDynamic(elem) ? -1 : TypeInfo.ArrayOf(elem);
             if (a >= 0 || !Rt.CanonOn() || elem < 0) return a;
+            // (a vector of pointers, the program's int* or a made string*: over __Canon*[], DynPointers.cs)
+            if (IsPointerType(elem)) return PointerArrayTemplate() < 0 ? -1 : Intern(ArrayDef, new[] { elem }, true);
             // (an array of any rank is an element as any reference type is: Plum[,][]; the guard on md elements predates made md arrays)
             if ((TypeInfo.Flags2(elem) & 32) != 0) return -1;
             // (a value type: only a made instance of a shared generic struct, whose template has a program array: Entry<__Canon,int>[])
@@ -139,6 +142,7 @@ namespace Il2Wasm.Runtime
         /// <summary>The program's array type every array of this element shares: __Canon[] for a reference type, the array of the struct template for a made struct (-1: none).</summary>
         static int ArrayTemplateFor(int elem)
         {
+            if (IsPointerType(elem)) return PointerArrayTemplate(); // (a vector of pointers: __Canon*[], DynPointers.cs)
             if (IsDynamic(elem))
             {
                 int t = Forward(elem);
