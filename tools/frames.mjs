@@ -1,4 +1,4 @@
-// Frame-time spikes against NativeAOT (FINISH.md requirement 4, "no frame-time spikes"): game-like frame loops
+// Frame-time spikes against NativeAOT (SPEC 1, "no frame-time spikes"): game-like frame loops
 // (tools/frames/Frames.cs) compiled by il2wasm and by NativeAOT-LLVM for WebAssembly (tools/frames-naot-wasm), each
 // run in its own Node (V8) process, default tiers: 1,000 warm-up frames (the engine's optimizing tier has the code
 // after them), then 6,000 frames each timed with Stopwatch inside the module. Per scene: median, p99, p99.9 and worst

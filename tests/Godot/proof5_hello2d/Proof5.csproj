@@ -4,9 +4,14 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
+    <!-- (the game's scripts are made by reflection, as stock Godot's NativeAOT export roots the game assembly with
+         TrimmerRootAssembly: il2wasm's setting for it, SPEC 6.6) -->
+    <Il2WasmKeepMetadata>Proof5</Il2WasmKeepMetadata>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="web/**" />
     <Compile Remove="repro/**" />
+    <!-- (the oracle's logger is stock Godot's side only: the module's host writes the same log) -->
+    <Compile Remove="Oracle/**" Condition="'$(Il2WasmGame)' == 'true'" />
   </ItemGroup>
 </Project>

@@ -3,7 +3,8 @@ obj/
 *.wasm
 *.wasm.map
 tests/out/
-.claude/
+.claude/*
+!.claude/settings.json
 artifacts/
 emsdk-cache/
 

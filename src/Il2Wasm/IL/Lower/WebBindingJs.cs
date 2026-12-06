@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
 
 namespace Il2Wasm.IL.Lower;
 
@@ -71,7 +70,8 @@ internal sealed class WebBindingJs : IWebBindingBackend
 
     // ------------------------------------------------------------------ the glue
 
-    static string Lit(string s) => JsonSerializer.Serialize(s);
+    // (a JavaScript string literal: a JSON string, as JsonSerializer writes it, without the reflection-based serializer: JsonQuote)
+    static string Lit(string s) => JsonQuote.Of(s);
 
     static bool IsIdentifier(string s)
     {

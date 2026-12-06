@@ -154,7 +154,13 @@ public sealed partial class IlCompiler
             case ArrayMethodKind.Set:
             {
                 int v = 1 + rank;
-                if (k == VK.Struct)
+                if (k == VK.Struct && _groups is { } gs && gs.IsInsideElements(at) && LinksLeaves(et))
+                {
+                    // (references that can close a cycle: each a store through its address, linked at its slot, as a
+                    // vector's struct element's copy is)
+                    e.Get(addr); e.Get(v); e.Call(CopyAssignFn(et));
+                }
+                else if (k == VK.Struct)
                 {
                     // (the value is the caller's copy: copied in with counts of the array's own; the old released)
                     if (Kinds.Counted(et)) { e.Get(addr); e.Call(Rt.ReleaseStruct(et)); }
@@ -167,6 +173,28 @@ public sealed partial class IlCompiler
                     e.Get(0); e.Load(WOp.I32Load, 4); e.Tid(TypeId(at)); e.Op(WOp.I32Ne);
                     e.If(); e.Get(0); e.Get(v); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "StoreCheck"))); e.End();
                     int old = e.AddLocal(ValType.I32);
+                    if (_groups is { } g && g.IsInsideElements(at))
+                    {
+                        // (elements that can close a cycle: the store is a Link, as a vector's element store is, slot 0 for
+                        // an element (FunctionLowering.StoreLinked); threads: inside the store's region)
+                        int took = -1;
+                        if (ThreadBuild) { took = e.AddLocal(ValType.I32); e.Get(0); e.Get(addr); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "StoreLockIf"))); e.Set(took); }
+                        e.Get(v); e.Call(Rt.Retain); e.Get(0); e.I32(0); e.Call(ArenaLinkFn); e.Set(v);
+                        if (ThreadBuild)
+                        {
+                            e.Get(took); e.I32(1); e.Op(WOp.I32Eq);
+                            e.If(ValType.I32);
+                            e.Get(addr); e.Get(v); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "RegionExchange")));
+                            e.Else();
+                            e.Get(addr); e.Get(v); e.Call(StoreRefFn);
+                            e.End();
+                            e.Set(old);
+                        }
+                        else { e.Get(addr); e.Load(WOp.I32Load); e.Set(old); e.Get(addr); e.Get(v); e.Store(WOp.I32Store); }
+                        e.Get(old); e.Get(0); e.I32(0); e.Call(ArenaUnlinkFn);
+                        if (ThreadBuild) { e.Get(took); e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "StoreUnlockIf"))); }
+                        break;
+                    }
                     e.Get(addr); e.Load(WOp.I32Load); e.Set(old);
                     e.Get(addr); e.Get(v); e.Call(Rt.Retain); e.Store(WOp.I32Store);
                     e.Get(old); e.Call(Rt.Release);

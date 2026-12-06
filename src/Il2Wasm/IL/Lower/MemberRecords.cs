@@ -140,6 +140,8 @@ public sealed partial class IlCompiler
         // (what the round before asked for: a round never asks for less, so the thunks the last round makes are the ones the
         // rounds before seeded, and none is imported late)
         if (_carriedQueries != null) foreach (var q in _carriedQueries) Add(q);
+        // (an attribute's argument naming a type, for an annotated parameter, field or property: Assemblies.AnnotatedAttributeArguments)
+        foreach (var (t, mask) in _attributeArgumentTypes.ToList()) FlowSolver.DamQueries(t, mask, Add);
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gt && !gt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && gt.GetTypeDefinition() is EcmaType et)
                 Annotated(et.Module, et.MetadataReader.GetTypeDefinition(et.Handle).GetGenericParameters(), gt.Instantiation, Add);
@@ -203,6 +205,7 @@ public sealed partial class IlCompiler
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
         if (s_noMemberRecords || ProgramFacts.Off) return made;
         // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
@@ -227,6 +230,8 @@ public sealed partial class IlCompiler
         DelegateMethodQueries(queries);
         // (ldtoken of a field, method or constructor: the handle is the record entry, DelegateMethods.cs)
         TokenQueries(queries);
+        // (the frames' methods and the hidden throwers, when the program asks a frame for its method: FrameMethods.cs)
+        FrameMethodQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (_keptDefs.Count > 0)
@@ -250,6 +255,7 @@ public sealed partial class IlCompiler
         // (a type a query reaches through a base type or a name is a Type object the program can get)
         foreach (var q in queries) if (q.Target is MetadataType qt && q.Kind != QKind.Array && !qt.IsGenericDefinition && !qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_typeIds.ContainsKey(qt)) { Reflectable(qt); NoteTypeOf(qt); made = true; }
         var candidates = new List<TypeDesc>(_types);
+        foreach (var fo in _frameOwners) if (!candidates.Contains(fo)) candidates.Add(fo);
         var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects).Concat(open));
         // (the C# runtime binder looks a member up on the generic definition of a constructed type (SymbolTable.AddNamesInInheritanceHierarchy),
         // then finds the instance's member with the same metadata definition: the definitions of the framework instances the program has get records, without thunks)
@@ -263,7 +269,7 @@ public sealed partial class IlCompiler
         any = made;
         foreach (var t in candidates)
         {
-            bool openDef = t.IsGenericDefinition && literalNames != null && t is MetadataType odm && IsFrameworkModule(odm);
+            bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
             if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
@@ -271,8 +277,9 @@ public sealed partial class IlCompiler
             {
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
                 {
+                    var indexer = DefaultMemberName(mt);
                     foreach (var nm in MemberNamesOf(mt))
-                        if (literalNames.Has(mt, nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                        if ((literalNames.Has(mt, nm) || nm == indexer) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -296,6 +303,24 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
+
+    /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs, docs/design/SHIFT-5.md 2.1): a field
+    /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
+    /// by the call before this one, and the loop that calls this drained the queue), made another round
+    /// necessary, so this round is never encoded.</summary>
+    void CheckReflectionScope()
+    {
+        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
+        if (sol.ReflectionScoped)
+            foreach (var (f, thunk) in _fieldThunks)
+                if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
+                    throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
+        // (FieldThunkValue's guard: the records are a field thunk's only holder, so SetValueInternal is its one caller with
+        // arguments; a thunk the IR names, late imports included, must have been refused the modelled value)
+        foreach (var t in Il2Wasm.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateMethods.Select(m => solver.SummaryOf(m))))
+            if (sol.FieldThunkValue(t) != null)
+                throw new InvalidOperationException($"reflection scope: {t} is named by code imported late, after the solve gave its read of args[0] SetValueInternal's value (Memory/ReflectWrites.cs FieldThunkValue)");
+    }
 
     /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>
     List<TypeDesc> NestedOf(TypeDesc t, List<MemberQuery> qs)
@@ -426,6 +451,17 @@ public sealed partial class IlCompiler
         return _memberNames[t] = [.. set];
     }
 
+    /// <summary>The member name a type's [DefaultMember] gives (its own or a base's: an indexer's name, "Item" unless renamed), which the
+    /// binder reads from the attribute to find the type's indexer (RuntimeBinderExtensions.GetTypeIndexerName), not from a literal. Null: none.</summary>
+    static string? DefaultMemberName(MetadataType t)
+    {
+        for (var b = t; b != null; b = b.BaseType as MetadataType)
+            if (b.GetTypeDefinition() is EcmaType et && et.GetDecodedCustomAttribute("System.Reflection", "DefaultMemberAttribute") is { } v
+                && v.FixedArguments.Length == 1 && v.FixedArguments[0].Value is string name)
+                return name;
+        return null;
+    }
+
     static bool IsFrameworkModule(MetadataType t)
     {
         if (t.Module == t.Context.SystemModule) return true;
@@ -539,7 +575,8 @@ public sealed partial class IlCompiler
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
-                    if (inherited || b.IsGenericDefinition) continue;
+                    // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
+                    if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
                     if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
