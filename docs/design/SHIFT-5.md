@@ -720,3 +720,9 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   DECISION coord/integration 181733: the hang is the top priority after b4). Step 2 is batch b5: B7a/B7b first, then B5a,
   B8, B9/B9a, B11/B11a, the B12 code, B13 and functargets. Each piece merges into work/shift-5 after review; then
   READY TO MERGE.
+- 20261206 (owner, coord/roster/20261206-185227; docs/ROSTER.md 43101527): the shifts are the target, not proof 3. Phase B
+  is done when its structural pieces are on main (B5a, B7, B8, B9/B9a, B11, B12, B13, exact elements) and 2.8 is decided
+  by its gate. Proof 3's table (1.2) is no longer a done-condition. B2 and impl-5-naot are parked. The self-compile
+  stays a correctness check (SPEC 13) and a no-regression measurement, so its lines are still reported at each merge.
+  B10 is already on main (b4). b5 carries B7a/B7b, B13 and functargets (exact elements) as they finish. B5a, B8,
+  B9/B9a, B11 and the B12 code follow in b5 or b6, in the order their PIECE DONE arrives.
