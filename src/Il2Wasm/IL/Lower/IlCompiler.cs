@@ -210,6 +210,21 @@ public sealed partial class IlCompiler
     /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
     partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);
 
+    // Shift 4 piece B's universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
+    // answer stays false: coord/shift-6/20261206-013531, confirmed by impl-4-univ 01:38)
+    /// <summary>The intrinsic DynLayout.Info: the universal layouts' table.</summary>
+    partial void UniversalInfoHook(Emitter e, ref bool done);
+    /// <summary>A universal template: its own objects pass its own type test, as a canonical template's do.</summary>
+    partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes);
+    /// <summary>The destroy writer's field release for a universal template's object (its layout is its descriptor's).</summary>
+    partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done);
+    /// <summary>retain_contents for a universal template's object.</summary>
+    partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done);
+    /// <summary>The universal layouts' table, filled after the canonical one.</summary>
+    partial void FillUnivInfoHook(Func<TypeDesc, int> final);
+    /// <summary>ResolveDispatch: the universal templates' implementations of a slot over value types, asked for with the rest.</summary>
+    partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any);
+
     /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
     /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
     partial void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache);
@@ -1064,6 +1079,7 @@ public sealed partial class IlCompiler
             // (the templates that serve this slot of an instance over reference arguments: the canonical slot's implementations)
             foreach (var (tmpl, cslot, _) in TemplateDispatch(slot))
                 if (Implementation(tmpl, cslot) is { } timpl && !_functions.ContainsKey(timpl)) { _compiling = null; _dispatchWhy = (slot, tmpl); FunctionFor(timpl); _dispatchWhy = default; any = true; }
+            RequestUniversalCasesHook(slot, ref any);
             _resolvedUpTo[slot] = n;
         }
         if (RequestFinalizers()) any = true;
@@ -1484,6 +1500,7 @@ public sealed partial class IlCompiler
             case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
+            case "DynLayout.Info": { bool d = false; UniversalInfoHook(e, ref d); if (!d) throw new NotSupportedException("DynLayout.Info without universal templates"); break; }
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
             case "DynTypes.SetCtx": e.GSet(CanonCtxGlobal()); break;
             case "DynTypes.InitEnter":
@@ -1777,7 +1794,9 @@ public sealed partial class IlCompiler
                 foreach (var (cat, _) in CanonArrayTemplates()) tmplIds.Add(Final(cat));
                 int th = e.AddLocal(ValType.I32);
                 e.Get(0); e.Load(WOp.I32Load, 4); e.Set(th);
-                if (!IlContext.IsCanonTemplate(t))
+                bool univ = false;
+                IsUniversalTemplateHook(t, ref univ);
+                if (!IlContext.IsCanonTemplate(t) && !univ)
                 {
                     ids = ids.Where(x => !tmplIds.Contains(x)).ToList();
                     EmitIdTest(e, th, tmplIds); e.If();
@@ -1832,6 +1851,7 @@ public sealed partial class IlCompiler
                 {
                     e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(1); e.Op(WOp.I32Shl); e.I32(18); e.Op(WOp.I32Add);
                 }
+                else if (UniversalDestroy(x)) { }
                 else
                 {
                     for (TypeDesc? c = x.IsValueType ? null : x; c != null; c = c.BaseType) // (a box: its value's counts below)
@@ -1848,6 +1868,7 @@ public sealed partial class IlCompiler
                 // (a leaf is destroyed outside the depth count: EmitDestroySwitch)
                 if (IsLeafDestroy(x) && !s_noDestroySwitch) e.Op(WOp.Return); else EmitDestroyLeave(e);
             }
+            bool UniversalDestroy(TypeDesc x) { bool d = false; UniversalDestroyHook(e, x, ref d); return d; }
             EmitDestroySwitch(e, tid, _constructedOrder.Select(x => (Final(x), IsLeafDestroy(x), (Action)(() => Case(x)))).ToList(), _types.Count + 2);
             e.Call(_destroyDone!); // (no case: as one)
         }
@@ -1874,6 +1895,7 @@ public sealed partial class IlCompiler
                     e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(x)); e.Op(WOp.Return); e.End();
                     continue;
                 }
+                { bool d = false; UniversalRetainFieldsHook(e, x, tid, Final(x), ref d); if (d) continue; }
                 var refs = new List<FieldDesc>();
                 for (TypeDesc? c = x; c != null; c = c.BaseType)
                     foreach (var fd in c.GetFields()) if (!fd.IsStatic && Kinds.Counted(fd.FieldType)) refs.Add(fd);
@@ -1905,6 +1927,7 @@ public sealed partial class IlCompiler
         _typeNamesByFinal = new string[_types.Count + 2];
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
         FillCanonInfo(Final, _types.Count + 2);
+        FillUnivInfoHook(Final);
         EmitExactTid(Final);
         EmitCanonStoreCheck(Final);
         EmitStaticsSupport(Final);
