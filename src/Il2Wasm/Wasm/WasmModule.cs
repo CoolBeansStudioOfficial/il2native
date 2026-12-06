@@ -178,14 +178,29 @@ internal sealed class WasmModule
 
     /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (Inliner): the scope the call
     /// was in (0: the function's own code), the method, and the call's source position. An instruction's Inl names
-    /// the innermost; the engine rebuilds the frames from the table Encode makes of them (il2wasm.inline).</summary>
+    /// the innermost; the engine rebuilds the frames from the table Encode makes of them (il2wasm.inline).
+    /// A scope is what a trace shows of it, the frame name (taken when the scope is made, on a holder of its own: a
+    /// function made a stub later loses its name) at a position: the exact instances of one generic definition inline
+    /// their siblings under one name (.NET prints `List`1.Grow`, not the type arguments), so their bodies carry the same
+    /// scopes and stay alike for ShareConstants (IL2WASM_NO_SHARE_INSTANCES=1: a scope per function, as before).</summary>
     public readonly List<(int parent, WasmFunction fn, int pos)> InlineScopes = [default];
-    readonly Dictionary<(int, WasmFunction, int), int> _inlineScopeIds = [];
+    readonly Dictionary<(int, object, int), int> _inlineScopeIds = [];
+    readonly Dictionary<(string, bool), WasmFunction> _scopeHolders = [];
+    static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
     public int InlineScope(int parent, WasmFunction fn, int pos)
     {
-        if (_inlineScopeIds.TryGetValue((parent, fn, pos), out int id)) return id;
+        // (a frame name and whether it is the program's: one method name in the program and in a library, two holders)
+        object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
+        if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
+        if (!s_scopePerFunction)
+        {
+            var hk = ((string, bool))key;
+            if (!_scopeHolders.TryGetValue(hk, out var holder))
+                _scopeHolders[hk] = holder = new WasmFunction("inline frame " + hk.Item1, new FuncType([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
+            fn = holder;
+        }
         InlineScopes.Add((parent, fn, pos));
-        return _inlineScopeIds[(parent, fn, pos)] = InlineScopes.Count - 1;
+        return _inlineScopeIds[(parent, key, pos)] = InlineScopes.Count - 1;
     }
 
     static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2WASM_NO_CONST_LOCALS") == "1";
@@ -557,6 +572,7 @@ internal sealed class WasmModule
         var exports = new List<(string name, byte kind, int idx)>();
         foreach (var f in defined.Concat(imports)) foreach (var e in f.Exports) exports.Add((e, 0, f.Index));
         foreach (var g in globals) if (g.Export != null) exports.Add((g.Export, 3, g.Index));
+        foreach (var t in Tags) if (t.Export != null) exports.Add((t.Export, 4, t.Index));
         exports.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
         Section(w, 7, s => { s.U32(exports.Count); foreach (var e in exports) { s.Name(e.name); s.Byte(e.kind); s.U32(e.idx); } });
         if (Table.Count > 0)

@@ -15,6 +15,10 @@ const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 //   stack_depth() -> i32                   number of visible C# frames
 //   thread_spawn(sp, tls, id, arg, bg) -> i32 start a worker instance at __thread_entry (threadImports)
 //   processor_count() -> i32               cores for the thread pool
+//   main_can_block() -> i32                1 the main thread may wait; 0 it must not, and the host's loop drives a module with one thread:
+//   schedule_timer(ms), schedule_work()    call the export il2wasm_timers after ms (replacing the call asked before) / il2wasm_work soon
+//   main_async(), main_finished(code)      an async Main returned at once / its task has ended with this exit code
+//                                          (out.loop: the host's event loop, host/run.mjs --no-block; Boundary/EventLoop.cs)
 
 function readU32(bytes, pos) {
   let r = 0, shift = 0, b;
@@ -53,6 +57,18 @@ function readName(bytes, pos) {
 /** Reads il2wasm's custom sections: frame names per function index, and the code-offset line table. What a stack
  * needs is found when it is asked for: a name is decoded when a frame with it is shown (a large module has a hundred
  * thousand, a stack some tens), and the tables are numbers in typed arrays. A program's first throw pays for this. */
+/** Writes all of s to the file descriptor. writeSync on a pipe the reader has not drained (a test runner reading a long
+ * heap report) writes only part and returns how much, or throws EAGAIN: the rest is written after a short wait, never
+ * dropped (a dropped part glued two lines of the program's output together). */
+const waitCell = new Int32Array(new SharedArrayBuffer(4));
+export function writeAll(fd, s) {
+  const b = Buffer.from(s, 'utf8');
+  for (let off = 0; off < b.length;) {
+    try { off += writeSync(fd, b, off, b.length - off); }
+    catch (e) { if (e.code !== 'EAGAIN') throw e; Atomics.wait(waitCell, 0, 0, 1); }
+  }
+}
+
 export function debugInfo(module) {
   const decoder = new TextDecoder();
   const skipName = (b, p) => { const n = readU32(b, p); p.i += n; };
@@ -213,6 +229,7 @@ export function checkAbi(module) {
 
 export function il2wasmImports(module, getMemory, out) {
   checkAbi(module);
+  const loop = () => out.loop ?? (() => { throw new Error('il2wasm host: the module asks for the host\'s event loop, which only a host whose main thread must not block gives (host/run.mjs --no-block)'); })();
   // (the frame names and lines, read when a stack trace is first wanted: every thread's instance would pay for them)
   let infoCache = null;
   const info = { get frames() { return (infoCache ??= debugInfo(module)).frames; }, lineAt: (o) => (infoCache ??= debugInfo(module)).lineAt(o), framesAt: (i, o, w) => (infoCache ??= debugInfo(module)).framesAt(i, o, w), countAt: (i, o) => (infoCache ??= debugInfo(module)).countAt(i, o) };
@@ -292,6 +309,12 @@ export function il2wasmImports(module, getMemory, out) {
     report_exception: (tp, tl, mp, ml, sp, sl) => out.error(str(tp, tl), str(mp, ml), str(sp, sl)),
     // whether the module's main thread may block (out.mainCanBlock: a Node process yes, an engine's thread no)
     main_can_block: () => (out.mainCanBlock ? 1 : 0),
+    // the host's event loop, for a module with one thread whose main thread must not block (out.loop: host/run.mjs --no-block;
+    // never called otherwise: Boundary/EventLoop.cs)
+    schedule_timer: (ms) => loop().scheduleTimer(ms),
+    schedule_work: () => loop().scheduleWork(),
+    main_async: () => loop().mainAsync(),
+    main_finished: (code) => loop().mainFinished(code),
     now_ms: () => Date.now(),
     monotonic_ns: () => process.hrtime.bigint(),
     // the process's CPU time in ns (Environment.CpuUsage): user (0) or system (1)

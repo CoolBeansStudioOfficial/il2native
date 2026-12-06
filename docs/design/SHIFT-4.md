@@ -301,9 +301,16 @@ Asked of shift 6 (in the lead thread, 2026-12-05), three additions:
    `MakeGenericMethod` (null: the definition itself is unknown). Shift 4 answers with the template ConstructedNodes
    (`__Canon` and `__UniversalCanon`), the rule of IL-FRONTEND section 4, which today sits in `OpenGenerics.cs`.
 3. A dispatch-case hook in shift 6's dispatch writer:
-   `interface IDispatchCases { IReadOnlyList<(int[] typeIds, WasmFunction fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates); }`,
+   `interface IDispatchCases { IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates); }`,
    implemented by shift 4 in `Lower/DispatchCases.cs`: it merges candidates whose implementation shares one body
-   (piece D) and adds universal templates' adapter cases (piece B). Default: one case per candidate, as today.
+   (piece D) and adds universal templates' adapter cases (piece B). `typeIds` are final ids (the writer's `Final`);
+   `box`: the implementation is a value type's, so the writer passes the box's value (`this + ObjectHeader`), as today.
+   Default: one case per implementation, as today. Shift 6 reaches it the way it reaches `SetFamilyHook`, by a partial
+   method declared in `IlCompiler.cs` (2026-12-06 amendment: shift 6's branch compiles without shift 4's files):
+   `partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);`
+   the writer builds `candidates` (the list it groups today, templates' non-generic-method cases included), calls the
+   hook, and uses `cases` when it is set, else its own grouping. Shift 4 implements the hook in `DispatchCases.cs` in
+   the commit where the branches meet (a partial method's implementation needs its declaration).
 
 **Hooks in files other shifts own.** `Lower/FunctionLowering*.cs` belongs to shift 1's `parallel` piece and
 `Ir/Importer.cs` to shift 6's `idioms` piece. Shift 4 adds no importer change (a universal value is recognised in
@@ -344,7 +351,7 @@ byte-identical with the switches on and off (hello, bench), except D's merges, w
 |---|---|---|---|---|
 | **A. dict**: generic dictionaries | `shift-4-dict`, `work/shift-4-dict` | new `Lower/Dictionaries.cs`, new `Boundary/DynDict.cs`, `Lower/CanonicalLookups.cs`, `Lower/CanonicalSpecs.cs`, new `Reach/Dataflow/Instantiation.cs` (the `IInstantiationSource` of 3.1; until shift 6's engine lands, the dependencies stay where the rounds ask for them today) | none | f650–f657: every lookup kind of f177–f189 through dictionaries, made and program instances, per thread; checked mode; a speed check of a shared method called in a loop (old vs new) |
 | **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Kinds.cs`, `Lower/Activation.cs`, `Memory/IntrinsicSignatures.cs`, and in `Lower/MemberRecords.cs` (shared by line with shift 5's checked-build assert) only the template tests of RecordedSignature, RecordedFieldType and OpenOf | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
-| **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Runtime/System/Array.Mono.cs`, `Boundary/Arrays.cs`, `Lower/MdArrays.cs`, `Lower/Runtime2.cs`, `Lower/Assemblies.cs`, `Boundary/TypeInfo.cs`, and in the shared `Boundary/Runtime.cs` only the type name in `Rt.InvalidCast` (C writes hooks others need there, e.g. B's), new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
+| **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Runtime/System/Array.Mono.cs`, `Boundary/Arrays.cs`, `Lower/MdArrays.cs`, `Lower/Runtime2.cs`, `Lower/Assemblies.cs`, `Boundary/TypeInfo.cs`, array names in Type.GetType (in `Boundary/TypeInfo.cs` GetTypeByName, 2026-12-06), and in the shared `Boundary/Runtime.cs` only the type name in `Rt.InvalidCast` (C writes hooks others need there, e.g. B's), new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
 | **D. share**: exact instances share code | `shift-4-share`, `work/shift-4-share` | `Wasm/ShareConstants.cs`, `Wasm/WasmModule.cs` (the sharing call site), `Lower/DestroyDepth.cs`, new `Lower/DispatchCases.cs` (the `IDispatchCases` hook of section 3.1, called from shift 6's dispatch writer in `Lower/IlCompiler.cs`, which shift 4 does not edit), new `tools/generic-dups.mjs`; phase 2: new `Lower/InstanceSharing.cs` | none for phase 1; A for phase 2 | f685–f694: p3 and variants print the same; trace frames of shared instances name the exact instance (`Environment.StackTrace`, exception `StackTrace`) as .NET does; size table in this file for p3, bench, hello, the DI tests and the self-build; bench-ab and frames-ab against main |
 
 The design lead keeps 695–699 for integration tests across pieces.
@@ -359,18 +366,23 @@ when each listed commit is on main or merged together in `work/integrate`.
 
 | Hook | File (owner) | For | Commit |
 |---|---|---|---|
-| SetFamily in FunctionFor, VariantFor | Lower/IlCompiler.cs (shift 6) | D | asked 2026-12-05 |
-| T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
-| B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
-| B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
-| IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
+| T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | work/shift-6 6774976 |
+| B item 4 (DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) and RequestUniversalCases: six partials | Lower/IlCompiler.cs (shift 6) | B, C | work/shift-6 df6be74 (cherry-pick of work/shift-6-needs 4dacf4f61f; byte-identical without shift 4); B's own copies of the six declarations are deleted in the meeting commit (CS0756) |
+| B item 1 (RdIndexOf) | Ir/Importer.cs (shift 6, impl-6-idioms) | B | work/shift-6 d36d17e (cherry-pick of work/shift-6-idioms 82292e1; RdIndexOf and CanonicalCallee partials) |
+| DispatchCasesHook declaration and call in the dispatch writer (3.1 item 3, amended 2026-12-06) | Lower/IlCompiler.cs (shift 6) | B, D | work/shift-6 26d7e8d (cherry-pick of work/shift-6-needs 8cf51d3535; byte-identical without shift 4); D's implementation goes in the meeting commit |
+| SetFamilyHook declaration and calls | Lower/IlCompiler.cs (shift 6) | D | work/shift-6 edb789c6; D's implementation line goes in the meeting commit |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
 | B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | work/shift-1-parallel c526b932 |
 | B item 6 (UniversalLocked; the IsUniversal guard lives in B's implementation) | Lower/FunctionLowering.Threads.cs (shift 3) | B | work/shift-3-counts b0da651 |
 | B item 11 (no frame object for universal) | Memory/Plan.cs (shift 2; its owner delegated this one line to B, own commit on work/shift-4-univ) | B | B writes it |
 | B item 9 (SizeOfAny 0 for a universal value) | Lower/Runtime2.cs (piece C) | B | work/shift-4-arrays a2bfbe1b |
-| B item 8 (template tests in RecordedSignature, RecordedFieldType, OpenOf) | Lower/MemberRecords.cs (shift 4 after shift 5 reflect's MERGED; lead DECISION: disjoint hunks, no merge of work/shift-5) | B | after shift 5's MERGED |
+| B item 8 (template tests in RecordedSignature, RecordedFieldType, OpenOf) | Lower/MemberRecords.cs (shift 4 after shift 5 reflect's MERGED; lead DECISION: disjoint hunks, no merge of work/shift-5) | B | unblocked: shift 5 reflect MERGED (work/shift-5 872db6a); B's own commit on work/shift-4-univ |
+| B: UniversalStore partial in StoreStruct (universal stores in cycle-group builds) | Lower/FunctionLowering.cs (shift 1) | B | work/shift-1-parallel 655f6677, on work/shift-1 at 2f50edb (byte-identical without shift 4) |
+| B: universal arena clear/visit/is_slot, struct node, leaf targets, cone (c660-c662); design lead recommends partial methods, cone hook only if the ConeOf fix does not cover it | Lower/Groups.cs, Memory/Groups.cs, Memory/StoreKinds.cs, Memory/Solver.cs (shift 2) | B | accepted by design-lead-2 01:47 as partial methods; B writes the hook commit, shift 2 reviews and merges; Solver hook waits for c660 against shift 2's cone fix |
+| B: box of __UniversalCanon may be null (sites 1-2: BoxNeverNull, Sccp Opc.Box) | Ir/BoxFolds.cs, Reach/Sccp.cs (shift 6 values) | B | work/shift-6-values 28135659 (inline form) |
+| B: same fix, sites 3-4 (IsKnownNonNull; NullFacts' Box case) | Ir/Inline.cs, Lower/NullFacts.cs (no owner in any design; B writes the lines in its own commit) | B | B's commit pending |
 | shift 6 prototype 6a32af3 | Reach/Dataflow/* (shift 6) | A | merged into work/shift-4-dict |
+| IInstantiationSource declared by shift 6 (same three members, same namespace); shift 4 deletes its own declaration (Instantiation.cs, the interface block only) in the commit that meets work/shift-6, whichever lands second | Reach/Dataflow/Generics.cs (shift 6); Reach/Dataflow/Instantiation.cs (shift 4, A) | A | work/shift-6-reflect f851d26b |
 
 ## 6. Risks
 
