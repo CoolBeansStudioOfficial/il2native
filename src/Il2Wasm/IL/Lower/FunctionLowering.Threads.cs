@@ -32,7 +32,7 @@ sealed partial class FunctionLowering
     internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
         && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
 
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v)));
+    bool Shares(Node v, bool valueCount = false) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v, valueCount)));
 
     /// <summary>SHIFT-3.md 2.4 (design-lead-3's split): a Sendable value's counts, and the loads and stores of the slots of a
     /// Sendable container, are plain: no two threads ever hold a Sendable object (SPEC 4.5), and the put and the take that move
@@ -70,7 +70,8 @@ sealed partial class FunctionLowering
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
-        if (InPartProtocol || !Shares(v)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); NotePlainCount(); return retain ? C.RetainPlain : C.ReleasePlain; }
+        // (the count of the value itself: an immortal instance's is no reason to share, Memory/Threads.cs ImmortalInstanceToken)
+        if (InPartProtocol || !Shares(v, valueCount: true)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); NotePlainCount(); return retain ? C.RetainPlain : C.ReleasePlain; }
         // (an object no type of which can be a group's member or a part: one atomic add or sub, no loop, SHIFT-3.md 2.4.2)
         if (CountWithoutLoop(v)) return retain ? C.RetainAdd : C.ReleaseSub;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
@@ -95,6 +96,9 @@ sealed partial class FunctionLowering
     WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
     WasmFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
     /// <summary>The method has a plain count, for the tests (KeepEscape: ThreadEscape.PlainCountIn, "// atomic-counts:").</summary>
+    /// <summary>For the tests (KeepEscape): a field's slot reached on the shared or the plain path (Memory/Threads.cs FieldSlotShared).</summary>
+    bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NoteFieldSlot(f, shared); return shared; }
+
     void NotePlainCount() { if (C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NotePlainCount(_body.Method); }
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
@@ -106,7 +110,8 @@ sealed partial class FunctionLowering
         if (LateMethod) return true;
         switch (site.Op)
         {
-            case Opc.LdFld: case Opc.StFld: case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
+            case Opc.LdFld: case Opc.StFld: return NoteFieldSlot(site.X as FieldDesc, Place(site.A[0]));
+            case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
             case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LdInd: case Opc.StInd: case Opc.LdObj: return AddressShared(site.A[0]);
             default: return true;
@@ -140,7 +145,7 @@ sealed partial class FunctionLowering
         if (LateMethod) return true;
         switch (a.Op)
         {
-            case Opc.LdFldA: return a.A.Length == 0 || Place(a.A[0]);
+            case Opc.LdFldA: return NoteFieldSlot(a.X as FieldDesc, a.A.Length == 0 || Place(a.A[0]));
             case Opc.LdElemA: return Shares(a.A[0]);
             case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LocA: return false;

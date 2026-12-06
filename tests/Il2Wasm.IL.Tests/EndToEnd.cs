@@ -349,6 +349,19 @@ static class EndToEnd
                         bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
                         c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
                     }
+                // ("// shared-fields: System.RuntimeType.cache, ...": instance fields of any module's types, by namespace, type and field name, whose
+                // slot lowering reaches (a load, a store, an address for Interlocked or Volatile) and always on the shared path: locked loads and
+                // stores, atomic operations; a field never reached, or one the module does not have, fails the check)
+                foreach (var sl in lines.Where(l => l.StartsWith("// shared-fields: ")))
+                    foreach (var fn in sl[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = fn.LastIndexOf('.');
+                        string tn = fn[..dot], fname = fn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var f = t?.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == fname);
+                        bool? shared = f != null && info.Escape != null ? info.Escape.FieldSlotShared(f) : null;
+                        c.True($"{name}: the slot of {fn} is always shared (lowering says {(f == null ? "no such field" : shared == null ? "never reached" : shared == true ? "shared" : "plain at least once")})", shared == true);
+                    }
                 // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
                 // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2WASM_NO_IMMORTAL_COUNTS, _GROUPS and
                 // _THREADS =1) none is)

@@ -31,15 +31,20 @@ namespace Il2Wasm.IL.Memory;
 //     object for both on a RuntimeType (measured, B13's oracle), so they mark it immortal when the type's flags2 has 512 (the
 //     compiler's flag of a marked class, Lower/Runtime2.cs Flags2);
 //   - reflection's rt.create_instance (Lower/Activation.cs): stores the -1 after the allocation unless the constructor always throws
-//     (RuntimeType's parameterless one: NotSupportedException wrapped in TargetInvocationException, as .NET).
+//     (RuntimeType's parameterless one: NotSupportedException wrapped in TargetInvocationException, as .NET);
+//   - reflection's constructor thunks (Lower/ReflectionThunk.cs): store it right after their newobj (shape B, checked as any site).
+// rt.create_instance stores the -1 before the constructor runs and the thunk after it: both are sound, since a -1 count ignores the
+// constructor's own retains and releases of this, and the constructor publishes nothing (it does not leak this).
 //
 // The consumers, each with its own switch (all three off: the proof does not run and no module changes but for the two runtime
 // paths above, whose -1 store is in CoreLib's IL):
 //   (a) counts (IL2WASM_NO_IMMORTAL_COUNTS=1): no retain or release of a value that can only be an instance of a marked class;
 //   (b) groups (IL2WASM_NO_IMMORTAL_GROUPS=1): a marked class is never cycle-capable, and an edge into one makes nothing capable
 //       (Groups.cs BuildGraph, as for the entry method's immortal roots);
-//   (c) threads (IL2WASM_NO_IMMORTAL_THREADS=1): a marked object is never a reason to share-count (Threads.cs). Its fields stay as
-//       they are: RuntimeType's caches are written by every thread, what they hold is shared and atomically counted.
+//   (c) threads (IL2WASM_NO_IMMORTAL_THREADS=1): a marked object is never a reason to share-count (Threads.cs), where the question
+//       is the count of the value itself (lowering's CountFn) and never where the object is asked as a container: its fields stay as
+//       they are, RuntimeType's caches are written by every thread, so their loads and stores stay locked and what they hold is shared
+//       and atomically counted (t686's shared-fields check).
 public static class ImmortalInstances
 {
     public static readonly bool CountsOn = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_COUNTS") != "1";

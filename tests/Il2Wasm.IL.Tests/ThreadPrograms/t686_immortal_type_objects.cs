@@ -1,11 +1,15 @@
 // immortal-instances: System.RuntimeType
+// shared-fields: System.RuntimeType.cache
 // Immortal-instance classes (B13, Memory/ImmortalInstances.cs): every RuntimeType is the one type object of its id, made immortal when it
 // is made, so the compiler counts no value that can only be one, leaves the type tables out of the cycle groups and never share-counts a
 // type object for being one. Four threads released together make the type objects of 96 classes and 32 generic instances for the
 // first time, in different orders, lock on them (Monitor on a type object, as old code does) and check each is the one object of
 // its type. Then reflection's ways to make a RuntimeType without the type table: Activator.CreateInstance (without and with
 // nonPublic, and with an argument) throws as .NET does; RuntimeHelpers.GetUninitializedObject and MemberwiseClone through
-// MethodInfo.Invoke give a new object in .NET, which is only compared (what any member of it does is undefined in .NET).
+// MethodInfo.Invoke give a new object in .NET, which is only compared (what any member of it does is undefined in .NET). The workers also
+// ask each type object what it is (IsValueType, IsEnum: RuntimeType's own cache, made by the first asker and read by every thread): a
+// type object's counts are never shared, but its fields are, so the slot of its cache is always the shared one (design-lead-5 183613).
+// And the constructors reflection lists for RuntimeType are .NET's: only the parameterless one.
 using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -33,7 +37,7 @@ static class Program
         typeof(G<K0>), typeof(G<K1>), typeof(G<K2>), typeof(G<K3>), typeof(G<K4>), typeof(G<K5>), typeof(G<K6>), typeof(G<K7>), typeof(G<K8>), typeof(G<K9>), typeof(G<K10>), typeof(G<K11>), typeof(G<K12>), typeof(G<K13>), typeof(G<K14>), typeof(G<K15>), typeof(G<K16>), typeof(G<K17>), typeof(G<K18>), typeof(G<K19>), typeof(G<K20>), typeof(G<K21>), typeof(G<K22>), typeof(G<K23>), typeof(G<K24>), typeof(G<K25>), typeof(G<K26>), typeof(G<K27>), typeof(G<K28>), typeof(G<K29>), typeof(G<K30>), typeof(G<K31>),
     ];
 
-    static int s_go, s_locked;
+    static int s_go, s_locked, s_valueTypes;
 
     static Type[] Ordered(int k)
     {
@@ -62,6 +66,7 @@ static class Program
                 while (Volatile.Read(ref s_go) == 0) { }
                 var mine = Ordered(kk);
                 foreach (var t in mine) lock (t) { Interlocked.Increment(ref s_locked); }
+                foreach (var t in mine) if (t.IsValueType || t.IsEnum) Interlocked.Increment(ref s_valueTypes);
                 seen[kk] = mine;
             });
             threads[k].Start();
@@ -75,11 +80,12 @@ static class Program
             var o = Ordered(k);
             for (int i = 0; i < o.Length; i++) same &= ReferenceEquals(o[i], seen[k][i]);
         }
-        Console.WriteLine("type objects: " + all.Length + ", each one object on every thread: " + same + ", locks taken: " + s_locked);
+        Console.WriteLine("type objects: " + all.Length + ", each one object on every thread: " + same + ", locks taken: " + s_locked + ", value types: " + s_valueTypes);
         Console.WriteLine("typeof(K3) == new K3().GetType(): " + ReferenceEquals(typeof(K3), new K3().GetType()));
 
         var rt = typeof(Type).GetType();
         Console.WriteLine(rt.FullName);
+        Console.WriteLine("constructors: " + string.Join("; ", Array.ConvertAll(rt.GetConstructors(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance), c => c.ToString())));
         Try("CreateInstance(rt)", () => Activator.CreateInstance(rt));
         Try("CreateInstance(rt, nonPublic)", () => Activator.CreateInstance(rt, true));
         Try("CreateInstance(rt, args object)", () => Activator.CreateInstance(rt, BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] { new object() }, null));
