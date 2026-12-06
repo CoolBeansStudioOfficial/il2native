@@ -21,15 +21,35 @@ namespace Il2Wasm.IL.Lower;
 
 public sealed partial class IlCompiler
 {
+    // ---- the hooks of CanonicalSpecs.cs (piece A's file)
+    /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
+    /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
+    /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes). design-lead-4's ruling, coord shift-4-arrays 2026-12-05.</summary>
+    partial void MadeArraysWantedHook(ref bool wanted) => wanted = IlContext.CanonEnabled && !s_noMdTemplates && Facts.ArrayElementUnknown;
+
+    /// <summary>rt.exact_tid's cases for made arrays (CanonicalSpecs.cs EmitExactTid's hook): a made vector's exact id is the word after its elements
+    /// (the vector templates: __Canon[], the arrays of shared structs); any other array's is in its header, so only the templates of made
+    /// arrays that are not vectors (__Canon[,], ...) need a case: every other array's word is its own id, which the header says too.</summary>
+    partial void EmitMadeArrayExactTidHook(Emitter e, int tid, Func<TypeDesc, int> final, ref bool emitted)
+    {
+        emitted = true;
+        foreach (var (cat, es) in CanonArrayTemplates())
+        {
+            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
+            if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
+            else { e.Get(0); e.Load(WOp.I32Load, MdExactIdAt(cat.Rank)); }
+            e.Op(WOp.Return);
+            e.End();
+        }
+    }
+
+    /// <summary>The program's arrays of __Canon that are not vectors (the templates of the made arrays of their ranks).</summary>
+    partial void MdTemplatesHook(List<ArrayType> into) => into.AddRange(_constructedOrder.OfType<ArrayType>().Where(a => !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)));
+
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
     internal const int MaxArrayRank = 32;
 
     static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2WASM_NO_MD_TEMPLATES") == "1";
-
-    /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
-    /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
-    /// (CanonicalSpecs.cs CanonActive, RequestDynTypes). design-lead-4's ruling, coord shift-4-arrays 2026-12-05.</summary>
-    internal bool MadeArraysWanted() => IlContext.CanonEnabled && !s_noMdTemplates && Facts.ArrayElementUnknown;
 
     /// <summary>The ranks of the arrays that are not vectors reflection can make, from the CreateInstance overloads and MakeArrayType(int) the
     /// program calls; `any` when one of them takes the rank from its arguments.</summary>
@@ -94,24 +114,6 @@ public sealed partial class IlCompiler
         }
         return made;
     }
-
-    /// <summary>rt.exact_tid's cases for made arrays (CanonicalSpecs.cs EmitExactTid): a made vector's exact id is the word after its elements
-    /// (the vector templates: __Canon[], the arrays of shared structs); any other array's is in its header, so only the templates of made
-    /// arrays that are not vectors (__Canon[,], ...) need a case: every other array's word is its own id, which the header says too.</summary>
-    internal void EmitMadeArrayExactTid(Emitter e, int tid, Func<TypeDesc, int> final)
-    {
-        foreach (var (cat, es) in CanonArrayTemplates())
-        {
-            e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
-            if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
-            else { e.Get(0); e.Load(WOp.I32Load, MdExactIdAt(cat.Rank)); }
-            e.Op(WOp.Return);
-            e.End();
-        }
-    }
-
-    /// <summary>The program's arrays of __Canon that are not vectors (the templates of the made arrays of their ranks).</summary>
-    IEnumerable<ArrayType> MdTemplates() => _constructedOrder.OfType<ArrayType>().Where(a => !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)).ToList();
 
     /// <summary>newobj of an array that is not a vector in shared code (`new T[n, m]`, the canonical form __Canon[,]): the constructor's arguments, then
     /// the exact array type's id (the lookup's); MdArrays.cs MdArrayCtor's shared form.</summary>
