@@ -75,7 +75,7 @@ public sealed partial class IlCompiler
 {
     /// <summary>The program reached and its facts by the dataflow engine, lowered once (IL2WASM_DATAFLOW=1); false: the rounds.</summary>
     public bool Dataflow = s_dataflow;
-    /// <summary>Lowering's check against the fixed point (IL2WASM_DATAFLOW_CHECK): "1" a miss fails the compile, "log" lists the
+    /// <summary>Lowering's check against the fixed point (IL2WASM_DATAFLOW_CHECK): "1" a miss fails the compile, "trap" only the no-receiver traps report (misses counted), "log" lists the
     /// misses, null counts them.</summary>
     public string? DataflowCheck = s_flowCheck;
     /// <summary>After a Dataflow compile: the engine's resumes after the memory solve (2.5), and lowering's requests outside the
@@ -150,7 +150,7 @@ public sealed partial class IlCompiler
                 }
                 if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2wasm_live");
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Wasm.Runtime", "Rt", "MemStatsReport", "il2wasm_memstats");
-                if (DataflowCheck == "1" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
+                if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
                 break;
             case RuntimeHelperNode { Helper: var h }:
                 // (the generated code calls it with arguments of its own)
@@ -208,7 +208,7 @@ public sealed partial class IlCompiler
         DataflowTraps++;
         var f = Module.AddFunction(m.ToString()!, Sig(m));
         var e = new Il2Wasm.Wasm.Emitter(f);
-        if (DataflowCheck == "1" && FailFastMethod() is { } ff)
+        if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff)
         {
             e.I32Addr(StringLiteral("dataflow: method with no receiver entered: " + m));
             e.Call(FunctionFor(ff));
@@ -301,6 +301,16 @@ public sealed partial class IlCompiler
                     case Il2Wasm.IL.Ir.Opc.CastClass or Il2Wasm.IL.Ir.Opc.UnboxAny or Il2Wasm.IL.Ir.Opc.Unbox:
                         H("Il2Wasm.Runtime", "ThrowHelpers", "InvalidCast", "cast");
                         break;
+                    case Il2Wasm.IL.Ir.Opc.RefAnyVal:
+                        // (rt.throw_new InvalidCastException, Runtime2.ThrowNew: the exception made and its constructor called by
+                        // generated code, so the constructor's receiver is unknown)
+                        if (_ctx.SystemModule.GetType("System"u8, "InvalidCastException"u8, throwIfNotFound: false) is DefType ice
+                            && ice.GetMethods().FirstOrDefault(x => x.IsConstructor && x.Signature.Length == 0) is { } icec && seen.Add(new RuntimeHelperNode(icec)))
+                        {
+                            r.Add((new ConstructedNode(ice), "rt.throw_new"));
+                            r.Add((new RuntimeHelperNode(icec), "rt.throw_new"));
+                        }
+                        break;
                     case Il2Wasm.IL.Ir.Opc.LdSFld or Il2Wasm.IL.Ir.Opc.StSFld or Il2Wasm.IL.Ir.Opc.LdSFldA when n.X is FieldDesc { OwningType: MetadataType { HasStaticConstructor: true } }:
                         H("Il2Wasm.Runtime", "ThrowHelpers", "TypeInitFailed", "static constructor check (Statics.cs)");
                         break;
@@ -329,7 +339,7 @@ public sealed partial class IlCompiler
         var roots = h.Roots(entry).Distinct().ToList();
         if (ImportCache.On) x.Facts.Cache ??= Facts.Cache ?? new ImportCache();
         var src = new MethodSource(h, roots);
-        var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" };
+        var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         src.Facets.Add(new ShapeFacet(x));
