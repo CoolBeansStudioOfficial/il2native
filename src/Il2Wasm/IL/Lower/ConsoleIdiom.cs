@@ -93,7 +93,8 @@ public static class ConsoleIdiom
         foreach (var n in calls)
         {
             var (name, argc) = DecoderWorkhorse((MethodDesc)n.X!)!.Value;
-            var h = helper.GetMethods().FirstOrDefault(x => x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1);
+            MethodDesc? h = null;
+            foreach (var x in helper.GetMethods()) if (x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1) { h = x; break; }
             if (h == null) return;
             FactGuarded.Add(h);
             n.X = h;
@@ -135,8 +136,20 @@ public static class ConsoleIdiom
     /// the answer (yes, or the first other encoding) is recorded, so a new UTF-8 encoding redoes no import.</summary>
     static bool OnlyUtf8Encodings(RoundFactsView facts, MetadataType encoding, out TypeDesc? other)
     {
-        other = facts.Ask(new Cell('c', encoding), s => new Coarse.SingleAnswer(0, s.Cast<TypeDesc>().Where(t => !t.IsArray)
-            .OrderBy(t => t.ToString(), StringComparer.Ordinal).FirstOrDefault(t => !Utf8Family(t)))).One as TypeDesc;
+        other = facts.Ask(new Cell('c', encoding), static s =>
+        {
+            // (the first by name of the constructed types, not arrays, outside the UTF-8 family; the first in the set on equal names)
+            TypeDesc? first = null;
+            string? firstName = null;
+            foreach (var x in s)
+            {
+                var t = (TypeDesc)x;
+                if (t.IsArray || Utf8Family(t)) continue;
+                var name = t.ToString();
+                if (first == null || string.CompareOrdinal(name, firstName) < 0) { first = t; firstName = name; }
+            }
+            return new Coarse.SingleAnswer(0, first);
+        }).One as TypeDesc;
         return other == null;
     }
 
@@ -179,7 +192,12 @@ public static class ConsoleIdiom
             || sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("the types are not as expected");
         // (the encoder classes constructed, read coarsely: none, the one, or many. None proves the shape only in an optimistic
         // view (the worklist's, the engine's): no encoder made yet, and it holds until another is made)
-        var made = facts.Ask(new Cell('c', encoder), s => Coarse.Single(s.Cast<TypeDesc>().Where(t => !t.IsArray).Cast<object>().ToArray()));
+        var made = facts.Ask(new Cell('c', encoder), static s =>
+        {
+            var notArrays = new List<object>();
+            foreach (var x in s) if (!((TypeDesc)x).IsArray) notArrays.Add(x);
+            return Coarse.Single(notArrays);
+        });
         if (!(facts.Optimistic && made.Count == 0) && (made.Count != 1 || made.One != nls)) return Skip("encoders constructed: " + (made.Count == 0 ? "none" : made.One?.ToString() ?? "several"));
         // (every encoding the program constructs is of the UTF-8 family, so every encoder is UTF-8's)
         if (!OnlyUtf8Encodings(facts, encoding, out var other)) return Skip("an encoding other than UTF-8's is constructed: " + other);
@@ -190,7 +208,7 @@ public static class ConsoleIdiom
             && Environment.GetEnvironmentVariable("IL2WASM_CONSOLE_IDIOM_FORCE") != "1")
         {
             if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw && facts.Rounds is { } rf)
-                foreach (var c in sw.GetMethods().Where(x => x.IsConstructor && x.Signature.Length == 4)) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + rf.Arg(c, 2) + ", stream " + rf.Arg(c, 1));
+                foreach (var c in sw.GetMethods()) if (c.IsConstructor && c.Signature.Length == 4) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + rf.Arg(c, 2) + ", stream " + rf.Arg(c, 1));
             return Skip("a UTF-8 encoding that throws on invalid input: _isThrowException is " + tv);
         }
         foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.IsMarked(new MethodNode(x))) return Skip("an encoding's EncoderFallback is set");

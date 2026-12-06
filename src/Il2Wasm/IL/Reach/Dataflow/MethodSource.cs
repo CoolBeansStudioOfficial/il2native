@@ -162,9 +162,17 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                     // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)
                     if (MethodSummary.NewByName(md, n) is { } byName) { calls.Add(byName); made.Add(byName.OwningType); }
                     if (!md.IsStaticConstructor && (md.Signature.IsStatic || md.IsConstructor || md.OwningType.IsValueType) && md.OwningType is MetadataType { IsBeforeFieldInit: false } it) inits.Add(it);
-                    meets.Add((md, n.A.Select((_, i) => sccp.Operand(n, i)).ToArray()));
+                    var ops = new Val[n.A.Length];
+                    for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
+                    meets.Add((md, ops));
                 }
-                else if (n.Op == Opc.NewObj) meets.Add((md, [Val.NonNull, .. n.A.Select((_, i) => sccp.Operand(n, i))]));
+                else if (n.Op == Opc.NewObj)
+                {
+                    var ops = new Val[n.A.Length + 1];
+                    ops[0] = Val.NonNull;
+                    for (int i = 0; i < n.A.Length; i++) ops[i + 1] = sccp.Operand(n, i);
+                    meets.Add((md, ops));
+                }
             }
         }
         return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
@@ -198,14 +206,15 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var meets = s.ArgMeets;
         if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first);
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
-        var met = new HashSet<MethodDesc>(meets.Select(x => x.Callee));
+        var met = new HashSet<MethodDesc>();
+        foreach (var x in meets) met.Add(x.Callee);
         u.Body = null;
         _summaries[m] = s;
         // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
         // and function pointers (SHIFT-6.md 2.4); a call the facts introduced counts, one they removed is gone. A helper a
         // fact-guarded rule put in place of a call is a replacement.)
         var declared = new HashSet<MethodDesc>();
-        foreach (var c in introduced.OrderBy(x => s.Calls.IndexOf(x) is var i and >= 0 ? i : int.MaxValue).ThenBy(x => x.ToString(), StringComparer.Ordinal))
+        foreach (var c in InCallOrder(introduced, s.Calls))
         {
             // (a helper is declared only if the final body calls it in a block its propagation found executable: not one in an
             // unexecutable block (00:54), nor one the final body lacks, because an import that a later one replaced, for
@@ -285,10 +294,26 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     readonly List<TypeDesc> _constructed = [];
     Il2Wasm.IL.Lower.DispatchIndex? _index;
 
+    /// <summary>The introduced helpers in the order of the summary's calls, the ones it doesn't call last by name (a stable
+    /// sort: equal keys keep the set's order).</summary>
+    static List<MethodDesc> InCallOrder(IReadOnlyCollection<MethodDesc> introduced, List<MethodDesc> calls)
+    {
+        var keyed = new List<(int At, string Name, int Pos, MethodDesc M)>(introduced.Count);
+        foreach (var x in introduced) keyed.Add((calls.IndexOf(x) is var i and >= 0 ? i : int.MaxValue, x.ToString()!, keyed.Count, x));
+        keyed.Sort(static (a, b) => a.At != b.At ? a.At.CompareTo(b.At) : string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : a.Pos.CompareTo(b.Pos));
+        var l = new List<MethodDesc>(keyed.Count);
+        foreach (var k in keyed) l.Add(k.M);
+        return l;
+    }
+
     void Slot(MethodDesc slot, IFactView facts, IDepSink sink)
     {
         var all = facts.Set(AllConstructed);
-        if (_constructed.Count < all.Count) foreach (TypeDesc t in all.Skip(_constructed.Count)) _constructed.Add(t);
+        if (_constructed.Count < all.Count)
+        {
+            int skip = _constructed.Count, k = 0;
+            foreach (TypeDesc t in all) if (k++ >= skip) _constructed.Add(t);
+        }
         int n = all.Count;
         if (!_slots.TryGetValue(slot, out var st)) st = (0, []);
         if (st.UpTo < n)
@@ -359,7 +384,12 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     {
         var sw = Stopwatch.StartNew();
         var h = (IDataflowHost)host;
-        var rootList = h.Roots(roots.FirstOrDefault()).Concat(roots).Distinct().ToList();
+        MethodDesc? firstRoot = null;
+        foreach (var m in roots) { firstRoot = m; break; }
+        var rootList = new List<MethodDesc>();
+        var rootSet = new HashSet<MethodDesc>();
+        foreach (var m in h.Roots(firstRoot)) if (rootSet.Add(m)) rootList.Add(m);
+        foreach (var m in roots) if (rootSet.Add(m)) rootList.Add(m);
         // (the import cache, across the imports the engine makes again: its key is the reads' answers, SHIFT-6.md 3.7)
         if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, rootList);
@@ -372,17 +402,28 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var e = new Engine([src, .. sources ?? []], o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
-        var methods = r.NodesOf<MethodNode>().Count();
-        var liveMethods = r.LiveNodes.OfType<MethodNode>().Count();
+        int methods = 0, constructedTypes = 0, slotUses = 0, initNodes = 0, liveMethods = 0;
+        foreach (var n in e.MarkedNodes)
+            switch (n)
+            {
+                case MethodNode: methods++; break;
+                case ConstructedNode: constructedTypes++; break;
+                case SlotUseNode: slotUses++; break;
+                case InitNode: initNodes++; break;
+            }
+        foreach (var n in r.LiveNodes) if (n is MethodNode) liveMethods++;
         var cache = h.ProgramFacts.Cache;
-        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {r.NodesOf<ConstructedNode>().Count()} constructed types, {r.NodesOf<SlotUseNode>().Count()} slots, {r.NodesOf<InitNode>().Count()} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} nodes not monotone, {e.ValueRises} value rises" : "")}; {sw.ElapsedMilliseconds} ms");
-        if (e.ViolationsOf.Count > 0) Console.Error.WriteLine("dataflow: not monotone: " + string.Join("; ", e.ViolationsOf.Take(20)) + (e.ViolationsOf.Count > 20 ? "; ..." : ""));
+        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {constructedTypes} constructed types, {slotUses} slots, {initNodes} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} nodes not monotone, {e.ValueRises} value rises" : "")}; {sw.ElapsedMilliseconds} ms");
+        if (e.ViolationsOf.Count > 0) Console.Error.WriteLine("dataflow: not monotone: " + string.Join("; ", e.ViolationsOf.GetRange(0, Math.Min(20, e.ViolationsOf.Count))) + (e.ViolationsOf.Count > 20 ? "; ..." : ""));
         // (IL2WASM_DATAFLOW_READS=text: each marked node whose name contains text, its arguments' cells and its last reads)
         if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_READS") is { Length: > 0 } rt)
             foreach (var n in r.Nodes)
                 if (n.ToString()!.Contains(rt, StringComparison.Ordinal))
                 {
-                    var args = n is MethodNode { Method: var mm } ? string.Join(", ", Enumerable.Range(0, mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1)).Select(i => r.Value(new Cell('a', mm, i)).ToString())) : "";
+                    var argTexts = new List<string>();
+                    if (n is MethodNode { Method: var mm })
+                        for (int i = 0; i < mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1); i++) argTexts.Add(r.Value(new Cell('a', mm, i)).ToString());
+                    var args = string.Join(", ", argTexts);
                     Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
                 }
         if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g)

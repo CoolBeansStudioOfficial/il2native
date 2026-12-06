@@ -126,7 +126,13 @@ public sealed class Engine
 
     /// <summary>A root of the graph. Callable again after Run, to resume: the facts only descend and the marked set only
     /// grows, so a resumed run reaches the same fixed point as one that had the root from the start.</summary>
-    public void Root(DepNode n, string reason) { if (!_roots.Any(r => r.Node.Equals(n))) _roots.Add((n, reason)); Mark(n, -1, reason); }
+    public void Root(DepNode n, string reason)
+    {
+        bool known = false;
+        foreach (var r in _roots) if (r.Node.Equals(n)) { known = true; break; }
+        if (!known) _roots.Add((n, reason));
+        Mark(n, -1, reason);
+    }
 
     void Mark(DepNode n, int from, string reason)
     {
@@ -162,7 +168,8 @@ public sealed class Engine
     void RunBatch()
     {
         Batches++;
-        var ids = _queue.ToArray();
+        var ids = new int[_queue.Count];
+        _queue.CopyTo(ids);
         _queue.Clear();
         var ctxs = new Ctx[ids.Length];
         var methods = new List<MethodNode>();
@@ -280,10 +287,12 @@ public sealed class Engine
         if (replaced != null) _replacementsOf[id] = replaced;
         if (_depsOf!.TryGetValue(id, out var before))
         {
-            var lost = before.Where(d => !deps.Contains(d) && !Folded(id, d) && !(replacedBefore != null && d is DepNode dn && replacedBefore.Contains(dn) && ReadChanged(id))).ToList();
+            var lost = new List<object>();
+            foreach (var d in before)
+                if (!deps.Contains(d) && !Folded(id, d) && !(replacedBefore != null && d is DepNode dn && replacedBefore.Contains(dn) && ReadChanged(id))) lost.Add(d);
             if (lost.Count > 0)
             {
-                Violation(id, $"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5).Select(Show))} (a source must be monotone)");
+                Violation(id, $"{n}: processed again under weaker facts, it lost {ShowFirst(lost, 5)} (a source must be monotone)");
                 // (log mode: each loss reported once)
                 deps.UnionWith(lost);
             }
@@ -292,7 +301,9 @@ public sealed class Engine
         // (a value rise downstream of a lost replacement: in a processing that lost a replacement after a changed read, a
         // value or type contribution may rise; a cell is the meet of all its contributions, so it cannot. Never a lost
         // dependency. DECISION shift-6-core 01:22.)
-        bool lostReplacement = replacedBefore != null && replacedBefore.Any(d => !deps.Contains(d)) && ReadChanged(id);
+        bool lostOne = false;
+        if (replacedBefore != null) foreach (var d in replacedBefore) if (!deps.Contains(d)) { lostOne = true; break; }
+        bool lostReplacement = lostOne && ReadChanged(id);
         if (!_contribOf!.TryGetValue(id, out var prev)) _contribOf[id] = prev = new();
         foreach (var (c, v) in contribs)
         {
@@ -360,6 +371,14 @@ public sealed class Engine
         if (!_o.CheckLog) throw new DataflowCheckException(what);
         if (_violators.Add(id)) ViolationsOf.Add(_nodes[id].ToString()!);
         if (_o.CheckPrint) Console.Error.WriteLine("dataflow check: " + what);
+    }
+
+    /// <summary>The first count of the lost dependencies, shown and joined by ", ".</summary>
+    static string ShowFirst(List<object> lost, int count)
+    {
+        var shown = new List<string>();
+        for (int i = 0; i < lost.Count && i < count; i++) shown.Add(Show(lost[i]));
+        return string.Join(", ", shown);
     }
 
     static string Show(object d) => d switch
@@ -433,7 +452,21 @@ public sealed class Engine
     }
 
     internal int IdOf(DepNode n) => _ids.TryGetValue(n, out var id) ? id : -1;
-    internal IReadOnlyList<FactRead> ReadsOf(DepNode n) => _ids.TryGetValue(n, out var id) && _readsOf.TryGetValue(id, out var r) ? r.Select(x => new FactRead(x.Cell, Text(x))).ToArray() : Array.Empty<FactRead>();
+    internal IReadOnlyList<FactRead> ReadsOf(DepNode n)
+    {
+        if (!_ids.TryGetValue(n, out var id) || !_readsOf.TryGetValue(id, out var r)) return Array.Empty<FactRead>();
+        var reads = new FactRead[r.Length];
+        for (int i = 0; i < r.Length; i++) reads[i] = new FactRead(r[i].Cell, Text(r[i]));
+        return reads;
+    }
+
+    /// <summary>The first count members of a set, in its order.</summary>
+    static List<object> FirstOf(IReadOnlyCollection<object> set, int count)
+    {
+        var l = new List<object>(Math.Min(count, set.Count));
+        foreach (var m in set) { if (l.Count >= count) break; l.Add(m); }
+        return l;
+    }
 
     /// <summary>A read's answer as text (made only when asked: a set's members as they were then, the first Count of its
     /// insertion-ordered list, which only grows).</summary>
@@ -441,7 +474,7 @@ public sealed class Engine
     {
         ReadKind.Value => ((Val)r.Answer!).ToString(),
         ReadKind.Types => ((TypeSet)r.Answer!).ToString(),
-        ReadKind.Set => Coarse.SetText(SetOf(r.Cell).Take(r.Count).ToArray()),
+        ReadKind.Set => Coarse.SetText(FirstOf(SetOf(r.Cell), r.Count)),
         ReadKind.Marked => (bool)r.Answer! ? "1" : "0",
         _ => r.Answer?.ToString() ?? "-",
     };

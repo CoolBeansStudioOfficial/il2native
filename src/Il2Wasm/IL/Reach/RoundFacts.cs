@@ -226,7 +226,13 @@ public sealed class RoundFacts
             && !(owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String"))
         {
             if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner))) return Val.NonNull;
-            var one = v.Ask(new Cell('c', owner), s => Coarse.Single(s.Where(t => t is MetadataType { IsValueType: false } && !((TypeDesc)t).IsArray).Take(2).ToArray()));
+            var one = v.Ask(new Cell('c', owner), static s =>
+            {
+                // (the first two reference types that are not arrays: enough for none, one or many)
+                var two = new List<object>(2);
+                foreach (var t in s) if (t is MetadataType { IsValueType: false } && !((TypeDesc)t).IsArray) { two.Add(t); if (two.Count == 2) break; }
+                return Coarse.Single(two);
+            });
             if (one.Count == 0) return Val.Top;
             if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o))) return Val.Exact(o);
             return Val.NonNull;
@@ -261,7 +267,14 @@ public sealed class RoundFacts
 
     MethodDesc[]? ImplsCore(MethodDesc slot)
     {
-        if (EngineMode) return View.Set(new Cell('i', slot)).Cast<MethodDesc>().ToArray();
+        if (EngineMode)
+        {
+            var set = View.Set(new Cell('i', slot));
+            var impls = new MethodDesc[set.Count];
+            int k = 0;
+            foreach (var x in set) impls[k++] = (MethodDesc)x;
+            return impls;
+        }
         if (Optimistic)
         {
             if (!LiveImpls!.TryGetValue(slot, out var l)) return [];
@@ -334,9 +347,17 @@ public sealed class RoundFacts
         return v;
     }
 
-    TypeDesc[] ConstructedCore(TypeDesc b) => EngineMode
-        ? View.Set(new Cell('c', b)).Cast<TypeDesc>().Where(t => !t.IsArray).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray()
-        : Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
+    TypeDesc[] ConstructedCore(TypeDesc b)
+    {
+        if (!EngineMode) return Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
+        // (the engine's cell, not arrays, by name: a stable sort, so equal names keep the cell's order as OrderBy keeps them)
+        var keyed = new List<(string Name, int Pos, TypeDesc T)>();
+        foreach (var x in View.Set(new Cell('c', b))) if ((TypeDesc)x is var t && !t.IsArray) keyed.Add((t.ToString()!, keyed.Count, t));
+        keyed.Sort(static (p, q) => string.CompareOrdinal(p.Name, q.Name) is var c && c != 0 ? c : p.Pos.CompareTo(q.Pos));
+        var types = new TypeDesc[keyed.Count];
+        for (int i = 0; i < types.Length; i++) types[i] = keyed[i].T;
+        return types;
+    }
 
     /// <summary>Whether the round reached a method (by any way: a call, a dispatch, a function pointer, reflection).</summary>
     /// <summary>The method has a return fact (it was imported and returns a value).</summary>

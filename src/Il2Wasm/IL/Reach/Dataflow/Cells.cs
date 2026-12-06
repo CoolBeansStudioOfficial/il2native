@@ -169,7 +169,12 @@ public static class Coarse
         public static implicit operator bool(YesNo y) => y.Value;
     }
 
-    public static SingleAnswer Single(IReadOnlyCollection<object> s) => s.Count switch { 0 => new(0, null), 1 => new(1, s.First()), _ => new(2, null) };
+    public static SingleAnswer Single(IReadOnlyCollection<object> s)
+    {
+        if (s.Count != 1) return new(s.Count == 0 ? 0 : 2, null);
+        foreach (var m in s) return new(1, m);
+        return new(0, null);
+    }
 
     public static YesNo Contains(IReadOnlyCollection<object> s, object x)
     {
@@ -178,5 +183,12 @@ public static class Coarse
     }
 
     /// <summary>A set's members as the stable text a FactRead records: their names, sorted.</summary>
-    public static string SetText(IReadOnlyCollection<object> s) => string.Join(";", s.Select(m => m.ToString()).OrderBy(x => x, StringComparer.Ordinal));
+    public static string SetText(IReadOnlyCollection<object> s)
+    {
+        // (equal strings are the same text, so an unstable sort gives what a stable one does)
+        var names = new List<string?>(s.Count);
+        foreach (var m in s) names.Add(m.ToString());
+        names.Sort(StringComparer.Ordinal);
+        return string.Join(";", names);
+    }
 }

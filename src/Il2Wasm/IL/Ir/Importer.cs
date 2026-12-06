@@ -25,6 +25,13 @@ public sealed partial class Importer
     /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
     public static bool ProgramTypedHole;
 
+    /// <summary>Environment.FailFast(string), or null.</summary>
+    static MethodDesc? FailFastOf(MetadataType env)
+    {
+        foreach (var x in env.GetMethods()) if (x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) return x;
+        return null;
+    }
+
     /// <summary>A call the format lowering may take: <c>string.Format(string, object[, object[, object]])</c>, or a library SR's
     /// <c>SR.Format</c> of that shape whose resource keys are off for good (ResourceStrings.KeysOff).</summary>
     public static bool IsFormatCall(MethodDesc m)
@@ -1443,7 +1450,7 @@ public sealed partial class Importer
         void NoWay()
         {
             if (s_noWayReport && Ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
-                && env.GetMethods().FirstOrDefault(x => x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) is { } ff)
+                && FailFastOf(env) is { } ff)
             {
                 Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} (IL2WASM_IL_DUMP shows its blocks)"));
                 Call(ff, false);
@@ -1497,8 +1504,12 @@ public sealed partial class Importer
                 if (a.Op != Opc.Box) byFacts = true;
                 typed[i] = t;
             }
-            var holeOf = ((MetadataType?)Ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "FormatHole"u8, throwIfNotFound: false))?.GetMethods().FirstOrDefault(x => x.GetName() == "Of");
-            if (holeOf == null && typed.Any(t => t != null)) return false;
+            MethodDesc? holeOf = null;
+            if (Ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "FormatHole"u8, throwIfNotFound: false) is MetadataType holes0)
+                foreach (var x in holes0.GetMethods()) if (x.GetName() == "Of") { holeOf = x; break; }
+            bool anyTyped = false;
+            foreach (var t in typed) if (t != null) { anyTyped = true; break; }
+            if (holeOf == null && anyTyped) return false;
             // the pieces: literal text, or an argument's index
             var pieces = new List<object>();
             var lit = new StringBuilder();
@@ -1529,7 +1540,7 @@ public sealed partial class Importer
             for (int i = 0; i < argc; i++) Pop();
             DropFolded(Pop());
             for (int i = 0; i < argc; i++) if (nulled[i]) holes[i] = Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
-            if (typed.Any(t => t != null) && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
+            if (anyTyped && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
             // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Reach/Dataflow FactGuarded)
             if (byFacts)
             {

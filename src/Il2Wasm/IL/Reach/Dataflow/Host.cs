@@ -49,7 +49,8 @@ public sealed partial class IlCompiler : IDataflowHost
         }
         foreach (var v in res.Statics.Values) Walk(v);
         if (bad) return null;
-        var statics = res.Statics.Select(p => (p.Key, p.Value != null && Il2Wasm.IL.Ir.Kinds.Counted(p.Key.FieldType))).ToList();
+        var statics = new List<(FieldDesc, bool)>(res.Statics.Count);
+        foreach (var p in res.Statics) statics.Add((p.Key, p.Value != null && Il2Wasm.IL.Ir.Kinds.Counted(p.Key.FieldType)));
         var objects = new List<TypeDesc>();
         var stores = new List<(FieldDesc, Val)>();
         foreach (var o in found)
@@ -84,5 +85,10 @@ public sealed partial class IlCompiler : IDataflowHost
     public Result DataflowRun(MethodDesc? entry, EngineOptions options, IEnumerable<IDependencySource>? sources = null) => MethodSource.Probe(this, entry == null ? [] : [entry], sources, options: options);
 
     /// <summary>EngineOptions.ImportConfig for this compile (MethodSource.ImportConfig).</summary>
-    internal string DataflowImportConfig() => MethodSource.ImportConfig(ThreadBuild, Checked, Plugins.Select(p => p.GetType().Assembly.Location));
+    internal string DataflowImportConfig()
+    {
+        var paths = new List<string>(Plugins.Count);
+        foreach (var p in Plugins) paths.Add(p.GetType().Assembly.Location);
+        return MethodSource.ImportConfig(ThreadBuild, Checked, paths);
+    }
 }

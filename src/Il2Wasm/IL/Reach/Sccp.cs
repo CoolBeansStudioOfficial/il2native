@@ -339,12 +339,22 @@ public sealed class Sccp
     {
         if (_body.Vars[slot].Kind is not (VK.I32 or VK.I64)) return false;
         foreach (var b in _body.Blocks)
-            foreach (var x in b.Phis.Concat(b.Code))
-            {
-                if (x.Op != Opc.LocA || x.I != slot || !_uses.TryGetValue(x, out var us)) continue;
-                foreach (var u in us)
-                    if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x && !u.A.Skip(1).Contains(x))) return false;
-            }
+        {
+            foreach (var x in b.Phis) if (!AddressToPrimitive(x, slot)) return false;
+            foreach (var x in b.Code) if (!AddressToPrimitive(x, slot)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>AddressOnlyToPrimitives for one node: not the variable's address, or one each use takes only as a primitive's receiver.</summary>
+    bool AddressToPrimitive(Node x, int slot)
+    {
+        if (x.Op != Opc.LocA || x.I != slot || !_uses.TryGetValue(x, out var us)) return true;
+        foreach (var u in us)
+        {
+            if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x)) return false;
+            for (int i = 1; i < u.A.Length; i++) if (u.A[i] == x) return false;
+        }
         return true;
     }
 
