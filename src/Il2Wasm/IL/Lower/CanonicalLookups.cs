@@ -39,7 +39,7 @@ sealed partial class FunctionLowering
     {
         if (!IlContext.CanonEnabled) return;
         if (IlCompiler.InstCheck && InstantiationSource.IsShared(_body.Method)) C.NoteInstDeclared(_body);
-        if ((_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) || GenericCtx || StructCtx) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
+        if ((_body.Method.Signature.IsStatic && (IlContext.IsCanonTemplate(_body.Method.OwningType) || IlContext.IsUniversalTemplate(_body.Method.OwningType) /* HOOK(B) */) || GenericCtx || StructCtx) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
         {
             // (a static method of a template: the instance it runs for is in the context global the caller set)
             _rdCtx = E.AddLocal(ValType.I32);
