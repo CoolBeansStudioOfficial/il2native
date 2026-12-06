@@ -550,6 +550,9 @@ public sealed partial class IlCompiler
     partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done) => done |= TryUniversalRetainFields(e, x, tid, finalId);
     partial void FillUnivInfoHook(Func<TypeDesc, int> final) => FillUnivInfo(final);
     partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any) { if (RequestUniversalCases(slot)) any = true; }
+    // (shift 2's Lower/Groups.cs hooks, 7f327060: a universal template's arena functions are written from its run-time layout)
+    partial void UniversalArenaHook(int kind, Emitter e, TypeDesc x, IGroupFacts g, ref bool done) => done |= TryUniversalArena(kind, e, x, g);
+    static partial void UniversalTemplateHook(TypeDesc x, ref bool isTemplate) => isTemplate |= IlContext.IsUniversalTemplate(x);
 }
 
 /// <summary>Universal lowering (docs/design/SHIFT-4.md 2.2 operations table): the operations of a universal template's body whose values

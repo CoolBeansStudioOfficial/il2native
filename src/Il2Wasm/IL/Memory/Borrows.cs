@@ -997,6 +997,8 @@ sealed class ProgramBorrows
     bool MayAlias(TypeDesc a, TypeDesc b)
     {
         if (a == b) return true;
+        // (shift 4 piece B: __UniversalCanon stands for any type, reference or value)
+        if (a == a.Context.UniversalCanonType || b == b.Context.UniversalCanonType) return true;
         if (a.IsValueType || b.IsValueType || a.IsPointer || b.IsPointer || a.IsByRef || b.IsByRef) return false;
         if (AnyUnsafeAs) return true;
         if (a.IsInterface || b.IsInterface || a.IsObject || b.IsObject || a.IsGenericParameter || b.IsGenericParameter) return true;
