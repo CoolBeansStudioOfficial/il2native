@@ -370,6 +370,10 @@ public sealed class Solver
 /// asks for none pays nothing. Facts for a method outside the solution (a late import) are the top: unknown.</summary>
 public sealed partial class ProgramSolution
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ): the objects of an exact type t made at run time are universal templates' (Holder&lt;__UniversalCanon&gt;
+    /// for IGet&lt;Pair&gt;), which no CanCastTo finds; they join t's cone. Without shift 4 there is no implementation: the cone is unchanged.</summary>
+    partial void UniversalConeHook(TypeDesc t, ref int[] cone);
+
     readonly IReachHost _host;
     /// <summary>A covered method's body before lowering takes it (Signatures.Compute reads it; null once taken or when there is none).
     /// Use BodyOf when you need a body (it imports again when the held one is gone); HeldBody when you would rather skip the method than pay for an import.</summary>
@@ -1461,6 +1465,7 @@ public sealed partial class ProgramSolution
             _allList ??= [.. _all!];
             r = _coneIndex.Candidates(_allList, t, 0, _allList.Count).Where(i => _all![i].CanCastTo(t)).ToArray();
         }
+        UniversalConeHook(t, ref r);
         _cones[t] = r;
         return r;
     }
