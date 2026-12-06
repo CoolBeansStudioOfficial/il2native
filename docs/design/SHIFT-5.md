@@ -419,6 +419,7 @@ Pieces, in order (each verified by the suites; on the self-compile once main's o
 | B7 `impl-5-cwt` | C2 | Memory/Groups.cs (shift 2's, lent) | c835-c839 | backlog ITEM |
 | B8 | C4's design (design-lead-5 104152): delegate targets per creation site (hook E's pseudo nodes), and Delegate._target read through the same facts | Memory/Groups.cs delegate hubs (shift 2's, lent by line), TypeSets.cs (queue) | c84x | impl-5-tags |
 | B9 | C3's address stores, as one class: field and element addresses get keys that escape only when the address goes where the solve can't follow (local keys' rule, extended); the two unproven stores listed apart | Memory/TypeSets.cs (queue) | c85x | after B8's design |
+| B13 | Immortal-instance classes (design-lead-5 133338, lead 133417): a marker on the runtime's own classes whose every instance is made immortal (RuntimeType first). The compiler proves at compile time that each allocation flows into Immortal(...) before publication (else a build error naming the site); then it emits (a) no counts for the type, (b) no cycle capability through it, (c) no atomics for it. Found under t800's trap: RuntimeType?[] tables were cycle-capable and RuntimeType values counted, against Type.Il2Wasm.cs's stale comment (the old compiler's IsImmortalType) | Upstream Boundary/Type.Il2Wasm.cs (marker), Memory/ classification | t686 | impl-5-b7 |
 
 B7's original row (CWT values, C2) is renamed B7-cwt. **B7 "O(1) type switches"** (lead 102648, top priority) is split:
 - B7a, impl-5-b7: Groups.cs EmitGroupsLate's arena Dispatch chains;
