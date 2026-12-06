@@ -80,13 +80,14 @@ namespace System.Threading
 
         static bool InUse(int e) => Mem.LoadI32(e + 4) != 0 || Mem.LoadI32(e + 12) != 0;
 
-        /// <summary>Takes the lock if it is free or ours; false if another thread holds it.</summary>
-        static bool TryTake(object obj)
+        /// <summary>Takes the lock if it is free or ours; false if another thread holds it (its owner).</summary>
+        static bool TryTake(object obj, out int owner)
         {
-            int me = Rt.ThreadId();
+            // (the owner: the thread's id, or the finalizer thread's inside an inline finalizer, FinalizerThread)
+            int me = FinalizerThread.MonitorOwner();
             Rt.RuntimeLock();
             int e = Find(Rt.AddressOf(obj), true);
-            int owner = Mem.LoadI32(e + 4);
+            owner = Mem.LoadI32(e + 4);
             bool ok = owner == 0 || owner == me;
             if (ok) { Mem.StoreI32(e + 4, me); Mem.StoreI32(e + 8, Mem.LoadI32(e + 8) + 1); }
             Rt.RuntimeUnlock();
@@ -96,14 +97,21 @@ namespace System.Threading
         /// <summary>Waits until the lock is taken, or the timeout (ms, -1 forever) passes.</summary>
         static bool Take(object obj, int millisecondsTimeout)
         {
-            // (with no other thread the lock is free or ours)
-            if (Rt.SingleThreaded()) return TryTake(obj);
+            // (with no other thread the lock is free or ours, but where a finalizer interrupted its holder: FinalizerThread.CheckBlock)
+            if (Rt.SingleThreaded())
+            {
+                if (TryTake(obj, out int holder)) return true;
+                if (millisecondsTimeout < 0) FinalizerThread.CheckBlock(holder);
+                return false;
+            }
             long end = millisecondsTimeout < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)millisecondsTimeout * 1000000;
             while (true)
             {
                 int g = Atomic.Load32(ref Threads.s_generation);
-                if (TryTake(obj)) return true;
+                if (TryTake(obj, out int owner)) return true;
                 if (millisecondsTimeout == 0 || Engine.MonotonicNs() >= end) return false;
+                // (a finalizer that waits for the thread whose code it interrupted would wait forever)
+                if (millisecondsTimeout < 0) FinalizerThread.CheckBlock(owner);
                 Threads.WaitGenerationHolding(g);
             }
         }
@@ -127,7 +135,7 @@ namespace System.Threading
         {
             ArgumentNullException.ThrowIfNull(obj);
             if (New) { if (Rt.LocalLock(obj)) LocalExit(obj); else NewExit(obj); return; }
-            int me = Rt.ThreadId();
+            int me = FinalizerThread.MonitorOwner();
             Rt.RuntimeLock();
             int e = Find(Rt.AddressOf(obj), false);
             if (e == 0 || Mem.LoadI32(e + 4) != me)
@@ -177,7 +185,7 @@ namespace System.Threading
             if (New) return Rt.LocalLock(obj) ? LocalFind(Rt.AddressOf(obj)) >= 0 : NewIsEntered(obj);
             Rt.RuntimeLock();
             int e = Find(Rt.AddressOf(obj), false);
-            bool r = e != 0 && Mem.LoadI32(e + 4) == Rt.ThreadId();
+            bool r = e != 0 && Mem.LoadI32(e + 4) == FinalizerThread.MonitorOwner();
             Rt.RuntimeUnlock();
             return r;
         }
@@ -187,7 +195,7 @@ namespace System.Threading
             ArgumentNullException.ThrowIfNull(obj);
             ArgumentOutOfRangeException.ThrowIfLessThan(millisecondsTimeout, -1);
             if (New) return Rt.LocalLock(obj) ? LocalWait(obj, millisecondsTimeout) : NewWait(obj, millisecondsTimeout);
-            int me = Rt.ThreadId(), key = Rt.AddressOf(obj);
+            int me = FinalizerThread.MonitorOwner(), key = Rt.AddressOf(obj);
             Rt.RuntimeLock();
             int e = Find(key, false);
             if (e == 0 || Mem.LoadI32(e + 4) != me)
@@ -241,7 +249,7 @@ namespace System.Threading
             if (New) { if (Rt.LocalLock(obj)) LocalSignal(obj); else NewSignal(obj, all); return; }
             Rt.RuntimeLock();
             int e = Find(Rt.AddressOf(obj), false);
-            if (e == 0 || Mem.LoadI32(e + 4) != Rt.ThreadId())
+            if (e == 0 || Mem.LoadI32(e + 4) != FinalizerThread.MonitorOwner())
             {
                 Rt.RuntimeUnlock();
                 throw new SynchronizationLockException();
@@ -389,7 +397,7 @@ namespace System.Threading
         /// <summary>Takes the lock (reentrant), waiting at most the timeout (ms, -1 forever, 0 not at all).</summary>
         static bool NewTake(object obj, int millisecondsTimeout)
         {
-            int key = Rt.AddressOf(obj), me = Rt.ThreadId();
+            int key = Rt.AddressOf(obj), me = FinalizerThread.MonitorOwner();
             int e = Lookup(key);
             if (e != 0)
             {
@@ -495,6 +503,7 @@ namespace System.Threading
                     continue;
                 }
                 if (spins < Spins) { spins++; continue; }
+                if (millisecondsTimeout < 0) FinalizerThread.CheckBlock(st & OwnerMask); // (a finalizer waiting for the code it interrupted: never ends)
                 long left = millisecondsTimeout < 0 ? -1 : end - Engine.MonotonicNs();
                 if (millisecondsTimeout >= 0 && left <= 0) return false;
                 // into the queue: the flag tells the owner's exit to wake the first waiter (set with the key and an owner
@@ -538,7 +547,7 @@ namespace System.Threading
             int e = Lookup(key);
             if (e == 0) return 0;
             long w = Atomic.Load64(ref I64(e));
-            return KeyOf(w) == key && (StateOf(w) & OwnerMask) == Rt.ThreadId() ? e : 0;
+            return KeyOf(w) == key && (StateOf(w) & OwnerMask) == FinalizerThread.MonitorOwner() ? e : 0;
         }
 
         static void NewExit(object obj)
