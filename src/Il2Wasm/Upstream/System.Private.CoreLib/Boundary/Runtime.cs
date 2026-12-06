@@ -18,6 +18,25 @@ namespace Il2Wasm.Runtime
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class DeclaredEffectsAttribute : Attribute { }
 
+    /// <summary>On a class: every instance is immortal (a count of -1 stored before the object is published: no retain
+    /// or release changes it, nothing frees it). The compiler proves it (Memory/ImmortalInstances.cs: every allocation of
+    /// the class goes through a [MakesImmortal] method or stores the -1 itself, and its constructors do not leak this)
+    /// and then puts the class in no cycle group, counts no value that can only be such an instance and never makes it a
+    /// reason to share-count across threads. docs/TRUST-BOUNDARY.md lists every such class.</summary>
+    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    public sealed class ImmortalInstancesAttribute : Attribute { }
+
+    /// <summary>On a constructor or method the runtime boundary adds to a type of .NET's that .NET's own type does not have: reflection does
+    /// not list it (no member record, no thunk), so GetConstructors, GetMethods and the binder see what .NET's type has
+    /// (Lower/MemberRecords.cs). docs/TRUST-BOUNDARY.md lists every such member.</summary>
+    [AttributeUsage(AttributeTargets.Constructor | AttributeTargets.Method)]
+    public sealed class NotReflectedAttribute : Attribute { }
+
+    /// <summary>On a static method of one parameter whose body is <c>Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;</c>,
+    /// which the compiler checks (Memory/ImmortalInstances.cs): the fresh object given to it is immortal from then on.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class MakesImmortalAttribute : Attribute { }
+
     /// <summary>On a method: where its stores of references through an address the memory model cannot place (one made
     /// from an integer: Unsafe.AsRef&lt;object&gt;((void*)address)) land, so the type sets need not count them in every
     /// slot of their type (docs/TRUST-BOUNDARY.md lists every such method). "elements": an element of an

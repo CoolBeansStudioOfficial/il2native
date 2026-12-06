@@ -349,6 +349,29 @@ static class EndToEnd
                         bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
                         c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
                     }
+                // ("// shared-fields: System.RuntimeType.cache, ...": instance fields of any module's types, by namespace, type and field name, whose
+                // slot lowering reaches (a load, a store, an address for Interlocked or Volatile) and always on the shared path: locked loads and
+                // stores, atomic operations; a field never reached, or one the module does not have, fails the check)
+                foreach (var sl in lines.Where(l => l.StartsWith("// shared-fields: ")))
+                    foreach (var fn in sl[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = fn.LastIndexOf('.');
+                        string tn = fn[..dot], fname = fn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var f = t?.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == fname);
+                        bool? shared = f != null && info.Escape != null ? info.Escape.FieldSlotShared(f) : null;
+                        c.True($"{name}: the slot of {fn} is always shared (lowering says {(f == null ? "no such field" : shared == null ? "never reached" : shared == true ? "shared" : "plain at least once")})", shared == true);
+                    }
+                // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
+                // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2WASM_NO_IMMORTAL_COUNTS, _GROUPS and
+                // _THREADS =1) none is)
+                foreach (var iml in lines.Where(l => l.StartsWith("// immortal-instances: ")))
+                    foreach (var tn in iml[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        bool wantImm = Il2Wasm.IL.Memory.ImmortalInstances.AnyOn, said = t != null && info.Escape != null && info.Escape.ImmortalInstanceType(t);
+                        c.True($"{name}: {tn} is {(wantImm ? "" : "not ")}an immortal-instance class (the compiler says {(t == null ? "no such type" : said ? "it is" : "it is not")})", t != null && said == wantImm);
+                    }
                 // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
                 // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
                 // for one thread's; a method the module does not have fails the check; a build without threads has no plain counts)
@@ -361,6 +384,19 @@ static class EndToEnd
                         var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
                         bool plain = info.Escape == null || ms.Any(info.Escape.PlainCountIn);
                         c.True($"{name}: the counts of {mn} are atomic (lowering says {(ms.Count == 0 ? "no such method" : plain ? "some are plain" : "atomic")})", ms.Count > 0 && !plain);
+                    }
+                // ("// no-immortal-counts: System.RuntimeType.Make, ...": methods, by namespace, type and name, every overload, in whose lowering
+                // no count is of a value whose exact types are all immortal-instance classes (Memory/ImmortalInstances.cs consumer (a): the plan's
+                // Retain/Release nodes and lowering's own counts alike); with IL2WASM_NO_IMMORTAL_COUNTS=1 alone some is, which shows the check sees them; with every consumer off no class is one, so none)
+                foreach (var nl in lines.Where(l => l.StartsWith("// no-immortal-counts: ")))
+                    foreach (var mn in nl[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = mn.LastIndexOf('.');
+                        string tn = mn[..dot], mname = mn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                        bool wantNone = Il2Wasm.IL.Memory.ImmortalInstances.CountsOn || !Il2Wasm.IL.Memory.ImmortalInstances.AnyOn, some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
+                        c.True($"{name}: {mn} has {(wantNone ? "no" : "some")} count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && some != wantNone);
                     }
                 // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
                 // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late
