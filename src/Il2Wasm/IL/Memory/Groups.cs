@@ -534,12 +534,15 @@ public sealed partial class ProgramSolution
                         if (!Counted(f.FieldType)) continue;
                         // (a delegate's target is its own type's hub: the targets its creation sites pass, not those of every delegate
                         // type; IL2WASM_NO_DELEGATE_MODEL=1: one hub for all, as before)
-                        if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_TARGET") != "1" && S.DelegateTargetSet(t) is { } dts)
+                        if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_TARGET") != "1" && !DelegateFieldUnplaced(f) && S.DelegateTargetSet(t) is { } dts)
                         {
                             var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
                             dh.Field = f; dh.Type = f.FieldType; dh.DelegateType = t;
                             (_delegateFieldHubs.TryGetValue(f, out var dhl) ? dhl : _delegateFieldHubs[f] = []).Add(dh);
-                            // (WithList stores a copy of another delegate's target, a store no rule shows cannot close a cycle)
+                            // (WithList's copy, `d._target = list[0]._target`, adds nothing to this hub: d is of WithList's receiver's exact type,
+                            // and list[0] is a delegate of that type (Combine and Remove take equal types), so the target it copies is one this
+                            // type's creation sites passed, already in the set; a type WithList's receiver cannot be gets no such copy at all
+                            // (DelegateListNeverSet's facts). A store through an address, a raw store or reflection may write it: the shared hub, DelegateFieldUnplaced)
                             // (the stores into a delegate's _target are the creation sites' and WithList's, all into a delegate just allocated, which
                             // nothing yet reaches: no such store closes a cycle. The cycle a delegate makes is closed where it is stored into its target's
                             // fields or an event field, hubs of their own. IL2WASM_CLOSE_DELEGATE_FIELDS=1: closing, as before)
@@ -552,6 +555,16 @@ public sealed partial class ProgramSolution
                         // is the hub of its owner's type alone, and the array type is no node of the graph through it (a multicast list
                         // is a plain counted array: a cycle through one is not collected on its own, as it was not when every type was
                         // one group)
+                        // (a list that is never set: Delegate.WithList is the one store of _list, into a delegate of its receiver's exact type,
+                        // so a delegate type WithList's receiver cannot be has no list, and its list hub has an empty set: DelegateListNeverSet)
+                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dln && dln.GetNamespace() == "System" && dln.GetName() is "Delegate" or "MulticastDelegate" && DelegateListNeverSet(t, f))
+                        {
+                            var nh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t) + " (never set)", SetNode(IdSet.Empty));
+                            nh.Field = f; nh.Type = f.FieldType; nh.DelegateType = t;
+                            (_delegateFieldHubs.TryGetValue(f, out var nhl) ? nhl : _delegateFieldHubs[f] = []).Add(nh);
+                            Edge(i, nh.Node);
+                            continue;
+                        }
                         if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LIST") != "1" && ListArrayIndex(t) is int listIndex && listIndex >= 0)
                         {
                             var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
@@ -596,6 +609,89 @@ public sealed partial class ProgramSolution
         }
 
         /// <summary>The index of the array type D[] of a delegate type (its invocation lists, Delegate.NewList), or -1.</summary>
+        static readonly bool s_noListFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_LIST_FACTS") == "1";
+        HashSet<TypeDesc>? _listReceivers;
+        bool _listReceiversDone;
+
+        /// <summary>A delegate of type d never has an invocation list (B8, SHIFT-5.md 2.9): Delegate._list is stored only by
+        /// Delegate.WithList, as `d._list = list` into a delegate it has just made of its receiver's exact type (Delegate.Mono.cs),
+        /// and d is not among the exact types of WithList's receiver. False (the list hub as before) when the delegate model is
+        /// off, a store through an address or a raw reference store may have written the field (KeyWrittenThrough), reflection
+        /// can set it, or ListReceivers cannot say. IL2WASM_NO_DELEGATE_LIST_FACTS=1: never.</summary>
+        bool DelegateListNeverSet(TypeDesc d, FieldDesc list)
+        {
+            if (s_noListFacts || !S.DelegateModelOn) return false;
+            if (DelegateFieldUnplaced(list)) return false;
+            return ListReceivers(list) is { } r && !r.Contains(d);
+        }
+
+        /// <summary>A store the creation sites and WithList do not show may write the delegate field: a store through an address
+        /// or a raw reference store (KeyWrittenThrough), or reflection (FieldInfo.SetValue reached). Then the per-type hubs of
+        /// _target and _list do not hold, and the field takes the shared hub.</summary>
+        bool DelegateFieldUnplaced(FieldDesc f) => S.KeyWrittenThrough(FKey(f)) || S.ReflectionSettable(f);
+
+        /// <summary>The exact types of the delegates whose list field is set, checked from the reached bodies, not assumed:
+        /// every store into the list field is a plain stfld in Delegate.WithList, no body takes the field's address, and
+        /// WithList is called only directly (never through an ldftn or ldvirtftn, nor a virtual call). The types are those
+        /// of each such stfld's object operand, as solved (today WithList stores into a clone of `this`; the fact does not
+        /// lean on that). Empty when no body stores the field. Null (unknown: the list hubs as before) when any of that
+        /// fails, or a store's object set is unknown, or empty though the store is reached; the site that fails is traced
+        /// under IL2WASM_GROUPS_TRACE. A store added to the runtime later turns the fact off by itself.</summary>
+        HashSet<TypeDesc>? ListReceivers(FieldDesc list)
+        {
+            if (_listReceiversDone) return _listReceivers;
+            _listReceiversDone = true;
+            static bool IsWithList(MethodDesc m) => m.GetName() == "WithList" && m.OwningType is MetadataType { } o && o.GetNamespace() == "System" && o.GetName() is "Delegate" or "MulticastDelegate";
+            HashSet<TypeDesc>? Unknown(MethodDesc m, string what)
+            {
+                if (Groups.Trace != null) Console.Error.WriteLine($"groups: delegate lists as before: {what} in {m}");
+                return null;
+            }
+            var stores = new List<(MethodDesc M, Node N)>();
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (n.Op is Opc.StFld or Opc.LdFldA && n.X is FieldDesc nf && nf == list)
+                        {
+                            if (n.Op == Opc.StFld && IsWithList(m) && n.A.Length > 0) { stores.Add((m, n)); continue; }
+                            return Unknown(m, n.Op + " " + n.X);
+                        }
+                        if (n.Op is Opc.LdFtn or Opc.LdVirtFtn && n.X is MethodDesc fm && IsWithList(fm)) return Unknown(m, n.Op + " " + n.X);
+                        if (n.Op == Opc.Call && n.X is MethodDesc cm && IsWithList(cm) && (CallKind)n.Sub != CallKind.Direct) return Unknown(m, n.Op + " " + n.X);
+                    }
+            }
+            var r = new HashSet<TypeDesc>();
+            foreach (var (wl, st) in stores)
+            {
+                if ((S.ExactTypes(wl, st.A[0]) ?? MadeFromTypeId(wl, st.A[0])) is not { } ex) return Unknown(wl, "the list store's object set unknown");
+                int seen = 0;
+                foreach (var x in ex) { r.Add(x); seen++; }
+                if (seen == 0) return Unknown(wl, "the list store's object set empty though the store is reached");
+            }
+            if (Groups.Trace != null)
+            {
+                var names = new List<string>(r.Count);
+                foreach (var x in r) names.Add(StableKey.Of(x));
+                names.Sort(StringComparer.Ordinal);
+                if (names.Count > 8) names.RemoveRange(8, names.Count - 8);
+                Console.Error.WriteLine($"groups: delegate lists: the list stores' objects {r.Count} ({string.Join(", ", names)})");
+            }
+            return _listReceivers = r;
+        }
+
+        /// <summary>An object made from a type id, `Rt.Take&lt;T&gt;(Rt.AllocObject(size, Rt.TypeId(x)))` (WithList's clone): an
+        /// object of x's exact type, so x's solved exact types. Null for any other shape, or when x's set is unknown. (The
+        /// solve itself does not type a value made from a type id yet: B11.)</summary>
+        IEnumerable<TypeDesc>? MadeFromTypeId(MethodDesc m, Node obj)
+        {
+            static bool RtCall(Node n, string name, int args) => n.Op == Opc.Call && n.X is MethodDesc c && c.GetName() == name && c.OwningType is MetadataType { } o && o.GetName() == "Rt" && n.A.Length == args;
+            if (!RtCall(obj, "Take", 1) || !RtCall(obj.A[0], "AllocObject", 2) || !RtCall(obj.A[0].A[1], "TypeId", 1)) return null;
+            return S.ExactTypes(m, obj.A[0].A[1].A[0]);
+        }
+
         int ListArrayIndex(TypeDesc d)
         {
             if (d is ArrayType) return -1;
@@ -2862,6 +2958,7 @@ public sealed partial class ProgramSolution
                 foreach (int c in comps) number[c] = gn;
                 foreach (int t in types) { facts.SccByType[_all[t]] = gn; facts.CapableTypes.Add(_all[t]); }
             }
+            CheckOneGroupPerType(capableComps, facts, number);
             foreach (var h in _hubs)
             {
                 if (!HubCapable(h)) continue;
@@ -3329,6 +3426,29 @@ public sealed partial class ProgramSolution
             return groups;
         }
         string UnionReport = "";
+
+        /// <summary>A type is in one group, and each group's types and components carry its number: what the run time's
+        /// SccOf by type id assumes, and what UnionByType gives. Thrown on at compile time, so a hole of this kind (a type
+        /// numbered twice, its objects then in a group without their cycle: a leak at run time) cannot come back silently.</summary>
+        void CheckOneGroupPerType(List<(List<int> comps, List<int> types)> groups, GroupFacts facts, Dictionary<int, int> number)
+        {
+            var seen = new Dictionary<int, int>();
+            for (int g = 0; g < groups.Count; g++)
+            {
+                var (comps, types) = groups[g];
+                int gn = number[comps[0]];
+                foreach (int c in comps)
+                    if (number[c] != gn) throw new InvalidOperationException($"groups: component {c} numbered {number[c]}, its group is {gn}");
+                foreach (int t in types)
+                {
+                    if (seen.TryGetValue(t, out int other) && other != gn)
+                        throw new InvalidOperationException($"groups: type {StableKey.Of(_all[t])} in groups {other} and {gn}");
+                    seen[t] = gn;
+                    if (facts.SccByType[_all[t]] != gn)
+                        throw new InvalidOperationException($"groups: type {StableKey.Of(_all[t])} numbered {facts.SccByType[_all[t]]}, its group is {gn}");
+                }
+            }
+        }
 
         string Report(List<(List<int> comps, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
         {

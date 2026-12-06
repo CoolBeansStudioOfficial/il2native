@@ -23,9 +23,8 @@ public sealed partial class IlCompiler
         get
         {
             if (_ctx.PreinitState is PreinitManager m) return m;
-            var ctx = _ctx;
-            var mgr = new PreinitManager(ctx, Facts.Substitutions, (x, s) => ImplementationOn(ctx, x, s));
-            ctx.PreinitState = mgr;
+            var mgr = new PreinitManager(_ctx, Facts.Substitutions);
+            _ctx.PreinitState = mgr;
             return mgr;
         }
     }
@@ -243,7 +242,7 @@ public sealed partial class IlCompiler
     /// reason for each that does not, one per line (tests' `preinit-scan`: a way to find the interpreter's own failures).</summary>
     public static IEnumerable<string> PreinitScan(IlContext ctx, Internal.TypeSystem.Ecma.EcmaModule module)
     {
-        var mgr = new PreinitManager(ctx, new Il2Wasm.IL.Reach.ProgramFacts().Substitutions, (x, s) => ImplementationOn(ctx, x, s));
+        var mgr = new PreinitManager(ctx, new Il2Wasm.IL.Reach.ProgramFacts().Substitutions);
         int ok = 0, lazy = 0;
         var lines = new List<string>();
         foreach (var t in module.GetAllTypes())
