@@ -206,6 +206,25 @@ public sealed partial class IlCompiler
     /// compile to nothing): a function's generic family, so that ShareConstants can share instances' constants.</summary>
     static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix);
 
+    /// <summary>Shift 4's dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
+    /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
+    partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);
+
+    // Shift 4 piece B's universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
+    // answer stays false: coord/shift-6/20261206-013531, confirmed by impl-4-univ 01:38)
+    /// <summary>The intrinsic DynLayout.Info: the universal layouts' table.</summary>
+    partial void UniversalInfoHook(Emitter e, ref bool done);
+    /// <summary>A universal template: its own objects pass its own type test, as a canonical template's do.</summary>
+    partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes);
+    /// <summary>The destroy writer's field release for a universal template's object (its layout is its descriptor's).</summary>
+    partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done);
+    /// <summary>retain_contents for a universal template's object.</summary>
+    partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done);
+    /// <summary>The universal layouts' table, filled after the canonical one.</summary>
+    partial void FillUnivInfoHook(Func<TypeDesc, int> final);
+    /// <summary>ResolveDispatch: the universal templates' implementations of a slot over value types, asked for with the rest.</summary>
+    partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any);
+
     /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
     /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
     partial void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache);
@@ -454,7 +473,7 @@ public sealed partial class IlCompiler
         _entryMethod = entry;
         _solver = new Il2Wasm.IL.Memory.Solver(this) { Entry = entry };
         if (entry != null) _solver.Root(entry);
-        foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) _solver.Root(m);
+        foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
         if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
@@ -526,7 +545,7 @@ public sealed partial class IlCompiler
         _lateClosed = false;
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
-        foreach (var em in ExportModulesOf(entry)) RootExports(em);
+        foreach (var (name, m) in AllExports(entry)) Export(name, m);
         ExportPluginParts();
         ExportStateParts();
         for (; ; )
@@ -1066,6 +1085,7 @@ public sealed partial class IlCompiler
             // (the templates that serve this slot of an instance over reference arguments: the canonical slot's implementations)
             foreach (var (tmpl, cslot, _) in TemplateDispatch(slot))
                 if (Implementation(tmpl, cslot) is { } timpl && !_functions.ContainsKey(timpl)) { _compiling = null; _dispatchWhy = (slot, tmpl); FunctionFor(timpl); _dispatchWhy = default; any = true; }
+            RequestUniversalCasesHook(slot, ref any);
             _resolvedUpTo[slot] = n;
         }
         if (RequestFinalizers()) any = true;
@@ -1254,18 +1274,23 @@ public sealed partial class IlCompiler
     {
         switch (t)
         {
-            case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : "[" + new string(',', a.Rank - 1) + "]");
+            case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]");
             case PointerType p: return TypeName(p.ParameterType) + "*";
             case ByRefType r: return TypeName(r.ParameterType) + "&";
             case MetadataType m:
             {
                 var def = (MetadataType)m.GetTypeDefinition();
-                var name = def.ContainingType != null ? TypeName(def.ContainingType) + "+" + def.GetName() : (def.GetNamespace().Length > 0 ? def.GetNamespace() + "." : "") + def.GetName();
+                // (a nested type's name has its containing types' names without arguments, the arguments last, as
+                // .NET's "X`1+In[System.Int32]": a nested type of a generic type has the containing type's parameters)
+                var name = DefinitionName(def);
                 if (m.HasInstantiation) name += "[" + string.Join(",", Enumerable.Range(0, m.Instantiation.Length).Select(i => TypeName(m.Instantiation[i]))) + "]";
                 return name;
             }
             default: return t.ToString()!;
         }
+        static string DefinitionName(MetadataType def) => def.ContainingType is MetadataType ct
+            ? DefinitionName((MetadataType)ct.GetTypeDefinition()) + "+" + def.GetName()
+            : (def.GetNamespace().Length > 0 ? def.GetNamespace() + "." : "") + def.GetName();
     }
 
     // ------------------------------------------------------------------ intrinsics
@@ -1407,6 +1432,7 @@ public sealed partial class IlCompiler
             case "Rt.ThrowSites": case "Rt.FrameMethods": e.I32(0); break;
             case "Rt.ArrayGrow": e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.Op(WOp.Drop); e.I32(0); break;
             case "Rt.ReleaseThreadStatics": case "Rt.RefLock": case "Rt.RefUnlock": break;
+            case "Rt.FinSwap": e.Call(FinSwapFn); break; // (FinalizerThread: Finalizers.cs)
             case "Rt.WeakDying": case "Rt.FirstChance": case "Rt.MemStatsRecord": e.Op(WOp.Drop); if (n.HasValue) e.I32(0); break;
             case var sw when IsSwitch(sw, out int value): e.I32(value); break;
             case "Rt.SccOf": case "Rt.GroupLocalType": e.Op(WOp.Drop); e.I32(0); break; // (no type is cycle-capable yet: no groups)
@@ -1486,6 +1512,7 @@ public sealed partial class IlCompiler
             case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
+            case "DynLayout.Info": { bool d = false; UniversalInfoHook(e, ref d); if (!d) throw new NotSupportedException("DynLayout.Info without universal templates"); break; }
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
             case "DynTypes.SetCtx": e.GSet(CanonCtxGlobal()); break;
             case "DynTypes.InitEnter":
@@ -1707,13 +1734,19 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            var candidates = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot)))
+                .Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot))))
+                .Where(p => p.impl != null).Select(p => (type: p.x, impl: p.impl!)).ToList();
+            IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases = null;
+            DispatchCasesHook(slot, candidates, ref cases);
+            cases ??= candidates.GroupBy(p => p.impl).Select(g => (g.Select(p => Final(p.type)).ToArray(), FunctionFor(g.Key), g.Key.OwningType.IsValueType)).ToList();
+            foreach (var (ids, fn, box) in cases)
             {
-                EmitIdTest(e, tid, g.Select(p => Final(p.x)));
+                EmitIdTest(e, tid, ids);
                 e.If();
                 // (a struct's method on its box: this is the value, after the header)
-                for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && g.Key.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
-                e.Call(FunctionFor(g.Key));
+                for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && box) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                e.Call(fn);
                 e.Op(WOp.Return);
                 e.End();
             }
@@ -1773,7 +1806,9 @@ public sealed partial class IlCompiler
                 foreach (var (cat, _) in CanonArrayTemplates()) tmplIds.Add(Final(cat));
                 int th = e.AddLocal(ValType.I32);
                 e.Get(0); e.Load(WOp.I32Load, 4); e.Set(th);
-                if (!IlContext.IsCanonTemplate(t))
+                bool univ = false;
+                IsUniversalTemplateHook(t, ref univ);
+                if (!IlContext.IsCanonTemplate(t) && !univ)
                 {
                     ids = ids.Where(x => !tmplIds.Contains(x)).ToList();
                     EmitIdTest(e, th, tmplIds); e.If();
@@ -1828,6 +1863,7 @@ public sealed partial class IlCompiler
                 {
                     e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(1); e.Op(WOp.I32Shl); e.I32(18); e.Op(WOp.I32Add);
                 }
+                else if (UniversalDestroy(x)) { }
                 else
                 {
                     for (TypeDesc? c = x.IsValueType ? null : x; c != null; c = c.BaseType) // (a box: its value's counts below)
@@ -1844,6 +1880,7 @@ public sealed partial class IlCompiler
                 // (a leaf is destroyed outside the depth count: EmitDestroySwitch)
                 if (IsLeafDestroy(x) && !s_noDestroySwitch) e.Op(WOp.Return); else EmitDestroyLeave(e);
             }
+            bool UniversalDestroy(TypeDesc x) { bool d = false; UniversalDestroyHook(e, x, ref d); return d; }
             EmitDestroySwitch(e, tid, _constructedOrder.Select(x => (Final(x), IsLeafDestroy(x), (Action)(() => Case(x)))).ToList(), _types.Count + 2);
             e.Call(_destroyDone!); // (no case: as one)
         }
@@ -1870,6 +1907,7 @@ public sealed partial class IlCompiler
                     e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(x)); e.Op(WOp.Return); e.End();
                     continue;
                 }
+                { bool d = false; UniversalRetainFieldsHook(e, x, tid, Final(x), ref d); if (d) continue; }
                 var refs = new List<FieldDesc>();
                 for (TypeDesc? c = x; c != null; c = c.BaseType)
                     foreach (var fd in c.GetFields()) if (!fd.IsStatic && Kinds.Counted(fd.FieldType)) refs.Add(fd);
@@ -1901,6 +1939,7 @@ public sealed partial class IlCompiler
         _typeNamesByFinal = new string[_types.Count + 2];
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
         FillCanonInfo(Final, _types.Count + 2);
+        FillUnivInfoHook(Final);
         EmitExactTid(Final);
         EmitCanonStoreCheck(Final);
         EmitStaticsSupport(Final);
@@ -1915,6 +1954,7 @@ public sealed partial class IlCompiler
         EmitDelegateMethods();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
+        EmitFinSwapLate(); // (the finalizer thread's statics, once every block of thread statics is known: Finalizers.cs)
     }
 
     string?[] _typeNamesByFinal = [];
@@ -2269,6 +2309,30 @@ public sealed partial class IlCompiler
             e.End(); e.End();
         });
 
+        /// <summary>(addr, count) for references: each element read, its slot set to null, then the reference released.
+        /// Array.Clear's order as a program can see it: a release may run a finalizer (or a destruction) that reads or
+        /// stores the slot (List.Clear's finalizer that adds its object to the list being cleared), which must find it
+        /// null already, as under .NET, where the finalizer runs only after the clear.</summary>
+        public WasmFunction ClearRange(TypeDesc t) => Cached("rt.clear_range " + t, FT([I, I], []), e =>
+        {
+            int i = e.AddLocal(I), a = e.AddLocal(I), v = e.AddLocal(I);
+            bool plain = PlainElements(t);
+            var brk = e.Block(); var loop = e.Loop();
+            e.Get(i); e.Get(1); e.Op(WOp.I32GeU); e.BrIf(brk);
+            e.Get(0); e.Get(i); e.I32(4); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(a);
+            // (threads: the slot exchanged for null under its place's lock, as a store does: a plain read and store raced with
+            // a load under the lock, which counted the reference this clear had already let go)
+            if (ThreadBuild && SharedElements(t) && Environment.GetEnvironmentVariable("IL2WASM_NO_LOCKED_REFS") != "1") { e.Get(a); e.I32(0); e.Call(c.StoreRefFn); e.Set(v); }
+            else
+            {
+                e.Get(a); e.Load(WOp.I32Load); e.Set(v);
+                e.Get(a); e.I32(0); e.Store(WOp.I32Store);
+            }
+            e.Get(v); e.Call(plain ? c.ReleasePlain : Release);
+            e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
+            e.End(); e.End();
+        });
+
         /// <summary>One thread: (location, value) -> old, location += value; (location, expected, replacement) -> old,
         /// replaced when it was the expected.</summary>
         public WasmFunction PlainRmw(bool cmpxchg) => cmpxchg
@@ -2307,6 +2371,8 @@ public sealed partial class IlCompiler
         /// (thread escape, by the field's or the elements' key): the count of such a reference is the plain one in the threaded build.
         /// IL2WASM_NO_PLAIN_STRUCT_COUNTS=1: always the atomic one.</summary>
         bool PlainField(FieldDesc f) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType);
+        /// <summary>Elements of type e may be read or stored by another thread (the threaded build).</summary>
+        public bool SharedElements(TypeDesc e) => ThreadBuild && (c.Solution is not { } sol || sol.ThreadEscape.MayShareElements(e, false, e));
         bool PlainElements(TypeDesc e) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareElements(e, false, e);
         WasmFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
