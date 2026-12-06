@@ -362,11 +362,14 @@ public sealed partial class IlCompiler
         if (!InstCheck) return;
         var src = new InstantiationSource(_ => null);
         var sink = new ListSink(_instDeclared, "parts");
-        foreach (var t in _constructed.ToList()) { var cn = new ConstructedNode(t); if (src.Handles(cn)) src.Dependencies(cn, null!, sink); }
-        foreach (var d in _specDefs.ToList()) src.Dependencies(InstantiationSource.Spec(d), null!, sink);
-        var bad = _instDeclared.Where(x => (x.Condition == null || Made(x.Condition)) && !Made(x.Node)).Select(x => $"{x.From}: {x.Node} ({x.Reason})").Distinct().ToList();
+        foreach (var t in new List<TypeDesc>(_constructed)) { var cn = new ConstructedNode(t); if (src.Handles(cn)) src.Dependencies(cn, null!, sink); }
+        foreach (var d in new List<TypeDesc>(_specDefs)) src.Dependencies(InstantiationSource.Spec(d), null!, sink);
+        var bad = new List<string>();
+        var badSeen = new HashSet<string>();
+        foreach (var x in _instDeclared)
+            if ((x.Condition == null || Made(x.Condition)) && !Made(x.Node) && badSeen.Add($"{x.From}: {x.Node} ({x.Reason})")) bad.Add($"{x.From}: {x.Node} ({x.Reason})");
         System.Console.Error.WriteLine($"inst-check: {InstChecked} shared bodies, {_instDeclared.Count} declared, {bad.Count} not made");
-        foreach (var b in bad.Take(40)) System.Console.Error.WriteLine("inst-check: declared but not made: " + b);
+        for (int i = 0; i < bad.Count && i < 40; i++) System.Console.Error.WriteLine("inst-check: declared but not made: " + bad[i]);
     }
 
     /// <summary>The canonical blob and the spec blob, when the ids are final (EmitTypeTables).</summary>

@@ -205,7 +205,15 @@ sealed partial class SimpleGroups : IGroupFacts
         // (a struct's references, each by its own key: what a struct slot can hold)
         // (by the declared types: a struct's fields are written through addresses the type sets do not place)
         // (shift 4 piece B's hook: a universal value may hold any reference)
-        int[] LeafTargets(TypeDesc st) => UniversalAnyReference(st) ? Cone(st.Context.GetWellKnownType(WellKnownType.Object)) : Leaves(st).SelectMany(lf => Cone(lf.FieldType)).Distinct().OrderBy(i => i).ToArray();
+        int[] LeafTargets(TypeDesc st)
+        {
+            if (UniversalAnyReference(st)) return Cone(st.Context.GetWellKnownType(WellKnownType.Object));
+            var to = new SortedSet<int>();
+            foreach (var lf in Leaves(st)) foreach (int i in Cone(lf.FieldType)) to.Add(i);
+            var a = new int[to.Count];
+            to.CopyTo(a);
+            return a;
+        }
         // each node's slots: (the field, or null for an array's elements; the node indices it can hold)
         var slots = new List<(FieldDesc? Field, int[] To)>[nodes.Count];
         for (int i = 0; i < nodes.Count; i++)

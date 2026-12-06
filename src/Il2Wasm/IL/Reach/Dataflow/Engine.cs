@@ -91,7 +91,8 @@ public sealed class Engine
     void Process(int id)
     {
         var n = _nodes[id];
-        var src = _sources.FirstOrDefault(s => s.Handles(n));
+        IDependencySource? src = null;
+        foreach (var s in _sources) if (s.Handles(n)) { src = s; break; }
         Processed++;
         if (src == null) return;
         var ctx = new Ctx(this, id);
@@ -100,8 +101,10 @@ public sealed class Engine
         {
             if (_depsOf.TryGetValue(id, out var before))
             {
-                var lost = before.Where(d => !ctx.Deps.Contains(d)).ToList();
-                if (lost.Count > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5))} (a source must be monotone)");
+                var lost = new List<string>();
+                int lostCount = 0;
+                foreach (var d in before) if (!ctx.Deps.Contains(d)) { if (lostCount++ < 5) lost.Add(d.ToString()!); }
+                if (lostCount > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost)} (a source must be monotone)");
             }
             _depsOf[id] = ctx.Deps;
             // (a node's contribution to a cell, met over this processing, must be no stronger than its last one's)
@@ -210,6 +213,9 @@ public sealed class Result : IFactView
     public IReadOnlyCollection<object> Set(Cell c) => _e.SetOf(c);
     /// <summary>The marked nodes, in id order.</summary>
     public IEnumerable<DepNode> Nodes => _e.MarkedNodes;
-    public IEnumerable<T> NodesOf<T>() where T : DepNode => _e.MarkedNodes.OfType<T>();
+    public IEnumerable<T> NodesOf<T>() where T : DepNode
+    {
+        foreach (var n in _e.MarkedNodes) if (n is T t) yield return t;
+    }
     public void WriteGraph(TextWriter w) => _e.WriteGraph(w);
 }

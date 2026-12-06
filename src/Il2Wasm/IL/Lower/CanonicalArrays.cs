@@ -44,7 +44,11 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The program's arrays of __Canon that are not vectors (the templates of the made arrays of their ranks).</summary>
-    partial void MdTemplatesHook(List<ArrayType> into) => into.AddRange(_constructedOrder.OfType<ArrayType>().Where(a => !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)));
+    partial void MdTemplatesHook(List<ArrayType> into)
+    {
+        foreach (var t in _constructedOrder)
+            if (t is ArrayType a && !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)) into.Add(a);
+    }
 
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
     internal const int MaxArrayRank = 32;
@@ -64,7 +68,9 @@ public sealed partial class IlCompiler
             if (m.GetName() == "MakeArrayType") { if (sig.Length == 1) any = true; continue; }
             // (CreateInstance(Type, int, int) and (Type, int, int, int): their rank; the others take lengths as arrays (any rank, and rank 1
             // with lower bounds: T[*]))
-            if (m.GetName() == "CreateInstance" && sig.Length is 3 or 4 && Enumerable.Range(1, sig.Length - 1).All(i => sig[i].IsWellKnownType(WellKnownType.Int32))) ranks.Add(sig.Length - 1);
+            bool intLengths = true;
+            for (int i = 1; i < sig.Length; i++) if (!sig[i].IsWellKnownType(WellKnownType.Int32)) intLengths = false;
+            if (m.GetName() == "CreateInstance" && sig.Length is 3 or 4 && intLengths) ranks.Add(sig.Length - 1);
             else if (sig.Length >= 2 && sig[1] is ArrayType) any = true;
         }
         return (ranks, any);
@@ -78,9 +84,9 @@ public sealed partial class IlCompiler
         if (_arrayCreators != null) return _arrayCreators;
         _arrayCreators = [];
         if (_ctx.SystemModule.GetType("System"u8, "Array"u8, throwIfNotFound: false) is MetadataType arr)
-            _arrayCreators.AddRange(arr.GetMethods().Where(m => m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType"));
+            foreach (var m in arr.GetMethods()) if (m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType") _arrayCreators.Add(m);
         if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is MetadataType rt)
-            _arrayCreators.AddRange(rt.GetMethods().Where(m => m.GetName() == "MakeArrayType"));
+            foreach (var m in rt.GetMethods()) if (m.GetName() == "MakeArrayType") _arrayCreators.Add(m);
         return _arrayCreators;
     }
 
@@ -102,12 +108,15 @@ public sealed partial class IlCompiler
         bool canon = CanonActive;
         // (a made array of a reference element: every rank the program can ask for)
         if (canon)
-            foreach (int r in any ? Enumerable.Range(1, MaxArrayRank) : ranks) Make(_ctx.CanonType.MakeArrayType(r));
+        {
+            if (any) for (int r = 1; r <= MaxArrayRank; r++) Make(_ctx.CanonType.MakeArrayType(r));
+            else foreach (int r in ranks) Make(_ctx.CanonType.MakeArrayType(r));
+        }
         // (the exact arrays of the elements the program names, those of value types always (no template holds them); an overload whose rank is
         // not fixed: the ranks .NET's own programs use, 1 (T[*], lower bounds) to 3)
         var exact = new SortedSet<int>(ranks);
         if (any) { exact.Add(1); exact.Add(2); exact.Add(3); }
-        foreach (var t in elements.ToList())
+        foreach (var t in new List<TypeDesc>(elements))
         {
             if (canon && !t.IsValueType) continue;
             foreach (int r in exact) Make(t.MakeArrayType(r));

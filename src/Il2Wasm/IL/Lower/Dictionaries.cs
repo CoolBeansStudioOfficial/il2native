@@ -51,7 +51,7 @@ public sealed class DictionaryLayout
         }
     }
 
-    public IReadOnlyList<DictSlot> Slots { get { lock (_slots) return _slots.ToList(); } }
+    public IReadOnlyList<DictSlot> Slots { get { lock (_slots) return new List<DictSlot>(_slots); } }
 }
 
 public sealed partial class IlCompiler

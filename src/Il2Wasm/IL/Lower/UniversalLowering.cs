@@ -112,11 +112,12 @@ public sealed partial class IlCompiler
         TypeId(_ctx.UniversalCanonType); Reflectable(_ctx.UniversalCanonType);
         // (every primitive, and every value type the program has a Type object of: what a MakeGenericType over a found type can name)
         foreach (var wk in s_primitives) NoteUniversalValue(_ctx.GetWellKnownType(wk));
-        foreach (var vt in Facts.TypeObjects.ToList()) NoteUniversalValue(vt);
+        var typeObjects = new List<TypeDesc>(Facts.TypeObjects);
+        foreach (var vt in typeObjects) NoteUniversalValue(vt);
         // (the field types of the definition that are concrete: their ids, and the definitions of the instances over the parameters)
         foreach (var f in ((MetadataType)t.GetTypeDefinition()).GetFields())
             if (!f.IsStatic || (!f.IsLiteral && !f.HasRva && !f.IsThreadStatic)) NoteFieldType(f.FieldType);
-        if (UnivStatics(t).Any()) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress"));
+        if (UnivStatics(t).Count > 0) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress"));
     }
 
     static readonly WellKnownType[] s_primitives =
@@ -132,7 +133,7 @@ public sealed partial class IlCompiler
         {
             case GenericParameterDesc or SignatureVariable: return;
             case ArrayType at: NoteFieldType(at.ElementType); return;
-            case MetadataType { HasInstantiation: true } mt when mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || Enumerable.Range(0, mt.Instantiation.Length).Any(i => mt.Instantiation[i].IsGenericParameter):
+            case MetadataType { HasInstantiation: true } mt when mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || AnyGenericParameter(mt.Instantiation):
                 NoteSpecDef(mt.GetTypeDefinition());
                 foreach (var a in mt.Instantiation) NoteFieldType(a);
                 return;
@@ -143,8 +144,42 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The statics of a universal definition laid out per made instance at run time (not thread statics, literals or data fields).</summary>
-    internal static IEnumerable<FieldDesc> UnivStatics(TypeDesc def) =>
-        ((MetadataType)def.GetTypeDefinition()).GetFields().Where(f => f.IsStatic && !f.IsLiteral && !f.HasRva && !f.IsThreadStatic);
+    internal static List<FieldDesc> UnivStatics(TypeDesc def)
+    {
+        var l = new List<FieldDesc>();
+        foreach (var f in ((MetadataType)def.GetTypeDefinition()).GetFields()) if (f.IsStatic && !f.IsLiteral && !f.HasRva && !f.IsThreadStatic) l.Add(f);
+        return l;
+    }
+
+    static bool AnyGenericParameter(Instantiation inst)
+    {
+        foreach (var a in inst) if (a.IsGenericParameter) return true;
+        return false;
+    }
+
+    /// <summary>The words as little-endian bytes (a blob's contents).</summary>
+    static byte[] WordBytes(List<int> w)
+    {
+        var b = new byte[4 * w.Count];
+        for (int i = 0; i < w.Count; i++) BitConverter.TryWriteBytes(b.AsSpan(4 * i), w[i]);
+        return b;
+    }
+
+    /// <summary>The value types with an id, by final id.</summary>
+    List<TypeDesc> UnivValueTypesByFinal(Func<TypeDesc, int> final)
+    {
+        var vts = new List<TypeDesc>();
+        foreach (var t in _univValueTypes) if (_typeIds.ContainsKey(t)) vts.Add(t);
+        vts.Sort((a, b) => final(a).CompareTo(final(b)));
+        return vts;
+    }
+
+    internal static List<FieldDesc> OwnInstanceFields(TypeDesc t)
+    {
+        var l = new List<FieldDesc>();
+        foreach (var f in t.GetFields()) if (!f.IsStatic) l.Add(f);
+        return l;
+    }
 
     /// <summary>A static's index among UnivStatics (DynLayout's order).</summary>
     internal static int UnivStaticIndex(FieldDesc f)
@@ -171,7 +206,7 @@ public sealed partial class IlCompiler
     {
         int count = 1, stride = 0;
         // (an inline array: its one field repeated to the type's size)
-        var inst = t.GetFields().Where(f => !f.IsStatic).ToList();
+        var inst = OwnInstanceFields(t);
         if (inst.Count == 1 && t is MetadataType { IsValueType: true } im && im.IsInlineArray)
         {
             stride = Kinds.Of(inst[0].FieldType) == VK.Struct ? ((DefType)inst[0].FieldType).InstanceFieldSize.AsInt : Kinds.SizeOf(inst[0].FieldType);
@@ -212,11 +247,17 @@ public sealed partial class IlCompiler
         }
     }
 
+    static bool AnyHasParam(Instantiation inst)
+    {
+        foreach (var a in inst) if (HasParam(a)) return true;
+        return false;
+    }
+
     static bool HasParam(TypeDesc t) => t switch
     {
         GenericParameterDesc or SignatureVariable => true,
         ParameterizedType pt => HasParam(pt.ParameterType),
-        MetadataType { HasInstantiation: true } mt => Enumerable.Range(0, mt.Instantiation.Length).Any(i => HasParam(mt.Instantiation[i])),
+        MetadataType { HasInstantiation: true } mt => AnyHasParam(mt.Instantiation),
         _ => false,
     };
 
@@ -310,8 +351,17 @@ public sealed partial class IlCompiler
         for (TypeDesc? c = x; c != null && !c.IsObject; c = c.BaseType)
             if (IlContext.HasUniversal(c)) levels.Add(c);
             else foreach (var f in c.GetFields()) if (!f.IsStatic && Kinds.Counted(f.FieldType)) fixedFields.Add(f);
-        IEnumerable<int> FixedInside() => fixedFields.Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
-            ? [IlContext.FieldOffset(f)] : ReferenceLeaves(f.FieldType).Select(l => IlContext.FieldOffset(f) + l.Off));
+        List<int> FixedInside()
+        {
+            var offs = new List<int>();
+            foreach (var f in fixedFields)
+            {
+                if (!g.IsInsideField(f)) continue;
+                if (Kinds.Of(f.FieldType) == VK.Ref) offs.Add(IlContext.FieldOffset(f));
+                else foreach (var l in ReferenceLeaves(f.FieldType)) offs.Add(IlContext.FieldOffset(f) + l.Off);
+            }
+            return offs;
+        }
         switch (kind)
         {
             case 3:
@@ -454,12 +504,12 @@ public sealed partial class IlCompiler
 
     void FillUnivImplements(Func<TypeDesc, int> final)
     {
-        var vts = _univValueTypes.Where(_typeIds.ContainsKey).OrderBy(final).ToList();
+        var vts = UnivValueTypesByFinal(final);
         foreach (var (gi, table) in _univImplements)
         {
             var w = new List<int> { vts.Count };
             foreach (var vt in vts) { w.Add(final(vt)); w.Add(vt.CanCastTo(((MetadataType)gi).MakeInstantiatedType(vt)) ? 1 : 0); }
-            table.Bytes = [.. w.SelectMany(BitConverter.GetBytes)];
+            table.Bytes = WordBytes(w);
         }
     }
 
@@ -473,11 +523,13 @@ public sealed partial class IlCompiler
         var relocs = new List<(int, IAddress)>();
         var blob = _univInfo;
         w.Add(_typeIds.ContainsKey(_ctx.UniversalCanonType) ? final(_ctx.UniversalCanonType) : -1);
-        var vts = _univValueTypes.Where(_typeIds.ContainsKey).OrderBy(final).ToList();
+        var vts = UnivValueTypesByFinal(final);
         w.Add(vts.Count);
         int table = w.Count;
         foreach (var _ in vts) { w.Add(0); w.Add(0); }
-        var defs = _univTemplates.Where(t => _typeIds.ContainsKey(t.GetTypeDefinition())).Select(t => t.GetTypeDefinition()).Distinct().ToList();
+        var defs = new List<TypeDesc>();
+        var defSeen = new HashSet<TypeDesc>();
+        foreach (var t in _univTemplates) if (_typeIds.ContainsKey(t.GetTypeDefinition()) && defSeen.Add(t.GetTypeDefinition())) defs.Add(t.GetTypeDefinition());
         w.Add(defs.Count);
         int defTable = w.Count;
         foreach (var _ in defs) for (int k = 0; k < 7; k++) w.Add(0);
@@ -511,8 +563,10 @@ public sealed partial class IlCompiler
         for (int i = 0; i < defs.Count; i++)
         {
             var def = (MetadataType)defs[i];
-            var tmpl = _univTemplates.First(t => t.GetTypeDefinition() == def);
-            var fields = def.GetFields().Where(f => !f.IsStatic).ToList();
+            TypeDesc? tmpl = null;
+            foreach (var t in _univTemplates) if (t.GetTypeDefinition() == def) { tmpl = t; break; }
+            if (tmpl == null) throw new InvalidOperationException($"{def}: no universal template");
+            var fields = OwnInstanceFields(def);
             int at = w.Count;
             int written = 0;
             foreach (var f in fields)
@@ -539,7 +593,7 @@ public sealed partial class IlCompiler
             w[e + 4] = def.IsValueType ? 1 : 0;
             w[e + 5] = swritten; Reloc(e + 6, sat);
         }
-        blob.Bytes = [.. w.SelectMany(BitConverter.GetBytes)];
+        blob.Bytes = WordBytes(w);
         blob.Relocs = relocs;
     }
 
@@ -644,16 +698,25 @@ sealed partial class FunctionLowering
             if (_univSlots.Count > 0) UniversalTrap("universal values outside universal code");
             return;
         }
-        var arity = Enumerable.Range(0, owner.Instantiation.Length).Count(i => owner.Instantiation[i] == owner.Context.UniversalCanonType);
+        int arity = 0, k = -1;
+        for (int i = 0; i < owner.Instantiation.Length; i++)
+            if (owner.Instantiation[i] == owner.Context.UniversalCanonType) { arity++; if (k < 0) k = i; }
         if (arity != 1) { UniversalTrap("a universal template of several universal arguments"); return; }
         // (a value whose type holds the argument inside another type (KeyValuePair<T,int>, T?) needs that type's made descriptor: not yet)
         var u = owner.Context.UniversalCanonType;
-        if (_body.Blocks.Any(b => b.Phis.Concat(b.Code).Any(n => n.Type is { } nt && nt != u && Kinds.IsUniversal(nt))) || _body.Vars.Any(v => v.Type != u && Kinds.IsUniversal(v.Type)))
+        bool Inner(TypeDesc? nt) => nt != null && nt != u && Kinds.IsUniversal(nt);
+        bool inner = false;
+        foreach (var b in _body.Blocks)
+        {
+            foreach (var n in b.Phis) if (Inner(n.Type)) inner = true;
+            foreach (var n in b.Code) if (Inner(n.Type)) inner = true;
+        }
+        foreach (var v in _body.Vars) if (Inner(v.Type)) inner = true;
+        if (inner)
         {
             UniversalTrap("a value of a type made over a type argument");
             return;
         }
-        int k = Enumerable.Range(0, owner.Instantiation.Length).First(i => owner.Instantiation[i] == owner.Context.UniversalCanonType);
         var def = owner.GetTypeDefinition();
         C.Reflectable(def);
         _univDesc = E.AddLocal(ValType.I32); _univSize = E.AddLocal(ValType.I32);
@@ -680,7 +743,7 @@ sealed partial class FunctionLowering
             E.Get(_univExact); E.GSet(ge);
             E.End();
             E.GGet(gl); E.Set(_univLay);
-            _univFieldCount = ((MetadataType)def).GetFields().Count(f => !f.IsStatic);
+            _univFieldCount = IlCompiler.OwnInstanceFields(def).Count;
             E.Get(_univLay); E.Load(WOp.I32Load, 16 + 8 * _univFieldCount + 4 + 4 * k); E.Set(_univDesc);
         }
         E.Get(_univDesc); E.Load(WOp.I32Load); E.Set(_univSize);

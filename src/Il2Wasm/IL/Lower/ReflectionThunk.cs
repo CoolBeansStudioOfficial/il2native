@@ -127,7 +127,9 @@ sealed class ReflectionThunk : ILStubMethod
                 var lay = f.OwningType.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynLayout"u8);
                 c.EmitLdArg(0);
                 c.EmitLdc(IlCompiler.UnivStaticIndex(f));
-                c.Emit(ILOpcode.call, e.NewToken(lay.GetMethods().First(x => x.GetName() == "StaticFieldAddress")));
+                MethodDesc? sfa = null;
+                foreach (var x in lay.GetMethods()) if (x.GetName() == "StaticFieldAddress") { sfa = x; break; }
+                c.Emit(ILOpcode.call, e.NewToken(sfa ?? throw new InvalidOperationException("CoreLib has no DynLayout.StaticFieldAddress")));
                 c.Emit(ILOpcode.conv_u);
                 return;
             }

@@ -37,14 +37,28 @@ public readonly struct TypeSet : IEquatable<TypeSet>
         if (_bottom || o._bottom) return Bottom;
         if (_types == null) return o;
         if (o._types == null) return this;
-        var u = _types.Union(o._types).Distinct().OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
+        // (the union, by name, ordinal; equal names keep their first-seen order)
+        var seen = new HashSet<TypeDesc>();
+        var all = new List<(string Name, int At, TypeDesc T)>();
+        foreach (var t in _types) if (seen.Add(t)) all.Add((t.ToString(), all.Count, t));
+        foreach (var t in o._types) if (seen.Add(t)) all.Add((t.ToString(), all.Count, t));
+        all.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name) is var c and not 0 ? c : a.At.CompareTo(b.At));
+        var u = new TypeDesc[all.Count];
+        for (int i = 0; i < u.Length; i++) u[i] = all[i].T;
         return u.Length > Max ? Bottom : new(u, false);
     }
 
     public bool Equals(TypeSet o) => _bottom == o._bottom && (_types == null ? o._types == null : o._types != null && _types.AsSpan().SequenceEqual(o._types));
     public override bool Equals(object? o) => o is TypeSet s && Equals(s);
-    public override int GetHashCode() => _bottom ? 1 : _types == null ? 0 : _types.Aggregate(17, (h, t) => h * 31 + t.GetHashCode());
-    public override string ToString() => _bottom ? "Bottom" : _types == null ? "Top" : "{" + string.Join(",", _types.Select(t => t.ToString())) + "}";
+    public override int GetHashCode()
+    {
+        if (_bottom) return 1;
+        if (_types == null) return 0;
+        int h = 17;
+        foreach (var t in _types) h = h * 31 + t.GetHashCode();
+        return h;
+    }
+    public override string ToString() => _bottom ? "Bottom" : _types == null ? "Top" : "{" + string.Join(",", (object[])_types) + "}";
 }
 
 /// <summary>What a dependency source reads of the facts while the program is still being reached. Every read is recorded

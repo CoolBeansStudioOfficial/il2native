@@ -66,14 +66,23 @@ public sealed class IlContext : MetadataTypeSystemContext
     }
 
     /// <summary>The files of every assembly made loadable (the plugins' generated sources compile against them).</summary>
-    public IEnumerable<string> AssemblyPaths { get { lock (_loadLock) return _paths.Values.ToList(); } }
+    public IEnumerable<string> AssemblyPaths { get { lock (_loadLock) return new List<string>(_paths.Values); } }
 
     /// <summary>The assemblies loaded so far.</summary>
     public IEnumerable<EcmaModule> Modules
     {
         get
         {
-            lock (_loadLock) return _modules.OrderBy(kv => _order.TryGetValue(kv.Key, out int i) ? i : int.MaxValue).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => kv.Value).ToList();
+            lock (_loadLock)
+            {
+                // (by load order, then by name: the names are distinct, so the order is total)
+                var all = new List<KeyValuePair<string, EcmaModule>>(_modules);
+                int Order(string k) => _order.TryGetValue(k, out int i) ? i : int.MaxValue;
+                all.Sort((a, b) => Order(a.Key).CompareTo(Order(b.Key)) is var c and not 0 ? c : StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key));
+                var r = new List<EcmaModule>(all.Count);
+                foreach (var kv in all) r.Add(kv.Value);
+                return r;
+            }
         }
     }
     /// <summary>The file an assembly was loaded from (by its simple name), or null.</summary>
@@ -199,20 +208,34 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// (KeyValuePair&lt;__UniversalCanon,int&gt;, Dictionary&lt;__Canon,__UniversalCanon&gt;). GetCanonMethodTarget(Specific) would make every
     /// argument __UniversalCanon, as CoreRT's universal canonical form does, and that would pass an int where the callee takes a universal value.
     /// Null when the callee holds no __UniversalCanon.</summary>
+    /// <summary>n copies of t (an instantiation over one type).</summary>
+    public static TypeDesc[] Repeated(TypeDesc t, int n)
+    {
+        var a = new TypeDesc[n];
+        for (int i = 0; i < n; i++) a[i] = t;
+        return a;
+    }
+
     public static MethodDesc? UniversalCallee(MethodDesc m)
     {
         if (!UniversalEnabled || !m.IsCanonicalMethod(CanonicalFormKind.Universal) && !m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null;
         var ctx = m.Context;
         TypeDesc Map(TypeDesc a) =>
             a == ctx.UniversalCanonType ? a
-            : a is InstantiatedType it && it.IsCanonicalSubtype(CanonicalFormKind.Universal) ? ctx.GetInstantiatedType((MetadataType)it.GetTypeDefinition(), new Instantiation(Enumerable.Range(0, it.Instantiation.Length).Select(i => Map(it.Instantiation[i])).ToArray()))
+            : a is InstantiatedType it && it.IsCanonicalSubtype(CanonicalFormKind.Universal) ? ctx.GetInstantiatedType((MetadataType)it.GetTypeDefinition(), new Instantiation(MapAll(it.Instantiation)))
             : a.ConvertToCanonForm(CanonicalFormKind.Specific);
+        TypeDesc[] MapAll(Instantiation inst)
+        {
+            var r = new TypeDesc[inst.Length];
+            for (int i = 0; i < r.Length; i++) r[i] = Map(inst[i]);
+            return r;
+        }
         try
         {
             var owner = Map(m.OwningType);
             var typical = m.GetTypicalMethodDefinition();
             var onOwner = owner is InstantiatedType io ? ctx.GetMethodForInstantiatedType(typical, io) : typical;
-            return m.HasInstantiation ? ctx.GetInstantiatedMethod(onOwner, new Instantiation(Enumerable.Range(0, m.Instantiation.Length).Select(i => Map(m.Instantiation[i])).ToArray())) : onOwner;
+            return m.HasInstantiation ? ctx.GetInstantiatedMethod(onOwner, new Instantiation(MapAll(m.Instantiation))) : onOwner;
         }
         catch (TypeSystemException) { return null; }
     }
