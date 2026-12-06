@@ -116,7 +116,9 @@ public sealed partial class ProgramSolution
                 if (s.N.Op is not (Opc.StFld or Opc.StElem)) return OwnedBy.None;
                 // (the ownership facts' cases shape the encoded module only: its round alone solves them, as Moves' takes are
                 // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program
-                // solve, about 6% of a compile when run every round, is made once)
+                // solve, about 6% of a compile when run every round, is made once). An earlier round's None counts the store
+                // (conservative), and no round facts read OwnedBy: the rounds and their facts are the same with the owners in
+                // every round, and so is the module (hello, bench, threads; coord/shift-2-core)
                 if (!G.S.FinalRound) return OwnedBy.None;
                 if (s_ownedStoresBreak) return OwnedBy.Root;
                 var o = G.Owners;
