@@ -753,8 +753,11 @@ public sealed partial class OwnerFacts
 
     bool RootsMayAlias(NPath a, NPath b, BodyOwners where)
     {
-        if (a.Global || b.Global) return a.Global && b.Global;
+        // (Any first: a write whose container is Any may be to the statics too. A callee's store to a static is such a write
+        // (Method's Writes), and a static's key aliases only that static, so the key test above has already kept the pair
+        // to the one static: `Holder.S.Replace(2)`, where Replace stores Holder.S, frees the receiver the caller borrowed, f564)
         if (a.Root == PathRoot.Any || b.Root == PathRoot.Any) return true;
+        if (a.Global || b.Global) return a.Global && b.Global;
         if (a.Root == b.Root && a.Index == b.Index) return true;
         if (a.Root == PathRoot.Arg && b.Root == PathRoot.Arg) return true;   // (a caller may pass one object twice)
         if (where.Flow is not { } f) return true;

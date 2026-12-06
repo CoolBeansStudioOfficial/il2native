@@ -289,6 +289,8 @@ sealed class Analyzer
     readonly List<Group> _groups = [];
     public readonly BorrowFacts Facts = new();
     readonly HashSet<int> _addressTakenVars = [], _filterWrittenVars = [];
+    /// <summary>The Arg nodes of parameters the plan owns, by node id, with the parameter's index (Access).</summary>
+    readonly Dictionary<int, int> _ownedArgs = [];
     readonly HashSet<MethodDesc> _intrinsics;
     string? _cause;
     OwnershipSignature? _sig;
@@ -424,7 +426,9 @@ sealed class Analyzer
             case Opc.Arg:
             {
                 int i = (int)n.I;
-                return ParamOwned(i) ? RootOf(n) : new PInfo { Kind = PK.Root, Path = new BorrowPath(RootKind.Arg, i) };
+                if (!ParamOwned(i)) return new PInfo { Kind = PK.Root, Path = new BorrowPath(RootKind.Arg, i) };
+                _ownedArgs[n.Id] = i;
+                return RootOf(n);
             }
             case Opc.LdSFld when n.X is FieldDesc sf:
             {
@@ -962,7 +966,15 @@ sealed class Analyzer
 
     // ------------------------------------------------------------------ the path alias test (SHIFT-2.md 2.2)
 
-    static AccessPath Access(BorrowPath p) => new(p.Root switch
+    /// <summary>The path as OwnerFacts takes it. A parameter the plan owns is a value root of the borrows (RootOf: it holds its own
+    /// count), but to the alias test it is still a parameter: the caller may pass that one object for another parameter too
+    /// (`Getter(c, c)`, f579), and OwnerFacts relates a value root to a parameter by provenance alone, which says nothing of the
+    /// caller's arguments. So its root is the parameter (Arg), as every other parameter's is (RootsMayAlias: two parameters may
+    /// alias).</summary>
+    AccessPath Access(BorrowPath p) =>
+        p.Root == RootKind.Val && p.Index >= 0 && _ownedArgs.TryGetValue(p.Index, out int arg) ? new(PathRoot.Arg, arg, p.Steps) : AccessOf(p);
+
+    static AccessPath AccessOf(BorrowPath p) => new(p.Root switch
     {
         RootKind.Arg => PathRoot.Arg, RootKind.Val => PathRoot.Val, RootKind.Static => PathRoot.Static, _ => PathRoot.Var,
     }, p.Index, p.Steps);
