@@ -16,7 +16,9 @@ namespace Il2Wasm.IL.Tests;
 /// 512: a program compiled cold, warm and in verify mode: the same module bytes; the warm compile takes every import
 /// from the store; verify mode compares every stored hit with a fresh import and finds them equal.
 /// 513: across programs: one program's store serves another's imports (hits), and the second's module is its cold one.
-/// 514: a damaged stored entry is a miss, never an error.</summary>
+/// 514: a damaged stored entry is a miss, never an error.
+/// 515: programs side by side with the CoreLib (as the end-to-end suite builds them, so each counts as the framework's):
+/// one program's entries do not load that program into another's compile, and the second's module is its cold one.</summary>
 static class ImportCacheChecks
 {
     static readonly string[] s_programs = ["01_static_arith", "03_objects", "04_strings", "05_exceptions"];
@@ -49,6 +51,9 @@ static class ImportCacheChecks
 
         c.Section("import cache: damaged entries (514)");
         Damaged(c, s_programs[1], Path.Combine(root, "damaged"));
+
+        c.Section("import cache: programs beside the CoreLib (515)");
+        SideBySide(c, s_programs[1], s_programs[2], Path.Combine(root, "side"));
     }
 
     static string Source(string name) => File.ReadAllText(Build.Here("Programs/" + name + ".cs"));
@@ -192,6 +197,46 @@ static class ImportCacheChecks
         Compile("on", dir + "-verify", a);
         var (bVerify, vc) = Compile("verify", dir + "-verify", b);
         c.True($"513 verify mode finds {a}'s entries equal to fresh imports of {b} ({vc.StoreVerified})", vc.StoreVerified > 0 && bVerify.AsSpan().SequenceEqual(bOff));
+    }
+
+    /// <summary>A program built beside the CoreLib and the other programs, compiled with every assembly there as an input
+    /// (EndToEnd.CompileOnFramework's way): the module and the modules the compile loaded.</summary>
+    static (byte[] Module, string[] Loaded) SideBySideCompile(string mode, string dir, string name)
+    {
+        var shared = Path.Combine(Build.Dir, "import-cache-shared");
+        Directory.CreateDirectory(shared);
+        var lib = Path.Combine(shared, "System.Private.CoreLib.dll");
+        if (!File.Exists(lib)) File.Copy(Build.CoreLib(), lib);
+        foreach (var p in s_programs.Skip(1).Take(2))
+        {
+            var asm = p + "_side";
+            var dll = Path.Combine(shared, asm + ".dll");
+            if (!File.Exists(dll)) File.Copy(Build.Program(asm, Source(p)), dll);
+        }
+        var name0 = name + "_side";
+        return WithCache(mode, dir, () =>
+        {
+            var ctx = new Il2Wasm.IL.Types.IlContext();
+            ctx.AddAssemblies(Directory.GetFiles(shared, "*.dll").OrderBy(f => f, StringComparer.Ordinal));
+            ctx.SetCoreLib();
+            var entry = ctx.Load(name0).EntryPoint ?? throw new Exception(name + " has no entry point");
+            var comp = new Il2Wasm.IL.Lower.IlCompiler(ctx) { Checked = EndToEnd.s_checked };
+            comp.LiveCounter = ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
+            var bytes = comp.Compile(entry);
+            return (bytes, ctx.Modules.Select(m => m.Assembly.GetName().Name!).ToArray());
+        });
+    }
+
+    static void SideBySide(Checks c, string a, string b, string dir)
+    {
+        var (bOff, offLoaded) = SideBySideCompile("off", dir, b);
+        SideBySideCompile("on", dir, a);
+        var (bWarm, warmLoaded) = SideBySideCompile("on", dir, b);
+        var bc = ImportCache.Last!;
+        c.True($"515 {b} beside {a}: {a}'s entries load nothing into {b}'s compile (loaded: {string.Join(", ", warmLoaded.Except(offLoaded))})", !warmLoaded.Except(offLoaded).Any());
+        c.True($"515 {b} beside {a}: the module is the off one ({bc.StoreHits} store hits)", bWarm.AsSpan().SequenceEqual(bOff));
+        var (bVerify, _) = SideBySideCompile("verify", dir, b);
+        c.True($"515 {b} beside {a}: verify mode's module is the off one", bVerify.AsSpan().SequenceEqual(bOff));
     }
 
     /// <summary>Damaged entries written through the store under every key the compile's imports have (both tiers, the first

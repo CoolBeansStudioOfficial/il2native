@@ -23,7 +23,7 @@ namespace Il2Wasm.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 2;
+    public const byte Version = 3;
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;
@@ -49,8 +49,9 @@ internal sealed class ImportCodec
             "AttributeQueryUnknownType", "MarshalTargets", "MarshalUnknown", "Flow", "Aliased", "AliasedPairs", "Calls", "CallTargets",
             "Slots", "SlotCalls", "Constructs", "Initializes", "Stores", "WildStores", "CallsUnknown", "Intrinsics", "IntrinsicsByAddress",
             "MayThrow", "MayReturn", "ObservesLifetime", "StaticsRead", "Delegates", "DelegateInvokes", "CallsIndirect",
-            "_unaddressed",
+            "_unaddressed", "ReturnsRead", "OutWrites", "ReturnReadPath",
         ],
+        [typeof(Il2Wasm.IL.Memory.Plan.OutWrite)] = ["Param", "Direct", "Callee", "CalleeParam"],
         [typeof(FlowFacts)] = ["Edges", "Sinks", "NamedTypes", "Makes"],
         [typeof(FlowExpr)] = ["Types", "Locs", "Instances", "BaseOf", "Makes", "Interfaces", "ObjectRefs", "Unknown"],
         [typeof(MethodExpr)] = ["Sources", "Unknown"],
@@ -215,6 +216,22 @@ internal sealed class ImportCodec
         Mark(ref w, "MethodSummary.DelegateInvokes"); Types(ref w, s.DelegateInvokes);
         Mark(ref w, "MethodSummary.CallsIndirect"); w.Bool(s.CallsIndirect);
         Mark(ref w, "MethodSummary._unaddressed"); Methods(ref w, Unaddressed(s));
+        Mark(ref w, "MethodSummary.ReturnsRead"); w.Bool(s.ReturnsRead);
+        Mark(ref w, "MethodSummary.OutWrites");
+        w.Bool(s.OutWrites != null);
+        if (s.OutWrites != null)
+        {
+            w.Count(s.OutWrites.Count);
+            foreach (var o in s.OutWrites) { w.S32(o.Param); w.Bool(o.Direct); MN(ref w, o.Callee); w.S32(o.CalleeParam); }
+        }
+        Mark(ref w, "MethodSummary.ReturnReadPath");
+        w.Bool(s.ReturnReadPath != null);
+        if (s.ReturnReadPath is { } rp)
+        {
+            w.S32(rp.Arg);
+            w.Count(rp.Steps.Length); foreach (var f in rp.Steps) F(ref w, f);
+            w.Count(rp.Via.Length); foreach (var v in rp.Via) M(ref w, v);
+        }
         Mark(ref w, "end");
     }
 
@@ -264,6 +281,22 @@ internal sealed class ImportCodec
         ReadTypes(ref r, s.DelegateInvokes);
         s.CallsIndirect = r.Bool();
         ReadMethods(ref r, Unaddressed(s));
+        s.ReturnsRead = r.Bool();
+        if (r.Bool())
+        {
+            var outs = new List<Il2Wasm.IL.Memory.Plan.OutWrite>();
+            for (int i = 0, n = r.Count(4); i < n; i++) outs.Add(new(r.S32(), r.Bool(), _s.ReadNullableMethod(ref r), r.S32()));
+            s.OutWrites = outs;
+        }
+        if (r.Bool())
+        {
+            int arg = r.S32();
+            var steps = new FieldDesc[r.Count(1)];
+            for (int i = 0; i < steps.Length; i++) steps[i] = _s.ReadField(ref r);
+            var via = new MethodDesc[r.Count(1)];
+            for (int i = 0; i < via.Length; i++) via[i] = _s.ReadMethod(ref r);
+            s.ReturnReadPath = (arg, steps, via);
+        }
         return s;
     }
 

@@ -119,8 +119,10 @@ public sealed class ImportCache
         Entry? e;
         lock (_lock) { _verifyPending.Remove(m); _entries.TryGetValue(m, out e); }
         if (e != null && Same(e.Reads, facts)) { Interlocked.Increment(ref Hits); return (e.Facts, e.Summary); }
-        // (the live view of the worklist answers some reads with what is known so far, not replayable later: no persisted tier)
-        if (!facts.Optimistic && Persisted(m) is { } st && st.Hit(m, facts, this) is { } hit)
+        // (the live view of the worklist answers some reads with what is known so far, not replayable later: no persisted tier.
+        // Only a method the round before imported: everything a fresh import of it would load or make, this compile has
+        // already, so taking a stored import in its place changes nothing else in the compile)
+        if (!facts.Optimistic && facts.ReachedMethods.Contains(m) && Persisted(m) is { } st && st.Hit(m, facts, this) is { } hit)
         {
             if (st.Verify)
             {
@@ -208,13 +210,15 @@ public sealed class ImportCache
         public readonly bool Verify, Stats;
         readonly object _lock = new();
 
-        /// <summary>A stored entry: its reads (decoded once), its bytes, and its result (decoded at its first hit).</summary>
+        /// <summary>A stored entry: its bytes, its reads (decoded at its first use by Hit, never by Put: decoding resolves
+        /// what the entry names), and its result (decoded at its first hit).</summary>
         sealed class Variant(Tier tier, byte[] bytes, List<(char Kind, object Key, int Index, string Answer)>? reads, int resultAt)
         {
             public readonly Tier Tier = tier;
             public readonly byte[] Bytes = bytes;
-            public readonly List<(char Kind, object Key, int Index, string Answer)>? Reads = reads;   // null: names what this compile does not have
-            public readonly int ResultAt = resultAt;
+            public List<(char Kind, object Key, int Index, string Answer)>? Reads = reads;   // null: not decoded yet, or Bad
+            public int ResultAt = resultAt;
+            public bool Decoded = reads != null;
             public (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary)? Result;
             public bool Bad;
         }
@@ -310,7 +314,7 @@ public sealed class ImportCache
             return w.ToArray();
         }
 
-        /// <summary>The stored entries of a method (decoded reads), both tiers.</summary>
+        /// <summary>The stored entries of a method, both tiers (their bytes: nothing decoded).</summary>
         List<Variant> VariantsOf(MethodDesc m)
         {
             if (_variants.TryGetValue(m, out var l)) return l;
@@ -320,20 +324,26 @@ public sealed class ImportCache
                 for (int slot = 0; slot < Variants; slot++)
                 {
                     if (!_store.TryGet(QueryKind.Import, tier, KeyOf(m, slot), out var v)) break;
-                    var bytes = v.ToArray();
-                    List<(char, object, int, string)>? reads = null; int at = 0;
-                    try
-                    {
-                        var r = new CacheReader(bytes);
-                        if (r.Byte() != ImportCodec.Version) throw new CacheFormatException("version");
-                        reads = _codec.ReadReads(ref r);
-                        at = r.Position;
-                    }
-                    catch (CacheFormatException) { reads = null; }
-                    l.Add(new Variant(tier, bytes, reads, at));
+                    l.Add(new Variant(tier, v.ToArray(), null, 0));
                 }
             }
             return _variants[m] = l;
+        }
+
+        /// <summary>An entry's reads, decoded at its first use (under the lock); false when it does not decode.</summary>
+        bool DecodeReads(Variant v)
+        {
+            if (v.Decoded) return v.Reads != null;
+            v.Decoded = true;
+            try
+            {
+                var r = new CacheReader(v.Bytes);
+                if (r.Byte() != ImportCodec.Version) throw new CacheFormatException("version");
+                v.Reads = _codec.ReadReads(ref r);
+                v.ResultAt = r.Position;
+            }
+            catch (CacheFormatException) { v.Reads = null; v.Bad = true; }
+            return v.Reads != null;
         }
 
         public (List<(char Kind, object Key, int Index, string Answer)> Reads, ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary, byte[] Bytes, Tier Tier)? Hit(MethodDesc m, RoundFacts facts, ImportCache owner)
@@ -346,8 +356,10 @@ public sealed class ImportCache
             }
             foreach (var v in vs)
             {
-                if (v.Reads == null || v.Bad) continue;
-                if (!Same(v.Reads, facts)) { Interlocked.Increment(ref owner.StoreStale); continue; }
+                List<(char, object, int, string)>? reads;
+                lock (_lock) reads = DecodeReads(v) ? v.Reads : null;
+                if (reads == null || v.Bad) continue;
+                if (!Same(reads, facts)) { Interlocked.Increment(ref owner.StoreStale); continue; }
                 (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary) result;
                 lock (_lock)
                 {
@@ -364,7 +376,7 @@ public sealed class ImportCache
                     result = v.Result.Value;
                 }
                 // (a copy of the reads: Put may intern their answers in place)
-                return (new List<(char, object, int, string)>(v.Reads), result.Facts, result.Summary, v.Bytes, v.Tier);
+                return (new List<(char, object, int, string)>(reads), result.Facts, result.Summary, v.Bytes, v.Tier);
             }
             return null;
         }
