@@ -446,6 +446,14 @@ chain.
 
 **The self-compile's thread line** (impl-5-tags 103727, same base): 15,383 of 15,383 constructed types are shared,
 saturated by CustomAttributeTypedArgument._value, a C3 shape. B5a does not change it.
+- **What saturates it** (impl-5-tags 110842): 11 object slots, none of them C4. With all 11 exact, 6996 of 15383 types are
+  shared, which is the ceiling of fixing these slots.
+  - 8 are the object[] covariant-read cap: ReadKey joins every T[] view of Elem object past the cap. Rule 1 (reads
+    through the receiver's exact array types) is measured for this; if it moves the line, it lands as B9a,
+    "exact-array element reads".
+  - 4 are values the runtime makes from a type id: Rt.Borrow<object>(int) in InternalBox, Rt.Take<Array>(int) in
+    InternalCreate. They are piece B11, "values made from a type id", typed from the RuntimeType values that can reach
+    the call (the TypeRoots shape), designed after B8 and B9a.
 
 **Where the self-hosted time goes** (impl-5-proof3 102613, the CPU profiles of hello):
 - memory management is 82% of the self-hosted run, against 30% (the GC) under NativeAOT-LLVM;
