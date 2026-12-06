@@ -1233,7 +1233,10 @@ public sealed partial class ProgramSolution
         if (value.Kind != VK.Ref) return;
         if (AddrOf(m, addr, st, addrs) is { } keys)
         {
-            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); st.WrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k]))); }
+            // (shift 2, address sites: a store through a placed parameter is its callers' store, which Groups closes or links
+            // at the store through their hubs; its keys are written as always, but they are not written through)
+            bool placed = ClassifyAddress(addr) is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
+            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); if (!placed) st.WrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k]))); }
             return;
         }
         // (a method's [RawStores] contract, the trust boundary: "frame", a caller's frame variable whose address it was
