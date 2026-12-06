@@ -392,7 +392,7 @@ Pieces, in order (each verified by the suites; on the self-compile once main's o
 
 | piece | class | files (owner) | tests | who |
 |---|---|---|---|---|
-| B5 `impl-5-tags` | C3 stored types, behind IL2WASM_STORED_TYPES, measured (peel rounds removed, Top slots kept exact vs fallen back and why) | Memory/TypeSets.cs (shift 5, queue) or Groups.cs TargetsNode (shift 2, lent) | c820-c829 | impl-5-tags |
+| B5 `impl-5-tags` | C3. Stored types measured and dropped (coord/shift-5 070527: of 600 cone hubs, 377 receive a Top value and 213 are written through addresses or reflection; 10 retargeted; still one component). Now: the type sets' largest Top roots, one pretend-exact switch each (Array.InternalCreate VarLd 11,989 vars; Func<..., IEnumerable<...>>.Invoke returns "not covered"; the PropRecord element key), ranked by unknown variables (45,670 of 365,143), the A->B frontier and the split; fixes designed only for roots that move the frontier, each general (lead 070548) | read-only, then TypeSets.cs (queue) | c820-c829 | impl-5-tags |
 | B6 `impl-5-preinit` | C1 | Lower/Preinit/Emit.cs, Preinit's manager (shift 6's, lent by the lead) | none new: byte identity on every suite module and the self-compile's split check | backlog ITEM |
 | B7 `impl-5-cwt` | C2 | Memory/Groups.cs (shift 2's, lent) | c835-c839 | backlog ITEM |
 | B8 | C4 measurement | read-only | - | after B5-B7 |
