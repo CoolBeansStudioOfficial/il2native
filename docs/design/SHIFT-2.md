@@ -639,6 +639,19 @@ a stackalloc buffer, `int.TryFormat(span)` down to UInt32ToDecChars) stays Wild 
 cannot prove where the parameter points. The fix records such writes relative to the parameter, and the caller
 substitutes `RawTargetOf(argument)`. It is not in part 2.
 
+**Release effects (part 2's (2), lead DECISION 140046: no new rule).** ObjectMarks.OnDestroy's own IntMap writes are
+already placed, through `IntrinsicSignatures.PrivateKey`, in Summary as in the call effects. On bench, what keeps a
+release's destroy effects Wild is two things, both real:
+- WeakSlots.Cleared releases dependent handles' dependents as `object` ([ReleasesDependents], once a dependent setter is
+  reached). Narrowing that to the dependents' value types (the set Groups.AddDependents computes) is sound, but it saves
+  no flip on bench: taken only if the self-compile's flip line shows it pays.
+- Finalizers that run (SafeHandle.Finalize), reached through a Func's target typed `object`, a Linq iterator that holds
+  a Func, AutoResetEvent's SafeWaitHandle. The Func targets are an input to shift 5's delegate work (B8, DelegateSites):
+  a delegate's target types from its sites, not `object`, would leave a release of a Func with its target's destroys only.
+
+BorrowChecks' "releases" pair holds the line: a release of a class with no finalizer keeps a borrow across it, and one
+whose finalizer writes the borrowed field's holder flips it.
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:

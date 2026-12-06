@@ -86,8 +86,58 @@ static class BorrowChecks
         }
         """;
 
+    // (a release between a borrowed load and its use, in a program of its own: a finalizer anywhere makes a release of
+    // `object` run program code, so the program above has none. A class with no finalizer frees itself only; a finalizer
+    // that writes the borrowed field's holder runs at the release)
+    const string ReleaseSource = """
+        public class Node { public object Val; }
+        public class Plain { public int X; }
+        public class Fin { public Node N; ~Fin() { if (N != null) N.Val = null; } }
+        public static class B
+        {
+            static int s_n;
+            static void UseP(Plain p) { s_n += p.X; }
+            static void UseF(Fin f) { s_n++; }
+            static void Use(object o) { s_n++; }
+            public static object ReleasePlain(Node n) { var v = n.Val; var p = new Plain(); UseP(p); Use(v); return v; }
+            public static object ReleaseFin(Node n) { var v = n.Val; var f = new Fin(); f.N = n; UseF(f); Use(v); return v; }
+        }
+        public class Program { public static void Main() { var n = new Node { Val = "v" }; B.ReleasePlain(n); B.ReleaseFin(n); } }
+        """;
+
+    static void RunReleases(Checks c)
+    {
+        var lib = Build.CoreLib();
+        var prog = Build.Program("borrows_releases", ReleaseSource);
+        var ctx = new IlContext();
+        ctx.AddAssemblies([lib, prog]);
+        ctx.SetCoreLib();
+        var mod = ctx.Load("borrows_releases");
+        var solver = new Solver(new IlCompiler(ctx));
+        solver.Root(mod.EntryPoint!);
+        solver.Reach();
+        var sol = solver.Solve();
+        var type = (MetadataType)mod.GetType(""u8, "B"u8);
+        List<(OwnFact Own, bool Flipped)> Loads(string name)
+        {
+            var m = type.GetMethods().Single(x => x.GetName() == name);
+            var body = (solver.Take(m) ?? throw new Exception(name + " not reached")).Body!;
+            var info = Ownership.Run(body);
+            // (the planner's view: no counts in the body, releases implied by last uses; the naive plan's own count of the
+            // argument around the load would be a release of a Node)
+            foreach (var bl in body.Blocks) { bl.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release); foreach (var n in bl.Code) n.Moves = 0; }
+            var f = Borrows.Analyze(new PlanContext(m, body, sol, Variant.Entry), info);
+            return body.Blocks.SelectMany(b => b.Code).Where(n => n.Kind == VK.Ref && n.Op == Opc.LdFld).Select(n => (f.Own[n], f.Flipped[n])).ToList();
+        }
+        c.Section("borrows: releases");
+        var plain = Loads("ReleasePlain");
+        c.True("a release of a class with no finalizer while a field is borrowed: borrowed", plain.Count > 0 && plain.All(x => x.Own.Kind == OwnKind.Guaranteed));
+        c.True("a release of a class whose finalizer writes the borrowed field's holder: flips", Loads("ReleaseFin").Any(x => x.Flipped));
+    }
+
     public static void Run(Checks c)
     {
+        RunReleases(c);
         var lib = Build.CoreLib();
         var prog = Build.Program("borrows", Source);
         var ctx = new IlContext();
