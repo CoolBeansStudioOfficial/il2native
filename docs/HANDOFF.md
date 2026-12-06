@@ -143,16 +143,6 @@ Two open problems, both blocking proof 3:
 Also: c707 (work/shift-5-c707 a625f5c3) waits for design-lead-5's merge. impl-5-roots' full suite rerun of ec0387b
 against main (backlog 023241) was running; its earlier counts missed shard 0.
 
-## 8. Task branches
-
-- **work/synchronized 477b77b7** (WIP, web-bindings): [MethodImpl(Synchronized)] becomes lock's shape in
-  EcmaMethodIL.Synchronized.cs; the concurrent Console repro is clean; f800, f801 pass. Left: t800/t801 rerun, a
-  40-run stress, all suites, bench-ab, hello's size delta (not zero: SyncTextWriter now takes Monitor, as in .NET),
-  final commit. Steps: coord/lead/20261206-031658-web-bindings.md.
-- **work/sdk-rollforward 8d4b6c2d** (WIP): global.json's pin; CI's preview SDK is what it cannot accept (see
-  coord/backlog/20261206-023447-impl-3-tokens.md).
-- **work/shift-7 df9f6a9b**: the product shift's design, deferred.
-
 ## 7. Shift 6: one optimistic fixed point (work/shift-6 d36d17ea)
 
 Merged: core's first pieces, main 85f30ce3, every shift 4 hook. The integration step was decided by design-lead-6:
@@ -173,6 +163,16 @@ values + idioms + core land together (values alone fails 776), then needs and re
 
 Unclaimed backlog items: FindBases nw-* rule (shift 2), PlainField immortal literals (023230), Type.MakePointerType
 (025459), f694 (024702).
+
+## 8. Task branches
+
+- **work/synchronized 477b77b7** (WIP, web-bindings): [MethodImpl(Synchronized)] becomes lock's shape in
+  EcmaMethodIL.Synchronized.cs; the concurrent Console repro is clean; f800, f801 pass. Left: t800/t801 rerun, a
+  40-run stress, all suites, bench-ab, hello's size delta (not zero: SyncTextWriter now takes Monitor, as in .NET),
+  final commit. Steps: coord/lead/20261206-031658-web-bindings.md.
+- **work/sdk-rollforward 8d4b6c2d** (WIP): global.json's pin; CI's preview SDK is what it cannot accept (see
+  coord/backlog/20261206-023447-impl-3-tokens.md).
+- **work/shift-7 df9f6a9b**: the product shift's design, deferred.
 
 ## 9. Cross-cutting findings not yet routed
 
