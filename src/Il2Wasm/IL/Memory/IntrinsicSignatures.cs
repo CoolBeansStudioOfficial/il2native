@@ -185,6 +185,12 @@ public static class IntrinsicSignatures
     /// <summary>The block moves and fills over bytes (SpanHelpers.Memmove, memmove, memset): they write the memory their first argument names.</summary>
     public static bool IsRawBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t && t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset";
 
+    /// <summary>The block copies and fills whose first argument is the destination (Unsafe.CopyBlock, InitBlock, Copy;
+    /// SpanHelpers.Memmove, memset): SHIFT-2 wiring (1) places them by that address (MethodSummary.RawTargetOf).</summary>
+    public static bool IsBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t
+        && (t.GetNamespace() == "System.Runtime.CompilerServices" && t.GetName() == "Unsafe" && m.GetName() is "Copy" or "CopyBlock" or "CopyBlockUnaligned" or "InitBlock" or "InitBlockUnaligned"
+            || t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset");
+
     public static IntrinsicSignature Of(MethodDesc m)
     {
         if (m.OwningType is not MetadataType) return IntrinsicSignature.Unknown;

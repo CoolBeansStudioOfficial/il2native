@@ -1770,10 +1770,9 @@ namespace System
                 UpdateCached(flag);
         }
 
-        internal RuntimeType(object obj)
-        {
-            throw new NotImplementedException();
-        }
+        // il2wasm: Mono's RuntimeType(object), which only threw NotImplementedException and nothing calls, is left out: reflection found it where
+        // .NET has no such constructor (Activator.CreateInstance(rt, nonPublic binding, [object]) is "Constructor on type 'System.RuntimeType'
+        // not found." in .NET, t686)
 
         internal RuntimeConstructorInfo? GetDefaultConstructor()
         {
@@ -2085,8 +2084,15 @@ namespace System
             Il2Wasm.Runtime.TypeInfo.Set(res, FromId(a));
         }
 
+        // (CoreCLR's type loader: an array, a by-ref or a pointer of a by-ref is a TypeLoadException naming the by-ref type and its element's assembly)
+        private TypeLoadException ByRefElement(string what) => new TypeLoadException(what == "array"
+            ? "Could not create array type '" + FullName + "' from assembly '" + GetElementType()!.Assembly.FullName + "' because the element type is ByRef."
+            : "Could not create " + what + ". Type: '" + FullName + "'. Assembly: '" + GetElementType()!.Assembly.FullName + "'.");
+
         public override Type MakeArrayType()
         {
+            if (IsByRef)
+                throw ByRefElement("array");
             Type? type = null;
             var base_type = this;
             make_array_type(new QCallTypeHandle(ref base_type), 0, ObjectHandleOnStack.Create(ref type));
@@ -2097,6 +2103,8 @@ namespace System
         {
             if (rank < 1)
                 throw new IndexOutOfRangeException();
+            if (IsByRef)
+                throw ByRefElement("array");
 
             Type? type = null;
             var base_type = this;
@@ -2109,7 +2117,7 @@ namespace System
         public override Type MakeByRefType()
         {
             if (IsByRef)
-                throw new TypeLoadException(SR.Format(SR.CannotCreateByRefOfByRef, GetType()));
+                throw ByRefElement("a ByRef of a ByRef");
             Type? type = null;
             var base_type = this;
             make_byref_type(new QCallTypeHandle(ref base_type), ObjectHandleOnStack.Create(ref type));
@@ -2121,7 +2129,7 @@ namespace System
         public override Type MakePointerType()
         {
             if (IsByRef)
-                throw new TypeLoadException(SR.Format(SR.CannotCreatePointerOfByRef, GetType()));
+                throw ByRefElement("a pointer to a ByRef");
             Type? type = null;
             var base_type = this;
             make_pointer_type(new QCallTypeHandle(ref base_type), ObjectHandleOnStack.Create(ref type));

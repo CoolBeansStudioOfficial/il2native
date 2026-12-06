@@ -365,9 +365,9 @@ public sealed partial class IlCompiler
         foreach (var t in new List<TypeDesc>(_constructed)) { var cn = new ConstructedNode(t); if (src.Handles(cn)) src.Dependencies(cn, null!, sink); }
         foreach (var d in new List<TypeDesc>(_specDefs)) src.Dependencies(InstantiationSource.Spec(d), null!, sink);
         var bad = new List<string>();
-        var badSeen = new HashSet<string>();
+        var seen = new HashSet<string>();
         foreach (var x in _instDeclared)
-            if ((x.Condition == null || Made(x.Condition)) && !Made(x.Node) && badSeen.Add($"{x.From}: {x.Node} ({x.Reason})")) bad.Add($"{x.From}: {x.Node} ({x.Reason})");
+            if ((x.Condition == null || Made(x.Condition)) && !Made(x.Node) && $"{x.From}: {x.Node} ({x.Reason})" is var line && seen.Add(line)) bad.Add(line);
         System.Console.Error.WriteLine($"inst-check: {InstChecked} shared bodies, {_instDeclared.Count} declared, {bad.Count} not made");
         for (int i = 0; i < bad.Count && i < 40; i++) System.Console.Error.WriteLine("inst-check: declared but not made: " + bad[i]);
     }

@@ -37,14 +37,16 @@ public readonly struct TypeSet : IEquatable<TypeSet>
         if (_bottom || o._bottom) return Bottom;
         if (_types == null) return o;
         if (o._types == null) return this;
-        // (the union, by name, ordinal; equal names keep their first-seen order)
-        var seen = new HashSet<TypeDesc>();
-        var all = new List<(string Name, int At, TypeDesc T)>();
-        foreach (var t in _types) if (seen.Add(t)) all.Add((t.ToString(), all.Count, t));
-        foreach (var t in o._types) if (seen.Add(t)) all.Add((t.ToString(), all.Count, t));
-        all.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name) is var c and not 0 ? c : a.At.CompareTo(b.At));
-        var u = new TypeDesc[all.Count];
-        for (int i = 0; i < u.Length; i++) u[i] = all[i].T;
+        var set = new HashSet<TypeDesc>(_types);
+        var ul = new List<TypeDesc>(_types);
+        foreach (var t in o._types) if (set.Add(t)) ul.Add(t);
+        // (by text, ties in the order above: OrderBy's stable order)
+        var keys = new string[ul.Count];
+        var order = new int[ul.Count];
+        for (int i = 0; i < order.Length; i++) { keys[i] = ul[i].ToString()!; order[i] = i; }
+        Array.Sort(order, (a, b) => string.CompareOrdinal(keys[a], keys[b]) is var c && c != 0 ? c : a.CompareTo(b));
+        var u = new TypeDesc[order.Length];
+        for (int i = 0; i < u.Length; i++) u[i] = ul[order[i]];
         return u.Length > Max ? Bottom : new(u, false);
     }
 
@@ -58,7 +60,7 @@ public readonly struct TypeSet : IEquatable<TypeSet>
         foreach (var t in _types) h = h * 31 + t.GetHashCode();
         return h;
     }
-    public override string ToString() => _bottom ? "Bottom" : _types == null ? "Top" : "{" + string.Join(",", (object[])_types) + "}";
+    public override string ToString() => _bottom ? "Bottom" : _types == null ? "Top" : "{" + string.Join<TypeDesc>(",", _types) + "}";
 }
 
 /// <summary>What a dependency source reads of the facts while the program is still being reached. Every read is recorded

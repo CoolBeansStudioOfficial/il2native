@@ -101,10 +101,9 @@ public sealed class Engine
         {
             if (_depsOf.TryGetValue(id, out var before))
             {
-                var lost = new List<string>();
-                int lostCount = 0;
-                foreach (var d in before) if (!ctx.Deps.Contains(d)) { if (lostCount++ < 5) lost.Add(d.ToString()!); }
-                if (lostCount > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost)} (a source must be monotone)");
+                var lost = new List<DepNode>();
+                foreach (var d in before) if (!ctx.Deps.Contains(d)) lost.Add(d);
+                if (lost.Count > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.GetRange(0, Math.Min(5, lost.Count)))} (a source must be monotone)");
             }
             _depsOf[id] = ctx.Deps;
             // (a node's contribution to a cell, met over this processing, must be no stronger than its last one's)

@@ -12,7 +12,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern string Namespace(int id);
         /// <summary>1 value type, 2 enum, 4 array, 8 interface, 16 generic, 32 primitive.</summary>
         [Intrinsic] public static extern int Flags(int id);
-        /// <summary>1 holds counted references (in its fields or elements), 2 ref struct, 4 generic instance, 8 nested, 16 delegate, 32 pointer.</summary>
+        /// <summary>1 holds counted references (in its fields or elements), 2 ref struct, 4 generic instance, 8 nested, 16 delegate, 32 pointer,
+        /// 64 generic definition, 128 Nullable, 256 unmanaged function pointer, 512 immortal-instance class (Memory/ImmortalInstances.cs).</summary>
         [Intrinsic] public static extern int Flags2(int id);
         [Intrinsic] public static extern int BaseId(int id);
         [Intrinsic] public static extern int ElementId(int id);
@@ -85,6 +86,10 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int AttributeData();
 
         public static bool IsGenericTypeDefinition(int id) => (Flags2(id) & 64) != 0;
+
+        /// <summary>An object of an immortal-instance class made without its constructor (a clone, an uninitialized object) is immortal too, as
+        /// every instance of one is (Memory/ImmortalInstances.cs): its count is -1.</summary>
+        public static void ImmortalIfMarked(int address, int id) { if ((Flags2(id) & 512) != 0) Mem.StoreI32(address, -1); }
 
         /// <summary>MakeGenericType: the instance the program makes of the definition with these arguments (there is no
         /// code for an instance it does not make).</summary>

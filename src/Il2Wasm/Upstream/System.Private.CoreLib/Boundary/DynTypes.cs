@@ -12,6 +12,9 @@ using System.Runtime.CompilerServices;
 namespace Il2Wasm.Runtime
 {
     /// <summary>The target of a delegate over a static method of a made instance, and of the reflection call of one: the instance, as the stub that sets the context reads it.</summary>
+    // (every instance is the one context object of a made instance or a generic method's record, a -1 stored at its making:
+    // Memory/ImmortalInstances.cs)
+    [ImmortalInstances]
     public sealed class DynContext
     {
         internal readonly int Tid;
@@ -143,6 +146,7 @@ namespace Il2Wasm.Runtime
                 case 0: case 1: case 5: return p + 4;
                 case 2: { p += 4; int n = Mem.LoadI32(p); p += 4; for (int i = 0; i < n; i++) p = SkipExpr(p); return p; }
                 case 3: return SkipExpr(p);
+                case 6: return SkipExpr(p + 4);
                 default: return p;
             }
         }
@@ -171,6 +175,7 @@ namespace Il2Wasm.Runtime
                     int e = Eval(ref p, args, margs);
                     return e < 0 ? -1 : TypeInfo.ArrayOf(e);
                 }
+                case 6: { int rank = Mem.LoadI32(p); p += 4; int e = Eval(ref p, args, margs); return e < 0 ? -1 : ArrayForRank(e, rank); }
                 default: return -1;
             }
         }

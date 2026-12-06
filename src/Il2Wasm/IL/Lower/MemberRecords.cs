@@ -572,6 +572,8 @@ public sealed partial class IlCompiler
             {
                 if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
+                // (a member the runtime boundary adds that .NET's type does not have: not listed, Boundary/Runtime.cs NotReflectedAttribute)
+                if (em.HasCustomAttribute("Il2Wasm.Runtime", "NotReflectedAttribute")) continue;
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {

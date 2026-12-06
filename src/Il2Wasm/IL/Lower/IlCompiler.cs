@@ -1284,7 +1284,7 @@ public sealed partial class IlCompiler
     {
         switch (t)
         {
-            case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : "[" + new string(',', a.Rank - 1) + "]");
+            case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]");
             case PointerType p: return TypeName(p.ParameterType) + "*";
             case ByRefType r: return TypeName(r.ParameterType) + "&";
             case MetadataType m:
@@ -1726,6 +1726,13 @@ public sealed partial class IlCompiler
             mf.Exports.Add("il2wasm_memstats");
             new Emitter(mf).Call(FunctionFor(memstats));
         }
+        // IL2WASM_DROP_STATS=1: the check at the drop's totals, which the host prints at the end (Runtime.cs, DropStatsReport)
+        if (Environment.GetEnvironmentVariable("IL2WASM_DROP_STATS") == "1" && TryCoreMethod("Il2Wasm.Runtime", "Rt", "DropStatsReport") is { } dropstats)
+        {
+            var df = Module.AddFunction("il2wasm_dropstats", new FuncType([], []));
+            df.Exports.Add("il2wasm_dropstats");
+            new Emitter(df).Call(FunctionFor(dropstats));
+        }
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
         // (the part protocol's calls the generated destroys make, asked for before the last compile: a call asked for later has no body)
@@ -1781,16 +1788,20 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
+            // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs)
+            var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
             foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
             {
-                EmitIdTest(e, tid, g.Select(p => Final(p.x)));
-                e.If();
-                // (a struct's method on its box: this is the value, after the header)
-                for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && g.Key.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
-                e.Call(FunctionFor(g.Key));
-                e.Op(WOp.Return);
-                e.End();
+                var impl = g.Key;
+                cases.Add((g.Select(p => Final(p.x)).ToList(), () =>
+                {
+                    // (a struct's method on its box: this is the value, after the header)
+                    for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                    e.Call(FunctionFor(impl));
+                    e.Op(WOp.Return);
+                }));
             }
+            EmitIdSwitch(e, tid, cases, s_idSwitchTrace ? "dispatch " + slot : null);
             // (a generic virtual method on a template's object: the canonical instantiation, told the arguments by the context record before the call)
             foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot).Where(p => p.MethodArgs != null))
             {
@@ -1887,18 +1898,22 @@ public sealed partial class IlCompiler
                 if (x is ArrayType at)
                 {
                     int es = Kinds.SizeOf(at.ElementType);
+                    // (a rank-generic template's offset of element 0 from its rank: CanonicalArrays.cs)
+                    var d = RankGeneric(at) ? new DataAt(0, e.AddLocal(ValType.I32)) : new DataAt(ArrayDataOffset(at));
+                    if (d.Local >= 0) { EmitDataOffset(e, at); e.Set(d.Local); }
                     if (Kinds.Of(at.ElementType) == VK.Ref)
                     {
                         // the elements, first to last
                         e.Get(0); e.Load(WOp.I32Load, 12); e.Set(n); e.I32(0); e.Set(i);
                         var brk = e.Block(); var loop = e.Loop();
                         e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(brk);
-                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, ArrayDataOffset(at)); e.Call(ReleaseOfHeldElements(at.ElementType));
+                        e.Get(0); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); if (d.Local >= 0) { e.Get(d.Local); e.Op(WOp.I32Add); } e.Load(WOp.I32Load, d.Local >= 0 ? 0 : d.Const); e.Call(ReleaseOfHeldElements(at.ElementType));
                         e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
                         e.End(); e.End();
                     }
-                    else if (Kinds.Counted(at.ElementType)) { e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false)); }
-                    e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at) + (IlContext.CanonEnabled && (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType)) ? 4 : 0)); e.Op(WOp.I32Add);
+                    else if (Kinds.Counted(at.ElementType)) { e.Get(0); d.Push(e); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false)); }
+                    e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); int extra = IlContext.CanonEnabled && (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType)) ? 4 : 0;
+                    if (d.Local >= 0) { e.Get(d.Local); e.Op(WOp.I32Add); if (extra != 0) { e.I32(extra); e.Op(WOp.I32Add); } } else { e.I32(d.Const + extra); e.Op(WOp.I32Add); }
                 }
                 else if (x.IsString)
                 {
@@ -1931,21 +1946,23 @@ public sealed partial class IlCompiler
             var e = new Emitter(rcf);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
+            var cases = new List<(TypeDesc, int, Action)>();
             foreach (var x in _constructedOrder)
             {
                 if (x is ArrayType at)
                 {
                     if (!Kinds.Counted(at.ElementType)) continue;
-                    e.Get(tid); e.I32(Final(x)); e.Op(WOp.I32Eq); e.If();
-                    e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, true));
-                    e.Op(WOp.Return); e.End();
+                    cases.Add((x, Final(x), () =>
+                    {
+                        e.Get(0); EmitDataOffset(e, at); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, true));
+                        e.Op(WOp.Return);
+                    }));
                     continue;
                 }
                 if (x.IsValueType)
                 {
                     if (!Kinds.Counted(x)) continue;
-                    e.Get(tid); e.I32(Final(x)); e.Op(WOp.I32Eq); e.If();
-                    e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(x)); e.Op(WOp.Return); e.End();
+                    cases.Add((x, Final(x), () => { e.Get(0); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(x)); e.Op(WOp.Return); }));
                     continue;
                 }
                 { bool d = false; UniversalRetainFieldsHook(e, x, tid, Final(x), ref d); if (d) continue; }
@@ -1953,7 +1970,7 @@ public sealed partial class IlCompiler
                 for (TypeDesc? c = x; c != null; c = c.BaseType)
                     foreach (var fd in c.GetFields()) if (!fd.IsStatic && Kinds.Counted(fd.FieldType)) refs.Add(fd);
                 if (refs.Count == 0) continue;
-                e.Get(tid); e.I32(Final(x)); e.Op(WOp.I32Eq); e.If();
+                cases.Add((x, Final(x), () => {
                 foreach (var fd in refs)
                 {
                     if (Kinds.Of(fd.FieldType) == VK.Ref)
@@ -1973,8 +1990,10 @@ public sealed partial class IlCompiler
                     }
                     else { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.RetainStruct(fd.FieldType)); }
                 }
-                e.Op(WOp.Return); e.End();
+                e.Op(WOp.Return);
+                }));
             }
+            EmitIdCases(e, tid, cases);
         }
         // the type name table, in final id order
         _typeNamesByFinal = new string[_types.Count + 2];

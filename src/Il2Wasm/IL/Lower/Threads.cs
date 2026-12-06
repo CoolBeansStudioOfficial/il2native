@@ -61,28 +61,36 @@ public sealed partial class IlCompiler
             // (a restart can find another feature left out: compiled again with that one on too)
             for (bool restart = false; ; restart = true)
             {
-                try
-                {
-                    if (!restart) return CompileCore(entry);
-                    var again = NewRestart(false);
-                    var bytes = again.Compile(entry);
-                    Diagnostics.AddRange(again.Diagnostics);
-                    FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
-                    return bytes;
-                }
-                catch (GenerationsSeen seen) when (!_keepGenerations)
-                {
-                    if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached, compiled again with it on");
-                    switch (seen.Message)
-                    {
-                        case Seen.Generations: Ir.Constants.Generations = true; break;
-                        case Seen.FirstChance: Ir.Constants.FirstChance = true; break;
-                        case Seen.Frames: Ir.Constants.Frames = true; break;
-                    }
-                }
+                var bytes = CompileOnce(entry, restart);
+                if (bytes != null) return bytes;
             }
         }
         finally { if (!_keepGenerations) { Ir.Constants.Generations = false; Ir.Constants.FirstChance = false; Ir.Constants.Frames = false; } }
+    }
+
+    /// <summary>One attempt of Compile's loop: the module, or null when a feature the build left out was reached (then turned on).</summary>
+    byte[]? CompileOnce(MethodDesc entry, bool restart)
+    {
+        try
+        {
+            if (!restart) return CompileCore(entry);
+            var again = NewRestart(false);
+            var bytes = again.Compile(entry);
+            Diagnostics.AddRange(again.Diagnostics);
+            FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
+            return bytes;
+        }
+        catch (GenerationsSeen seen) when (!_keepGenerations)
+        {
+            if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached, compiled again with it on");
+            switch (seen.Message)
+            {
+                case Seen.Generations: Ir.Constants.Generations = true; break;
+                case Seen.FirstChance: Ir.Constants.FirstChance = true; break;
+                case Seen.Frames: Ir.Constants.Frames = true; break;
+            }
+            return null;
+        }
     }
 
     /// <summary>Thrown out of a round's solve when a feature the build left out is reached (GC.GetGeneration and the births,

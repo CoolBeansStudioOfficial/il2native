@@ -99,8 +99,8 @@ namespace System
             ArgumentNullException.ThrowIfNull(sourceArray);
             ArgumentNullException.ThrowIfNull(destinationArray);
 
-            Copy(sourceArray, sourceArray.GetLowerBound(0), destinationArray,
-                destinationArray.GetLowerBound(0), length);
+            // il2wasm: from each array's lower bound, i.e. positions 0 (no bound to read)
+            CopyImpl(sourceArray, 0, destinationArray, 0, length, false, true);
         }
 
         public static void Copy(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length)
@@ -113,23 +113,25 @@ namespace System
             CopyImpl(sourceArray, sourceIndex, destinationArray, destinationIndex, length, true);
         }
 
-        private static void CopyImpl(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable)
+        private static void CopyImpl(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable, bool fromBounds = false)
         {
             ArgumentNullException.ThrowIfNull(sourceArray);
             ArgumentNullException.ThrowIfNull(destinationArray);
 
             // (the rank is checked before any index or length: a rank mismatch with a negative length is a RankException)
-            if (sourceArray.Rank != destinationArray.Rank)
+            // il2wasm: each array's layout code read once (1: a vector; 2 rank + 1 otherwise) for the ranks and the lower bounds
+            int sc = Il2Wasm.Runtime.Il2WasmArrays.RankOf(sourceArray), dc = Il2Wasm.Runtime.Il2WasmArrays.RankOf(destinationArray);
+            if ((sc == 1 ? 1 : sc >> 1) != (dc == 1 ? 1 : dc >> 1))
                 throw new RankException(SR.Rank_MustMatch);
 
             ArgumentOutOfRangeException.ThrowIfNegative(length);
 
             // il2wasm: the positions from the lower bounds and the lengths checked before any copy, the fast one included (CoreCLR's CopyImpl)
-            int srcLB = sourceArray.GetLowerBound(0);
+            int srcLB = sc == 1 || fromBounds ? 0 : Il2Wasm.Runtime.Mem.LoadI32(Il2Wasm.Runtime.Rt.AddressOf(sourceArray) + 16 + 4 * (sc >> 1));
             if (sourceIndex < srcLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(sourceIndex, srcLB, nameof(sourceIndex));
             ArgumentOutOfRangeException.ThrowIfNegative(sourceIndex - srcLB, nameof(sourceIndex));
             int source_pos = sourceIndex - srcLB;
-            int dstLB = destinationArray.GetLowerBound(0);
+            int dstLB = dc == 1 || fromBounds ? 0 : Il2Wasm.Runtime.Mem.LoadI32(Il2Wasm.Runtime.Rt.AddressOf(destinationArray) + 16 + 4 * (dc >> 1));
             if (destinationIndex < dstLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(destinationIndex, dstLB, nameof(destinationIndex));
             ArgumentOutOfRangeException.ThrowIfNegative(destinationIndex - dstLB, nameof(destinationIndex));
             int dest_pos = destinationIndex - dstLB;
@@ -468,7 +470,10 @@ namespace System
             // il2wasm: arrays of one type, or both of counted references (covariance is not checked yet)
             int size = Il2Wasm.Runtime.Il2WasmArrays.ElementSize(src);
             bool same = Il2Wasm.Runtime.Rt.TypeId(src) == Il2Wasm.Runtime.Rt.TypeId(dst)
-                || (Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst) && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && size == 4);
+                // (two arrays of references of one layout: a vector and a T[*] are both of rank 1 but hold their elements at different offsets, and
+                // rt.array_copy takes both from the destination's type: such a copy goes element by element below)
+                || (Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst) && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && size == 4
+                    && Il2Wasm.Runtime.Il2WasmArrays.RankOf(src) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(dst));
             if (!same && !Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && !Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst)
                 && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && Il2Wasm.Runtime.Il2WasmArrays.RankOf(src) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(dst))
             {
