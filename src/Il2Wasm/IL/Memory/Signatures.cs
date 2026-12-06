@@ -467,6 +467,7 @@ public static class Signatures
         // (a cast of the parameter is a value of its own that the plan counts, with or without a call in the way, so the entry cannot
         // return it as a borrow: the verifier's check of a borrowed-return entry, RuntimeModuleBuilder.GetRuntimeModuleFromModule's `m as RuntimeModule`)
         if (viaCast && !s_noCastBlocksBorrow) return null;
+        // (a returned borrow is rooted in an argument or a static only, never Next: a Next borrow's one use is an intrinsic with no result)
         if (blocked && !(path is { Steps.Length: 0, Root: RootKind.Arg or RootKind.Static } && !viaCast && !s_noReturnThisThroughCalls)) return null;
         return path;
     }
