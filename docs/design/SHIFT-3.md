@@ -452,7 +452,9 @@ Follow-ups (backlog items, coord/backlog 02:32, unless noted):
 - **Allocation classes in the threaded build:** closed, not worth it. The threaded allocation share equals the single build's
   (pchurn 2.18% against 2.13% of busy time), and a per-thread hot table's ceiling is under 1% (impl-3-handoff, backlog 02:38).
 - **Borrows' thread proof:** use the container's tokens instead of the type-level KeyMayBeShared (shift 2). Measured:
-  no pchurn1 gain; the value is precision elsewhere.
+  no pchurn1 gain; the value is precision elsewhere (frames-threads borrowed loads 693 -> 746 of 1921). Built as
+  Analyzer.ContainersLocal (impl-3-borrows, approved by the lead as Borrows.cs's lender). Gated follow-up: admit a
+  Sendable container when no handoff op falls inside the borrow's interval (refused in this cut).
 - **pchurn1's remaining gap** (1.33x with every churn count plain): per born particle, the release of WParticle.Tag's
   old value and the destroy's Tag release are atomic only because of immortal literals. They are fixed by the
   `counts: true` callers in piece counts. The rest is the allocation call.
