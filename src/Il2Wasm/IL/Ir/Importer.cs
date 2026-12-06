@@ -352,7 +352,9 @@ public sealed partial class Importer
         if (!_rdTried)
         {
             _rdTried = true;
-            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || Il2Wasm.IL.Types.IlContext.IsCanonStruct(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
+            bool universal = false;
+            UniversalTemplateHook(_method.OwningType, ref universal);
+            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || universal || Il2Wasm.IL.Types.IlContext.IsCanonStruct(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
                 && Internal.IL.EcmaMethodIL.Create(em) is { } typicalIl)
                 _rdIl = new InstantiatedMethodIL(_method.GetSharedRuntimeFormMethodTarget(), typicalIl);
         }
@@ -372,9 +374,19 @@ public sealed partial class Importer
     internal MethodDesc CanonicalCallee(MethodDesc m)
     {
         if (_rdIl == null || m.IsGenericMethodDefinition || !m.IsCanonicalMethod(CanonicalFormKind.Any)) return m;
+        MethodDesc? universal = null;
+        UniversalCalleeHook(m, ref universal);
+        if (universal != null) return universal;
         var c = m.GetCanonMethodTarget(CanonicalFormKind.Specific);
         return c;
     }
+
+    /// <summary>Shift 4 piece B (universal shared code, docs/design/SHIFT-4.md): whether t is a universal template, whose bodies get
+    /// runtime-determined lookups as a __Canon template's do. No implementation without piece B: never set.</summary>
+    partial void UniversalTemplateHook(TypeDesc t, ref bool yes);
+    /// <summary>Shift 4 piece B: in universal code, the callee with each argument canonicalized on its own, keeping __UniversalCanon
+    /// (KeyValuePair&lt;__UniversalCanon,int&gt;); set only when m holds __UniversalCanon. No implementation without piece B: never set.</summary>
+    partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee);
 
     /// <summary>The value of a call at this offset to a constant getter, or null.</summary>
     long? ConstantCallAt(int at)
@@ -1195,6 +1207,8 @@ public sealed partial class Importer
                 case ILOpcode.sizeof_:
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
+                    // (shift 4 piece B: a universal T's size is its descriptor's, known at run time; the lowering answers Opc.SizeOf from it)
+                    if (Kinds.IsUniversal(t)) { Push(Add(Opc.SizeOf, VK.I32, StackType.Int32, null).WithX(t)); return true; }
                     Push(Const(VK.I32, Kinds.Of(t) == VK.Struct ? ((DefType)t).InstanceFieldSize.AsInt : Kinds.SizeOf(t)));
                     return true;
                 }

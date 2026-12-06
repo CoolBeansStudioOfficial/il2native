@@ -46,12 +46,25 @@ public static class Kinds
         TypeFlags.Char or TypeFlags.Int16 or TypeFlags.UInt16 => 2,
         TypeFlags.Int64 or TypeFlags.UInt64 or TypeFlags.Double => 8,
         TypeFlags.Enum => SizeOf(t.UnderlyingType),
+        TypeFlags.ValueType or TypeFlags.Nullable when IsUniversal(t) => throw new InvalidOperationException($"{t}: a universal value's size is read from its descriptor at run time (Lower/UniversalLowering.cs)"),
         TypeFlags.ValueType or TypeFlags.Nullable => ((DefType)t).InstanceFieldSize.AsInt,
         _ => 4,
     };
 
+    /// <summary>A value of the type holds __UniversalCanon by value (T, KeyValuePair&lt;T,int&gt;, Nullable&lt;T&gt; in universal code): a VK.Struct whose
+    /// size, alignment and references are known at run time only, from its descriptor (a TypeSize/Desc dictionary slot;
+    /// docs/design/SHIFT-4.md 2.2). A reference type over __UniversalCanon (List&lt;T&gt;) is an ordinary reference.</summary>
+    public static bool IsUniversal(TypeDesc t) =>
+        t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal);
+
+    /// <summary>`box T` can be null: a Nullable&lt;T&gt; without a value boxes as null (ECMA-335 III.4.1), and so can __UniversalCanon itself, which
+    /// stands for any type argument, a Nullable or a reference one included. A struct over it (KeyValuePair&lt;T,int&gt;) boxes as a new object.
+    /// Every fold that takes a box for not null asks this (without universal code it is IsNullable).</summary>
+    public static bool BoxMayBeNull(TypeDesc t) => t.IsNullable || t == t.Context.UniversalCanonType;
+
     /// <summary>A value of the type holds counts: a reference, or a struct with references in it.</summary>
-    public static bool Counted(TypeDesc t) => Of(t) switch { VK.Ref => true, VK.Struct => ((DefType)t).ContainsGCPointers, _ => false };
+    /// <summary>(A universal value may hold references: counted, its descriptor says which at run time.)</summary>
+    public static bool Counted(TypeDesc t) => Of(t) switch { VK.Ref => true, VK.Struct => IsUniversal(t) || ((DefType)t).ContainsGCPointers, _ => false };
 
     public static bool IsStruct(TypeDesc t) => Of(t) == VK.Struct;
 
