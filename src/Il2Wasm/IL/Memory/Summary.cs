@@ -321,6 +321,8 @@ public sealed class MethodSummary
         bool throwSite = false, rethrowSite = false, implicitSite = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
+            {
+                if (!implicitSite && !CannotThrowByItself(n.Op)) implicitSite = true;
                 switch (n.Op)
                 {
                     case Opc.Call when n.X is MethodDesc m:
@@ -421,7 +423,7 @@ public sealed class MethodSummary
                         break;
                     case Opc.StElem:
                         Stores.Add(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? body.Method.Context.GetWellKnownType(WellKnownType.Object)));
-                        MayThrow = true; implicitSite = true;
+                        MayThrow = true;
                         break;
                     case Opc.StInd: case Opc.InitObj:
                         AddressStore(body, n.A[0], n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type);
@@ -438,16 +440,20 @@ public sealed class MethodSummary
                         MayReturn = true;
                         break;
                     case Opc.CastClass: case Opc.UnboxAny: case Opc.Unbox: case Opc.LdElem: case Opc.LdElemA: case Opc.LdLen: case Opc.LdFld: case Opc.CheckFinite:
-                        MayThrow = true; implicitSite = true;
+                        MayThrow = true;
                         break;
                 }
+            }
         // (a throw is a call lowering adds, and so its effects are the method's, as a call's (backlog 162817, t804):
         // - a throw: Rt.OnThrow (FunctionLowering's ThrowHook), and through it the program's FirstChanceException handlers when it can add
         //   one (FirstChanceWanted folds);
         // - a rethrow: Rt.RaiseFirstChance, only when lowering emits it (Ir.Constants.FirstChance); its first pass runs filters, whose
         //   code is the methods' own (FilterMods for the frames up the stack);
-        // - a node that may throw by itself (a cast, an element or a field of null, a check): the throw helpers lowering may call for it,
-        //   every ThrowHelpers entry of LoweringCalls, each of which throws through Rt.OnThrow.
+        // - a node that may throw by itself: the throw helpers lowering may call for it, every ThrowHelpers entry of LoweringCalls, each of
+        //   which throws through Rt.OnThrow. Coarse on purpose (design-lead-3 231208): every node but a local, a constant, a move or
+        //   control flow (CannotThrowByItself), not the opcodes that set MayThrow, which miss a division (DivideByZero), checked
+        //   arithmetic (Overflow), a null receiver (NullReference), an allocation (OutOfMemory) and a class constructor check
+        //   (TypeInitFailed); no list to keep in step with lowering's requesters (t809).
         // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
         // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
         // OnThrow's own writes (class 1) are backlog A, with t805 and t808 as tests. design-lead-3 224417.
@@ -460,6 +466,11 @@ public sealed class MethodSummary
             if (implicitSite) foreach (var h in te.Helpers) Calls.Add(h);
         }
     }
+
+    /// <summary>A node whose lowering can request no throw helper: a local, a constant, a move, a branch or a return
+    /// (Summary.Edges' implicit throw sites are every other node).</summary>
+    static bool CannotThrowByItself(Opc op) => op is Opc.Const or Opc.Arg or Opc.Phi or Opc.LdNull or Opc.VarLd or Opc.VarSt or Opc.LocA
+        or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Ret or Opc.Leave or Opc.EndFinally or Opc.EndFilter or Opc.Throw or Opc.Rethrow;
 
     public static readonly bool NoThrowEdges = Environment.GetEnvironmentVariable("IL2WASM_NO_THROW_EDGES") == "1";
     /// <summary>The methods a throw's lowering calls (Summary.Edges' throw edges), per type system context.</summary>
