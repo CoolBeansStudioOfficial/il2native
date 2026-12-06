@@ -199,6 +199,10 @@ public sealed class GroupFacts
 
 public sealed partial class ProgramSolution
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47): the struct's references are known at run time only (a universal value), so it may hold any
+    /// reference. Without shift 4 there is no implementation: never set.</summary>
+    static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
+
     /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
     public GroupFacts? GroupFacts { get; private set; }
     static readonly bool s_simpleGroups = Environment.GetEnvironmentVariable("IL2WASM_SIMPLE_GROUPS") == "1";
@@ -439,6 +443,8 @@ public sealed partial class ProgramSolution
             if (_structNodes.TryGetValue(st, out int n)) return n;
             n = NewNode();
             _structNodes[st] = n;
+            // (shift 4 piece B's hook: a universal value, its type known at run time only, may hold any reference)
+            { bool any = false; UniversalStructNodeHook(st, ref any); if (any) { Edge(n, ConeNode(st.Context.GetWellKnownType(WellKnownType.Object))); return n; } }
             foreach (var f in InstanceFields(st))
             {
                 if (!Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
@@ -1396,7 +1402,8 @@ public sealed partial class ProgramSolution
                 Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
-                Opc.Box => true,
+                // (shift 4 piece B: a box of __UniversalCanon may be the argument's own object, not a fresh one)
+                Opc.Box => !(n.X is TypeDesc bt && bt == bt.Context.UniversalCanonType),
                 _ => false,
             };
 

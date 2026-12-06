@@ -63,6 +63,9 @@ public interface IReachHost
     MethodDesc? Resolve(TypeDesc exact, MethodDesc slot);
     /// <summary>The types' owner definitions, shared by the compilation's rounds (DispatchIndex).</summary>
     Il2Wasm.IL.Lower.DispatchIndex.Defs DispatchDefs { get; }
+    /// <summary>This round's module is the one encoded (IlCompiler.FinalRound, PlanContext.FinalRound): the passes that only
+    /// shape the encoded module run in it alone.</summary>
+    bool FinalRound => true;
 }
 
 /// <summary>A method's local transfer summary (section 2.8, the local part; section 3.2's transfer functions): built
@@ -385,6 +388,8 @@ public sealed class MethodSummary
                         Constructs.Add(at); MayThrow = true;
                         break;
                     case Opc.Box when n.X is TypeDesc bt:
+                        // (shift 4 piece B: a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
+                        if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType) break;
                         Constructs.Add(bt.IsNullable ? bt.Instantiation[0] : bt);
                         break;
                     case Opc.LdSFld or Opc.LdSFldA when n.X is FieldDesc sf:
@@ -522,6 +527,27 @@ public sealed class MethodSummary
         }
         if (addr.Type is ByRefType br) { Stores.Add(MemKey.Slot(br.ParameterType)); return; }
         if (stored != null && addr.Kind == VK.Ptr && addr.Type is not PointerType && addr.Type?.IsPointer != true && addr.Op is Opc.Arg) { Stores.Add(MemKey.Slot(stored)); return; }
+        // (a raw store of a primitive value, a char written into a string being made: it writes memory of that type and
+        // no reference, as a store through a ref of that type does (IntrinsicSignatures' Chars, NoReferences). Not a
+        // native int, nor in the runtime's own code: those may write an object's address as a number.
+        // IL2WASM_NO_RAW_PRIMITIVE_STORES=1: anything)
+        if (!s_noRawPrimitive && stored is { IsPrimitive: true } && stored.Category is not (TypeFlags.IntPtr or TypeFlags.UIntPtr)
+            && body.Method.OwningType is MetadataType ot && !(ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Wasm", StringComparison.Ordinal)))
+        {
+            // (stind.i2 writes a char as an Int16: every primitive of the width, as a slot and as an element)
+            foreach (var w in SameWidth(stored)) { var pt = stored.Context.GetWellKnownType(w); Stores.Add(MemKey.Slot(pt)); Stores.Add(MemKey.Elem(pt)); }
+            return;
+        }
         WildStores = true;
     }
+
+    internal static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
+    {
+        TypeFlags.Boolean or TypeFlags.SByte or TypeFlags.Byte => [WellKnownType.Boolean, WellKnownType.SByte, WellKnownType.Byte],
+        TypeFlags.Char or TypeFlags.Int16 or TypeFlags.UInt16 => [WellKnownType.Char, WellKnownType.Int16, WellKnownType.UInt16],
+        TypeFlags.Int32 or TypeFlags.UInt32 or TypeFlags.Single => [WellKnownType.Int32, WellKnownType.UInt32, WellKnownType.Single],
+        _ => [WellKnownType.Int64, WellKnownType.UInt64, WellKnownType.Double],
+    };
+
+    internal static readonly bool s_noRawPrimitive = Environment.GetEnvironmentVariable("IL2WASM_NO_RAW_PRIMITIVE_STORES") == "1";
 }

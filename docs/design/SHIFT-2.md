@@ -219,8 +219,10 @@ on any path. Then:
   of it that is **not** its last use is still a single heap reference: the slot becomes its owner and later uses
   borrow from the slot's path (no retain at the store, no release at the last use);
 - **take**: a load `x = c.k` followed on every path by an overwrite of the same slot (same container value, same index
-  value, or the same static) with no read of the slot in between and no call that may read or free it (`Writes`/
-  `ReleaseEffects`), turns the load into a take: `x` holds the slot's count, the overwrite releases nothing.
+  value, or the same static) with **no operation in between that can throw, is a call, or reads the slot's key**
+  (amended 2026-12-05 from impl-2-moves' finding: a throw inside the window would unwind a moved count while the slot
+  still points at the object), turns the load into a take. Piece 3 may make a window throw-free by re-loading the slot
+  just before the overwrite and sinking a fresh container's store there (conditions in 5.8): `x` holds the slot's count, the overwrite releases nothing.
   Bigdrop's `it.Next = s_world; s_world = it`, Stack.Pop and Queue.Dequeue (`x = a[i]; a[i] = default`), ArrayPool's
   rent; a callee's `Takes` summary makes a call do the same (`list.RemoveAt(list.Count - 1)` after reading the last
   element, when the indices are the same SSA value);
@@ -370,6 +372,12 @@ overwrite is on every path before any read of the slot, and the slot is not read
   (piece 4), `IL2WASM_NO_PATH_ALIAS=1` (piece 2: proof 1 with type aliasing).
 - `IL2WASM_OWNERS_DUMP=file`: every key's Unique/Shared with the first site that made it Shared, every method summary,
   sorted (two builds give the same file). `IL2WASM_OWNERS_TRACE=1`: sizes and time.
+- The final-round gate (lead APPROVED, coord/shift-2-core 131353): the owners are solved in the encoded round alone
+  (`ProgramSolution.FinalRound`, from `IReachHost.FinalRound`; `ProgramSolution.Freeze` solves them there), and
+  OwnedStores' cases that read them (Tree, Root, Depth) prove nothing in an earlier round, as Moves' takes are made in
+  the encoded round alone (`PlanContext.FinalRound`). An earlier round proves fewer stores, the conservative side; a
+  consumer that asks in one still gets the solve, on first use. `IL2WASM_NO_FINAL_ROUND_GATE=1`: every round, as
+  before (the solve then costs +9.9% compile time on threads against +0.7% with the gate).
 
 ### 3.4 Budget
 
@@ -478,6 +486,11 @@ the final facts; the helpers the plan picks become roots and the engine resumes.
 Bottom facts in a shipped compile makes every key it may write Shared. `Memory/TypeSets.cs` is not shift 2's: shift 6's
 `values` piece may move it into `Reach/Dataflow/TypeSets.cs`.
 
+For shift 6's round-loop removal: the final-round gate (3.3) becomes "the single lowering". With one fixed point and
+one lowering there is no earlier round, so the owners are solved once, after the fixed point, and OwnedStores' cases and
+Moves' takes run in that one lowering; `ProgramSolution.FinalRound` and `PlanContext.FinalRound` are then always true and
+can go.
+
 ### 5.7 The seam with shift 3 (lead DECISION: one take analysis, owned by shift 2; agreed with design-lead-3)
 
 1. The take shape (a load, then an overwrite of the same slot on every path, no read of the slot or call that may read
@@ -531,6 +544,73 @@ frozen values).
   entry with D's slots and its own target hub to t only; a slot holding a pseudo-type id points at it) is added once
   shift 5's stub for `DelegatePseudoTypes`/`DelegateOfPseudo` is on a commit, which the design lead copies into
   `work/shift-2` as with 0030977.
+
+- **moves (2026-12-05 22:10):** the re-load-and-sink rewrite (Memory/Moves.cs) is allowed when the container F is
+  fresh and not escaped, F.g is not read between the store's old and new place, F is not live into a handler covering
+  the window, and the rewrite is idempotent under Canon. Moves.cs's local take detector lives only while
+  `OwnerFacts.IsTop`; the core's TakeOverwrite takes over its window rule. Remaining list_sort (comparer through a
+  delegate) and dictionary (`_entries` held for a returned ref) counts are shift 5's and shift 3's.
+- **acyclic, hook E (22:01, confirmed by design-lead-5):** every capable component holding D's node or a (D, t) pseudo
+  node is unioned before numbering; c717 (work/shift-5-wide) is its regression test.
+
+- **reflection, hooks A/B (22:15):** impl-5-reflect's per-field text is taken (Groups.cs: owned-field and delegate-target
+  rules, piece 4; Solver.cs: both Persistent checks, piece 1). Parts and part lists are refused per field: a candidate
+  is refused when any of its fields is `ReflectionSettable`. Byte-identical against shift 5's stub.
+
+- **parallel lowering, shift 1 (22:16):** the solution is frozen when the solve ends and lowering only reads it.
+  Whole-program answers come from one `ProgramSolution.Freeze()` (piece 1), called last in the solve, which also
+  builds OwnerFacts. Per-key memos are `ConcurrentDictionary.GetOrAdd` of a pure function of the key (BodyOwners per
+  method, GroupFactsAdapter, SimpleGroups). Counters are Interlocked (piece 4). Serial bytes stay the same.
+  ThreadEscape's caches are shift 3's.
+
+- **Ir/Ownership.cs (lead DECISION 22:33):** shift 2's file, assigned to piece 3 (moves), whose Plan.cs reads its bases
+  and naive liveness. The LINQ-in-a-loop miscompile (a readonly receiver taken for a write of a span local) was fixed
+  ahead of the pieces by design-lead-2 (ed51edc9, f586/f587), sent to main on its own.
+- **ConditionalWeakTable leak (lead DECISION 22:15):** c584/c585 in my range. Root cause: a failed drop check's
+  outside number is not lowered for references that turn inside (a member adopted under the top after the check) or
+  for the hold an ownerless member gives back (Runtime.cs AdoptedUnderNote, HoldNote). A checked-build trap on the way
+  was a dependent released at count zero by OnDestroy after it died in the same ArenaDestroyPlain (ObjectMarks
+  ReleaseDependent, as arena.clear's rt.release_live). Being verified; sent to main on its own after the LINQ fix.
+
+- **piece 4b, arena run time (lead QUESTION 00:08, design-lead-2's own after acyclic was archived):** (1) stores through
+  an address derived from a known object lowered as Link on that container instead of LinkAt (no SlotOwner page lookup,
+  no arena_is_slot); (2) the remaining LinkAt's is_slot from an inline per-type slot bitmap; (3) arena_visit's callers
+  on the self-compile profiled, the slot-bits path where a visit only collects linked slots. Each on a switch,
+  measured on frames, bench and the self-compile profile (SHIFT-5.md 1.2a: arena_is_slot 15.5%, arena_visit 15.6%).
+  (4) (lead DECISION 00:30, amended 00:34 per design-lead-3) the arena's group, stripe and region locks (about 7% of
+  proof 3): compile time only. A cycle group whose member allocation tokens are all Local (shift 3's
+  IThreadFacts.OfToken / TokensOf, Memory/Threads.cs) lowers its LockGroupOf, StripeLock and Region* calls to the plain
+  arena paths; a group with any Sendable or Shared member keeps every lock. No run-time processor or thread-started
+  check. The runtime side is shift 2's; the lowering hook in FunctionLowering.Threads.cs goes through design-lead-3.
+  Implementer: impl-2-arena (thread shift-2-arena).
+- **merged into work/shift-2 (00:37):** acyclic 2c23e691 (9c384854), moves 20d8d35 (7632f09f, with a6bb436, the
+  FunctionLowering.cs hook that shift 1's own replaces when it lands).
+- **__Canon cone (lead DECISION 00:20, scope 00:22), b316e01e, to main on its own:** Solver.ConeOf gives every
+  canonical form (__Canon, __UniversalCanon, any instantiation holding one) the full cone, as object. On main the
+  modules for frames, bench and single-threaded shared-code programs are byte-identical; t649's module changes by 22
+  bytes and its flakiness is unchanged (the shift-3 handoff race). The fix is for the type and token solves' sets
+  (shift 3's token solve, shift 5's TypeSets.Filter).
+- **queued Groups.cs follow-ups (design-lead-5, 00:37; tests c720, c725 on work/shift-5):** (1) site hubs per holder:
+  at a store site read HoldsIds(HolderKey(f, h)) for each h in the receiver's set instead of FieldHubs(f, static type);
+  (2) AddDependentPairs per holder key instead of creation sites, so canonical code no longer gives up.
+- **runtime fixes' speed regression (02:40), 5a638433:** e6c66349 moved the dependent's release into a helper
+  (ReleaseDependent). The solve counts Rt.Release of an Rt.Borrow as a dependent's release only inside the
+  [ReleasesDependents] methods themselves; a helper's release becomes its callers' Mods, here Wild, and every caller of a
+  release then kept what it borrowed (Dictionary<int,int>.TryInsert retained _buckets and _entries and held GetBucket's
+  address): bench 1.27-1.38 against main. The check is back inline in both methods; facts equal main's. Bench 0.922,
+  frames 0.987; modules +1.5 KB (the fixes' own runtime code). Rule for runtime code: a release by hand stays in the
+  method the solve has a contract for. Branch work/shift-2-runtime 6b899fbd (main + the four fixes + this); the lead's
+  DECISION 02:43: the fixes go to main only with it. c738's checked trap (impl-5-split, routed 23:04) is this fix's.
+- **hubs (shift 5's Groups.cs, work/shift-2-hubs f684bd9a):** site hubs per holder and setter sites as in 655382c3; a
+  trace of the unproven and unplaced address stores by source (59ef3595) for the self-compile's closing-hub question
+  (lead 02:24; answer 02:26: closings decide capability, not components, so they don't join the split's sides); c596
+  renamed c597 (main's c596).
+- **one FindBases rule (backlog 024009, lead DECISION 02:37, impl-2-moves):** reaching definitions of a byref-like
+  local's writes, the write node as the gen, in-block order, whole stores as kills; the loop-carried base's release
+  (made later in the read's block) is the open part of the plan. Tests: the five nw-* programs at f590, f595, f597,
+  f598 and one more.
+- **merged (02:45):** work/shift-2-univ 4a32b42f (shift 4 piece B's partial hooks: Lower/Groups.cs arena functions,
+  StructNode, LeafTargets, ConeOf), 72ec7d04.
 
 ## 6. Risks
 
