@@ -68,13 +68,15 @@ public sealed class AccessPath : IEquatable<AccessPath>
     /// the caller cannot name it, root Any).</summary>
     public AccessPath Substitute(Func<int, AccessPath?> argPath)
     {
-        if (Root != PathRoot.Arg) return Root is PathRoot.Val or PathRoot.Var ? new(PathRoot.Any, 0, Steps) : this;
+        if (Root != PathRoot.Arg) return Root is PathRoot.Val or PathRoot.Var ? AnyWith(Steps) : this;
         var p = argPath(Index);
-        return p == null ? new(PathRoot.Any, 0, Steps) : new(p.Root, p.Index, [.. p.Steps, .. Steps]);
+        return p == null ? AnyWith(Steps) : Steps.Length == 0 ? p : new(p.Root, p.Index, [.. p.Steps, .. Steps]);
     }
 
     /// <summary>The path in a summary's roots (Arg, Static, Any): a body's own Val and Var roots become Any.</summary>
-    public AccessPath InSummaryRoots() => Root is PathRoot.Val or PathRoot.Var ? new(PathRoot.Any, 0, Steps) : this;
+    public AccessPath InSummaryRoots() => Root is PathRoot.Val or PathRoot.Var ? AnyWith(Steps) : this;
+
+    static AccessPath AnyWith(PathStep[] steps) => steps.Length == 0 ? AnyRoot : new(PathRoot.Any, 0, steps);
 
     public bool Equals(AccessPath? o) => o != null && Root == o.Root && Index == o.Index && Steps.AsSpan().SequenceEqual(o.Steps);
     public override bool Equals(object? o) => Equals(o as AccessPath);
@@ -113,7 +115,14 @@ public sealed class MethodOwners
     public bool ResultIsolated;
     /// <summary>Sorted, at most 64 entries; past the cap one wild-container entry per key (today's Mods). Its projection on
     /// keys holds the method's Mods (a write the paths do not place is an entry with root Any).</summary>
-    public IReadOnlyList<SlotRef> Writes = [];
+    public IReadOnlyList<SlotRef> Writes
+    {
+        get { if (_finish != null) lock (this) if (_finish is { } f) { _writes = f(_writes); _finish = null; } return _writes; }
+        set => _writes = value;
+    }
+    IReadOnlyList<SlotRef> _writes = [];
+    // (the solve's last step, made when Writes is first read: the method's Mods folded in, OwnerFacts.FinishWrites)
+    internal Func<IReadOnlyList<SlotRef>, IReadOnlyList<SlotRef>>? _finish;
     /// <summary>The slots the method leaves cleared after reading them, the value read returned (2.4: Stack.Pop).</summary>
     public IReadOnlyList<SlotRef> Takes = [];
     /// <summary>Bit i: the call may store what is passed for parameter i into a heap slot (here or in a callee), so the
@@ -385,36 +394,43 @@ public sealed partial class OwnerFacts
         for (; ; )
         {
             iterations++;
-            foreach (var comp in comps)
+            var inComp = new int[n];
+            var runs = new int[n];
+            var queued = new bool[n];
+            var work = new PriorityQueue<int, int>();
+            var rank = new int[n];
+            for (int ci = 0; ci < comps.Count; ci++)
             {
+                var comp = comps[ci];
                 if (dirty != null && !comp.Any(dirty.Contains)) continue;
-                // (a component's members to their fixed point: results, stored parameters, writes)
-                for (int round = 0; ; round++)
+                foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; }
+                RankCallees(comp, succ, inComp, ci + 1, rank);
+                // (a component's members to their fixed point, a worklist: a member runs again only when the summary of a
+                // callee in the component changed; wide from its eighth run, at most 24 runs)
+                foreach (int i in comp) if (dirty == null || dirty.Contains(i)) { work.Enqueue(i, rank[i]); queued[i] = true; }
+                while (work.Count > 0)
                 {
-                    bool changed = false;
-                    foreach (int i in comp)
+                    int i = work.Dequeue();
+                    queued[i] = false;
+                    var m = methods[i];
+                    var before = _methods.GetValueOrDefault(m);
+                    MethodOwners mo;
+                    if (bodies.TryGetValue(m, out var body))
                     {
-                        var m = methods[i];
-                        var before = _methods.GetValueOrDefault(m);
-                        MethodOwners mo;
-                        if (bodies.TryGetValue(m, out var body))
-                        {
-                            var flow = new BodyFlow(this, m, body, held: true, solving: true, takesShared, wide: round >= 8);
-                            flowsMade++;
-                            _flows[m] = flow;
-                            mo = flow.Summarize();
-                        }
-                        else mo = Unheld(m);
-                        if (before == null || !SameResult(before, mo))
-                        {
-                            changed = true;
-                            if (dirty != null) foreach (int c in callers[i]) dirty.Add(c);
-                        }
-                        if (before != null) mo.ParamProv = before.ParamProv;
-                        _methods[m] = mo;
+                        var flow = new BodyFlow(this, m, body, held: true, solving: true, takesShared, wide: runs[i] >= 8);
+                        flowsMade++;
+                        _flows[m] = flow;
+                        mo = flow.Summarize();
                     }
-                    if (!changed || comp.Length == 1 && !succ[comp[0]].Contains(comp[0])) break;
-                    if (round > 24) break;   // (wide from round 8: paths fall to their Val roots, so it settles)
+                    else mo = Unheld(m);
+                    runs[i]++;
+                    bool changed = before == null || !SameResult(before, mo);
+                    if (before != null) mo.ParamProv = before.ParamProv;
+                    _methods[m] = mo;
+                    if (!changed) continue;
+                    if (dirty != null) foreach (int c in callers[i]) dirty.Add(c);
+                    if (succ[i].Contains(i) && runs[i] <= 24 && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
+                    foreach (int c in callers[i]) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
                 }
             }
             SolveParamProv(methods);
@@ -430,11 +446,34 @@ public sealed partial class OwnerFacts
             if (iterations > 5) break;
         }
         FinalTakesShared = takesShared;
-        foreach (var m in methods) if (_methods.TryGetValue(m, out var mo)) FinishWrites(m, mo);
+
+        foreach (var m in methods) if (_methods.TryGetValue(m, out var mo)) { var fm = m; mo._finish = w => FinishWrites(fm, w); }
         int sharedCount = _sharedWhy.Count(x => x != null);
         Stats = (clock.ElapsedMilliseconds, GC.GetAllocatedBytesForCurrentThread() - bytes0, bodies.Count, flowsMade, iterations, _sharedWhy.Length, sharedCount,
             _flows.Values.Sum(f => f.Stores.Count), System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
         if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
+    }
+
+    /// <summary>The members of a component in the order a depth-first walk over its calls finishes them (callees before their
+    /// callers where the cycle allows), so a worklist taken in that order settles in few runs.</summary>
+    static void RankCallees(int[] comp, List<int>[] succ, int[] inComp, int tag, int[] rank)
+    {
+        int next = 0;
+        var seen = new HashSet<int>();
+        var stack = new Stack<(int Node, int Edge)>();
+        foreach (int r in comp)
+        {
+            if (!seen.Add(r)) continue;
+            stack.Push((r, 0));
+            while (stack.Count > 0)
+            {
+                var (v, e) = stack.Pop();
+                var l = succ[v];
+                while (e < l.Count && (inComp[l[e]] != tag || seen.Contains(l[e]))) e++;
+                if (e < l.Count) { stack.Push((v, e + 1)); seen.Add(l[e]); stack.Push((l[e], 0)); }
+                else rank[v] = next++;
+            }
+        }
     }
 
     static bool SameResult(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
@@ -516,15 +555,15 @@ public sealed partial class OwnerFacts
     string?[] SolveShared(IReadOnlyList<MethodDesc> methods, Dictionary<MethodDesc, Body> bodies)
     {
         var S = _sol;
-        var why = new List<string?>();
-        void Share(int k, string reason)
+        var why = new List<Why?>();
+        void Share(int k, Why reason)
         {
             if (k < 0) return;
             while (why.Count <= k) why.Add(null);
             if (why[k] != null || IsInlineKey(S.Keys[k])) return;
             why[k] = reason;
         }
-        void ShareStored(int k, string reason)
+        void ShareStored(int k, Why reason)
         {
             // (a struct key's references are its inner keys'; a Slot key is every key a ref of its type may name)
             if (k < 0) return;
@@ -533,12 +572,11 @@ public sealed partial class OwnerFacts
             if (mk.Kind is KeyKind.Slot or KeyKind.Elem) { foreach (int a in AliasesOf(k)) ShareOne(a, reason); return; }
             ShareOne(k, reason);
         }
-        void ShareOne(int k, string reason)
+        void ShareOne(int k, Why reason)
         {
             if (KeyType(S.Keys[k]) is { } t && IsStructType(t)) { foreach (int ik in InnerKeys(t)) Share(ik, reason); return; }
             Share(k, reason);
         }
-        string Where(MethodDesc m, Node site) => StableKey.Of(m) + " v" + site.Id + " " + site.Op;
         foreach (var m in methods)
         {
             if (!_flows.TryGetValue(m, out var f)) continue;
@@ -549,25 +587,28 @@ public sealed partial class OwnerFacts
                 if (st.Value == null) continue;
                 var p = Resolve(st.Prov, mine);
                 if (p.Keys.IsEmpty && !p.Unknown) continue;
-                string reason = "copy " + (p.Unknown ? "of an unknown value " : "") + "at " + Where(m, st.Site);
+                var reason = new Why(p.Unknown ? "copy of an unknown value at " : "copy at ", m, st.Site);
                 foreach (int k in st.Keys) ShareStored(k, reason);
                 foreach (int j in p.Keys.Items) ShareStored(j, reason);
             }
             // rule 2: one object stored twice (two store sites of one class, or one that may run twice for one value)
-            foreach (var (k, site) in f.DoubleStores) ShareStored(k, "stored twice at " + Where(m, site));
+            foreach (var (k, site) in f.DoubleStores) ShareStored(k, new Why("stored twice at ", m, site));
             // rule 3: a block copy of references between live arrays
             foreach (var (k, site) in f.Copies)
             {
-                if (k >= 0) { ShareStored(k, "block copy at " + Where(m, site)); continue; }
+                if (k >= 0) { ShareStored(k, new Why("block copy at ", m, site)); continue; }
                 // (an Array the copy's types do not name: every element key)
-                for (int e = 0; e < S.Keys.Count; e++) if (S.Keys[e].Kind == KeyKind.Elem) ShareOne(e, "block copy of an Array at " + Where(m, site));
+                var aw = new Why("block copy of an Array at ", m, site);
+                for (int e = 0; e < S.Keys.Count; e++) if (S.Keys[e].Kind == KeyKind.Elem) ShareOne(e, aw);
             }
         }
         // rule 5: what the solve cannot place
-        if (S.OwnersRawRefStore) for (int k = 0; k < S.Keys.Count; k++) Share(k, "a reference stored through a raw pointer");
+        var rawWhy = new Why("a reference stored through a raw pointer");
+        if (S.OwnersRawRefStore) for (int k = 0; k < S.Keys.Count; k++) Share(k, rawWhy);
         // (shift 5's ReflectionSettable: every field while FieldInfo.SetValue is reached, until its piece narrows it)
+        var reflWhy = new Why("reflection can set the field (FieldInfo.SetValue reached)");
         if (S.ReflectionSetsFields)
-            for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static && S.Keys[k].Target is FieldDesc rf && S.ReflectionSettable(rf)) Share(k, "reflection can set the field (FieldInfo.SetValue reached)");
+            for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static && S.Keys[k].Target is FieldDesc rf && S.ReflectionSettable(rf)) Share(k, reflWhy);
         var seeds = S.SeedNeeds;
         foreach (var m in methods)
         {
@@ -575,7 +616,7 @@ public sealed partial class OwnerFacts
             bool unheld = !bodies.ContainsKey(m) && _methods.TryGetValue(m, out var mo) && mo.StoredParams != 0;
             if (!seed && !unheld) continue;
             if (S.Summary(m) is not { } su) continue;
-            string reason = seed ? "written by a late import of an earlier round: " + StableKey.Of(m) : "written by a method whose body is not held: " + StableKey.Of(m);
+            var reason = new Why(seed ? "written by a late import of an earlier round: " : "written by a method whose body is not held: ", m);
             // (its raw stores, WildStores, are of numbers: a raw store of a reference is TypeSets' RawRefStore, every key)
             // (a store of a number is no reference: a Slot of a number type names no reference slot)
             // (a [RawStores] method's raw stores land where its contract says: "frame", "modeled" (its callers model them) in no
@@ -593,16 +634,22 @@ public sealed partial class OwnerFacts
         // (every key interned by now has an entry)
         while (why.Count < S.Keys.Count) why.Add(null);
         if (Break) for (int k = 0; k < why.Count; k++) why[k] = null;
-        return [.. why];
+        return [.. why.Select(w => w?.ToString())];
+    }
+
+    /// <summary>Why a key is Shared, made into text only for the keys that are.</summary>
+    sealed record Why(string Text, MethodDesc? M = null, Node? Site = null)
+    {
+        public override string ToString() => M == null ? Text : Text + StableKey.Of(M) + (Site == null ? "" : " v" + Site.Id + " " + Site.Op);
     }
 
     /// <summary>Writes (2.1): the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
     /// cap, one Any entry per key: today's Mods); then every key of its Mods no entry names, as an Any entry, so that the
     /// projection on keys always holds Mods.</summary>
-    void FinishWrites(MethodDesc m, MethodOwners mo)
+    IReadOnlyList<SlotRef> FinishWrites(MethodDesc m, IReadOnlyList<SlotRef> writes)
     {
         var facts = _sol.Facts(m);
-        var set = new HashSet<SlotRef>(mo.Writes);
+        var set = new HashSet<SlotRef>(writes);
         if (facts.Mods.Wild) set.Add(new SlotRef(AccessPath.AnyRoot, -1));
         var named = new HashSet<int>(set.Select(w => w.Key));
         foreach (int k in facts.Mods.Keys.Items) if (!named.Contains(k)) set.Add(new SlotRef(AccessPath.AnyRoot, k));
@@ -611,7 +658,7 @@ public sealed partial class OwnerFacts
             var keys = set.Select(w => w.Key).Distinct().ToList();
             set = new HashSet<SlotRef>(keys.Select(k => new SlotRef(AccessPath.AnyRoot, k)));
         }
-        mo.Writes = Sorted(set);
+        return Sorted(set);
     }
 
     /// <summary>Slots in a deterministic order (key, then the container's root, index and steps: ids are given in the
@@ -813,7 +860,20 @@ internal sealed class BodyFlow
     readonly HashSet<int> _addressedVars = new();
     readonly Dictionary<Node, Node> _takes = new();
     readonly List<Node> _rets = [];
-    readonly List<SlotRef> _writes = [];
+    // (the body's writes: slots, until past Writes' cap of 64 they fall to their keys, each a wild-container entry)
+    readonly HashSet<SlotRef> _writes = [];
+    HashSet<int>? _writeKeys;
+
+    void AddWrite(AccessPath container, int key)
+    {
+        if (_writeKeys != null) { _writeKeys.Add(key); return; }
+        if (_writes.Add(new SlotRef(container, key)) && _writes.Count > 64)
+        {
+            _writeKeys = [];
+            foreach (var w in _writes) _writeKeys.Add(w.Key);
+            _writes.Clear();
+        }
+    }
     public readonly List<StoreEv> Stores = [];
     public readonly List<PassEv> Passes = [];
     public readonly List<(int Key, Node Site)> DoubleStores = [];
@@ -1236,7 +1296,7 @@ internal sealed class BodyFlow
         _ => false,
     };
 
-    void Write(AccessPath? container, int key) => _writes.Add(new SlotRef((container ?? AccessPath.AnyRoot).InSummaryRoots(), key));
+    void Write(AccessPath? container, int key) => AddWrite(container == null ? AccessPath.AnyRoot : container.InSummaryRoots(), key);
 
     /// <summary>The keys a store of a value of type <paramref name="actual"/> into a slot of the key writes references to.</summary>
     int[] Stored(int key, TypeDesc? actual) => OwnerFacts.IsStructType(actual) ? F.InnerKeys(actual!) : [key];
@@ -1280,7 +1340,7 @@ internal sealed class BodyFlow
                     }
                     case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], n.X as TypeDesc ?? n.A[1].Type); break;
                     case Opc.InitObj when n.A.Length > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
-                    case Opc.CpBlk: case Opc.InitBlk: _writes.Add(new SlotRef(AccessPath.AnyRoot, -1)); break;
+                    case Opc.CpBlk: case Opc.InitBlk: AddWrite(AccessPath.AnyRoot, -1); break;
                     case Opc.Ret when n.A.Length > 0 && Tracked(n.A[0]): _rets.Add(n.A[0]); break;
                     case Opc.NewObj when n.X is MethodDesc ctor: NewObj(n, ctor); break;
                     case Opc.Call when n.X is MethodDesc cm: Call(n, cm); break;
@@ -1310,7 +1370,7 @@ internal sealed class BodyFlow
             foreach (var w in MethodSummary.SameWidth(type)) { var pt = type.Context.GetWellKnownType(w); Write(null, S.Keys.Intern(MemKey.Slot(pt))); Write(null, ElemKey(pt)); }
             return;
         }
-        if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { _writes.Add(new SlotRef(AccessPath.AnyRoot, -1)); if (value != null && Tracked(value)) Store(site, [], null, value); return; }
+        if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { AddWrite(AccessPath.AnyRoot, -1); if (value != null && Tracked(value)) Store(site, [], null, value); return; }
         // (a method's [RawStores] contract, docs/TRUST-BOUNDARY.md, as the type sets read it: "frame" and "modeled" land in no
         // heap slot the store names (a modeled method's callers are the stores), "elements" in an array's elements)
         // (the body of a reference-slot API: its callers' calls are the stores, rule 4)
@@ -1391,7 +1451,11 @@ internal sealed class BodyFlow
     {
         foreach (var t in callees)
             if (Callee(t) is { } mo)
-                foreach (var w in mo.Writes) _writes.Add(new SlotRef(w.Container.Substitute(argPath).InSummaryRoots(), w.Key));
+                foreach (var w in mo.Writes)
+                {
+                    if (_writeKeys != null) { _writeKeys.Add(w.Key); continue; }
+                    AddWrite(w.Container.Root == PathRoot.Any && w.Container.Steps.Length == 0 ? AccessPath.AnyRoot : w.Container.Substitute(argPath).InSummaryRoots(), w.Key);
+                }
     }
 
     void Call(Node n, MethodDesc cm)
@@ -1805,9 +1869,7 @@ internal sealed class BodyFlow
             foreach (var (_, keys, unknown) in evs) { mo.ParamKeys[i] = S.Pool.Join(mo.ParamKeys[i], keys); if (unknown) mo.StoresUnknown |= 1u << i; }
         }
         // writes, capped (FinishWrites adds what Mods has beyond them once the solve is done)
-        var ws = new HashSet<SlotRef>(_writes);
-        if (ws.Count > 64) ws = new HashSet<SlotRef>(ws.Select(w => w.Key).Distinct().Select(k => new SlotRef(AccessPath.AnyRoot, k)));
-        mo.Writes = F.Sorted(ws);
+        mo.Writes = F.Sorted(_writeKeys != null ? _writeKeys.Select(k => new SlotRef(AccessPath.AnyRoot, k)) : _writes);
         // takes: a take of a field or static slot of the method's roots whose value it returns
         var takes = new HashSet<SlotRef>();
         var retClasses = new HashSet<int>(_rets.Select(ClassOf));
