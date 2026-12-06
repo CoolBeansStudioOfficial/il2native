@@ -385,6 +385,25 @@ cones, so emptying the 13 frontier keys alone does not split it; peeling the gro
   field-insensitive stored-types set from the store sites). Sound only when every store into the field is seen: any
   address store, unproven store, reflection write (ReflectWrites' scope), Unsafe/RawStores, or external caller keeps the
   declared cone. If it closes the tail it is the piece; otherwise the exact sets (local keys' line) are.
+  **C3 is also a determinism defect (lead's DECISION coord/integration 085633).** Under threads, a merge into a group
+  that holds library statics happens at a moment that depends on timing. That group is never partly dropped, so the
+  same program keeps a different set of objects to its exit from run to run.
+  - **Repro:** t622 on b2 (work/integrate-runtime f593422a); design-lead-3's report is coord/integration 085600.
+  - **What survives:** DisplayClass0_0 1, Person 4, and 1, 2 or 3 of the three per-thread DisplayClass0_1 closures.
+    - Each survivor's count word is -2 (a group member). They share an arena with EnumerableQuery`1, the
+      ConstantExpression(closure) nodes, FieldExpression and ListArgumentProvider.
+    - That arena is joined, through members at count -3, to TypeExtensions.s_paramInfoCache, InstructionList.s_loadFields,
+      Expression.s_lambdaDelegateCache, EnumerableRewriter's MethodInfo lookup, RuntimeMethodInfo and RuntimeFieldInfo.
+  - **Not a count race:** the four count switches change nothing, and checked runs are clean.
+  - **Bisect, four variants of t622:**
+    1. `me` not used in the expression trees: only Person 4 survive.
+    2. Plain Enumerable instead of IQueryable: no closures, no people (only Program+<>c).
+    3. Thread array cleared after Join: no change.
+    4. Thread.Sleep(300) after the final query: no change.
+    So the expression trees' ConstantExpression(closure) is what joins the closures to the static caches' group.
+  - **Done-condition for this class:** t680, in ThreadPrograms, because the merge's timing needs threads. impl-3-counts
+    writes it from t622's program. It expects 0 closures, the same count every run, and lands with C3's fix. t622
+    meanwhile asserts only the deterministic counts.
 - **C4, Delegate::_target / _list,** Top by the type sets' rule. After C1-C3: measure TargetsNode reading hook E's
   pseudo nodes for _target instead of the rule.
 
