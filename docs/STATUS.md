@@ -85,7 +85,8 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    pass) but not gone: under load (4 test processes on 4 cores) t035 checked reports a `LowLevelLifoSemaphore+LifoBlockerNode`
    unreachable in about 1 run of 6, on main before the merge as after it (t598 once too). Not yet diagnosed further.
 7. **The page's event loop, what is left** (host/README.md, "A page's main thread"):
-   - `tools/host-imports-check.mjs` and `tools/page-check.mjs` are not in CI (page-check needs Chromium and Playwright).
+   - The web checks run in CI's `web.yml` (tools/web-checks.mjs) from its merge on; its first run on a Windows runner is
+     the first run of these checks off Linux.
    - Pre-existing on main, Node's loop inside waits (a one-thread build where the main thread may block): a wait nested in a
      wait the loop runs (a continuation that waits, run from the wait of `HandleAsyncEntryPoint`) ends the outer wait with
      `ThreadInterruptedException` (both use the thread's one `WaitSubsystem.ThreadWaitInfo`). The page mode does not nest waits.
@@ -144,6 +145,7 @@ Other checks. The header of each tool says how to run it.
 | `tools/determinism.sh` | The framework and module hashes. Run it twice on each machine and compare; CI compares Linux with Windows. |
 | `tools/watch-run.mjs` | Runs a command under a time cap and, on Windows, a memory cap. gate-il.sh uses it. |
 | `tools/net-test-server.mjs`, `tools/web-net-check.mjs` | The local HTTP and WebSocket server of the network tests (the IL test runner starts it for f240 to f243), and the browser host's network in a headless Chromium: modules' output against the Node host's (a one-thread module on the page's own thread against `--no-block`), and the page-thread imports. |
+| `tools/web-checks.mjs` | The web stack's checks in one run: host-imports-check, page-check, web-bindings-check, web-bindings-page-check, and web-net-check on f240 (threaded and with one thread) and f241. Needs Playwright's Chromium. About 6 minutes. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 | `tools/upstream-report.mjs` | Regenerates docs/UPSTREAM.md (what il2wasm changes in dotnet/runtime's sources). Needs Mono's CoreLib sources checked out (its header says how); rerun when a manifest under `src/Il2Wasm/Upstream` changes. |
 
@@ -155,6 +157,8 @@ Every suite runs on GitHub; the desk runs single programs only.
   the shards ran about 10% faster (2232 s against 2475 s over five shards, with ±30% noise per shard either way).
   The account runs ~20 jobs at once (GitHub Free), so a work/** push runs nothing: agents run the suites in their cloud
   containers and run `gh workflow run ci.yml --ref <branch>` once, before a merge. Documentation-only pushes run nothing.
+- `web.yml` (the same triggers as ci.yml): `tools/web-checks.mjs` on one Windows runner, with Playwright's Chromium.
+  A branch that changes only the web side can run it alone once it is on main (`gh workflow run web.yml --ref <branch>`).
 - `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
   win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
 - `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
