@@ -75,9 +75,9 @@ static class Program
     static void Main()
     {
         AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
+        Console.WriteLine("across: " + RunAcross());
         Console.WriteLine("throw: " + Run());
         Console.WriteLine("index: " + RunImplicit(new int[2], 5));
-        Console.WriteLine("across: " + RunAcross());
         Console.WriteLine("raised " + s_raised);
     }
 }
