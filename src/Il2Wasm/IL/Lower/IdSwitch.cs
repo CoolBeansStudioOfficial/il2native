@@ -17,7 +17,8 @@ namespace Il2Wasm.IL.Lower;
 // The meaning is the chain's by construction: the first case that lists an id owns it, as the chain's first match
 // does; an id no case owns, and any id outside the table, falls through past the switch to what follows, as past the
 // chain. A short chain stays a chain (a table must not cost small programs), and so does a sparse one (the table's
-// size is its span). IL2WASM_NO_ID_SWITCH=1: always the chain; IL2WASM_ID_SWITCH_ALWAYS=1: the table wherever it fits.
+// size is its span) unless it is long (256 ranges or more: then the table, whatever its span, up to V8's limit).
+// IL2WASM_NO_ID_SWITCH=1: always the chain; IL2WASM_ID_SWITCH_ALWAYS=1: the table wherever it fits.
 public sealed partial class IlCompiler
 {
     static readonly bool s_noIdSwitch = Environment.GetEnvironmentVariable("IL2WASM_NO_ID_SWITCH") == "1";
@@ -29,6 +30,10 @@ public sealed partial class IlCompiler
     const int IdSwitchMinRanges = 6;
     /// <summary>... and while its span is at most this many entries per range (a sparse switch keeps the chain).</summary>
     const int IdSwitchSpanPerRange = 8;
+    /// <summary>... or whatever its span when the chain has this many ranges (design-lead-5's 120752): linear work on every call,
+    /// and its code (about 10 bytes a range) already in the size class of a table over the whole id space. The every-type
+    /// stubs (object.GetHashCode, Equals, ToString) are these: their span is all the ids.</summary>
+    const int IdSwitchLongRanges = 256;
     /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): a wider span keeps the chain, so
     /// the module always loads.</summary>
     const int IdSwitchMaxTargets = 65520;
@@ -78,7 +83,7 @@ public sealed partial class IlCompiler
         IdSwitchRanges(cases, out ranges);
         span = (long)owned.Max() - owned.Min() + 1;
         if (span > IdSwitchMaxTargets) return false;
-        return always || s_idSwitchAlways || ranges >= IdSwitchMinRanges && span <= (long)IdSwitchSpanPerRange * ranges;
+        return always || s_idSwitchAlways || ranges >= IdSwitchMinRanges && (span <= (long)IdSwitchSpanPerRange * ranges || ranges >= IdSwitchLongRanges);
     }
 
     /// <summary>The chain's tests: the ranges of consecutive ids EmitIdTest compares, over every case.</summary>
