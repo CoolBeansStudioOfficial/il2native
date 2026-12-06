@@ -95,10 +95,10 @@ sealed partial class FunctionLowering
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
     WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
     WasmFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
-    /// <summary>The method has a plain count, for the tests (KeepEscape: ThreadEscape.PlainCountIn, "// atomic-counts:").</summary>
     /// <summary>For the tests (KeepEscape): a field's slot reached on the shared or the plain path (Memory/Threads.cs FieldSlotShared).</summary>
     bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NoteFieldSlot(f, shared); return shared; }
 
+    /// <summary>The method has a plain count, for the tests (KeepEscape: ThreadEscape.PlainCountIn, "// atomic-counts:").</summary>
     void NotePlainCount() { if (C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NotePlainCount(_body.Method); }
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
