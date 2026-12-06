@@ -641,6 +641,10 @@ public static class Inline
                 if (s_valRootTrace) Console.Error.WriteLine($"inline: val-rooted fact of {p.Body.Method} node {src.Op} (root id {vp.Index} -> {(copyOfId.TryGetValue(vp.Index, out var rr) ? rr.Id.ToString() : "none")}, frames {(NoScopes ? "off" : "on")}, may throw {p.MayThrow})");
                 facts[copy] = sf0 with { Own = copyOfId.TryGetValue(vp.Index, out var rc) ? new OwnFact(sf0.Own.Kind, new BorrowPath(RootKind.Val, rc.Id, vp.Steps)) : new OwnFact(OwnKind.Owned, null) };
             }
+            // (a Next borrow names the callee's next operation by Id as well: the caller's plan finds the shape again in its
+            // own Kinds and never starts from it, Plan.Kinds' carry-over; the fact goes, so no stale Id stays, B10)
+            else if (facts.TryGetValue(copy, out var sf1) && sf1.Own.Path is { Root: RootKind.Next })
+                facts[copy] = sf1 with { Own = new OwnFact(OwnKind.Owned, null) };
         // the call's block branches into the callee's entry
         var entry = cb.Blocks[0];
         blk.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = blk, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });

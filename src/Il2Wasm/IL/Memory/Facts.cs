@@ -236,8 +236,9 @@ public readonly record struct OwnFact(OwnKind Kind, BorrowPath? Path)
 // ======================================================================================================== 2.2 borrow paths
 
 /// <summary>Where a borrow path starts (2.2): a parameter (the caller's convention guarantees it), an Owned SSA value
-/// of this body, a static (key id), or a frame variable (Body.Vars index).</summary>
-public enum RootKind : byte { Arg, Val, Static, Var }
+/// of this body, a static (key id), a frame variable (Body.Vars index), or the next operation (Node.Id), which uses the
+/// borrow once while the code holds it across that one operation (B10: Plan.cs Kinds' one-operation borrows).</summary>
+public enum RootKind : byte { Arg, Val, Static, Var, Next }
 
 /// <summary>One step of a path: a field key or an element key (dense key ids).</summary>
 public readonly record struct PathStep(int Key, bool Elem);
@@ -248,7 +249,7 @@ public sealed class BorrowPath : IEquatable<BorrowPath>
 {
     public const int MaxSteps = 3;
     public readonly RootKind Root;
-    /// <summary>Arg: the parameter index; Val: the Node.Id; Static: the key id; Var: the variable's index.</summary>
+    /// <summary>Arg: the parameter index; Val: the Node.Id; Static: the key id; Var: the variable's index; Next: the Node.Id of the operation.</summary>
     public readonly int Index;
     public readonly PathStep[] Steps;
 
@@ -262,6 +263,7 @@ public sealed class BorrowPath : IEquatable<BorrowPath>
     public BorrowPath? Then(PathStep s) => Steps.Length >= MaxSteps ? null : new BorrowPath(Root, Index, [.. Steps, s]);
 
     /// <summary>The keys a write to which invalidates the path (2.2); the root's own key for a static root.</summary>
+    /// <summary>The key ids the path reads (a Static root's key; an Arg, Val, Var or Next root names no key).</summary>
     public IEnumerable<int> Keys() { if (Root == RootKind.Static) yield return Index; foreach (var s in Steps) yield return s.Key; }
 
     public static bool Same(BorrowPath? a, BorrowPath? b) => a == null ? b == null : a.Equals(b);

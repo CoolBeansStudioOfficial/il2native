@@ -129,6 +129,7 @@ public sealed partial class IlCompiler
 
     internal MethodDesc CoreMethod(string ns, string type, string name)
     {
+        CheckLoweringCall(ns, type, name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
         var r = t.GetMethods().FirstOrDefault(m => m.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         // (the generated code calls it with arguments of its own)
@@ -138,10 +139,19 @@ public sealed partial class IlCompiler
 
     MethodDesc? TryCoreMethod(string ns, string type, string name)
     {
+        CheckLoweringCall(ns, type, name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
         if (r != null) Facts.MarkIndirect(r);
         return r;
+    }
+
+    /// <summary>A core method lowering calls by itself is a worker's root in a threaded build (Memory/LoweringCalls.cs): one that is
+    /// not listed there fails the build, so the thread escape analysis cannot miss it.</summary>
+    static void CheckLoweringCall(string ns, string type, string name)
+    {
+        if (!Il2Wasm.IL.Memory.LoweringCalls.Listed(ns, type, name))
+            throw new InvalidOperationException($"lowering calls {ns}.{type}.{name}, which Memory/LoweringCalls.cs does not list: add it there (a threaded build's analysis takes each listed method for a worker's root)");
     }
 
     // ------------------------------------------------------------------ the whole program
@@ -640,11 +650,25 @@ public sealed partial class IlCompiler
         if (_lateClosed) throw new InvalidOperationException($"{m} was first asked for after the last compile (GenerateLate): it would never be compiled; ask for it in Finish");
     }
 
+    /// <summary>Every method whose lowering asked for a method not yet compiled (null: code no method's lowering made); null once the
+    /// method is compiled from the reach phase's body. A late import's requesters are all of them (CompileMethodCore), and a request
+    /// after its late import is recorded at once: the thread escape analysis gets an edge from each, not only the first (t688).</summary>
+    readonly Dictionary<MethodDesc, HashSet<MethodDesc?>?> _askers = new();
+
+    void NoteAsker(MethodDesc m)
+    {
+        if (Il2Wasm.IL.Memory.LoweringCalls.Off) return;
+        if (_lateWhy.ContainsKey(m)) { Needs.Method(m, _compiling); return; }
+        if (_askers.TryGetValue(m, out var s)) { s?.Add(_compiling); return; }
+        _askers[m] = [_compiling];
+    }
+
     internal WasmFunction FunctionFor(MethodDesc m)
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
+        NoteAsker(m);
         if (_functions.TryGetValue(m, out var f)) return f;
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
@@ -720,6 +744,7 @@ public sealed partial class IlCompiler
     internal WasmFunction VariantFor(MethodDesc m, Il2Wasm.IL.Memory.Variant v)
     {
         if (v.Kind == Il2Wasm.IL.Memory.VariantKind.Entry) return FunctionFor(m);
+        NoteAsker(m);
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
         // (only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import,
         // a P/Invoke, an internal call, the counted allocator)
@@ -834,12 +859,19 @@ public sealed partial class IlCompiler
         // again, which changes nothing, and stand even when no call uses the entry)
         bool isVariant = _variantOf.TryGetValue(f, out var variant);
         var u = isVariant ? ImportMethod(m) : _solver?.Take(m);
+        HashSet<MethodDesc?>? askers = null;
+        if (!isVariant) { _askers.Remove(m, out askers); _askers[m] = null; }
         if (u == null)
         {
             u = ImportMethod(m);
             _solver?.Late(u);
-            _lateWhy[m] = _compiling;
-            Needs.Method(m, _compiling);
+            // (the requesters: every method whose lowering asked for this one, _askers (the first, FunctionFor's _why, without a record);
+            // not _compiling, which is this method itself here: that self edge left every late import out of the thread escape
+            // analysis' closure, t800. Null (generated code, a dispatch's implementation): asked for by no method, so called from anywhere)
+            var by = Il2Wasm.IL.Memory.LoweringCalls.Off ? _compiling : _why.GetValueOrDefault(m);
+            _lateWhy[m] = by;
+            if (Il2Wasm.IL.Memory.LoweringCalls.Off || askers == null) Needs.Method(m, by);
+            else foreach (var a in askers) Needs.Method(m, a);
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }
         if (u.ErrorBeforeImport) u.Error!.Throw();
@@ -1254,6 +1286,19 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ intrinsics
 
+    /// <summary>The intrinsic's lowering takes a count of its result (Rt.Borrow: retains the object it reads). The one
+    /// source of this for the plan (Plan.Kinds' Next borrows, B10) and for the lowering, which checked builds assert
+    /// agree.</summary>
+    internal static bool IntrinsicRetainsResult(MethodDesc m) => IntrinsicKey(m) == "Rt.Borrow";
+
+    /// <summary>A call the compiler expands itself (an Il2Wasm.Runtime method with the Intrinsic attribute): it keeps
+    /// none of its operands, it reads them where the call is.</summary>
+    internal static bool IsIntrinsic(MethodDesc m) => IntrinsicKey(m) != null;
+
+    static string? IntrinsicKey(MethodDesc m) =>
+        m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")
+            ? ((MetadataType)m.OwningType).GetName() + "." + m.GetName() : null;
+
     internal bool TryIntrinsic(Emitter e, MethodDesc m, Node n, FunctionLowering fl)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return false;
@@ -1473,7 +1518,18 @@ public sealed partial class IlCompiler
             case "Mem.Grow": e.Emit(WOp.MemoryGrow); break;
             case "Rt.AddressOf": break;
             case "Rt.Take": if (m.Instantiation[0] is { IsValueType: false, IsInterface: false, IsObject: false } tk && tk is not MetadataType { IsAbstract: true }) Constructed(tk); break;
-            case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
+            // (the object read takes a count, unless the plan has the code hold it across its one next operation: a
+            // Next borrow, Plan.Kinds, B10; checked builds assert the plan's shape and IntrinsicRetainsResult agree)
+            case "Rt.Borrow":
+                if (Checked && !IntrinsicRetainsResult(m)) throw new InvalidOperationException($"IL2WASM: {m}'s lowering retains its result, but IntrinsicRetainsResult says no");
+                if (fl.BorrowPathOf(n) is { } bp)
+                {
+                    if (Checked && !(bp.Root == Memory.RootKind.Next && bp.Steps.Length == 0 && n.Block.Code.IndexOf(n) is var bi && bi >= 0 && bi + 1 < n.Block.Code.Count
+                        && n.Block.Code[bi + 1] is { Op: Opc.Call, HasValue: false, X: MethodDesc um } u && u.Id == bp.Index && IsIntrinsic(um) && u.A.Count(a => a == n) == 1))
+                        throw new InvalidOperationException($"IL2WASM: {m} in {n.Block} holds no count, but is not a Next borrow of its next operation");
+                    break;
+                }
+                e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;

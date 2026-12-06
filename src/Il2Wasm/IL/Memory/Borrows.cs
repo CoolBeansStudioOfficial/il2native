@@ -234,6 +234,8 @@ sealed class Analyzer
     readonly PlanContext _ctx;
 
     /// <summary>Another thread may write a slot of the path (a key of a type it may reach, a static a worker touches).</summary>
+    /// <remarks>(no path here is ever rooted Next: Plan.Kinds makes those after this analysis, from the values it left
+    /// Owned, so every RootKind test in this file sees Val, Arg, Static or Var only, B10)</remarks>
     bool PathMayBeShared(Group g, List<MemKey> keys)
     {
         var esc = _ctx.Solution.ThreadEscape;
