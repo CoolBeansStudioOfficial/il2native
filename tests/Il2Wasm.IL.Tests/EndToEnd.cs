@@ -385,6 +385,19 @@ static class EndToEnd
                         bool plain = info.Escape == null || ms.Any(info.Escape.PlainCountIn);
                         c.True($"{name}: the counts of {mn} are atomic (lowering says {(ms.Count == 0 ? "no such method" : plain ? "some are plain" : "atomic")})", ms.Count > 0 && !plain);
                     }
+                // ("// no-immortal-counts: System.RuntimeType.Make, ...": methods, by namespace, type and name, every overload, in whose lowering
+                // no count is of a value whose exact types are all immortal-instance classes (Memory/ImmortalInstances.cs consumer (a): the plan's
+                // Retain/Release nodes and lowering's own counts alike); with IL2WASM_NO_IMMORTAL_COUNTS=1 alone some is, which shows the check sees them; with every consumer off no class is one, so none)
+                foreach (var nl in lines.Where(l => l.StartsWith("// no-immortal-counts: ")))
+                    foreach (var mn in nl[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = mn.LastIndexOf('.');
+                        string tn = mn[..dot], mname = mn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                        bool wantNone = Il2Wasm.IL.Memory.ImmortalInstances.CountsOn || !Il2Wasm.IL.Memory.ImmortalInstances.AnyOn, some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
+                        c.True($"{name}: {mn} has {(wantNone ? "no" : "some")} count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && some != wantNone);
+                    }
                 // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
                 // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late
                 // imports' requesters, IlCompiler.CompileMethodCore)

@@ -38,7 +38,11 @@ namespace Il2Wasm.IL.Memory;
 //
 // The consumers, each with its own switch (all three off: the proof does not run and no module changes but for the two runtime
 // paths above, whose -1 store is in CoreLib's IL):
-//   (a) counts (IL2WASM_NO_IMMORTAL_COUNTS=1): no retain or release of a value that can only be an instance of a marked class;
+//   (a) counts (IL2WASM_NO_IMMORTAL_COUNTS=1): no retain or release of a value that can only be an instance of a marked class:
+//       ElideCounts marks the value (a phi included) and the plan's Retain/Release nodes, and lowering asks the same mark at every
+//       count it makes itself (FunctionLowering CountElided, CountRetain: a result, a phi's copy, a store's, a kept-alive argument,
+//       the unwind release); "// no-immortal-counts:" checks a method has none left (design-lead-5 192109);
+//       a marked class can have no subclass (the proof fails the build naming one), or a subclass's mortal objects would read as these;
 //   (b) groups (IL2WASM_NO_IMMORTAL_GROUPS=1): a marked class is never cycle-capable, and an edge into one makes nothing capable
 //       (Groups.cs BuildGraph, as for the entry method's immortal roots);
 //   (c) threads (IL2WASM_NO_IMMORTAL_THREADS=1): a marked object is never a reason to share-count (Threads.cs), where the question
@@ -163,7 +167,7 @@ public static class ImmortalInstances
         bool Value(Node v) => v.Kind == VK.Ref && Only(sol.ExactTypes(ctx.Method, v));
         int elided = 0;
         foreach (var b in ctx.Body.Blocks)
-            foreach (var n in b.Code)
+            foreach (var n in b.Phis.Concat(b.Code))
             {
                 bool e = n.Op switch
                 {
@@ -220,6 +224,23 @@ public sealed partial class ProgramSolution
                     c = cb.Blocks.SelectMany(b => b.Code).Select(x => x.X).OfType<MethodDesc>().FirstOrDefault(x => x.IsConstructor && !x.Signature.IsStatic && c.OwningType is DefType own && own.BaseType is { } bt && x.OwningType == bt);
                 }
             }
+            // (a subclass of a marked class: Marked asks for the exact class and the proof below checks only marked classes' constructions,
+            // so a subclass's objects would be mortal while the type sets' cone of the marked class ("unknown RuntimeType") reads as immortal.
+            // The build fails naming it: any class the program constructs, or has a method of, whose base chain holds a marked class.
+            // design-lead-5 192109)
+            var subclasses = new SortedSet<string>(StringComparer.Ordinal);
+            void NoteSubclass(TypeDesc? t)
+            {
+                if (t is not DefType d || ImmortalInstances.Marked(d)) return;
+                for (var bt = d.BaseType; bt != null; bt = bt.BaseType)
+                    if (ImmortalInstances.Marked(bt)) { subclasses.Add("[ImmortalInstances] " + d + " derives from the marked class " + bt + ": a marked class can have no subclass"); return; }
+            }
+            foreach (var m in Methods.Items)
+            {
+                NoteSubclass(m.OwningType);
+                if (_summaries.TryGetValue(m, out var su0) && su0 != null) foreach (var t in su0.Constructs) NoteSubclass(t);
+            }
+            errors.AddRange(subclasses);
             foreach (var m in Methods.Items)
             {
                 if (!_summaries.TryGetValue(m, out var su) || su == null || !su.Constructs.Any(ImmortalInstances.Marked)) continue;

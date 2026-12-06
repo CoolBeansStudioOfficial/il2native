@@ -690,6 +690,12 @@ public sealed class ThreadEscape : IThreadFacts
     /// other thread's (with IlCompiler.KeepEscape; the threaded build).</summary>
     public bool PlainCountIn(MethodDesc m) => _plainCounts.ContainsKey(m);
 
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _immortalCounts = new();
+    /// <summary>Lowering emitted a count of a value whose exact types are all immortal-instance classes, for the tests
+    /// (IlCompiler.KeepEscape, "// no-immortal-counts:"): with IL2WASM_NO_IMMORTAL_COUNTS unset there must be none (Memory/ImmortalInstances.cs).</summary>
+    internal void NoteImmortalCount(MethodDesc m) => _immortalCounts.TryAdd(m, true);
+    public bool ImmortalCountIn(MethodDesc m) => _immortalCounts.ContainsKey(m);
+
     // (for the tests: each field whose slot lowering read, stored or took the address of, and whether any of those was the plain path)
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _fieldSlots = new();
     internal void NoteFieldSlot(FieldDesc f, bool shared) => _fieldSlots.AddOrUpdate(f.GetTypicalFieldDefinition(), !shared, (_, plain) => plain || !shared);
