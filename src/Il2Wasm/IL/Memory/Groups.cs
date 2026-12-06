@@ -2552,14 +2552,15 @@ public sealed partial class ProgramSolution
             if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
-            var capableComps = Enumerable.Range(0, _members.Count).Where(c => _capable[c])
+            var capableComps = UnionByType(Enumerable.Range(0, _members.Count).Where(c => _capable[c])
                 .Select(c => (c, types: _members[c].Select(m => m < N ? m : _pseudoType.GetValueOrDefault(m, -1)).Where(m => m >= 0).Distinct().OrderBy(m => m).ToList())).Where(x => x.types.Count > 0)
-                .OrderBy(x => x.types[0]).ToList();
+                .ToList());
             var number = new Dictionary<int, int>();
-            foreach (var (c, types) in capableComps)
+            foreach (var (comps, types) in capableComps)
             {
-                number[c] = number.Count + 1;
-                foreach (int t in types) { facts.SccByType[_all[t]] = number[c]; facts.CapableTypes.Add(_all[t]); }
+                int gn = number.Count + 1;
+                foreach (int c in comps) number[c] = gn;
+                foreach (int t in types) { facts.SccByType[_all[t]] = gn; facts.CapableTypes.Add(_all[t]); }
             }
             foreach (var h in _hubs)
             {
@@ -2996,9 +2997,40 @@ public sealed partial class ProgramSolution
             return sb.ToString();
         }
 
-        string Report(List<(int c, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
+        /// <summary>The capable components as groups: one group for the components that hold one type, which only a delegate
+        /// type D does (its own node and its pseudo-types' nodes, hook E, may be in different components). At run time every
+        /// delegate of D carries D's id, so one D can have one group only: CanLink must find the group of every cycle a
+        /// delegate of D is on (SHIFT-5.md 8). Numbered by their smallest type id: the numbers do not depend on the order the
+        /// search met them.</summary>
+        List<(List<int> comps, List<int> types)> UnionByType(List<(int c, List<int> types)> comps)
         {
-            var sb = new StringBuilder();
+            UnionReport = "";
+            var parent = Enumerable.Range(0, comps.Count).ToArray();
+            int Find(int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; }
+            var firstOf = new Dictionary<int, int>();
+            var shared = new SortedDictionary<int, SortedSet<int>>();
+            for (int i = 0; i < comps.Count; i++)
+                foreach (int t in comps[i].types)
+                {
+                    if (!firstOf.TryGetValue(t, out int j)) { firstOf[t] = i; continue; }
+                    if (!shared.TryGetValue(t, out var s)) shared[t] = s = [j];
+                    s.Add(i);
+                    int a = Find(i), b = Find(j);
+                    if (a != b) parent[Math.Max(a, b)] = Math.Min(a, b);
+                }
+            var groups = Enumerable.Range(0, comps.Count).GroupBy(Find)
+                .Select(g => (comps: g.Select(i => comps[i].c).OrderBy(c => c).ToList(), types: g.SelectMany(i => comps[i].types).Distinct().OrderBy(t => t).ToList()))
+                .OrderBy(x => x.types[0]).ToList();
+            if (Groups.Trace != null)
+                foreach (var (t, s) in shared)
+                    UnionReport += $"groups: delegate {StableKey.Of(_all[t])} unions components of {string.Join(" + ", s.Select(i => comps[i].types.Count + " types"))}\n";
+            return groups;
+        }
+        string UnionReport = "";
+
+        string Report(List<(List<int> comps, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
+        {
+            var sb = new StringBuilder(UnionReport);
             sb.Append(PathReport());
             sb.Append(LastHopReport());
             sb.Append(MinCutReport());
@@ -3023,19 +3055,20 @@ public sealed partial class ProgramSolution
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
             if (Groups.Trace is "2" or "3")
-                foreach (var (c, types) in capable)
+                foreach (var (comps, types) in capable)
                 {
+                    var members = comps.SelectMany(c => _members[c]).ToHashSet();
                     sb.Append($"group {types.Count} types: {string.Join(", ", types.Take(Groups.Trace == "3" ? 100000 : 30).Select(t => StableKey.Of(_all[t])))}{(types.Count > 30 ? ", ..." : "")}\n");
-                    foreach (var h in _members[c].Select(m => _hubOfNode[m]).Where(h => h is { Closing: true }).Take(40))
+                    foreach (var h in members.OrderBy(m => m).Select(m => _hubOfNode[m]).Where(h => h is { Closing: true }).Take(40))
                         sb.Append($"  closing {h!.Name}: {h.Why} ({h.Proven}/{h.Stores} stores proven)\n");
                     // (IL2WASM_GROUPS_TRACE=3: each hub of the component and the types of it that it reaches through
                     // pass-through nodes: the edges that make the cycle)
                     if (Groups.Trace == "3")
-                        foreach (var h in _members[c].Select(m => _hubOfNode[m]).Where(h => h != null))
+                        foreach (var h in members.OrderBy(m => m).Select(m => _hubOfNode[m]).Where(h => h != null))
                         {
                             var seen = new HashSet<int>(); var st = new Stack<int>(); var hit = new List<int>();
                             foreach (int x in _adj[h!.Node]) st.Push(x);
-                            while (st.Count > 0) { int x = st.Pop(); if (!seen.Add(x)) continue; if (x < N) { if (_members[c].Contains(x)) hit.Add(x); continue; } foreach (int y in _adj[x]) st.Push(y); }
+                            while (st.Count > 0) { int x = st.Pop(); if (!seen.Add(x)) continue; if (x < N) { if (members.Contains(x)) hit.Add(x); continue; } foreach (int y in _adj[x]) st.Push(y); }
                             if (h.Kind == HubKind.Elem && h.Type is ArrayType hat) sb.Append($"  holds {h.Name}: {S.DebugHolds(MemKey.Elem(hat.ElementType))}\n");
                             sb.Append($"  hub {h.Name} -> {string.Join(", ", hit.OrderBy(i => i).Take(12).Select(i => StableKey.Of(_all[i])))}{(hit.Count > 12 ? $", ... ({hit.Count})" : "")}\n");
                         }
