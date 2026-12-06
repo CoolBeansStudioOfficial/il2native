@@ -46,7 +46,16 @@ sealed partial class FunctionLowering
             E.GGet(C.CanonCtxGlobal()); E.Set(_rdCtx);
         }
         // (the dictionary of the instance, found once: every lookup below is then a load of a slot)
-        if (IlCompiler.DictEnabled && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0 && RdTypeOf(x) != null))) PrepareDict();
+        if (IlCompiler.DictEnabled)
+        {
+            bool lookups = false;
+            foreach (var b in _body.Blocks)
+            {
+                foreach (var x in b.Code) if (x.I != 0 && RdTypeOf(x) != null) { lookups = true; break; }
+                if (lookups) break;
+            }
+            if (lookups) PrepareDict();
+        }
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
             {

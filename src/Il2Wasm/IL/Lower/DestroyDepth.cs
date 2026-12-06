@@ -115,7 +115,9 @@ public sealed partial class IlCompiler
         {
             // (one case per class of identical bodies, its ids all branching there: the exact instances of one generic
             // type over reference arguments release and free alike, List<A> as List<B>; SameCases)
-            var classOf = SameCases(e, cs.Select(c => c.body).ToList(), out int classes);
+            var bodies = new List<Action>(cs.Count);
+            foreach (var c in cs) bodies.Add(c.body);
+            var classOf = SameCases(e, bodies, out int classes);
             var first = new int[classes];
             for (int k = cs.Count - 1; k >= 0; k--) first[classOf[k]] = k;
             var dflt = e.Block();

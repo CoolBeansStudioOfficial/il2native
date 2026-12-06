@@ -91,7 +91,8 @@ public sealed class Engine
     void Process(int id)
     {
         var n = _nodes[id];
-        var src = _sources.FirstOrDefault(s => s.Handles(n));
+        IDependencySource? src = null;
+        foreach (var s in _sources) if (s.Handles(n)) { src = s; break; }
         Processed++;
         if (src == null) return;
         var ctx = new Ctx(this, id);
@@ -100,8 +101,9 @@ public sealed class Engine
         {
             if (_depsOf.TryGetValue(id, out var before))
             {
-                var lost = before.Where(d => !ctx.Deps.Contains(d)).ToList();
-                if (lost.Count > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.Take(5))} (a source must be monotone)");
+                var lost = new List<DepNode>();
+                foreach (var d in before) if (!ctx.Deps.Contains(d)) lost.Add(d);
+                if (lost.Count > 0) throw new DataflowCheckException($"{n}: processed again under weaker facts, it lost {string.Join(", ", lost.GetRange(0, Math.Min(5, lost.Count)))} (a source must be monotone)");
             }
             _depsOf[id] = ctx.Deps;
             // (a node's contribution to a cell, met over this processing, must be no stronger than its last one's)

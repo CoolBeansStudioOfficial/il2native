@@ -59,7 +59,9 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Wa
         foreach (var (template, fn) in universal) cases.Add(([idOf(template)], fn, false));
         // (IL2WASM_DISPATCH_CASES_STATS=1: per stub with candidates, how many and how many cases)
         if (s_stats && candidates.Count > 0) Console.Error.WriteLine($"dispatch cases: {candidates.Count}\t{byFn.Count}\t{cases.Count}\t{slot}");
-        return cases.Select(c => (c.ids.ToArray(), c.fn, c.valueThis)).ToList();
+        var result = new List<(int[], WasmFunction, bool)>(cases.Count);
+        foreach (var c in cases) result.Add((c.ids.ToArray(), c.fn, c.valueThis));
+        return result;
     }
 
     /// <summary>Piece B's hook (it implements it in its own part of this class, as
@@ -71,7 +73,8 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Wa
     internal static bool Same(WasmFunction a, WasmFunction b)
     {
         if (a.IsImport || b.IsImport || a.Body.Count == 0 || a.Body.Count != b.Body.Count) return false;
-        if (a.FrameName != b.FrameName || a.ProgramCode != b.ProgramCode || !a.Type.Equals(b.Type) || !a.Locals.SequenceEqual(b.Locals)) return false;
+        if (a.FrameName != b.FrameName || a.ProgramCode != b.ProgramCode || !a.Type.Equals(b.Type) || a.Locals.Count != b.Locals.Count) return false;
+        for (int i = 0; i < a.Locals.Count; i++) if (a.Locals[i] != b.Locals[i]) return false;
         return IlCompiler.SameBody(a.Body, b.Body);
     }
 }

@@ -318,7 +318,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
         try
         {
-            var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(Enumerable.Repeat<TypeDesc>(def.Context.CanonType, def.Instantiation.Length).ToArray()));
+            var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(CanonArgs(def.Context, def.Instantiation.Length)));
             if (inst.IsCanonicalMethod(CanonicalFormKind.Any)) sink.Static(new MethodNode(inst), "open method definition " + def);
         }
         catch (TypeSystemException) { }
@@ -330,7 +330,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         if (def is not MetadataType { IsGenericDefinition: true, IsValueType: false } md || md.Instantiation.Length is < 1 or > 2) return null;
         try
         {
-            var canon = md.Context.GetInstantiatedType(md, new Instantiation(Enumerable.Repeat<TypeDesc>(md.Context.CanonType, md.Instantiation.Length).ToArray()));
+            var canon = md.Context.GetInstantiatedType(md, new Instantiation(CanonArgs(md.Context, md.Instantiation.Length)));
             return canon.IsCanonicalSubtype(CanonicalFormKind.Any) ? canon : null;
         }
         catch (TypeSystemException) { return null; }
@@ -376,7 +376,9 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         var why2 = "instance of a template's definition " + x;
         sink.Conditional(new ConstructedNode(template), Record(x), why2);
         if (x.GetStaticConstructor() is { } sc) sink.Conditional(new ConstructedNode(template), new MethodNode(sc), why2);
-        if (((MetadataType)x).GetFields().Any(f => f.IsStatic && f.IsThreadStatic && !f.IsLiteral))
+        bool threadStatics = false;
+        foreach (var f in ((MetadataType)x).GetFields()) if (f.IsStatic && f.IsThreadStatic && !f.IsLiteral) { threadStatics = true; break; }
+        if (threadStatics)
             sink.Conditional(new ConstructedNode(template), new GeneratedNode(GenKind.Statics, x), why2);
     }
 
@@ -415,10 +417,20 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     static DepNode Helper(TypeSystemContext ctx, string type, string name) => Helper(ctx, "Il2Wasm.Runtime", type, name);
 
     /// <summary>A CoreLib method lowering calls (IlCompiler.CoreMethod's lookup).</summary>
+    /// <summary>n __Canon arguments.</summary>
+    static TypeDesc[] CanonArgs(TypeSystemContext ctx, int n)
+    {
+        var a = new TypeDesc[n];
+        for (int i = 0; i < n; i++) a[i] = ctx.CanonType;
+        return a;
+    }
+
     static DepNode Helper(TypeSystemContext ctx, string ns, string type, string name)
     {
         var t = ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(ns), System.Text.Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
-        var m = t.GetMethods().FirstOrDefault(x => x.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
+        MethodDesc? m = null;
+        foreach (var x in t.GetMethods()) if (x.GetName() == name) { m = x; break; }
+        if (m == null) throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         return new RuntimeHelperNode(m);
     }
 }

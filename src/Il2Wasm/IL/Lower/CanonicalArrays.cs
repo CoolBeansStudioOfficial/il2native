@@ -55,7 +55,11 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The program's arrays of __Canon that are not vectors (the templates of the made arrays of their ranks).</summary>
-    partial void MdTemplatesHook(List<ArrayType> into) => into.AddRange(_constructedOrder.OfType<ArrayType>().Where(a => !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)));
+    partial void MdTemplatesHook(List<ArrayType> into)
+    {
+        foreach (var t in _constructedOrder)
+            if (t is ArrayType { IsSzArray: false, ElementType: CanonBaseType } a && _typeIds.ContainsKey(a)) into.Add(a);
+    }
 
     // ---- rank-generic templates (design-lead-4's ruling, coord shift-4-arrays 2026-12-06 025349; lead 203901)
     // The templates of made md arrays (__Canon[*], __Canon[,], ...) differ only in what the rank gives: the offset of element 0, the layout
@@ -86,9 +90,17 @@ public sealed partial class IlCompiler
     {
         if (_mdRankTable == null)
         {
-            var ids = _rankGeneric!.Select(t => (id: _finalIds[_typeIds[t]], rank: ((ArrayType)t).Rank)).ToList();
-            _mdRankMin = ids.Min(x => x.id);
-            var bytes = new byte[ids.Max(x => x.id) - _mdRankMin + 1];
+            var ids = new List<(int id, int rank)>();
+            int max = int.MinValue;
+            _mdRankMin = int.MaxValue;
+            foreach (var t in _rankGeneric!)
+            {
+                int id = _finalIds[_typeIds[t]];
+                ids.Add((id, ((ArrayType)t).Rank));
+                if (id < _mdRankMin) _mdRankMin = id;
+                if (id > max) max = id;
+            }
+            var bytes = new byte[max - _mdRankMin + 1];
             foreach (var (id, rank) in ids) bytes[id - _mdRankMin] = (byte)rank;
             _mdRankTable = DataBlob(bytes, 1);
         }
@@ -123,18 +135,23 @@ public sealed partial class IlCompiler
     /// of identical bodies (SameCases), their ids tested together, at the place of the first; every other case as it was.</summary>
     internal void EmitIdCases(Emitter e, int tid, List<(TypeDesc x, int id, Action body)> cases)
     {
-        var gen = cases.Where(c => RankGeneric(c.x)).ToList();
+        var gen = new List<(TypeDesc x, int id, Action body)>();
+        foreach (var c in cases) if (RankGeneric(c.x)) gen.Add(c);
         bool grouped = gen.Count < 2;
         foreach (var c in cases)
         {
             if (!grouped && RankGeneric(c.x))
             {
                 grouped = true;
-                var cls = SameCases(e, gen.Select(g => g.body).ToList(), out int classes);
+                var bodies = new List<Action>(gen.Count);
+                foreach (var g in gen) bodies.Add(g.body);
+                var cls = SameCases(e, bodies, out int classes);
                 for (int k = 0; k < classes; k++)
                 {
                     int first = Array.IndexOf(cls, k);
-                    EmitIdTest(e, tid, gen.Where((_, j) => cls[j] == k).Select(g => g.id));
+                    var ids = new List<int>();
+                    for (int j = 0; j < gen.Count; j++) if (cls[j] == k) ids.Add(gen[j].id);
+                    EmitIdTest(e, tid, ids);
                     e.If(); gen[first].body(); e.End();
                 }
                 continue;
@@ -160,7 +177,9 @@ public sealed partial class IlCompiler
         bool any = false;
         foreach (var m in ArrayCreators())
             if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
-        foreach (var m in _functions.Keys.Concat(_why.Keys).ToList())
+        var methods = new List<MethodDesc>(_functions.Keys);
+        methods.AddRange(_why.Keys);
+        foreach (var m in methods)
         {
             if (m.GetTypicalMethodDefinition() is not EcmaMethod em || (em.Module == _ctx.SystemModule && !s_traceCreatorSites)) continue;
             var sites = CreatorSites(em);
@@ -307,11 +326,11 @@ public sealed partial class IlCompiler
         if (_arrayCreators != null) return _arrayCreators;
         _arrayCreators = [];
         if (_ctx.SystemModule.GetType("System"u8, "Array"u8, throwIfNotFound: false) is MetadataType arr)
-            _arrayCreators.AddRange(arr.GetMethods().Where(m => m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType"));
+            foreach (var m in arr.GetMethods()) if (m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType") _arrayCreators.Add(m);
         if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is MetadataType rt)
-            _arrayCreators.AddRange(rt.GetMethods().Where(m => m.GetName() == "MakeArrayType"));
+            foreach (var m in rt.GetMethods()) if (m.GetName() == "MakeArrayType") _arrayCreators.Add(m);
         if (_ctx.SystemModule.GetType("System"u8, "Type"u8, throwIfNotFound: false) is MetadataType ty)
-            _arrayCreators.AddRange(ty.GetMethods().Where(IsTypeGetType));
+            foreach (var m in ty.GetMethods()) if (IsTypeGetType(m)) _arrayCreators.Add(m);
         return _arrayCreators;
     }
 
@@ -334,12 +353,15 @@ public sealed partial class IlCompiler
         bool canon = CanonActive;
         // (a made array of a reference element: every rank the program can ask for)
         if (canon)
-            foreach (int r in any ? Enumerable.Range(1, MaxArrayRank) : ranks) Make(_ctx.CanonType.MakeArrayType(r));
+        {
+            if (any) for (int r = 1; r <= MaxArrayRank; r++) Make(_ctx.CanonType.MakeArrayType(r));
+            else foreach (int r in ranks) Make(_ctx.CanonType.MakeArrayType(r));
+        }
         // (the exact arrays of the elements the program names, those of value types always (no template holds them); an overload whose rank is
         // not fixed: the ranks .NET's own programs use, 1 (T[*], lower bounds) to 3)
         var exact = new SortedSet<int>(ranks);
         if (any) { exact.Add(1); exact.Add(2); exact.Add(3); }
-        foreach (var t in elements.ToList())
+        foreach (var t in new List<TypeDesc>(elements))
         {
             if (canon && !t.IsValueType) continue;
             foreach (int r in exact) Make(t.MakeArrayType(r));
