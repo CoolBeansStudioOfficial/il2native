@@ -715,3 +715,8 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
 - 20261206 (coord/shift-2-canon/20261206-015746): TypeSets.cs TargetsOver resolves through Solver's CanonDispatch.Impls
   (impl-2-canon, on work/canon-cone to main). A canonical slot on an exact receiver type resolves through that type's
   own base or interface with the same canonical form (f598). This is the only shift-2 line in TargetsOver.
+- 20261206 (coord/integration/20261206-181831): step 1 (work/shift-5 4e90aa54, including B10 and t800's lowering
+  roots) landed as batch b4, main b20ffd59. It landed without selfhost.yml, which hangs on hello on main since b2 (lead's
+  DECISION coord/integration 181733: the hang is the top priority after b4). Step 2 is batch b5: B7a/B7b first, then B5a,
+  B8, B9/B9a, B11/B11a, the B12 code, B13 and functargets. Each piece merges into work/shift-5 after review; then
+  READY TO MERGE.

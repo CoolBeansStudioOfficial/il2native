@@ -289,7 +289,7 @@ sealed partial class FunctionLowering
                     E.Get(o); E.Get(tid); E.Call(isInst); E.If(ValType.I32); E.Get(o); E.Else(); E.I32(0); E.End();
                     E.Else(); E.I32(0); E.End();
                 }
-                if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); }
+                if (LoadRetains(n)) { CountRetain(n, RcCategory.Generic, n); }
                 Set(n);
                 return true;
             }

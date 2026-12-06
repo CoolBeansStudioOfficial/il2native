@@ -280,6 +280,7 @@ public sealed partial class IlCompiler
         local.ExceptWith(shared);
         if (trace) Console.Error.WriteLine($"threads: {local.Count} of {local.Count + shared.Count} cycle components local to one thread: " + string.Join(", ", cycle.Where(t => local.Contains(g.SccOf(t))).Take(20)));
         foreach (var t in cycle) esc.NoteGroupLocal(t, local.Contains(g.SccOf(t)));
+        VerifyStaticLocal(local, cycle);
         return local;
     }
 
@@ -298,7 +299,16 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The offsets of a class's Inside slots, in field order.</summary>
-    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) => x.IsValueType
+    // ---- shift 4 piece B's hooks (coord/shift-4-univ 01:47): a universal template's object (Cell<__UniversalCanon>) has a layout made at run
+    // time, so its arena functions are written from it (Lower/UniversalLowering.cs). Without shift 4 there is no implementation: never done.
+    /// <summary>kind 0 clear, 1 visit, 2 is_slot, 3 object size: done when piece B wrote the function's body for x.</summary>
+    partial void UniversalArenaHook(int kind, Emitter e, TypeDesc x, IGroupFacts g, ref bool done);
+    /// <summary>x is a universal template: its Inside slots are known at run time only, so none are listed here.</summary>
+    static partial void UniversalTemplateHook(TypeDesc x, ref bool isTemplate);
+    bool UniversalArena(int kind, Emitter e, TypeDesc x, IGroupFacts g) { bool done = false; UniversalArenaHook(kind, e, x, g, ref done); return done; }
+    static bool UniversalTemplate(TypeDesc x) { bool t = false; UniversalTemplateHook(x, ref t); return t; }
+
+    static IEnumerable<int> InsideOffsets(TypeDesc x, IGroupFacts g) => UniversalTemplate(x) ? [] : x.IsValueType
         // (a box: its struct's references, after the header)
         ? (g.IsInsideElements(x) ? ReferenceLeaves(x).Select(l => IlContext.ObjectHeader + l.Off) : [])
         : SimpleGroupsFields(x).Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
@@ -447,6 +457,7 @@ public sealed partial class IlCompiler
     /// <summary>The size an object of x was allocated with (the object in local 0), as its destroy case frees it.</summary>
     void EmitObjectSize(Emitter e, TypeDesc x)
     {
+        if (UniversalArena(3, e, x, Groups)) return;
         if (x is ArrayType at)
         {
             e.Get(0); e.Load(WOp.I32Load, 12); e.I32(Kinds.SizeOf(at.ElementType)); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add);
@@ -461,6 +472,7 @@ public sealed partial class IlCompiler
         if (_marks) { e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop); }
         // (the checked build: a reference to a member that dies with this one, its count zero already, is let go as
         // the shipped build's rt.release lets it go, with nothing done, not as a release too many)
+        if (UniversalArena(0, e, x, Groups)) return;
         if (Checked) { EmitArenaClearChecked(e, x); return; }
         if (x.IsValueType)
         {
@@ -550,6 +562,7 @@ public sealed partial class IlCompiler
     /// <summary>arena.visit: Rt.ArenaVisit on each Inside slot (Rt.ArenaVisitElement on each element of an array).</summary>
     void EmitArenaVisit(Emitter e, TypeDesc x, IGroupFacts g)
     {
+        if (UniversalArena(1, e, x, g)) return;
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { EmitVisitDependents(e, x, g); return; }
@@ -585,6 +598,7 @@ public sealed partial class IlCompiler
     /// <summary>arena.is_slot (object, offset): 1 for an Inside slot of a class, 2 for an array's element, else 0.</summary>
     void EmitArenaIsSlot(Emitter e, TypeDesc x, IGroupFacts g)
     {
+        if (UniversalArena(2, e, x, g)) return;
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { e.I32(0); return; }
