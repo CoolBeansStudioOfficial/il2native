@@ -4,9 +4,9 @@ using System.Reflection.PortableExecutable;
 
 namespace Il2Wasm.IL.Tests;
 
-/// <summary>No new LINQ in the compiler's analysis (src/Il2Wasm/IL/Memory and src/Il2Wasm/IL/Ir): every call into
-/// System.Linq.Enumerable from a type of the Il2Wasm.IL.Memory or Il2Wasm.IL.Ir namespaces (its lambdas and iterators
-/// included) is counted in the built Il2Wasm.IL.dll, and the count may not pass Limit. The self-compile reaches each
+/// <summary>No new LINQ in the compiler (src/Il2Wasm/IL, lead 212200: all of it until reach instantiates a generic
+/// virtual method's overrides only where its receiver can be, E6): every call into System.Linq.Enumerable in the built
+/// Il2Wasm.IL.dll (lambdas and iterators included) is counted, and the count may not pass Limit. The self-compile reaches each
 /// Enumerable iterator's generic virtual overrides once per element type: a LINQ call on a new element type adds
 /// hundreds to thousands of methods (b5's out-of-memory self-compile). Write loops; the older sites stay, and the limit
 /// is lowered when they go. The count is of calls in the IL, so it sees what a grep of the sources would miss
@@ -14,18 +14,18 @@ namespace Il2Wasm.IL.Tests;
 static class LinqChecks
 {
     /// <summary>The count after the no-LINQ rewrite: lower it when sites go, never raise it.</summary>
-    const int Limit = 1029;
+    const int Limit = 1898;
 
     public static void Run(Checks c)
     {
-        c.Section("no new LINQ in the analysis (Memory, Ir)");
+        c.Section("no new LINQ in the compiler (src/Il2Wasm/IL)");
         var sites = Sites(typeof(Il2Wasm.IL.Memory.OwnerFacts).Assembly.Location);
         if (sites.Count > Limit)
             foreach (var g in sites.GroupBy(s => s).OrderBy(g => g.Key, StringComparer.Ordinal)) c.Info($"{g.Key} x{g.Count()}");
-        c.True($"calls into System.Linq.Enumerable from Memory and Ir: {sites.Count}, at most {Limit}", sites.Count <= Limit);
+        c.True($"calls into System.Linq.Enumerable in Il2Wasm.IL: {sites.Count}, at most {Limit}", sites.Count <= Limit);
     }
 
-    /// <summary>"Type::Method -> Enumerable.Name" for every call, ldftn included, from a Memory or Ir type into Enumerable.</summary>
+    /// <summary>"Type::Method -> Enumerable.Name" for every call, ldftn included, into Enumerable.</summary>
     static List<string> Sites(string dll)
     {
         using var pe = new PEReader(File.OpenRead(dll));
@@ -34,9 +34,6 @@ static class LinqChecks
         foreach (var th in md.TypeDefinitions)
         {
             var t = md.GetTypeDefinition(th);
-            var top = t;
-            while (!top.GetDeclaringType().IsNil) top = md.GetTypeDefinition(top.GetDeclaringType());
-            if (md.GetString(top.Namespace) is not ("Il2Wasm.IL.Memory" or "Il2Wasm.IL.Ir")) continue;
             foreach (var mh in t.GetMethods())
             {
                 var m = md.GetMethodDefinition(mh);

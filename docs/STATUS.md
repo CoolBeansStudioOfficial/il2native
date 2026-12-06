@@ -127,7 +127,7 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     analysis code called LINQ on new element types, and the self-compile reaches each Enumerable iterator's generic
     virtual overrides once per element type: 175,147 methods against b4's 155,441, and the 0x320000000 heap ran out
     after the groups phase. Those sites are loops now (156,672 methods), and LinqChecks (the tests' "linq" group) holds
-    the calls into Enumerable from Memory and Ir at today's count. mix's timeout (item 10) is checked after it.
+    the calls into Enumerable in all of src/Il2Wasm/IL at today's count until E6 lands (lead 212200). mix's timeout (item 10) is checked after it.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
