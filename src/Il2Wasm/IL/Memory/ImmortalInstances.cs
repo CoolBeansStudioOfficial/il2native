@@ -90,7 +90,10 @@ public static class ImmortalInstances
     internal static string? CheckCtor(Body body)
     {
         var uses = Uses(body);
-        var selves = body.Blocks.SelectMany(b => b.Code.Concat(b.Phis)).SelectMany(x => x.A).Where(a => a.Op == Opc.Arg && a.I == 0).Distinct().ToList();
+        var selves = new List<Node>();
+        var selfSet = new HashSet<Node>();
+        void Selves(Node x) { foreach (var a in x.A) if (a.Op == Opc.Arg && a.I == 0 && selfSet.Add(a)) selves.Add(a); }
+        foreach (var b in body.Blocks) { foreach (var x in b.Code) Selves(x); foreach (var x in b.Phis) Selves(x); }
         foreach (var b in body.Blocks)
             foreach (var x in b.Code)
                 if (x.Op == Opc.VarSt && x.A.Length > 0 && selves.Contains(x.A[0])) return "this is stored in a variable";
@@ -221,7 +224,14 @@ public sealed partial class ProgramSolution
                     if (ProofBody(c) is not { } cb) break;
                     if (ImmortalInstances.CheckCtor(cb) is { } why) errors.Add("[ImmortalInstances] " + c.OwningType + ": its constructor " + c + " leaks this: " + why);
                     // (the base constructor it calls)
-                    c = cb.Blocks.SelectMany(b => b.Code).Select(x => x.X).OfType<MethodDesc>().FirstOrDefault(x => x.IsConstructor && !x.Signature.IsStatic && c.OwningType is DefType own && own.BaseType is { } bt && x.OwningType == bt);
+                    MethodDesc? baseCtor = null;
+                    foreach (var b in cb.Blocks)
+                    {
+                        foreach (var x in b.Code)
+                            if (x.X is MethodDesc xm && xm.IsConstructor && !xm.Signature.IsStatic && c.OwningType is DefType own && own.BaseType is { } bt && xm.OwningType == bt) { baseCtor = xm; break; }
+                        if (baseCtor != null) break;
+                    }
+                    c = baseCtor;
                 }
             }
             // (a subclass of a marked class: Marked asks for the exact class and the proof below checks only marked classes' constructions,

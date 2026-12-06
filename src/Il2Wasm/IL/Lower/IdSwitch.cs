@@ -52,7 +52,7 @@ public sealed partial class IlCompiler
         bool table = owner.Count > 0 && (force ?? !s_noIdSwitch) && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span, force == true);
         if (s_idSwitchTrace)
         {
-            IdSwitchRanges(cases, out ranges); span = owner.Count == 0 ? 0 : (long)owner.Keys.Max() - owner.Keys.Min() + 1;
+            IdSwitchRanges(cases, out ranges); span = owner.Count == 0 ? 0 : (long)MaxOf(owner.Keys) - MinOf(owner.Keys) + 1;
             Console.Error.WriteLine($"id switch: {(table ? "table" : "chain")} {what ?? "?"}: {cases.Count} cases, {ranges} ranges, span {span}");
         }
         if (!table)
@@ -60,7 +60,7 @@ public sealed partial class IlCompiler
             foreach (var (ids, body) in cases) { EmitIdTest(e, tid, ids); e.If(); body(); e.End(); }
             return;
         }
-        int lo = owner.Keys.Min(), hi = owner.Keys.Max();
+        int lo = MinOf(owner.Keys), hi = MaxOf(owner.Keys);
         var dflt = e.Block();
         var labels = new Label[cases.Count];
         for (int k = cases.Count - 1; k >= 0; k--) labels[k] = e.Block();
@@ -78,10 +78,13 @@ public sealed partial class IlCompiler
 
     /// <summary>Whether a table pays: enough ranges of consecutive ids for the chain to be long, and a span not much
     /// larger than they are.</summary>
+    static int MinOf(IEnumerable<int> xs) { int m = int.MaxValue; foreach (var x in xs) if (x < m) m = x; return m; }
+    static int MaxOf(IEnumerable<int> xs) { int m = int.MinValue; foreach (var x in xs) if (x > m) m = x; return m; }
+
     static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges, out long span, bool always = false)
     {
         IdSwitchRanges(cases, out ranges);
-        span = (long)owned.Max() - owned.Min() + 1;
+        span = (long)MaxOf(owned) - MinOf(owned) + 1;
         if (span > IdSwitchMaxTargets) return false;
         return always || s_idSwitchAlways || ranges >= IdSwitchMinRanges && (span <= (long)IdSwitchSpanPerRange * ranges || ranges >= IdSwitchLongRanges);
     }
@@ -113,7 +116,9 @@ public sealed partial class IlCompiler
             for (int k = 0; k < cs.Length; k++) { int kk = k; list.Add((cs[k], () => { e.I32(kk); e.Op(WOp.Return); })); }
             EmitIdSwitch(e, 0, list, null, force);
             e.I32(-1);
-            tables[s] = f.Body.Any(i => i.Op == WOp.BrTable);
+            bool hasTable = false;
+            foreach (var i in f.Body) if (i.Op == WOp.BrTable) { hasTable = true; break; }
+            tables[s] = hasTable;
         }
         return m.Encode(optimize: false).Bytes;
     }
