@@ -485,3 +485,22 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   reaches FieldInfo.SetValue. On main's input, round 0's lowering did not finish in 977 s at 12.2 GB peak RSS. With
   piece 0's JsonEncodedText change it takes 28 s, and each round about 100 s. From here on, the split check and the
   fallback share are reported on the encoded round.
+- 20261206 (measured; coord/lead/20261206-022343 and -023058): the split after piece roots (f34ce9f, local hook D,
+  f34ce9f's own il2wasm.dll as input, 10,991 types) still fails. Roots on and off give the same component: 5,822 against
+  5,819 types, fallback 34.7% against 34.6%. TypeRoots only adds members to solved sets, for soundness (c745-c749), so
+  it can't narrow anything.
+  - Only A->B paths are cut. A component is strongly connected, so the round side and the type-system side share one
+    only when paths run both ways. B->A edges, such as Body.Method -> EcmaMethod, are the intended direction: work
+    objects point into a group that outlives them, through plain counted references.
+  - The A->B witness, IlContext.PreinitState -> PreinitManager._impl -> its target -> IlCompiler, is imprecise.
+    Lower/Preinit/Emit.cs:27's lambda calls the static ImplementationOn and captures only ctx. The "exact 2 types" are
+    every Func`3 creation's targets merged together. Per-creation-site targets (hook E with the per-D union, 2.2) remove
+    it, and 2.5's program edit is not needed. GroupSplit prints one witness per direction, so the next A->B path, if
+    any, shows only after this one is cut.
+  - Closing hubs (unproven 3,406, address 930, struct address 503, dependent 19) don't join components, as
+    design-lead-2 noted. They set the fallback share inside capable components, which is the arena time, and not
+    whether a round can be freed. The 19 dependent hubs are AddDependentPairs' per-table hubs: it does not give up on
+    the self-compile.
+- 20261206 (coord/shift-2-canon/20261206-015746): TypeSets.cs TargetsOver resolves through Solver's CanonDispatch.Impls
+  (impl-2-canon, on work/canon-cone to main). A canonical slot on an exact receiver type resolves through that type's
+  own base or interface with the same canonical form (f598). This is the only shift-2 line in TargetsOver.
