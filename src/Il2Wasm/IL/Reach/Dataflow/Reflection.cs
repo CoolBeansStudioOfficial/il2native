@@ -543,6 +543,9 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', h, i), Val.Bottom);
                 Indirect(h, sink);
             }
+        // (the switch takes the Type's id: RuntimeType.get_TypeId on the Type it is given, whatever that Type is)
+        if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false)?.GetMethods().FirstOrDefault(m => m.GetName() == "get_TypeId") is { } typeId)
+            Invocable(typeId, "Activator", sink);
         foreach (var cell in new[] { TypeObjects, AllConstructed })
             foreach (var x in f.Set(cell))
             {
