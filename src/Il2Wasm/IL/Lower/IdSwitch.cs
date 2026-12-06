@@ -26,15 +26,25 @@ public sealed partial class IlCompiler
     const int IdSwitchMinRanges = 6;
     /// <summary>... and while its span is at most this many entries per range (a sparse switch keeps the chain).</summary>
     const int IdSwitchSpanPerRange = 8;
+    /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): a wider span keeps the chain, so
+    /// the module always loads.</summary>
+    const int IdSwitchMaxTargets = 65520;
+    static readonly bool s_idSwitchTrace = Environment.GetEnvironmentVariable("IL2WASM_ID_SWITCH_TRACE") == "1";
 
     /// <summary>The same as <c>foreach case: if (tid is one of Ids) Body();</c>, then on to what follows. Each Body leaves
     /// (a return or a trap) and never falls through, as the chains' bodies already do.</summary>
-    internal static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases)
+    internal static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null)
     {
         // the first case that lists an id owns it
         var owner = new Dictionary<int, int>();
         for (int k = 0; k < cases.Count; k++) foreach (var id in cases[k].Ids) owner.TryAdd(id, k);
-        if (s_noIdSwitch || owner.Count == 0 || !IdSwitchWorth(owner.Keys, cases))
+        bool table = !s_noIdSwitch && owner.Count > 0 && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span);
+        if (s_idSwitchTrace)
+        {
+            IdSwitchRanges(cases, out ranges); span = owner.Count == 0 ? 0 : (long)owner.Keys.Max() - owner.Keys.Min() + 1;
+            Console.Error.WriteLine($"id switch: {(table ? "table" : "chain")} {what ?? "?"}: {cases.Count} cases, {ranges} ranges, span {span}");
+        }
+        if (!table)
         {
             foreach (var (ids, body) in cases) { EmitIdTest(e, tid, ids); e.If(); body(); e.End(); }
             return;
@@ -49,23 +59,29 @@ public sealed partial class IlCompiler
         // (unsigned: an id below lo wraps past the table, to the default)
         e.Get(tid); if (lo != 0) { e.I32(lo); e.Op(WOp.I32Sub); }
         e.BrTable(targets, dflt);
-        // (a case that owns no id keeps its body, unreached, so what it calls is still asked for)
-        foreach (var (_, body) in cases) { e.End(); body(); }
+        // (a case that owns no id keeps its body, unreached, so what it calls is still asked for; after each body a trap,
+        // dead when the body leaves as it must, so one that fell through would trap rather than run the next case's body)
+        foreach (var (_, body) in cases) { e.End(); body(); e.Op(WOp.Unreachable); }
         e.End();
     }
 
     /// <summary>Whether a table pays: enough ranges of consecutive ids for the chain to be long, and a span not much
     /// larger than they are.</summary>
-    static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases)
+    static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges, out long span)
     {
-        int ranges = 0;
+        IdSwitchRanges(cases, out ranges);
+        span = (long)owned.Max() - owned.Min() + 1;
+        return ranges >= IdSwitchMinRanges && span <= (long)IdSwitchSpanPerRange * ranges && span <= IdSwitchMaxTargets;
+    }
+
+    /// <summary>The chain's tests: the ranges of consecutive ids EmitIdTest compares, over every case.</summary>
+    static void IdSwitchRanges(List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges)
+    {
+        ranges = 0;
         foreach (var (ids, _) in cases)
         {
             var s = ids.Distinct().OrderBy(x => x).ToList();
             for (int i = 0; i < s.Count; i++) if (i == 0 || s[i] != s[i - 1] + 1) ranges++;
         }
-        if (ranges < IdSwitchMinRanges) return false;
-        long span = (long)owned.Max() - owned.Min() + 1;
-        return span <= (long)IdSwitchSpanPerRange * ranges;
     }
 }

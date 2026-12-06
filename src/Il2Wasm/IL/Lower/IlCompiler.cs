@@ -1679,16 +1679,20 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
+            // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs)
+            var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
             foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
             {
-                EmitIdTest(e, tid, g.Select(p => Final(p.x)));
-                e.If();
-                // (a struct's method on its box: this is the value, after the header)
-                for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && g.Key.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
-                e.Call(FunctionFor(g.Key));
-                e.Op(WOp.Return);
-                e.End();
+                var impl = g.Key;
+                cases.Add((g.Select(p => Final(p.x)).ToList(), () =>
+                {
+                    // (a struct's method on its box: this is the value, after the header)
+                    for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                    e.Call(FunctionFor(impl));
+                    e.Op(WOp.Return);
+                }));
             }
+            EmitIdSwitch(e, tid, cases, s_idSwitchTrace ? "dispatch " + slot : null);
             // (a generic virtual method on a template's object: the canonical instantiation, told the arguments by the context record before the call)
             foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot).Where(p => p.MethodArgs != null))
             {
