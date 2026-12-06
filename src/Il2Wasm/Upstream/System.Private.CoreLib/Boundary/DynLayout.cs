@@ -116,7 +116,7 @@ namespace Il2Wasm.Runtime
         // fields from this record (a FieldOffset slot), and so do reflection and the destroy of a universal template.
         //   [0] size (a class: the bytes of an object, header included; a value type: of a value), [4] alignment, [8] descriptor
         //   (a value type's; a class's: the references of its fields, for its destroy), [12] field count k, [16..] k offsets,
-        //   then k field type ids.
+        //   then k field descriptors (0: a reference), then the type arguments' count and descriptors.
         public const int LSize = 0, LAlign = 4, LDesc = 8, LCount = 12, LOffsets = 16;
 
         /// <summary>The definition's entry in the compiler's table (0: not a universal definition).</summary>
@@ -125,7 +125,7 @@ namespace Il2Wasm.Runtime
             int info = Info(), n = Mem.LoadI32(info + 4);
             int p = info + 8 + 8 * n, m = Mem.LoadI32(p);
             p += 4;
-            for (int i = 0; i < m; i++, p += 20) if (Mem.LoadI32(p) == def) return p;
+            for (int i = 0; i < m; i++, p += 28) if (Mem.LoadI32(p) == def) return p;
             return 0;
         }
 
@@ -193,7 +193,11 @@ namespace Il2Wasm.Runtime
             // (then the type arguments' descriptors: a universal method's entry reads its argument's from here, LayoutArgDescs)
             int lay = Rt.Alloc(LOffsets + 8 * k + 4 + 4 * args.Length);
             Mem.StoreI32(lay + LSize, total); Mem.StoreI32(lay + LAlign, maxAlign); Mem.StoreI32(lay + LCount, k);
-            for (int i = 0; i < k; i++) { Mem.StoreI32(lay + LOffsets + 4 * i, offsets[i]); Mem.StoreI32(lay + LOffsets + 4 * k + 4 * i, types[i]); }
+            for (int i = 0; i < k; i++)
+            {
+                Mem.StoreI32(lay + LOffsets + 4 * i, offsets[i]);
+                Mem.StoreI32(lay + LOffsets + 4 * k + 4 * i, forceRef[i] || (TypeInfo.Flags(types[i]) & 1) == 0 ? 0 : DescOf(types[i]));
+            }
             Mem.StoreI32(lay + LOffsets + 8 * k, args.Length);
             for (int i = 0; i < args.Length; i++) Mem.StoreI32(lay + LOffsets + 8 * k + 4 + 4 * i, DescOf(args[i]));
             Mem.StoreI32(lay + LDesc, Make(value ? total : 4, value ? maxAlign : 4, flags, exactId, boxed, refs.ToArray()));
@@ -204,6 +208,68 @@ namespace Il2Wasm.Runtime
                 int prev = CacheGet(-2 - exactId);
                 if (prev != 0) return prev;
                 CachePut(-2 - exactId, lay);
+                return lay;
+            }
+            finally { Unlock(); }
+        }
+
+        /// <summary>The address of a static of a made instance of a universal definition (its index among the definition's laid-out statics,
+        /// Lower/UniversalLowering.cs UnivStatics): the instance's statics are laid out and zeroed once, after its static constructor's turn
+        /// (DynTypes.EnsureStatics), in one block kept with its layout. A static that is a reference or holds one is a root as any static is
+        /// (the block is the program's for its whole run).</summary>
+        public static int StaticAddress(int exactId, int index)
+        {
+            int lay = StaticsOf(exactId);
+            DynTypes.EnsureStatics(exactId);
+            return Mem.LoadI32(lay) + Mem.LoadI32(lay + 8 + 4 * index);
+        }
+
+        /// <summary>The reflection thunk of a universal template's static (Lower/ReflectionThunk.cs): its address in the instance the context names.</summary>
+        public static int StaticFieldAddress(object? context, int index)
+        {
+            if (context is not DynContext c) throw new PlatformNotSupportedException("shared generic code: a static field of a generic type read without the instance it belongs to");
+            return StaticAddress(c.Tid, index);
+        }
+
+        /// <summary>A made instance's statics: [block, count k, k offsets], made once (cache key -(1 &lt;&lt; 30) - id).</summary>
+        static int StaticsOf(int exactId)
+        {
+            int key = -(1 << 30) - exactId;
+            Lock();
+            int have = CacheGet(key);
+            Unlock();
+            if (have != 0) return have;
+            int def = DynTypes.DefinitionOf(exactId), e = DefEntry(def);
+            if (e == 0) throw new TypeLoadException("il2wasm: the statics of " + TypeInfo.FullName(exactId) + " have no layout");
+            int[] args = DynTypes.ArgumentsOf(exactId);
+            int k = Mem.LoadI32(e + 20), p = Mem.LoadI32(e + 24);
+            var offsets = new int[k];
+            int cursor = 0;
+            for (int i = 0; i < k; i++)
+            {
+                int t = DynTypes.EvalExpr(ref p, args);
+                bool forceRef = (Mem.LoadI32(p) & 1) != 0;
+                p += 4;
+                if (t < 0) throw new TypeLoadException("il2wasm: a static field type of " + TypeInfo.FullName(exactId) + " cannot be made");
+                bool isRef = forceRef || (TypeInfo.Flags(t) & 1) == 0;
+                int size = isRef ? 4 : Size(DescOf(t)), align = isRef ? 4 : Math.Max(1, Align(DescOf(t)));
+                if (align > 8) align = 8;
+                cursor = (cursor + align - 1) & -align;
+                offsets[i] = cursor;
+                cursor += size;
+            }
+            int bytes = Math.Max(8, (cursor + 7) & ~7);
+            int block = Rt.Alloc(bytes);
+            Mem.Fill(block, 0, bytes);
+            int lay = Rt.Alloc(8 + 4 * k);
+            Mem.StoreI32(lay, block); Mem.StoreI32(lay + 4, k);
+            for (int i = 0; i < k; i++) Mem.StoreI32(lay + 8 + 4 * i, offsets[i]);
+            Lock();
+            try
+            {
+                int prev = CacheGet(key);
+                if (prev != 0) return prev;
+                CachePut(key, lay);
                 return lay;
             }
             finally { Unlock(); }
@@ -221,6 +287,68 @@ namespace Il2Wasm.Runtime
         {
             int lay = LayoutOf(exactId);
             if (lay != 0) ReleaseRefs(obj, Mem.LoadI32(lay + LDesc));
+        }
+
+        // ---- the cycle groups' arena functions for a universal template's objects (Lower/Groups.cs, through UniversalLowering's
+        // TryUniversalArena): the made layout says where each field's references are; the compiler's mask says which of a level's
+        // fields are Inside slots (IGroupFacts.IsInsideField of the template's field), so the answers agree with the stores' links.
+
+        /// <summary>The layout of the made level depth classes up from the exact type (0: the object's own, 1: its made base, ...).</summary>
+        static int LevelLayout(int exact, int depth)
+        {
+            for (int d = 0; d < depth; d++) exact = TypeInfo.BaseId(exact);
+            return LayoutOf(exact);
+        }
+
+        /// <summary>arena.visit: Rt.ArenaVisit on each reference of the level's Inside fields.</summary>
+        public static void ArenaVisitFields(int obj, int exact, int depth, long mask)
+        {
+            int lay = LevelLayout(exact, depth);
+            if (lay == 0) return;
+            int k = Mem.LoadI32(lay + LCount);
+            for (int i = 0; i < k && i < 64; i++)
+            {
+                if (((mask >> i) & 1) == 0) continue;
+                int off = Mem.LoadI32(lay + LOffsets + 4 * i), fd = Mem.LoadI32(lay + LOffsets + 4 * k + 4 * i);
+                if (fd == 0) { Rt.ArenaVisit(obj + off); continue; }
+                int n = Mem.LoadI32(fd + ORefCount);
+                for (int j = 0; j < n; j++) Rt.ArenaVisit(obj + off + Mem.LoadI32(fd + ORefs + 4 * j));
+            }
+        }
+
+        /// <summary>arena.is_slot: 1 when the offset is a reference of one of the level's Inside fields, else 0.</summary>
+        public static int ArenaIsSlotField(int obj, int exact, int depth, long mask, int offset)
+        {
+            int lay = LevelLayout(exact, depth);
+            if (lay == 0) return 0;
+            int k = Mem.LoadI32(lay + LCount);
+            for (int i = 0; i < k && i < 64; i++)
+            {
+                if (((mask >> i) & 1) == 0) continue;
+                int off = Mem.LoadI32(lay + LOffsets + 4 * i), fd = Mem.LoadI32(lay + LOffsets + 4 * k + 4 * i);
+                if (fd == 0) { if (offset == off) return 1; continue; }
+                if (offset < off || offset >= off + Size(fd)) continue;
+                int n = Mem.LoadI32(fd + ORefCount);
+                for (int j = 0; j < n; j++) if (offset == off + Mem.LoadI32(fd + ORefs + 4 * j)) return 1;
+                return 0;
+            }
+            return 0;
+        }
+
+        /// <summary>arena.clear: every reference of the made fields released (the Inside ones were taken out by the visit); live: the checked
+        /// build's, a reference whose count is zero already (a member dying with this one) let go without a release.</summary>
+        public static void ArenaClearFields(int obj, int exact, int live)
+        {
+            int lay = LayoutOf(exact);
+            if (lay == 0) return;
+            int desc = Mem.LoadI32(lay + LDesc), n = Mem.LoadI32(desc + ORefCount);
+            for (int i = 0; i < n; i++)
+            {
+                int p = obj + Mem.LoadI32(desc + ORefs + 4 * i), r = Mem.LoadI32(p);
+                if (r == 0) continue;
+                Mem.StoreI32(p, 0);
+                if (live == 0 || Mem.LoadI32(r) != 0) Rt.Release(Rt.Borrow<object>(r));
+            }
         }
 
         // ---- the entry points universal lowering calls (Lower/UniversalLowering.cs)

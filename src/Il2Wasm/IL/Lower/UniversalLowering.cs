@@ -115,7 +115,8 @@ public sealed partial class IlCompiler
         foreach (var vt in Facts.TypeObjects.ToList()) NoteUniversalValue(vt);
         // (the field types of the definition that are concrete: their ids, and the definitions of the instances over the parameters)
         foreach (var f in ((MetadataType)t.GetTypeDefinition()).GetFields())
-            if (!f.IsStatic) NoteFieldType(f.FieldType);
+            if (!f.IsStatic || (!f.IsLiteral && !f.HasRva && !f.IsThreadStatic)) NoteFieldType(f.FieldType);
+        if (UnivStatics(t).Any()) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress"));
     }
 
     static readonly WellKnownType[] s_primitives =
@@ -139,6 +140,19 @@ public sealed partial class IlCompiler
                 if (ft.IsValueType) NoteUniversalValue(ft); else TypeId(ft);
                 return;
         }
+    }
+
+    /// <summary>The statics of a universal definition laid out per made instance at run time (not thread statics, literals or data fields).</summary>
+    internal static IEnumerable<FieldDesc> UnivStatics(TypeDesc def) =>
+        ((MetadataType)def.GetTypeDefinition()).GetFields().Where(f => f.IsStatic && !f.IsLiteral && !f.HasRva && !f.IsThreadStatic);
+
+    /// <summary>A static's index among UnivStatics (DynLayout's order).</summary>
+    internal static int UnivStaticIndex(FieldDesc f)
+    {
+        var typical = f.GetTypicalFieldDefinition();
+        int i = 0;
+        foreach (var g in UnivStatics(f.OwningType)) { if (g == typical) return i; i++; }
+        throw new InvalidOperationException($"{f}: not a laid-out static of a universal definition");
     }
 
     /// <summary>A value type a universal argument or element can be: its descriptor is in the table.</summary>
@@ -260,6 +274,128 @@ public sealed partial class IlCompiler
         return true;
     }
 
+    // ---- the cycle groups (Lower/Groups.cs's arena functions; docs/MEMORY-IR.md section 11): a universal template's own fields are laid out at
+    // run time, so their Inside slots are found through the made layout, by the template's mask of Inside fields.
+
+    /// <summary>The Inside fields of a level (the template itself or a universal base) as a mask by DynLayout's field index.</summary>
+    long UniversalInsideMask(TypeDesc level, IGroupFacts g)
+    {
+        long mask = 0;
+        foreach (var f in level.GetFields())
+            if (!f.IsStatic && Kinds.Counted(f.FieldType) && g.IsInsideField(f) && FunctionLowering.UnivFieldIndex(f) is var i and < 64) mask |= 1L << i;
+        return mask;
+    }
+
+    /// <summary>The run time the arena functions of a universal template call (asked while the program is lowered: the arena functions are made
+    /// after the last compile).</summary>
+    internal void RequestUniversalArena()
+    {
+        if (_univArenaAsked) return;
+        _univArenaAsked = true;
+        foreach (var n in (string[])["ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields", "InstanceSize"]) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", n));
+    }
+    bool _univArenaAsked;
+
+    /// <summary>Lower/Groups.cs's arena functions for a universal template's object (object in local 0; true: done): kind 0 arena.clear, 1
+    /// arena.visit, 2 arena.is_slot (offset in local 1, the answer left), 3 the object's size (left on the stack, for arena.free).</summary>
+    internal bool TryUniversalArena(int kind, Emitter e, TypeDesc x, IGroupFacts g)
+    {
+        if (!IlContext.IsUniversalTemplate(x) || x.IsValueType) return false;
+        int ho = IlContext.HiddenIdOffset((DefType)x);
+        void Exact() { e.Get(0); e.Load(WOp.I32Load, ho); }
+        WasmFunction Rt2(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", name));
+        // (the fields of the bases laid out by the compiler, below the hidden word)
+        var fixedFields = new List<FieldDesc>();
+        var levels = new List<TypeDesc>();
+        for (TypeDesc? c = x; c != null && !c.IsObject; c = c.BaseType)
+            if (IlContext.HasUniversal(c)) levels.Add(c);
+            else foreach (var f in c.GetFields()) if (!f.IsStatic && Kinds.Counted(f.FieldType)) fixedFields.Add(f);
+        IEnumerable<int> FixedInside() => fixedFields.Where(g.IsInsideField).SelectMany(f => Kinds.Of(f.FieldType) == VK.Ref
+            ? [IlContext.FieldOffset(f)] : ReferenceLeaves(f.FieldType).Select(l => IlContext.FieldOffset(f) + l.Off));
+        switch (kind)
+        {
+            case 3:
+                Exact(); e.Call(Rt2("InstanceSize"));
+                return true;
+            case 0:
+                foreach (var fd in fixedFields)
+                {
+                    if (Checked)
+                    {
+                        if (Kinds.Of(fd.FieldType) == VK.Ref) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseLiveFn); }
+                        else foreach (var (off, _) in ReferenceLeaves(fd.FieldType)) { e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(fd) + off); e.Call(ReleaseLiveFn); }
+                    }
+                    else if (Kinds.Of(fd.FieldType) == VK.Ref) ReleaseField(e, () => e.Get(0), fd);
+                    else { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
+                }
+                e.Get(0); Exact(); e.I32(Checked ? 1 : 0); e.Call(Rt2("ArenaClearFields"));
+                return true;
+            case 1:
+                foreach (var off in FixedInside()) { e.Get(0); e.I32(off); e.Op(WOp.I32Add); e.Call(ArenaRt("ArenaVisit")); }
+                for (int d = 0; d < levels.Count; d++)
+                    if (UniversalInsideMask(levels[d], g) is var mask and not 0) { e.Get(0); Exact(); e.I32(d); e.I64(mask); e.Call(Rt2("ArenaVisitFields")); }
+                EmitVisitDependents(e, x, g);
+                return true;
+            case 2:
+            {
+                int any = 0;
+                foreach (var off in FixedInside()) { e.Get(1); e.I32(off); e.Op(WOp.I32Eq); if (any++ > 0) e.Op(WOp.I32Or); }
+                for (int d = 0; d < levels.Count; d++)
+                    if (UniversalInsideMask(levels[d], g) is var mask and not 0)
+                    {
+                        e.Get(0); Exact(); e.I32(d); e.I64(mask); e.Get(1); e.Call(Rt2("ArenaIsSlotField"));
+                        if (any++ > 0) e.Op(WOp.I32Or);
+                    }
+                if (any == 0) e.I32(0);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    readonly WasmFunction?[] _univLinked = new WasmFunction?[3];
+
+    /// <summary>(dst, src, desc, oldGoes): a universal value stored where its references may land in Inside slots (a build with cycle groups): each
+    /// reference stored through its address as any such store (linked at its slot, the old one unlinked: Rt.LinkAt answers a plain store for a slot
+    /// that is no member's Inside one), then the bytes; kind 0 counts the copy's references, 1 moves them in, 2 stores null over each (a release: src unused, the bytes kept). Lower/Groups.cs's LinkedStructFn over a
+    /// descriptor; threads: each reference in its store's region, as EmitLinkedStructThreaded.</summary>
+    internal WasmFunction UnivLinkedFn(int kind)
+    {
+        if (_univLinked[kind] is { } have) return have;
+        var f = Module.AddFunction(kind == 0 ? "rt.univ_copy_assign_linked" : kind == 1 ? "rt.univ_move_assign_linked" : "rt.univ_release_linked", new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []));
+        _univLinked[kind] = f;
+        var e = new Emitter(f);
+        int n = e.AddLocal(ValType.I32), i = e.AddLocal(ValType.I32), off = e.AddLocal(ValType.I32), slot = e.AddLocal(ValType.I32), v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32), took = e.AddLocal(ValType.I32);
+        e.Get(2); e.Load(WOp.I32Load, DescRefCount); e.Set(n);
+        var done = e.Block(); var top = e.Loop();
+        e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(done);
+        e.Get(2); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, DescRefs); e.Set(off);
+        e.Get(0); e.Get(off); e.Op(WOp.I32Add); e.Set(slot);
+        if (ThreadBuild) { e.Get(slot); e.Call(CoreFn("Rt", "StoreLockAtIf")); e.Set(took); }
+        if (kind == 2) e.I32(0); else { e.Get(1); e.Get(off); e.Op(WOp.I32Add); e.Load(WOp.I32Load); if (kind == 0) e.Call(Rt.Retain); }
+        e.Get(slot); e.Call(LinkAtFn); e.Set(v);
+        if (ThreadBuild)
+        {
+            e.Get(took); e.I32(1); e.Op(WOp.I32Eq);
+            e.If(ValType.I32); e.Get(slot); e.Get(v); e.Call(CoreFn("Rt", "RegionExchange"));
+            e.Else(); e.Get(slot); e.Get(v); e.Call(StoreRefFn); e.End();
+            e.Set(old);
+        }
+        else
+        {
+            e.Get(3); e.If(ValType.I32); e.Get(slot); e.Load(WOp.I32Load); e.Else(); e.I32(0); e.End(); e.Set(old);
+            e.Get(slot); e.Get(v); e.Store(WOp.I32Store);
+        }
+        e.Get(old); e.Get(slot); e.Call(UnlinkAtFn);
+        if (ThreadBuild) { e.Get(took); e.Call(CoreFn("Rt", "StoreUnlockIf")); }
+        e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i);
+        e.Br(top);
+        e.End(); e.End();
+        // (the other bytes; the references are the same words by now)
+        if (kind != 2) { e.Get(0); e.Get(1); e.Get(2); e.Load(WOp.I32Load, 0); e.Emit(WOp.MemoryCopy); }
+        return f;
+    }
+
     /// <summary>The bytes an object of a universal template's made instance takes, for an allocation (the exact id in the local); false: not universal.</summary>
     internal bool PushUniversalInstanceSize(Emitter e, TypeDesc t, int exactLocal)
     {
@@ -283,7 +419,7 @@ public sealed partial class IlCompiler
         var defs = _univTemplates.Where(t => _typeIds.ContainsKey(t.GetTypeDefinition())).Select(t => t.GetTypeDefinition()).Distinct().ToList();
         w.Add(defs.Count);
         int defTable = w.Count;
-        foreach (var _ in defs) for (int k = 0; k < 5; k++) w.Add(0);
+        foreach (var _ in defs) for (int k = 0; k < 7; k++) w.Add(0);
         // (the descriptors: a Nullable's underlying one is written first, so its address is known)
         var descAt = new Dictionary<TypeDesc, int>();
         void Reloc(int wordIndex, int targetWord) { int t = 4 * targetWord; relocs.Add((4 * wordIndex, new LateAddr(() => blob.Address + t))); }
@@ -326,10 +462,21 @@ public sealed partial class IlCompiler
                 w.Add(f.FieldType.IsValueType || f.FieldType is GenericParameterDesc or SignatureVariable ? 0 : 1);
                 written++;
             }
-            int e = defTable + 5 * i;
+            // (the statics a made instance lays out for itself: DynLayout.StaticAddress, by UnivStaticIndex)
+            int sat = w.Count, swritten = 0;
+            foreach (var f in UnivStatics(def))
+            {
+                var spec = new List<int>();
+                if (!UnivExpr(f.FieldType, spec, final)) { spec.Clear(); spec.Add(4); }
+                w.AddRange(spec);
+                w.Add(f.FieldType.IsValueType || f.FieldType is GenericParameterDesc or SignatureVariable ? 0 : 1);
+                swritten++;
+            }
+            int e = defTable + 7 * i;
             w[e] = final(def); w[e + 1] = def.IsValueType ? 0 : UniversalHiddenOffset(tmpl) + 4; w[e + 2] = written;
             Reloc(e + 3, at);
             w[e + 4] = def.IsValueType ? 1 : 0;
+            w[e + 5] = swritten; Reloc(e + 6, sat);
         }
         blob.Bytes = [.. w.SelectMany(BitConverter.GetBytes)];
         blob.Relocs = relocs;
@@ -354,6 +501,7 @@ sealed partial class FunctionLowering
     partial void UniversalSlot(int at, TypeDesc t);
     partial void UniversalFrame();
     partial void UniversalLocked(TypeDesc t, int kind, ref bool done);
+    partial void UniversalStore(int dst, Node v, TypeDesc t, bool moved, Node site, ref bool done);
     // ---- end of the block
 
     readonly List<int> _univSlots = [];
@@ -404,8 +552,13 @@ sealed partial class FunctionLowering
         E.Set(a);
         PushUnivDesc(t); E.Load(WOp.I32Load, 8); E.I32(IlCompiler.DescFRef | IlCompiler.DescFHasRefs); E.Op(WOp.I32And);
         E.If();
-        E.Get(a); PushUnivDesc(t);
-        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", retain ? "RetainAt" : "ReleaseAt")));
+        // (a build with cycle groups: a release is a store of null through each reference's address, which may be an Inside slot)
+        if (!retain && C.Groups.Any) { E.Get(a); E.I32(0); PushUnivDesc(t); E.I32(1); E.Call(C.UnivLinkedFn(2)); }
+        else
+        {
+            E.Get(a); PushUnivDesc(t);
+            E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", retain ? "RetainAt" : "ReleaseAt")));
+        }
         E.End();
         done = true;
     }
@@ -453,6 +606,7 @@ sealed partial class FunctionLowering
             // (the exact instance: `this`'s hidden word for an instance method (a reflection thunk's target, its first argument), the context
             // global for a static one; its made layout, which holds the argument's descriptor and the fields' offsets, comes from this thread's
             // last one for the template (two globals: a wasm global is the thread's own) or from DynLayout.CtxLayout)
+            if (C.Groups.Any) C.RequestUniversalArena();
             var (ge, gl) = C.UnivCtxGlobals(owner);
             _univExact = E.AddLocal(ValType.I32); _univLay = E.AddLocal(ValType.I32);
             if (isStatic) E.GGet(C.CanonCtxGlobal()); else { E.Get(0); E.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)owner)); }
@@ -485,8 +639,24 @@ sealed partial class FunctionLowering
     /// <summary>An instance field of a universal template (its offset is the made type's run-time layout's).</summary>
     static bool UniversalField(FieldDesc f) => !f.IsStatic && IlContext.IsUniversalTemplate(f.OwningType);
 
+    /// <summary>A static of a universal template (its instance's own, laid out at run time); a thread static traps (not yet).</summary>
+    static bool UniversalStatic(FieldDesc f) => f.IsStatic && !f.IsLiteral && !f.HasRva && IlContext.IsUniversalTemplate(f.OwningType);
+
+    /// <summary>The address of a universal template's static for the instance the code names (its own: the method's exact type; another
+    /// template's: the runtime-determined lookup) on the stack; false: the method traps.</summary>
+    bool UnivStaticAddr(Node n, FieldDesc f)
+    {
+        if (f.IsThreadStatic) { UniversalTrap("a thread static of a universal template"); return false; }
+        if (f.OwningType == UniversalOwner && _univExact >= 0) E.Get(_univExact);
+        else if (RdTypeOf(n) is { } owner) E.Get(RdTid(n, owner));
+        else { UniversalTrap("a static of another universal instance"); return false; }
+        E.I32(IlCompiler.UnivStaticIndex(f));
+        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress")));
+        return true;
+    }
+
     /// <summary>A field's index among its definition's instance fields (DynLayout's order).</summary>
-    static int UnivFieldIndex(FieldDesc f)
+    internal static int UnivFieldIndex(FieldDesc f)
     {
         var typical = f.GetTypicalFieldDefinition();
         int i = 0;
@@ -524,6 +694,21 @@ sealed partial class FunctionLowering
         E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "FieldAddress")));
     }
 
+    /// <summary>FunctionLowering's StoreStruct (shift 1's hook): in a build with cycle groups, a universal value with references is stored as
+    /// UnivLinkedFn stores it (where it lands is known at run time only, so every store asks).</summary>
+    partial void UniversalStore(int dst, Node v, TypeDesc t, bool moved, Node site, ref bool done)
+    {
+        if (!Kinds.IsUniversal(t) || !C.Groups.Any) return;
+        PushUnivDesc(t); E.Load(WOp.I32Load, 8); E.I32(IlCompiler.DescFRef | IlCompiler.DescFHasRefs); E.Op(WOp.I32And);
+        E.If();
+        E.Get(dst); Get(v); PushUnivDesc(t); E.I32(OldReleased(site) ? 1 : 0); E.Call(C.UnivLinkedFn(moved ? 1 : 0));
+        E.Else();
+        E.Get(dst); Get(v); PushStructSize(t); E.Emit(WOp.MemoryCopy);
+        E.End();
+        if (moved) Clear(v);
+        done = true;
+    }
+
     partial void LowerUniversal(Node n, ref bool done)
     {
         if (!IlContext.UniversalActive) return;
@@ -547,6 +732,17 @@ sealed partial class FunctionLowering
                 E.Set(addr);
                 StoreAt(addr, 0, n.A[1], f.FieldType, (n.Moves & 2) != 0, n);
                 MovedOut(n);
+                done = true;
+                return;
+            }
+            case Opc.LdSFld or Opc.StSFld or Opc.LdSFldA when n.X is FieldDesc sf && UniversalStatic(sf):
+            {
+                int addr = E.AddLocal(ValType.I32);
+                if (!UnivStaticAddr(n, sf)) { done = true; return; }
+                E.Set(addr);
+                if (n.Op == Opc.LdSFldA) { E.Get(addr); Set(n); }
+                else if (n.Op == Opc.LdSFld) { E.Get(addr); if (n.Kind == VK.Struct) LoadStruct(n); else { LoadCounted(sf.FieldType, 0, n); Set(n); } }
+                else { StoreAt(addr, 0, n.A[0], sf.FieldType, (n.Moves & 1) != 0, n); MovedOut(n); }
                 done = true;
                 return;
             }

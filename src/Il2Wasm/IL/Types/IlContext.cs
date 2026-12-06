@@ -179,6 +179,21 @@ public sealed class IlContext : MetadataTypeSystemContext
         return any;
     }
 
+    /// <summary>The universal form of a static type an object of a universal template may be an instance of (IGet&lt;Point&gt;, Holder&lt;int&gt;:
+    /// a made Holder&lt;Point&gt;'s object is the template's), or null: the type sets' cones add the universal templates that cast to it
+    /// (Memory/Solver.cs's ConeOf), since the type system does not see a made instance in its template.</summary>
+    public static TypeDesc? UniversalStandInFor(TypeDesc t)
+    {
+        if (!UniversalActive || t is not InstantiatedType it || it.IsCanonicalSubtype(CanonicalFormKind.Any)
+            || it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
+        try
+        {
+            var u = it.ConvertToCanonForm(CanonicalFormKind.Universal);
+            return u == it ? null : u;
+        }
+        catch (TypeSystemException) { return null; }
+    }
+
     /// <summary>A __Canon template or a universal one (the code made instances run on).</summary>
     public static bool IsAnyTemplate(TypeDesc t) => IsCanonTemplate(t) || IsUniversalTemplate(t);
 
