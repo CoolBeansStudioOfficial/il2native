@@ -45,20 +45,6 @@ public sealed record ActivationNode : DepNode
 /// <summary>The key of the set cell of a method's flow facts, one per import (Cell('x', FlowOf(m))).</summary>
 public sealed record FlowOf(MethodDesc Method) { public override string ToString() => "flow of " + Method; }
 
-/// <summary>What the method source (core's MethodSource) tells the reflection side of what it processes: the engine gives a node to one
-/// source only, so the import, a constructed type and a method reached other than by a call it saw are told here. The calls run where the
-/// method source runs: Imported on the import's thread (implementations are thread-safe and keep no state of their own across calls).</summary>
-public interface IImportFacet
-{
-    /// <summary>After a method's import (before its body is let go).</summary>
-    void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink);
-    /// <summary>ConstructedNode(t) is processed.</summary>
-    void Constructed(TypeDesc t, IDepSink sink);
-    /// <summary>The method is reached other than by a call an import saw (a root, a dispatch, a function pointer, a finalizer): its
-    /// Type parameters hold any Type, unless annotated (Cell('u', m) = Bottom).</summary>
-    void Indirect(MethodDesc m, IDepSink sink);
-}
-
 /// <summary>A Type value no flow follows (Cell('y') member): any Type.</summary>
 public sealed class UnknownType
 {
@@ -67,7 +53,8 @@ public sealed class UnknownType
     public override string ToString() => "unknown";
 }
 
-/// <summary>The dependency source of FlowNode, ReflectedNode and GenericDamNode, and the facet the method source calls.</summary>
+/// <summary>The dependency source of FlowNode, ReflectedNode, GenericDamNode and ActivationNode (and of ConstructedNode beside core's
+/// MethodSource: an instantiation with annotated generic parameters), and the import facet (IImportFacet, after each import).</summary>
 public sealed class ReflectionSource : IDependencySource, IImportFacet
 {
     /// <summary>Every constructed type (core's MethodSource adds each; also Cell('c', base) per base and interface).</summary>
@@ -93,16 +80,19 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     public readonly ConcurrentDictionary<string, int> Warnings = new();
     int _warned;
 
-    public ReflectionSource(IReachHost host, TypeSystemContext ctx)
+    /// <summary><paramref name="instantiations"/>: shift 4's source (IlCompiler.MakeInstantiationSource), or null.</summary>
+    public ReflectionSource(IReachHost host, TypeSystemContext ctx, IInstantiationSource? instantiations = null)
     {
         _host = host;
         _ctx = ctx;
-        Generics = new GenericsSource(host, ctx);
+        Generics = new GenericsSource(host, ctx, instantiations);
         FromId = ctx.SystemModule.GetType("System"u8, "Type"u8, throwIfNotFound: false)?.GetMethods().FirstOrDefault(m => m.GetName() == "FromId" && m.Signature.IsStatic && m.Signature.Length == 1);
-        if (host is Il2Wasm.IL.Lower.IlCompiler c) Generics.Instantiations = c.InstantiationSource(Generics.Bodies);
     }
 
-    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode;
+    /// <summary>The sources to give the engine beside MethodSource (MethodSource.Probe's sources); this object is also the facet.</summary>
+    public IEnumerable<IDependencySource> Sources => [this, Generics];
+
+    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or ConstructedNode;
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -112,6 +102,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             case ReflectedNode r: Reflected(r, facts, sink); break;
             case GenericDamNode { Instance: var x }: GenericDam(x, sink); break;
             case ActivationNode: Activation(facts, sink); break;
+            case ConstructedNode { Type: var t }: DamOf(t, "instantiation", sink); break;
         }
     }
 
@@ -142,7 +133,10 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             DamOf(t, "typeof", sink);
         }
         foreach (var nt in s.Flow?.NamedTypes ?? []) { sink.Add(TypeObjects, nt); sink.Static(new GeneratedNode(GenKind.ReflectionRecord, nt), "Type.GetType(name)"); }
-        foreach (var c in s.Intrinsics) if (IsActivation(c)) sink.Static(ActivationNode.Instance, "Activator");
+        // (the activation switch is expanded where it is called, so no MethodNode gives it a return fact: the object it makes is
+        // not known here, Bottom, or its callers' code after it would stay Top)
+        foreach (var c in s.Intrinsics)
+            if (IsActivation(c)) { sink.Static(ActivationNode.Instance, "Activator"); sink.Contribute(new Cell('r', c), Val.Bottom); }
         DamOf(m, "instantiation", sink);
         DamOf(m.OwningType, "instantiation", sink);
         foreach (var t in s.Constructs) DamOf(t, "instantiation", sink);
@@ -150,9 +144,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         Generics.Imported(m, u, s, facts, sink);
     }
 
-    public void Constructed(TypeDesc t, IDepSink sink) => DamOf(t, "instantiation", sink);
-
-    public void Indirect(MethodDesc m, IDepSink sink) => sink.Contribute(new Cell('u', m), Val.Bottom);
+    /// <summary>A method reached other than by a call an import saw (here: by reflection): Cell('u', m) = Bottom, as MethodSource's Unknown.</summary>
+    static void Indirect(MethodDesc m, IDepSink sink) => sink.Contribute(new Cell('u', m), Val.Bottom);
 
     void DamOf(TypeSystemEntity x, string why, IDepSink sink)
     {
@@ -289,6 +282,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         }
         foreach (FlowFacts ff in f.Set(new Cell('x', new FlowOf(m))))
         {
+            if (s_trace) Console.Error.WriteLine($"flow of {m}: {ff}");
             foreach (var (dst, src, caller) in ff.Edges)
             {
                 var v = Eval(src, f);
@@ -338,9 +332,11 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         if (mk.Method == null)
         {
             var made = MakeTypes(mk, f);
+            if (s_trace) Console.Error.WriteLine($"make {mk.Site}: def {(mk.Def == null ? "?" : string.Join(",", Eval(mk.Def, f).Types))} args {(mk.Args == null ? "?" : string.Join(" ; ", mk.Args.Select(x => (Eval(x, f).Unknown ? "unknown " : "") + string.Join(",", Eval(x, f).Types))))} -> {string.Join(",", made.Types)}{(made.Unknown ? " unknown" : "")}");
             foreach (var t in made.Types.OrderBy(t => t.ToString(), StringComparer.Ordinal))
             {
                 sink.Static(new GeneratedNode(GenKind.ReflectionRecord, t), "MakeGenericType");
+                sink.Add(TypeObjects, t);
                 DamOf(t, "MakeGenericType", sink);
             }
             if (!made.Unknown || mk.Def == null) return;

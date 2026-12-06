@@ -1,0 +1,127 @@
+using Il2Wasm.IL.Lower;
+using Il2Wasm.IL.Reach;
+using Il2Wasm.IL.Reach.Dataflow;
+using Il2Wasm.IL.Types;
+using Internal.TypeSystem;
+
+namespace Il2Wasm.IL.Tests;
+
+/// <summary>Reflection, DynamicallyAccessedMembers and generic instantiation inside the whole-program fixed point
+/// (Reach/Dataflow/Reflection.cs and Generics.cs, docs/design/SHIFT-6.md 2.8, 6.5): the engine run on FrameworkPrograms
+/// f794-f797 (whose output the fw group compares with .NET), and what it marks and does not mark.
+/// <list type="bullet">
+/// <item>794: DAM on a parameter, a field and a generic parameter keeps the members each names, no others; a field only
+/// reflection writes has no value fact;</item>
+/// <item>795: GetMethod("name") with a constant name and with a name that flows in as an argument asks for that name only;</item>
+/// <item>796: a generic virtual method called on a type constructed later reaches that type's instantiated override, and
+/// not the override of a type never constructed;</item>
+/// <item>797: MakeGenericType over followed Type values makes those instances; over an argument it cannot follow, the open
+/// definition (shift 4's seam);</item>
+/// <item>798: no node of the reflect piece's kinds is processed again with fewer dependencies (the check);</item>
+/// <item>799: the same program gives the same graph twice.</item>
+/// </list></summary>
+static class ReflectChecks
+{
+    sealed record Reached(Result R, IlContext Ctx);
+
+    /// <summary>A FrameworkPrograms program reached by the engine (with the reflect piece's sources), the check logging.</summary>
+    static Reached Reach(string fw, string name, string? asName = null)
+    {
+        var src = File.ReadAllText(Build.Here("FrameworkPrograms/" + name + ".cs"));
+        var refs = Directory.GetFiles(fw, "*.dll");
+        var dll = Build.Compile(asName ?? name, [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        var ctx = new IlContext();
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var entry = ctx.Load(asName ?? name).EntryPoint!;
+        var comp = new IlCompiler(ctx);
+        if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
+        var h = (IDataflowHost)comp;
+        var rf = new ReflectionSource(h, h.TypeSystem);
+        var r = MethodSource.Probe(comp, [entry], rf.Sources, [rf], new EngineOptions { Check = true, CheckLog = true, CheckPrint = false });
+        return new Reached(r, ctx);
+    }
+
+    static MetadataType T(Reached x, string name, string ns = "") => (MetadataType)x.Ctx.Modules.Select(m => m.GetType(System.Text.Encoding.UTF8.GetBytes(ns), System.Text.Encoding.UTF8.GetBytes(name), NotFoundBehavior.ReturnNull)).First(t => t != null)!;
+    static MethodDesc M(TypeDesc t, string name) => t.GetMethods().First(m => m.GetName() == name);
+    static bool Marked(Reached x, MethodDesc m) => x.R.IsMarked(new MethodNode(m));
+    static IEnumerable<ReflectedNode> Reflected(Reached x, TypeDesc t) => x.R.NodesOf<ReflectedNode>().Where(r => r.Type == t);
+    static TypeDesc Inst(Reached x, MetadataType def, params TypeDesc[] args) => x.Ctx.GetInstantiatedType(def, new Instantiation(args));
+    static TypeDesc W(Reached x, WellKnownType w) => x.Ctx.GetWellKnownType(w);
+
+    /// <summary>The nodes of the reflect piece's kinds the check found not monotone.</summary>
+    static List<string> Mine(Reached x) => x.R.NotMonotone.Where(v => v.StartsWith("flow ") || v.StartsWith("reflected ") || v.StartsWith("generic dam ") || v.StartsWith("gvm ") || v.StartsWith("open generic ") || v == "activation").ToList();
+
+    public static void Run(Checks c)
+    {
+        c.Section("reflect: reflection and generic instantiation in the dataflow engine (FrameworkPrograms f794-f797)");
+        var fw = EndToEnd.FrameworkDir();
+        if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs, or IL2WASM_FRAMEWORK): skipped"); return; }
+        var mine = new List<string>();
+
+        // 794: DAM on a parameter, a field and a generic parameter
+        {
+            var x = Reach(fw, "f794_dam_places");
+            var p1 = T(x, "P1"); var p3 = T(x, "P3"); var g1 = T(x, "G1"); var w = T(x, "W");
+            c.True("794 a DAM parameter: the public fields of the Type passed to it are asked for", Reflected(x, p1).Any(r => ReflectionSource.Decode(r.Members).Kind == QKind.Field) && Reflected(x, T(x, "P2")).Any());
+            c.True("794 a DAM parameter keeps fields, not methods", !Marked(x, M(p1, "M1")));
+            c.True("794 a DAM field: the properties of the Type stored in it are reachable", Marked(x, M(p3, "get_A3")) && Marked(x, M(p3, "get_B3")));
+            c.True("794 a DAM field keeps properties, not other methods", !Marked(x, M(p3, "Unused")));
+            var methodsG1 = x.R.NodesOf<GenericDamNode>().FirstOrDefault(n => n.Instance is MethodDesc md && md.GetName() == "Methods");
+            c.True("794 a DAM generic parameter: its instantiation is a node", methodsG1 != null);
+            c.True("794 a DAM generic parameter keeps the argument's public methods and its constructor", Marked(x, M(g1, "Hello")) && Marked(x, M(g1, "Twice")) && Marked(x, M(g1, ".ctor")) && x.R.IsMarked(new ConstructedNode(g1)));
+            c.True("794 a reflected method's arguments are not known", x.R.Value(new Cell('a', M(g1, "Twice"), 1)).State == Val.S.Bottom);
+            c.True("794 a field reflection can write has no value fact", x.R.Value(new Cell('f', w.GetFields().First(f => f.GetName() == "Flag"))).State == Val.S.Bottom
+                && x.R.Value(new Cell('w', w.GetFields().First(f => f.GetName() == "Count"))).State == Val.S.Bottom);
+            mine.AddRange(Mine(x));
+        }
+
+        // 795: GetMethod with a constant and a flowing name
+        {
+            var x = Reach(fw, "f795_getmethod_names");
+            var g = T(x, "Greeter");
+            c.True("795 GetMethod(constant): the method of that name is reached", Marked(x, M(g, "Hello")) && Reflected(x, g).Any(r => r.Name == "Hello"));
+            c.True("795 GetMethod(a name passed in): the names the callers pass are asked for", Reflected(x, g).Any(r => r.Name == "Greet") && Reflected(x, g).Any(r => r.Name == "Shout") && Marked(x, M(g, "Greet")) && Marked(x, M(g, "Shout")));
+            c.True("795 GetMethod(a name chosen between constants): each", Reflected(x, g).Any(r => r.Name == "Greet") && Reflected(x, g).Any(r => r.Name == "Hello"));
+            c.True("795 no query asks for any name, and a method no name names is not reached", !Reflected(x, g).Any(r => r.Name == null && ReflectionSource.Decode(r.Members).Kind == QKind.Method) && !Marked(x, M(g, "Never")));
+            mine.AddRange(Mine(x));
+        }
+
+        // 796: a GVM called on a type constructed late
+        {
+            var x = Reach(fw, "f796_gvm_late_type");
+            var visit = M(T(x, "Visitor"), "Visit");
+            var i32 = W(x, WellKnownType.Int32);
+            MethodDesc Of(string type, string method, params TypeDesc[] args) => x.Ctx.GetInstantiatedMethod(M(T(x, type), method), new Instantiation(args));
+            c.True("796 the generic virtual call is a GvmUseNode", x.R.IsMarked(new GvmUseNode(visit, new Instantiation(i32))));
+            c.True("796 the override on the type constructed late is reached, for each instantiation", Marked(x, Of("Late", "Visit", i32)) && Marked(x, Of("Late", "Visit", W(x, WellKnownType.String))) && Marked(x, Of("Later", "Visit", i32)));
+            c.True("796 a two-argument generic virtual method and a generic interface method", Marked(x, Of("Late", "Pair", i32, W(x, WellKnownType.Double))) && Marked(x, Of("Shower", "Show", W(x, WellKnownType.Char))));
+            c.True("796 the override on a type never constructed is not reached", !Marked(x, Of("NeverMade", "Visit", i32)));
+            c.True("796 each override found is in the slot's implementation set", x.R.Set(new Cell('i', x.Ctx.GetInstantiatedMethod(visit, new Instantiation(i32)))).Count >= 2);
+            mine.AddRange(Mine(x));
+        }
+
+        // 797: MakeGenericType
+        string graph1;
+        {
+            var x = Reach(fw, "f797_make_generic_type_flow");
+            var box = T(x, "Box`1"); var pair = T(x, "Pair`2");
+            bool Made(TypeDesc t) => x.R.IsMarked(new GeneratedNode(GenKind.ReflectionRecord, t));
+            c.True("797 MakeGenericType of a constant definition over a typeof: that instance", Made(Inst(x, box, W(x, WellKnownType.Int32))));
+            c.True("797 an argument chosen at run time: each it can be", Made(Inst(x, box, W(x, WellKnownType.Int64))) && Made(Inst(x, box, W(x, WellKnownType.String))));
+            c.True("797 two arguments, and a definition and argument passed in", Made(Inst(x, pair, W(x, WellKnownType.Byte), W(x, WellKnownType.Char))) && Made(Inst(x, box, W(x, WellKnownType.Double))));
+            c.True("797 Activator makes the made types: constructed, their overrides reached", x.R.IsMarked(new ConstructedNode(Inst(x, box, W(x, WellKnownType.Int64)))) && Marked(x, M(Inst(x, box, W(x, WellKnownType.Int64)), "ToString")));
+            c.True("797 an argument the flow cannot follow: the open definition", x.R.IsMarked(new OpenGenericNode(box)) && !x.R.IsMarked(new OpenGenericNode(pair)));
+            mine.AddRange(Mine(x));
+            var sw = new StringWriter(); x.R.WriteGraph(sw); graph1 = sw.ToString();
+        }
+
+        c.True("798 no node of the reflect kinds lost a dependency when processed again" + (mine.Count > 0 ? ": " + string.Join("; ", mine.Take(5)) : ""), mine.Count == 0);
+
+        {
+            var x = Reach(fw, "f797_make_generic_type_flow", "f797_again");
+            var sw = new StringWriter(); x.R.WriteGraph(sw);
+            c.True("799 the same program gives the same graph twice", sw.ToString().Replace("[f797_again]", "[f797_make_generic_type_flow]") == graph1);
+        }
+    }
+}

@@ -41,13 +41,13 @@ public sealed class GenericsSource : IDependencySource
     readonly IReachHost _host;
     readonly TypeSystemContext _ctx;
     /// <summary>Shift 4's source (IlCompiler.MakeInstantiationSource); null: none, no dictionary dependency is declared.</summary>
-    public IInstantiationSource? Instantiations { get => _inst; set => _inst = value; }
-    IInstantiationSource? _inst;
+    readonly IInstantiationSource? _inst;
 
-    public GenericsSource(IReachHost host, TypeSystemContext ctx)
+    public GenericsSource(IReachHost host, TypeSystemContext ctx, IInstantiationSource? instantiations = null)
     {
         _host = host;
         _ctx = ctx;
+        _inst = instantiations;
     }
 
     public bool Handles(DepNode n) => n is GvmUseNode or OpenGenericNode;
@@ -94,12 +94,10 @@ public sealed class GenericsSource : IDependencySource
         }
     }
 
-    /// <summary>The generic part of an import: each generic virtual call a GvmUseNode (when the method source leaves those to this
-    /// source, SHIFT-6.md 6.5), and the dictionary dependencies of generic code through shift 4's source.</summary>
+    /// <summary>The generic part of an import: the dictionary dependencies of generic code, through shift 4's source (MethodSource
+    /// declares each generic virtual call a GvmUseNode).</summary>
     internal void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink)
     {
-        foreach (var slot in s.Slots)
-            if (IsGvmCall(slot)) sink.Static(GvmOf(slot), "generic virtual call");
         if (_inst != null && (m.HasInstantiation || m.OwningType.HasInstantiation))
         {
             var before = t_body;
@@ -109,35 +107,11 @@ public sealed class GenericsSource : IDependencySource
         }
     }
 
-    /// <summary>A call of a generic virtual method with its method arguments (a GvmUseNode, not a SlotUseNode).</summary>
-    public static bool IsGvmCall(MethodDesc slot) => slot.HasInstantiation && !slot.IsGenericMethodDefinition && slot.IsVirtual;
-    public static GvmUseNode GvmOf(MethodDesc slot) => new(slot.GetMethodDefinition(), slot.Instantiation);
-
     [ThreadStatic] static (MethodDesc M, Body? B) t_body;
 
-    /// <summary>The body the import being told (Imported) made, for shift 4's source to read while it declares that method's
-    /// dependencies; else the host's import of it.</summary>
-    public Func<MethodDesc, Body?> Bodies => m => t_body.M == m && t_body.B != null ? t_body.B : _host.Import(m)?.Body;
+    /// <summary>For shift 4's source (its InstantiationSource(Func&lt;MethodDesc, Body?&gt;)): the body the import being told made, while
+    /// IInstantiationSource.Dependencies runs for it on this thread; else the host's import of the method.</summary>
+    public static Func<MethodDesc, Body?> Bodies(IReachHost host) => m => t_body.M == m && t_body.B != null ? t_body.B : host.Import(m)?.Body;
 }
 
-}
-
-namespace Il2Wasm.IL.Lower
-{
-    using Il2Wasm.IL.Reach.Dataflow;
-
-    public sealed partial class IlCompiler
-    {
-        /// <summary>Shift 4's IInstantiationSource for this compile (implemented in shift 4's Reach/Dataflow/Instantiation.cs as a part of this
-        /// partial class; without it the call compiles to nothing and the source stays null). <paramref name="bodies"/>: the body of a method's
-        /// last import.</summary>
-        partial void MakeInstantiationSource(Func<MethodDesc, Body?> bodies, ref IInstantiationSource? source);
-
-        internal IInstantiationSource? InstantiationSource(Func<MethodDesc, Body?> bodies)
-        {
-            IInstantiationSource? s = null;
-            MakeInstantiationSource(bodies, ref s);
-            return s;
-        }
-    }
 }

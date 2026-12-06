@@ -270,6 +270,14 @@ sealed class FlowBuilder
 
     readonly Dictionary<Node, FlowMake> _makes = new();
 
+    /// <summary>A MakeGenericType call that is an argument where no Type flow is asked for (Activator.CreateInstance(Type), served by the
+    /// activation switch; an object parameter): made whether or not its result is looked at, as at the top of a block.</summary>
+    void NestedMake(Node a)
+    {
+        while (a.Op is Opc.CastClass or Opc.IsInst && a.A.Length > 0) a = a.A[0];
+        if (a.Op == Opc.Call && a.X is MethodDesc mc && mc.GetName() == "MakeGenericType" && !mc.Signature.IsStatic && a.A.Length == 2 && IsTypeType(mc.OwningType)) MakeOf(a, mc);
+    }
+
     /// <summary>The MakeGenericType call of a node (one object for the call, whoever asks).</summary>
     FlowMake MakeOf(Node n, MethodDesc c)
     {
@@ -417,13 +425,14 @@ sealed class FlowBuilder
         {
             var pt = sig[j];
             var a = n.A[j + off];
-            if (activation || j + off == skipEdge) continue;
+            if (activation || j + off == skipEdge) { NestedMake(a); continue; }
             if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, j + off), Eval(a), _m));
             else if (pt.IsObject && (a.Op == Opc.TypeOf || a.Op == Opc.Call && a.X is MethodDesc gm && gm.GetName() == "GetType" && !gm.Signature.IsStatic))
             {
                 var ev = Eval(a);
                 if (!ev.Unknown) Facts.Edges.Add((new FlowLoc(c, j + off), ev, _m));
             }
+            else NestedMake(a);
         }
         // (Type.MakeGenericType: made whether or not its result is looked at)
         if (c.GetName() == "MakeGenericType" && !sig.IsStatic && n.A.Length == 2 && IsTypeType(c.OwningType)) MakeOf(n, c);
@@ -503,6 +512,24 @@ sealed class FlowBuilder
         return v.Obj as string;
     }
 
+    /// <summary>The names a string argument can be when it is not one constant: each constant a phi or a local's stores bring (ILLink's
+    /// dataflow over string values: GetMethod(b ? "A" : "B") asks for A and B); null when one of them is not a constant.</summary>
+    List<string>? StringArgs(Node n, int i)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<Node>();
+        bool Walk(Node x)
+        {
+            if (!seen.Add(x) || seen.Count > 32) return seen.Count <= 32;
+            if (x.Op == Opc.LdStr && x.X is string s) { if (!names.Contains(s)) names.Add(s); return true; }
+            if (_s.ValueOf(x) is { Obj: string vs } && x.Op != Opc.Phi) { if (!names.Contains(vs)) names.Add(vs); return true; }
+            if (x.Op == Opc.Phi) return x.A.All(Walk);
+            if (x.Op == Opc.VarLd && VarStores().TryGetValue(x.I, out var st)) return st.All(Walk);
+            return false;
+        }
+        return Walk(n.A[i]) && names.Count is > 1 and <= 8 ? names : null;
+    }
+
     /// <summary>The binding scope of a call's BindingFlags argument; the default when it has none; -1 when it is not a
     /// constant (any scope).</summary>
     int ScopeOfCall(Node n, MethodDesc c, int off, int dflt)
@@ -580,6 +607,13 @@ sealed class FlowBuilder
                         arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
                         break;
                     }
+            // (a name chosen between constants: a query for each)
+            if (nm == null && q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && n.A.Length > 1 && q.Kind != QKind.Member && StringArgs(n, 1) is { } names)
+            {
+                var recv = Eval(n.A[0]);
+                foreach (var each in names) Facts.Sinks.Add(new FlowSink(q.Kind, each, scope, recv, Site(n, c), Lib, arity));
+                return true;
+            }
             Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, q.Named ? null : _m));
             return true;
         }
