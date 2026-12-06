@@ -123,6 +123,13 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     O(lowerings x S); frames should measure it (lead 203958).
 11. **Known failures from batch b5 (C6, work/shift-2-main), fixed forward by impl-2-assembly:** f579 (fails in the
     integrator's run of b5) and f564 (passed in that run; impl-2-assembly lists it).
+12. **The self-compile runs out of memory since b5 (C6, merge 88f21791; fixed forward by impl-bisect, fast lane).** main's
+    selfhost.yml fails at "il2wasm compiles itself" on b5 and on b6 (0ec14b84: exit 1 after 424 s, peak RSS 12,758 MB at
+    the 12,800 MiB cap), so it can't confirm item 10's fix yet. The cause (impl-bisect 210425): C6's compiler code adds
+    about 30 LINQ call sites, and the self-compile reaches 21,176 more methods (155,441 to 175,147), 17,464 of them
+    System.Linq instantiations; b4 already peaked at 12,349 MB. The fix (lead 210536): the sites rewritten as loops, and
+    no new LINQ in src/Il2Wasm/IL/Memory and IL/Ir (a grep check in the tests). The real cause, generic virtual overrides
+    instantiated for every iterator subclass, is backlog E6 `impl-6-gvm` in phase E.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
