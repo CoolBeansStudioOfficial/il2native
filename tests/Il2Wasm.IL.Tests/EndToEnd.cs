@@ -288,6 +288,23 @@ static class EndToEnd
                 actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
                 if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
                 LeakCheck(c, name);
+                // ("// drop-walked-max: n": built again with IL2WASM_DROP_STATS=1, the members that the checks at the drop
+                // walked in all, at most n: a bound that keeps them linear in what the program does (test c802, a top whose
+                // check failed is not walked again until its number changes; IL2WASM_NO_RECHECK_GATE=1: not))
+                if (lines.FirstOrDefault(l => l.StartsWith("// drop-walked-max: ")) is { } dw)
+                {
+                    var oldDs = Environment.GetEnvironmentVariable("IL2WASM_DROP_STATS");
+                    Environment.SetEnvironmentVariable("IL2WASM_DROP_STATS", "1");
+                    byte[] dsWasm;
+                    try { dsWasm = CompileOnFramework(fw, name + "_dropstats", src, false); }
+                    finally { Environment.SetEnvironmentVariable("IL2WASM_DROP_STATS", oldDs); }
+                    var dsOut = Run(dsWasm, name + "_dropstats", live: false);
+                    var dsm = System.Text.RegularExpressions.Regex.Matches(dsOut, @"drop checks (\d+) walked (\d+)");
+                    long walked = dsm.Count > 0 ? long.Parse(dsm[^1].Groups[2].Value) : -1, maxWalked = long.Parse(dw[20..].Trim());
+                    bool gateOff = Environment.GetEnvironmentVariable("IL2WASM_NO_RECHECK_GATE") == "1";
+                    if (gateOff) c.Info($"{name}: IL2WASM_NO_RECHECK_GATE=1: the checks at the drop walked {walked} members (the bound {maxWalked} is not asked)");
+                    else c.True($"{name}: the checks at the drop walked {walked} members, at most {maxWalked}", walked >= 0 && walked <= maxWalked);
+                }
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
                 // classes, by name: shared types may be reached by two threads, local ones by no more than one)
                 foreach (var el in lines.Where(l => l.StartsWith("// escape: ")))
