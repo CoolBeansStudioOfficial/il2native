@@ -46,7 +46,7 @@ public sealed partial class IlCompiler
         _univArrayType = _ctx.UniversalCanonType.MakeArrayType();
         TypeId(_ctx.UniversalCanonType); Reflectable(_ctx.UniversalCanonType);
         _ = UnivInfoTable;
-        foreach (var n in (string[])["UnivExactId", "UnivElemSize", "UnivCounted", "UnivCopy", "UnivClear", "UnivRetainContents", "UnivDestroy", "UnivArenaClear", "UnivNoteImpl", "UnivTypeElemSizeImpl"])
+        foreach (var n in (string[])["UnivExactId", "UnivElemSize", "UnivCounted", "UnivCopy", "UnivClear", "UnivRetainContents", "UnivDestroy", "UnivArenaClear", "UnivArenaVisit", "UnivArenaIsSlot", "UnivNoteImpl", "UnivTypeElemSizeImpl"])
             FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", n));
     }
 
@@ -128,8 +128,15 @@ public sealed partial class IlCompiler
 
     /// <summary>arena.clear for the universal array (object in local 0): its elements' references released (a member dying with it, its count
     /// zero already, let go as rt.release_live does), its entry removed, and its size left in its word at 16 for arena.free (EmitObjectSize).
-    /// Its elements are never Inside (Memory/Groups.cs closes its element hub), so arena.visit and arena.is_slot are an array's without them.</summary>
+    /// </summary>
     internal void EmitUnivArrayArenaClear(Emitter e) { e.Get(0); e.Call(DynArraysFn("UnivArenaClear")); }
+
+    /// <summary>arena.visit for the universal array (object in local 0): Rt.ArenaVisitElement on each reference of each element, by the descriptor
+    /// (its element hub is closed, Memory/Groups.cs: the array is cycle-capable with whatever its elements can hold).</summary>
+    internal void EmitUnivArrayArenaVisit(Emitter e) { e.Get(0); e.Call(DynArraysFn("UnivArenaVisit")); }
+
+    /// <summary>arena.is_slot for the universal array (object, offset): 2 for a reference of an element, else 0.</summary>
+    internal void EmitUnivArrayArenaIsSlot(Emitter e) { e.Get(0); e.Get(1); e.Call(DynArraysFn("UnivArenaIsSlot")); }
 
     /// <summary>rt.array_*'s case for the universal array (the arguments as the function has them).</summary>
     internal void EmitUnivArrayFn(Emitter e, string kind)

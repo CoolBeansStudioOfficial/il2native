@@ -424,6 +424,24 @@ namespace Il2Wasm.Runtime
             Mem.StoreI32(arr + 16, 16 + size * n + 4);
         }
 
+        /// <summary>arena.visit of a universal array: Rt.ArenaVisitElement on each reference of each element.</summary>
+        public static void UnivArenaVisit(int arr)
+        {
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount);
+            for (int i = 0; i < n; i++)
+                for (int k = 0; k < refs; k++) Rt.ArenaVisitElement(arr + 16 + i * size + Mem.LoadI32(desc + DynLayout.ORefs + 4 * k));
+        }
+
+        /// <summary>arena.is_slot of a universal array: 2 when the offset is a reference of an element, else 0.</summary>
+        public static int UnivArenaIsSlot(int arr, int offset)
+        {
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount);
+            if (offset < 16 || size == 0 || offset >= 16 + size * n) return 0;
+            int within = (offset - 16) % size;
+            for (int k = 0; k < refs; k++) if (Mem.LoadI32(desc + DynLayout.ORefs + 4 * k) == within) return 2;
+            return 0;
+        }
+
         /// <summary>The address of element i of a vector whose elements have the size (universal code's ldelema, ldelem and stelem over T[]),
         /// after .NET's checks: NullReferenceException, IndexOutOfRangeException.</summary>
         public static int UnivElemAddr(object? arr, int i, int size)

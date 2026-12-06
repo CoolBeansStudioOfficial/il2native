@@ -588,8 +588,8 @@ public sealed partial class IlCompiler
     void EmitArenaVisit(Emitter e, TypeDesc x, IGroupFacts g)
     {
         if (UniversalArena(1, e, x, g)) return;
-        // (the universal array: its elements are not Inside slots, Lower/UniversalArrays.cs)
-        if (IsUnivArray(x)) { EmitVisitDependents(e, x, g); return; }
+        // (the universal array: each element's references by its descriptor, Lower/UniversalArrays.cs)
+        if (IsUnivArray(x)) { EmitUnivArrayArenaVisit(e); EmitVisitDependents(e, x, g); return; }
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { EmitVisitDependents(e, x, g); return; }
@@ -626,7 +626,7 @@ public sealed partial class IlCompiler
     void EmitArenaIsSlot(Emitter e, TypeDesc x, IGroupFacts g)
     {
         if (UniversalArena(2, e, x, g)) return;
-        if (IsUnivArray(x)) { e.I32(0); return; }
+        if (IsUnivArray(x)) { EmitUnivArrayArenaIsSlot(e); return; }
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { e.I32(0); return; }

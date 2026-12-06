@@ -46,6 +46,8 @@ public static class LoweringCalls
         // (shift 4 piece C step 2: made vectors of value types, Lower/UniversalArrays.cs)
         ("Il2Wasm.Runtime", "DynTypes", "NewUnivArray"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivArenaClear"),
+        ("Il2Wasm.Runtime", "DynTypes", "UnivArenaIsSlot"),
+        ("Il2Wasm.Runtime", "DynTypes", "UnivArenaVisit"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivClear"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivCopy"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivCounted"),
