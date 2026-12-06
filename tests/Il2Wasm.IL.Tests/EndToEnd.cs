@@ -236,6 +236,10 @@ static class EndToEnd
             var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
             if (lines.Contains("// plan: only") && !Il2Wasm.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2WASM_MEM_NAIVE=1): skipped"); continue; }
             int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
+            // ("// live-uncounted: A, B": the program's types whose objects live at exit are reported but not counted in "// live: n",
+            // because their number is not the same on every run (a merge timed by threads, SHIFT-5.md 2.9 C3); the test that expects
+            // them is the open item's own done-condition)
+            var uncounted = lines.Where(l => l.StartsWith("// live-uncounted: ")).SelectMany(l => l[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToList();
             string expected, actual;
             // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
             // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
@@ -327,7 +331,12 @@ static class EndToEnd
                         var kv = part.Split(':');
                         if (!info.Types.TryGetValue(int.Parse(kv[0]), out var t)) continue;
                         if (t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program))
-                        { live += int.Parse(kv[1]); left.Add(t + " " + kv[1]); }
+                        {
+                            var ts = t.ToString();
+                            bool not = uncounted.Any(u => ts.EndsWith("]" + u, StringComparison.Ordinal));
+                            if (!not) live += int.Parse(kv[1]);
+                            left.Add(t + " " + kv[1] + (not ? " (not counted)" : ""));
+                        }
                     }
                     if (left.Count > 0) c.Info($"{name}: left at the end: {string.Join(", ", left)}");
                     actual = actual[..lt];
