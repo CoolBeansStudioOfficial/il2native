@@ -637,30 +637,48 @@ public sealed partial class ProgramSolution
             public static readonly Origin None = new(Unknown, [], null);
         }
 
-        Origin OriginOf(Node a, int depth = 0)
+        /// <summary>The origin of an address in method <paramref name="m"/>: the kind is ProgramSolution.ClassifyAddress's, the
+        /// switch the type sets' address sites read too (one answer); a placed parameter (Memory/AddressSites.cs) takes its
+        /// callers' heap slots, with no base (each call has its own).</summary>
+        Origin OriginOf(Node a, MethodDesc? m = null)
         {
-            if (depth > 8) return Origin.None;
-            switch (a.Op)
+            var (kind, at) = ProgramSolution.ClassifyAddress(a, out bool moved);
+            switch (kind)
             {
-                case Opc.LocA: return new Origin(Origin.Frame, [], null);
-                case Opc.LdFldA when a.X is FieldDesc f && !f.IsStatic && a.A.Length > 0:
-                    if (a.A[0].Kind == VK.Ref) return new Origin(Origin.Heap, FieldHubs(f, a.A[0].Type), a.A[0]);
-                    // (a field of a struct the address points at: the same slot as the struct's)
-                    return OriginOf(a.A[0], depth + 1);
-                case Opc.LdSFldA: return new Origin(Origin.Frame, [], null); // (a static: a root, not an object's slot)
-                case Opc.LdElemA when a.A.Length > 0: return new Origin(Origin.Heap, ElemHubsOf(a.A[0].Type), a.A[0]);
-                case Opc.Unbox when a.A.Length > 0 && a.X is TypeDesc ut: return new Origin(Origin.Heap, _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [], a.A[0]);
-                case Opc.Call when a.X is MethodDesc cm:
-                    if (IsArrayDataReference(cm) is { } && a.A.Length == 1) return new Origin(Origin.Heap, ElemHubsOf(a.A[0].Type), a.A[0]);
-                    if (cm.OwningType is MetadataType ut2 && ut2.GetName() == "Unsafe" && ut2.GetNamespace() == "System.Runtime.CompilerServices" && a.A.Length > 0 && IsRef(a.A[0]))
-                    {
-                        if (cm.GetName() is "As" or "AsRef" && a.A.Length == 1) return OriginOf(a.A[0], depth + 1);
-                        // (moved along an array's elements: the same array's)
-                        if (cm.GetName() is "Add" or "Subtract" or "AddByteOffset" or "SubtractByteOffset" && OriginOf(a.A[0], depth + 1) is { Kind: Origin.Heap } o && o.Hubs.All(h => h.Kind == HubKind.Elem))
-                            return o with { Base = null };
-                    }
-                    return Origin.None;
-                case Opc.CastClass or Opc.IsInst when a.A.Length > 0: return OriginOf(a.A[0], depth + 1);
+                case AddrKind.Frame: return new Origin(Origin.Frame, [], null);
+                case AddrKind.Heap: return moved ? HeapOrigin(at!) with { Base = null } : HeapOrigin(at!);
+                case AddrKind.Param when m != null && S.AddressSiteOf(m, (int)at!.I) is { Placed: true } site:
+                {
+                    if (site.Heap.Count == 0) return new Origin(Origin.Frame, [], null);
+                    var hubs = new List<Hub>();
+                    foreach (var (_, ha) in site.Heap) foreach (var h in HeapOrigin(ha).Hubs) if (!hubs.Contains(h)) hubs.Add(h);
+                    return new Origin(Origin.Heap, [.. hubs], null);
+                }
+                default: return Origin.None;
+            }
+        }
+
+        /// <summary>(trace) A store through a parameter's address: placed on a frame, on its callers' heap slots, or why not.</summary>
+        void CountAddressSite(MethodDesc m, Node addr)
+        {
+            if (ProgramSolution.ClassifyAddress(addr) is not { Kind: AddrKind.Param, At: { } at }) return;
+            var site = S.AddressSiteOf(m, (int)at.I);
+            string k = site.Placed ? (site.Heap.Count == 0 ? "placed on frames" : "placed on heap slots") : site.Why.Split(':')[0];
+            lock (_addrSiteCounts) _addrSiteCounts[k] = _addrSiteCounts.GetValueOrDefault(k) + 1;
+        }
+
+        readonly Dictionary<string, int> _addrSiteCounts = new();
+        int _addrRefSlotBodies;
+
+        /// <summary>A heap address's hubs (the node ClassifyAddress names), and the object it is in when one node names it.</summary>
+        Origin HeapOrigin(Node at)
+        {
+            switch (at.Op)
+            {
+                case Opc.LdFldA when at.X is FieldDesc f: return new Origin(Origin.Heap, FieldHubs(f, at.A[0].Type), at.A[0]);
+                case Opc.LdElemA: return new Origin(Origin.Heap, ElemHubsOf(at.A[0].Type), at.A[0]);
+                case Opc.Unbox when at.X is TypeDesc ut: return new Origin(Origin.Heap, _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [], at.A[0]);
+                case Opc.Call: return new Origin(Origin.Heap, ElemHubsOf(at.A[0].Type), at.A[0]);
                 default: return Origin.None;
             }
         }
@@ -1221,6 +1239,9 @@ public sealed partial class ProgramSolution
                         case Opc.Cmp: continue;
                         case Opc.LdFldA when j == 0: if (Escapes(u, depth + 1)) return true; continue;
                         case Opc.CastClass or Opc.IsInst: if (Escapes(u, depth + 1)) return true; continue;
+                        // (address sites: passed to a placed parameter, whose stores are placed on this address's hubs)
+                        case Opc.Call when u.Sub == (byte)CallKind.Direct && u.X is MethodDesc pc && G.S.AddressSiteOf(pc, j).Placed: continue;
+                        case Opc.NewObj when u.X is MethodDesc nc && nc.OwningType.IsValueType && G.S.AddressSiteOf(nc, j + 1).Placed: continue;
                     }
                     return true;
                 }
@@ -1230,7 +1251,11 @@ public sealed partial class ProgramSolution
             /// <summary>A store through an address: of a reference, of a struct, or a clear (value null).</summary>
             void Through(Node n, Node addr, Node? value, TypeDesc vt, TypeDesc? structType)
             {
-                var o = G.OriginOf(addr);
+                // (R1, address sites: a reference-slot writer's own store through its parameter is each call's store, which
+                // the callers place, Call below; IL2WASM_NO_ADDRESS_SITES=1: counted here too, as before)
+                if (!ProgramSolution.NoAddressSites && ProgramSolution.IsRefSlotWriter(M) && ProgramSolution.ClassifyAddress(addr).Kind == AddrKind.Param) { System.Threading.Interlocked.Increment(ref G._addrRefSlotBodies); return; }
+                if (Groups.Trace != null) G.CountAddressSite(M, addr);
+                var o = G.OriginOf(addr, M);
                 if (o.Kind == Origin.Frame) return;
                 if (o.Kind == Origin.Heap) { Add(n, Shape.Address, o.Hubs, o.Base, value, vt); return; }
                 // (a store nothing places: the type sets record a reference's (KeyWrittenThrough); a struct's, here)
@@ -1263,7 +1288,7 @@ public sealed partial class ProgramSolution
                 if (memmove && n.A.Length > 0 && IsRef(n.A[0]))
                 {
                     var t = cm.Instantiation[0];
-                    var o = G.OriginOf(n.A[0]);
+                    var o = G.OriginOf(n.A[0], M);
                     if (o.Kind == Origin.Frame) return;
                     var s = Add(n, Shape.Move, o.Kind == Origin.Heap ? o.Hubs : [], o.Kind == Origin.Heap ? o.Base : null, null, t, unknown: o.Kind != Origin.Heap);
                     if (o.Kind != Origin.Heap && Il2Wasm.IL.Ir.Kinds.IsStruct(t)) { G._wildStructStores++; G._wildStructTypes.Add(t); }
@@ -2939,6 +2964,7 @@ public sealed partial class ProgramSolution
             sb.Append(UpReport);
             sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates ({_unsealed} unsealed: their arrays were on a capable component)\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
+            sb.Append($"groups: address sites: stores through parameters: {string.Join(", ", _addrSiteCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + " " + kv.Value))}; reference-slot writers' own stores left to their calls: {_addrRefSlotBodies}{(ProgramSolution.NoAddressSites ? " (off)" : ProgramSolution.AddressSitesBreak ? " (break: every origin a frame)" : "")}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
             // (shift 2: what the unproven stores on capable components store, by the value's source; the stores through addresses
