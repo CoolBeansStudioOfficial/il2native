@@ -970,6 +970,8 @@ public sealed partial class IlCompiler
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
+        // (the universal array: no box of __UniversalCanon; the run time its cases call, Lower/UniversalArrays.cs)
+        if (IsUnivArrayType(t)) { UnivArrayConstructed(); return; }
         if (t is ArrayType { ElementType.IsValueType: true } vt) Constructed(vt.ElementType);
     }
 
@@ -1561,6 +1563,9 @@ public sealed partial class IlCompiler
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynLayout.Info": { bool d = false; UniversalInfoHook(e, ref d); if (!d) throw new NotSupportedException("DynLayout.Info without universal templates"); break; }
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
+            case "DynTypes.UnivTypeElemSize": e.Call(UnivStubFn(0)); break; // (Lower/UniversalArrays.cs)
+            case "DynTypes.UnivNote": e.Call(UnivStubFn(1)); break;
+            case "DynTypes.UnivMadeDesc": e.Call(UnivStubFn(2)); break;
             case "DynTypes.SetCtx": e.GSet(CanonCtxGlobal()); break;
             case "DynTypes.InitEnter":
                 if (ThreadBuild) e.Call(CctorEnterFn);
@@ -1895,7 +1900,9 @@ public sealed partial class IlCompiler
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
                 EmitFinalizeStep(e, x);
-                if (x is ArrayType at)
+                // (the universal array: its elements by their descriptor, Lower/UniversalArrays.cs)
+                if (IsUnivArray(x)) EmitUnivArrayDestroy(e);
+                else if (x is ArrayType at)
                 {
                     int es = Kinds.SizeOf(at.ElementType);
                     // (a rank-generic template's offset of element 0 from its rank: CanonicalArrays.cs)
@@ -1949,6 +1956,7 @@ public sealed partial class IlCompiler
             var cases = new List<(TypeDesc, int, Action)>();
             foreach (var x in _constructedOrder)
             {
+                if (IsUnivArray(x)) { cases.Add((x, Final(x), () => EmitUnivArrayRetainContents(e))); continue; }
                 if (x is ArrayType at)
                 {
                     if (!Kinds.Counted(at.ElementType)) continue;
@@ -2006,6 +2014,7 @@ public sealed partial class IlCompiler
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
         EmitArrayFns(Final);
+        EmitUnivArrayStubs();
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
         EmitPartsLate(Final, _types.Count + 2);

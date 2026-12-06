@@ -480,6 +480,8 @@ public sealed partial class IlCompiler
     void EmitObjectSize(Emitter e, TypeDesc x)
     {
         if (UniversalArena(3, e, x, Groups)) return;
+        // (the universal array: arena.clear left its size in its word at 16, Lower/UniversalArrays.cs)
+        if (IsUnivArray(x)) { e.Get(0); e.Load(WOp.I32Load, 16); return; }
         if (x is ArrayType at)
         {
             e.Get(0); e.Load(WOp.I32Load, 12); e.I32(Kinds.SizeOf(at.ElementType)); e.Op(WOp.I32Mul); EmitDataOffset(e, at); e.Op(WOp.I32Add);
@@ -495,6 +497,7 @@ public sealed partial class IlCompiler
         // (the checked build: a reference to a member that dies with this one, its count zero already, is let go as
         // the shipped build's rt.release lets it go, with nothing done, not as a release too many)
         if (UniversalArena(0, e, x, Groups)) return;
+        if (IsUnivArray(x)) { EmitUnivArrayArenaClear(e); return; }
         if (Checked) { EmitArenaClearChecked(e, x); return; }
         if (x.IsValueType)
         {
@@ -585,6 +588,8 @@ public sealed partial class IlCompiler
     void EmitArenaVisit(Emitter e, TypeDesc x, IGroupFacts g)
     {
         if (UniversalArena(1, e, x, g)) return;
+        // (the universal array: its elements are not Inside slots, Lower/UniversalArrays.cs)
+        if (IsUnivArray(x)) { EmitVisitDependents(e, x, g); return; }
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { EmitVisitDependents(e, x, g); return; }
@@ -621,6 +626,7 @@ public sealed partial class IlCompiler
     void EmitArenaIsSlot(Emitter e, TypeDesc x, IGroupFacts g)
     {
         if (UniversalArena(2, e, x, g)) return;
+        if (IsUnivArray(x)) { e.I32(0); return; }
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { e.I32(0); return; }

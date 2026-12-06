@@ -898,6 +898,8 @@ public sealed partial class IlCompiler
             var cases = new List<(TypeDesc, int, Action)>();
             foreach (var a in arrays)
             {
+                // (the universal array: DynArrays' functions over its descriptor, Lower/UniversalArrays.cs)
+                if (IsUnivArray(a)) { cases.Add((a, final(a), () => EmitUnivArrayFn(e, kind))); continue; }
                 var et = a.ElementType;
                 int es = SizeOfAny(et);
                 cases.Add((a, final(a), () => {

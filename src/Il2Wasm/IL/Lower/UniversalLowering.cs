@@ -117,6 +117,8 @@ public sealed partial class IlCompiler
         foreach (var f in ((MetadataType)t.GetTypeDefinition()).GetFields())
             if (!f.IsStatic || (!f.IsLiteral && !f.HasRva && !f.IsThreadStatic)) NoteFieldType(f.FieldType);
         if (UnivStatics(t).Any()) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress"));
+        // (the made vectors of value types its code or its fields' types make: Lower/UniversalArrays.cs)
+        RequestUnivArray(); UnivArraysOfMadeValues();
     }
 
     static readonly WellKnownType[] s_primitives =

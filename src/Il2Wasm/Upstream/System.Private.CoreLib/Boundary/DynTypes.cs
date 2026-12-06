@@ -173,7 +173,8 @@ namespace Il2Wasm.Runtime
                 case 3:
                 {
                     int e = Eval(ref p, args, margs);
-                    return e < 0 ? -1 : TypeInfo.ArrayOf(e);
+                    // (the program's vector of the element, or a made one: DynArrays.ArrayFor, shift 4 piece C step 2)
+                    return e < 0 ? -1 : ArrayFor(e);
                 }
                 case 6: { int rank = Mem.LoadI32(p); p += 4; int e = Eval(ref p, args, margs); return e < 0 ? -1 : ArrayForRank(e, rank); }
                 default: return -1;
