@@ -372,6 +372,12 @@ overwrite is on every path before any read of the slot, and the slot is not read
   (piece 4), `IL2WASM_NO_PATH_ALIAS=1` (piece 2: proof 1 with type aliasing).
 - `IL2WASM_OWNERS_DUMP=file`: every key's Unique/Shared with the first site that made it Shared, every method summary,
   sorted (two builds give the same file). `IL2WASM_OWNERS_TRACE=1`: sizes and time.
+- The final-round gate (lead APPROVED, coord/shift-2-core 131353): the owners are solved in the encoded round alone
+  (`ProgramSolution.FinalRound`, from `IReachHost.FinalRound`; `ProgramSolution.Freeze` solves them there), and
+  OwnedStores' cases that read them (Tree, Root, Depth) prove nothing in an earlier round, as Moves' takes are made in
+  the encoded round alone (`PlanContext.FinalRound`). An earlier round proves fewer stores, the conservative side; a
+  consumer that asks in one still gets the solve, on first use. `IL2WASM_NO_FINAL_ROUND_GATE=1`: every round, as
+  before (the solve then costs +9.9% compile time on threads against +0.7% with the gate).
 
 ### 3.4 Budget
 
@@ -479,6 +485,11 @@ the final facts; the helpers the plan picks become roots and the engine resumes.
 2.3 rule 5 (late imports' keys Shared) becomes "every store of a marked node is seen", and a late request served with
 Bottom facts in a shipped compile makes every key it may write Shared. `Memory/TypeSets.cs` is not shift 2's: shift 6's
 `values` piece may move it into `Reach/Dataflow/TypeSets.cs`.
+
+For shift 6's round-loop removal: the final-round gate (3.3) becomes "the single lowering". With one fixed point and
+one lowering there is no earlier round, so the owners are solved once, after the fixed point, and OwnedStores' cases and
+Moves' takes run in that one lowering; `ProgramSolution.FinalRound` and `PlanContext.FinalRound` are then always true and
+can go.
 
 ### 5.7 The seam with shift 3 (lead DECISION: one take analysis, owned by shift 2; agreed with design-lead-3)
 
