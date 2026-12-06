@@ -405,3 +405,38 @@ Prototypes on `work/shift-3` (container, lowest of 3 runs):
 So clone tokens (piece `tokens`) plus inline plain counts take pchurn1 from 3.2x to 1.3x of no threads; the rest is
 the allocation call (`Rt.AllocObject` where the build without threads inlines `rt.alloc36`), a follow-up for piece
 `counts` after the first merge.
+
+## 8. Decisions and follow-ups during implementation
+
+Decisions (coord threads shift-3*, lead):
+- **t649, a capture shared by every thread.** An empty token set for a reference that code computes is no evidence. It
+  falls back to the type-level answer, and a canonical declared type filters nothing (piece handoff, 4e2e3a8). The root
+  cause is shift 2's (`Solver.ConeOf(__Canon)` is empty, so every cast to a canonical type yields nothing). It goes to
+  main on its own. The fallback stays as the net.
+- **Immortal literals.** A string literal's token (count word -1, which every plain path leaves alone) does not make a
+  count atomic: MayShareNode, and MayShareField/MayShareElements with `counts: true` for a held value's count. Slot,
+  lock, place and region decisions keep the plain answer. t644 pins it.
+- **Lock elision: option (a).** `IThreadFacts.MonitorLocal` over the whole-program set of Rt.LocalLock sites is sound,
+  but it elides nothing today. Every LocalLock locks a parameter of Monitor's own entries, whose token set is the
+  union of every lock in the program. Its tests are t638 (the experiment switch) and t648 (a Local object beside a
+  Shared one at the same sites: never elided).
+- **Finalizer-thread identity** (main 7aa9157d) is carried into the new monitor: the owner is
+  `FinalizerThread.MonitorOwner()`, and a contended wait with no timeout calls `CheckBlock` first.
+- **Arena locks** (about 7% of proof 3) go to shift 2's piece 4b, compile time only, using shift 3's `OfToken`/`TokensOf`.
+  There is no run-time "one processor" check.
+
+Follow-ups (backlog items, coord/backlog 02:32, unless noted):
+- **Elision (b)**: lock entries found by pattern through forwarders, a twin of each lowered with LocalLock folded true,
+  and the fold made at each direct call on the caller's argument set. It needs a hook in IlCompiler (shift 6). Build it
+  once a profile shows Local locks matter. In a finalizer the local table is the interrupted thread's, so (b) must use
+  MonitorOwner identity there or not elide.
+- **lock2/lock4 worst frames** (piece monitor): spin while the owner runs, then sleep in short slices. The 40,000-look
+  spin costs the worst frame at 3+ busy threads, and short spins cost the median.
+- **Clone tokens:** predict span and address turn-offs so round 1 needs no second solve (impl-3-tokens).
+- **IlCompiler.PlainField:** the immortal-literal rule for struct field counts (shift 6).
+- **Allocation classes in the threaded build:** measure first. An unsound experiment did not move pchurn1.
+- **Borrows' thread proof:** use the container's tokens instead of the type-level KeyMayBeShared (shift 2). Measured:
+  no pchurn1 gain; the value is precision elsewhere.
+- **pchurn1's remaining gap** (1.33x with every churn count plain): per born particle, the release of WParticle.Tag's
+  old value and the destroy's Tag release are atomic only because of immortal literals. They are fixed by the
+  `counts: true` callers in piece counts. The rest is the allocation call.
