@@ -49,3 +49,12 @@ sealed partial class FunctionLowering
         e.I32(MonitorElision.IsLocal(_body.Method, n.A[0], LateMethod) ? 1 : 0);
     }
 }
+
+public sealed partial class IlCompiler
+{
+    /// <summary>Shift 6's hook (IlCompiler.TryIntrinsic, work/shift-6 1dedbff): Rt.LocalLock folds per site here.</summary>
+    partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done)
+    {
+        if (key == "Rt.LocalLock") { fl.FoldLocalLock(e, n); fl.SetResult(n); done = true; }
+    }
+}
