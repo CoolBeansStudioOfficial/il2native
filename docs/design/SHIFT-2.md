@@ -582,6 +582,24 @@ frozen values).
 - **queued Groups.cs follow-ups (design-lead-5, 00:37; tests c720, c725 on work/shift-5):** (1) site hubs per holder:
   at a store site read HoldsIds(HolderKey(f, h)) for each h in the receiver's set instead of FieldHubs(f, static type);
   (2) AddDependentPairs per holder key instead of creation sites, so canonical code no longer gives up.
+- **runtime fixes' speed regression (02:40), 5a638433:** e6c66349 moved the dependent's release into a helper
+  (ReleaseDependent). The solve counts Rt.Release of an Rt.Borrow as a dependent's release only inside the
+  [ReleasesDependents] methods themselves; a helper's release becomes its callers' Mods, here Wild, and every caller of a
+  release then kept what it borrowed (Dictionary<int,int>.TryInsert retained _buckets and _entries and held GetBucket's
+  address): bench 1.27-1.38 against main. The check is back inline in both methods; facts equal main's. Bench 0.922,
+  frames 0.987; modules +1.5 KB (the fixes' own runtime code). Rule for runtime code: a release by hand stays in the
+  method the solve has a contract for. Branch work/shift-2-runtime 6b899fbd (main + the four fixes + this); the lead's
+  DECISION 02:43: the fixes go to main only with it. c738's checked trap (impl-5-split, routed 23:04) is this fix's.
+- **hubs (shift 5's Groups.cs, work/shift-2-hubs f684bd9a):** site hubs per holder and setter sites as in 655382c3; a
+  trace of the unproven and unplaced address stores by source (59ef3595) for the self-compile's closing-hub question
+  (lead 02:24; answer 02:26: closings decide capability, not components, so they don't join the split's sides); c596
+  renamed c597 (main's c596).
+- **one FindBases rule (backlog 024009, lead DECISION 02:37, impl-2-moves):** reaching definitions of a byref-like
+  local's writes, the write node as the gen, in-block order, whole stores as kills; the loop-carried base's release
+  (made later in the read's block) is the open part of the plan. Tests: the five nw-* programs at f590, f595, f597,
+  f598 and one more.
+- **merged (02:45):** work/shift-2-univ 4a32b42f (shift 4 piece B's partial hooks: Lower/Groups.cs arena functions,
+  StructNode, LeafTargets, ConeOf), 72ec7d04.
 
 ## 6. Risks
 
