@@ -177,8 +177,11 @@ public sealed partial class ProgramSolution
                     }
                     case PathRoot.Arg:
                     {
+                        // (callers pass it detached, and it is still in no heap slot at the store: a value made from it
+                        // before the store, `_keys = new KeyCollection(this)`, holds it, so it is below v)
                         var pp = o.Method(M).ParamProv;
                         if (pc.Index < 0 || pc.Index >= pp.Length || !pp[pc.Index].IsDetached || o.MayAlias(rootPath, pv, bf)) return false;
+                        if (B.Args.FirstOrDefault(a => a != null && a.I == pc.Index) is not { } argNode || !bf.DetachedAt(argNode, st)) return false;
                         break;
                     }
                     default: return false;
