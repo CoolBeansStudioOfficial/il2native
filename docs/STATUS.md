@@ -25,7 +25,7 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 
 | Check | Result |
 |---|---|
-| Integrator's container run (Linux, 4 cores; 2026-12-06, work/integrate ff580a3a) | default 906 passed, checked 907; cycles 144/144 both modes; threads 215/215 shipped, 214 checked. The failures: f144 (Unix ANSI marshalling, fails on main too; nw-corpus has the fix), f131 once under load (.NET's own output: a 30 ms timer against a 5 ms wait), t035 checked (the exit heap check's LifoBlockerNode flake, open item 6). |
+| Integrator's container run (Linux, 4 cores; 2026-12-06, batch b3 on work/integrate-b3) | default 987 passed, 2 failed, shipped and checked alike: f448 and f451 compile in more than the 3 GB shard cap; cycles 209/209 both modes; threads 409/409 both modes. Programs that compile in more than the 3 GB shard cap (f448, f449, f451, f501: Microsoft.CSharp and expression trees, 3.6-6.5 GB) are run alone at the documented 8 GB and pass in both modes. f670 passes with Emscripten 3.1.56 installed. |
 | IL tests, default and checked (`Il2Wasm.IL.Tests`, all) | 650 passed, 2 failed at 89bf75f2; both fixed since (f218 needed the oracle's Microsoft.CSharp; the f199 leak was fixed in finish-frontend-4). CI runs both modes on every push to main. |
 | IL tests `cycles` | 88 passed, 0 failed |
 | IL tests `threads` | 132 passed, 1 failed. The failure was t023_concurrent, a false report from the heap check, fixed in finish-frontend-3. |
@@ -35,13 +35,22 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 | frames.mjs (same run) | mean frame 0.84x NativeAOT's (geometric mean), medians 1.21x; worst frames 0.16x to 0.83x of NativeAOT's (no spikes) |
 | frames-threads.mjs (same run) | threads scale 1.8x on 2 threads; pchurn/ptree at 4 and 8 threads spike (19 to 60 ms worst) on the 4-core runner, where arithmetic alone scales 2.85x/3.38x; the tree's replace part is 10x NativeAOT's |
 | Self-hosting | il2wasm compiles itself to a 13 MB module, and the self-hosted build's output matches the .NET build's byte for byte (docs/SELFHOST-IL.md) |
-| Determinism | the same module bytes on every run and machine (tools/determinism.sh; SPEC 7) |
+| Determinism | the same module bytes on every run and machine (tools/determinism.sh; SPEC 7). CI's `determinism` job compiles hello, hello42, bench and five test programs on Linux and Windows and requires the same framework and module bytes: identical since work/linux-ci (CoreLib had differed through Windows' CRLF checkouts). |
 | A page's main thread | a module with one thread (`--no-threads`) on a host whose main thread must not block is driven by the host's event loop, as .NET's single-threaded browser build (host/README.md, "A page's main thread"): f224-f226 (`// no-block`), the page variant of host-imports-check and tools/page-check.mjs (Chromium) pass, shipped and checked |
 
 ## Landed on main (integrator)
 
 | Date | What | Verified |
 |---|---|---|
+| 2026-12-06 | batch b6 (work/integrate-b6), code-only rules: shift 5 step 2 (work/shift-5 0b9db95f: B7a, B7b's type switches, IdSwitch.cs; the NativeAOT-LLVM compile fix, Compile's attempt as CompileOnce; exact elements, c863-c869; B12 closed without code); the self-host hang's fix, fast lane (work/recheck-gate 06aa2e55: a top whose drop check failed is walked again only after its number changes; c802; open item 10). | Build clean. The pieces' own tests, shipped: cycles 408/408 (c584, c585, c588, c801, c802, c863-c869 among them); idswitch 11/11; t684. impl-bisect's run: c802, c584, c585, c588 and c801 pass, shipped and checked. main's selfhost.yml confirms the hang fix. |
+| 2026-12-06 | batch b5 (work/integrate-b5), the first under the code-only rules (ROSTER 1, owner 20:15: a build and the pieces' own tests; main's GitHub runs are the verification): C6, shift 2's merge to main (work/shift-2-main d821520b: hubs and address sites, wire with core and C1 part 2, C4); B13 (work/shift-5-immortal e8f0410d: lowering's own counts of immortal-only values pass the plan's mark; a marked class can have no subclass). | Build clean. The pieces' own tests, shipped: f550-f581 and f564 pass except f579 (known, open item 11); t564, t570, t686, t686n, t686s, t687 pass; cycles 383/383 (c591-c598, c801 among them); groups 25/25 (LocalGroupChecks). |
+| 2026-12-06 | batch b4 (work/integrate-b4): shift 5 step 1 (work/shift-5 4e90aa54: split, holder, reflect, delegates, roots; B4, c707; B7-cwt/C2, c835-c838; B12's tests c870, c871; B10, RootKind.Next, c860-c862, t681), on main 39a9f7c7. B7a/B7b, B8, B5a, B9, B11, B12's code, B13 and functargets are step 2. | Shift 5's own runs (design-lead-5 173330; ROSTER 5.4, trusted): default 1044 passed, 2 failed in both modes (f449 and f451, the heavy pair under the 3 GB shard cap) on 53d5b833, B10's branch 1036/2 in both modes; cycles 362/362 and threads 412/412 in both modes on 4e90aa54. After the merge with main, what main's commits can change: threads 421/421 in both modes (design-lead-5, backlog 173451-173502); t687, t688, t800 checked 3 times each: pass. selfhost.yml not a gate for b4 (lead 181733): main's own self-hosted compiler has hung on hello since b2 (open item 10). bench-ab against main 39a9f7c7, 3 interleaved runs of 5 rounds: every benchmark's median at or below main's except linq 1.012x, within the rounds' spread (geomean of medians 0.968x, of bests 0.983x). frames-ab, 2 interleaved runs: medians within the spread, no new spike; tree's p99.9 2.1-2.4 ms against 2.6 ms. Size: bench -1,751 B, frames -1,761 B. f501 shipped alone at 8 GB, one run each, back to back: main 7.1 GB, b4 5.7 GB; its peak varies between about 5.7 and 7.1 GB from run to run of the same tree (backlog 172350). |
+| 2026-12-06 | work/gc-tests-stable 89c73e99, with t800's landing: f155 and t292 print only what .NET guarantees about GC.GetGeneration (each generation between 0 and GC.MaxGeneration); .NET's own side varied from run to run (lead 162651, design-lead-5's review). | f155 and t292, 3 runs each, both modes: pass. |
+| 2026-12-06 | work/t800-lowering-roots 5d6e14d0, fast lane (work/integrate-t800): the thread escape analysis sees lowering's own calls (Type.FromId's late imports and their requesters, Activation's get_TypeId, P/Invoke's string converters), so a type's count is not a plain increment lost between threads; t800's intermittent out-of-bounds trap in the checked build (impl-5-b7's find, design-lead-3's review); t687, t688. | Default 987 passed, 2 failed, shipped and checked (f448 and f451, OutOfMemory under the 3 GB shard cap, as on main); threads 418/418 and cycles 209/209, both modes (impl-3-sync, VERIFY 155210 and 155212); t800 checked alone 10 times under the suites' load: all pass. The heavy group alone at 8 GB, shipped: f448, f449, f451, f501 pass (peaks 5.0, 3.7, 5.4, 7.1 GB; f501's peak varies from 6.5 to 7.1 GB between runs of the same tree); checked: impl-2-core's run (VERIFY 155217) was still going at the landing (lead 172216); b3's checked runs of the four passed. bench and frames modules byte-identical to main's. The audit's follow-up 2 (effects that lowering's calls hide from the caller) is a backlog correctness item for impl-3-sync. |
+| 2026-12-06 | batch b3 (work/integrate-b3): shift 3, threads (work/shift-3 e57b58e9: all five pieces and follow-ups, clone-token prediction, Borrows' token proof; t600-t653, t670-t672; t622 counts only the objects that are the same on every run, lead's DECISION coord/integration 085633); TypeSets per-local keys on by default (work/local-keys, IL2WASM_LOCAL_KEYS=0 turns them off; c800, t690, t691 from work/local-keys-t691); an address given to a delegate's Invoke escapes (work/ref-escape-external, c903, c904); string.Intern and IsInterned as .NET's pool (work/intern-final, f802, t802); GetType's names of generic instances (work/gettype-generic, f822-f824); an ANSI ByValArray of chars marshaled as .NET does on Unix (work/marshal-ansi-chars, f144 passes, f825); tools/bench-naot-wasm/peak.cjs (work/peak-cjs). | Container runs, 4 shards each, both modes: default 987 passed, 2 failed (f448 and f451, OutOfMemory under a 3 GB shard cap; both are over it on main too: f448 4.8 GB on main, 5.1 GB here); cycles 209/209; threads 409/409. The heavy group alone at the documented 8 GB, both modes: f448, f449, f451, f501 pass (peaks 5.3, 4.3, 4.7, 6.5 GB). f501 compiles in more memory than on main: 6.5 GB shipped and 6.5-7.1 GB checked (two runs), against 5.8 and 5.9 GB on main 533194cf. bench-ab against main 533194cf, 2 interleaved runs of 5 rounds: every benchmark's median of 10 at or below main's (geomean of medians 0.974x, of bests 0.967x; linked_list median 0.959x). frames-ab interleaved, 2 runs: medians and p99.9 within the rounds' spread, no new spike. Size: bench +84 B, frames +227 B. |
+| 2026-12-06 | batch b2 (work/integrate-b2): PLAN 3.2's correctness batch (work/integrate-next: dynamic-reflection, frames-firstchance, groups-arrays, nw-extract, linux-ci, docs-polish, proof4, proof5, and nw-libraries' attribute-argument members f744 and merge-oracle fix); shift 2's runtime fixes with their speed fix 5a638433 (work/shift-2-runtime: c584, c585, c588); the __Canon empty-cone fix (work/canon-cone, f596-f598); hook E's per-D union (9d4cfde3); [MethodImpl(Synchronized)] in lock's shape (f800, f801, t800, t801, t803); the heap report's trap after an unhandled exception and .NET's exit code 134 (f820, f821); the four nw tests f720, f742, f760, f761; ddc0f23 (the heap report sizes its mark bitmap after the workers park: the LifoBlockerNode exit-check flake, open item 6). Shift 3 was taken out of b2 (lead 080405): with integrate-next its t622 keeps 6 or 7 objects, varying by run, where shift 3 alone keeps 8 and integrate-next alone 0; design-lead-3 owns it. | Container runs, 4 shards each, both modes: default 976 passed, 3 failed (f144, fails on main; f449 and f451, new with dynamic-reflection, compile in 3.3-4.4 GB and pass alone at the documented 8 GB cap in both modes, OutOfMemory under a 3 GB shard cap); cycles 200/200 (impl-5-suites); threads 230/230 shipped and, with ddc0f23, checked (without it t035, t536, t537 hit the exit-check flake once each); default on 8957839c by impl-5-suites (0/2 shipped 610/0) and impl-5-oom (1/2: 370/1 both modes, f144), and default 0/2 checked on the landed tip here (608/1: f501, new with dynamic-reflection, OutOfMemory under the 3 GB shard cap; alone at 8 GB it passes, peak 5.9 GB RSS). bench-ab against main e76becf9, 5 interleaved runs of 5 rounds: every benchmark's median of 25 at or below main's (geomean of bests 0.974x; linked_list median 0.987x). frames-ab interleaved, 2 full and 3 churn/collections runs: medians and p99.9 within the rounds' spread, no new spike. Size: bench +2,166 B, frames +1,756 B (SyncTextWriter's Monitor, the runtime fixes). |
+| 2026-12-06 | work/json-quote 50faa665 (B1): the compiler writes JSON string literals with JsonQuote (JsonEncodedText) instead of the reflection-based JsonSerializer; WebBindingJs.Lit was the last caller, and it made the serializer's reflection reachable in the self-compile (r0 lowering 4,220 s, 678,079 late imports, 13.4 GB: the out-of-memory on every main self-compile since 979b0a6). With ba1d723e (tools/selfhost-il.mjs: a .NET install on another drive than the repository is copied next to the output). | VERIFY shards on 50faa665: default 0/2 588/0 and 1/2 343/1 (f144), threads 0/2 101/0 and 1/2 114/0 checked, 113/1 shipped (t292, fails on main), both modes; web-binding output byte-identical to main; GitHub selfhost.yml run 47625910770: self-compile 1,230 s, 22,049,727 B, hello and mix built by the self-hosted compiler byte-identical to the .NET build; impl-5-oom's container self-compile (with local keys): peak 6,621 MB, 23 min |
+| 2026-12-06 | work/integrate i5: the LINQ-in-a-loop fix (a call on a span local's address writes it only when it can; f586, f918), CoreCLR's Unix ANSI marshalling and field marshalling errors (f722-f724), hook E (work/shift-2-acyclic: owned depth and back fields, c900-c902; delegate pseudo-types still off), the renames c581-c583 to c900-c902 and f587 to f918, docs/GETTING-STARTED.md, CI for the web stack (web.yml, tools/web-checks.mjs), the README rewritten for users (links GETTING-STARTED; the self-hosted compiler 22-25x slower than NativeAOT-LLVM's wasm build of it, 3-4x the memory). | the run in "State on main"; tools/web-checks.mjs all passed; bench-ab against main bfd497f (5 rounds, best): geometric mean about 0.97x, no benchmark slower beyond round noise (list_sort 41.55 vs 41.13 ms); frames-ab interleaved main/i5 twice: medians and p99.9 equal or lower (tree p99.9 2.24/2.26 vs 2.40/2.48 ms), no new spike; bench module -708 B, frames -10 B |
 | 2026-12-06 | work/integrate: brotli (Brotli over libbrotli as a side module; needs Emscripten at framework build, else Brotli stays PlatformNotSupported), heapcheck-flake, finalizer-identity (SPEC 4.4: finalizer thread 1, main 2), port-a/b/c/d (231 of 233 old conformance programs), nw-gcroots, ci.yml (no CI on work/** pushes), the host writing output whole; and work/uaf-spans (spans and refs into a collection's storage keep the old storage; replaceable chains reloaded by callers; the keeper ring per thread), which replaces a7092221's returned-address keepers (those cost dictionary 1.8x and word_count 2x in bench-ab). Test fixes: f660 and t482 printed what .NET does not fix across OSes (thread ids; Math.Cbrt's last bit). | the run in "State on main"; bench-ab and frames-ab against main within main's own round-to-round noise |
 
 ## Open
@@ -57,15 +66,27 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    - Compile timeouts on the ComponentModel, Runtime and Text.Json library cases.
    - ImageSharp's WebP output: check it against 64-bit .NET.
    - Cases that need native libraries.
+   - 27 cases the extractor used to leave out (work/nw-extract: the RuntimeJit corpus, the complexity-growth programs
+     and the 10 emitted-IL fixtures) pass on linux-x64 except 4 emitted fixtures: rtti.rank-one-operations,
+     rtti.rank-one-zero-bound and rtti.rank-one-nonzero-address (rank-one `T[*]` arrays: CoreCLR makes an SZARRAY of
+     a zero-lower-bound one, and Address checks the exact element type), and rtti.member-handles (ldtoken of a method
+     or field and Method/FieldBase.GetXFromHandle: "The handle is invalid"). Their win-x86 oracle records are not
+     made yet (the netwasm-oracle workflow). Left out still: System.Net.Http.Desktop.Tests (an xUnit project over
+     NetWasm's own System.Net.Http sources).
 
-   `node tools/netwasm-triage.mjs` sorts the failures of the last run.
+   `node tools/netwasm-triage.mjs <results.json>` sorts the failures of a run (the suite's work directory, or the
+   netwasm workflow's artifacts).
 2. **Ported old-suite programs that fail.** 231 of tests/Conformance's 233 programs are ported into the IL tests
    (072_http and 145_size_hello are not). 20 of the ports are parked in tests/Il2Wasm.IL.Tests/PendingPrograms, which no
    suite runs, each with its cause in a PENDING line: make one pass, then move it to its suite's directory.
 3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
    mode is a measurement mode, not shipped.
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,
-   tests/Godot/*/README.md). Also open: MSBuild restore in the browser.
+   tests/Godot/*/README.md). Proof 5 on the IL front end (work/proof5, 2026-12-05): the stock Godot 4.7.2 .NET project
+   compiled by il2wasm from its project and played in the stock web template in headless Chromium, its engine-call log
+   equal to stock Godot .NET's (`node tools/proof5.mjs ci`). Still open for it: the build in the browser, a speed
+   comparison with NativeAOT, the error output's stack-trace details, the module's size (24 MB); its README lists them.
+   Also open: MSBuild restore in the browser.
 5. **Finalizer thread identity (SPEC 4.4)** is implemented (Boundary/FinalizerThread.cs, docs/MEMORY-IR.md 6.9; tests
    f660-f664, t660); ids as .NET 11's (finalizer 1, main 2; SPEC 4.4). Open: thread statics of shared canonical code are not exchanged; with
    threads, a finalizer that waits for a lock held by a thread waiting to run a finalizer waits for ever.
@@ -73,7 +94,8 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    pass) but not gone: under load (4 test processes on 4 cores) t035 checked reports a `LowLevelLifoSemaphore+LifoBlockerNode`
    unreachable in about 1 run of 6, on main before the merge as after it (t598 once too). Not yet diagnosed further.
 7. **The page's event loop, what is left** (host/README.md, "A page's main thread"):
-   - `tools/host-imports-check.mjs` and `tools/page-check.mjs` are not in CI (page-check needs Chromium and Playwright).
+   - The web checks run in CI's `web.yml` (tools/web-checks.mjs) from its merge on; its first run on a Windows runner is
+     the first run of these checks off Linux.
    - Pre-existing on main, Node's loop inside waits (a one-thread build where the main thread may block): a wait nested in a
      wait the loop runs (a continuation that waits, run from the wait of `HandleAsyncEntryPoint`) ends the outer wait with
      `ThreadInterruptedException` (both use the thread's one `WaitSubsystem.ThreadWaitInfo`). The page mode does not nest waits.
@@ -85,14 +107,32 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    `run-page.mjs` and `pageNet`, against the Node host). A one-thread build run where the main thread may block (plain Node without
    `--no-block`) has no completion path: the pump thread cannot start, so its first request throws
    `PlatformNotSupportedException`. Serving it would mean polling the completions inside EventLoop.Wait32's pump.
-
+9. **Frames of library methods have no method.** Lower/FrameMethods.cs maps the program's frames (and the [StackTraceHidden]
+   throwers' throw sites) to their methods, so StackFrame.GetMethod is null for a frame of a library method, and
+   Exception.TargetSite and Source are null and `<unknown>` for an exception a library method throws outside such a helper,
+   where .NET gives the method and "System.Private.CoreLib". Listing the library's frames costs a record per method on any
+   stack; measure before adding them. A frame of a static constructor has no method yet.
+10. **The self-hosted compiler's hang on hello since b2 (fixed forward: work/recheck-gate, impl-bisect, landed with b6;
+    main's selfhost.yml confirms it).** The cause was 76518ef1 in work/shift-2-runtime (merged as 2f9bc7fb; bisect: cbb3ba19
+    passes with hello 213.5 s and mix 611.5 s, 2f9bc7fb times out). Its DyingNote queued a failed top at every destruction
+    inside the top's tree, and DrainKills walked the compiler's whole live state each time (integrator's profile 194937).
+    Now a top whose drop check failed is walked again only after its number changes (NoteChecked; IL2WASM_NO_RECHECK_GATE=1
+    for the old behaviour; test c802). Still open: impl-bisect's inner bisect (205143) finds a second problem: up to
+    8111c017 (an earlier commit of the same branch), hello passes but mix does not finish in the step's 45 minutes (611 s
+    at cbb3ba19). Still open, for phase G: a top whose outside number is lowered many times is walked once per lowering,
+    O(lowerings x S); frames should measure it (lead 203958).
+11. **Known failures from batch b5 (C6, work/shift-2-main), fixed forward by impl-2-assembly:** f579 (fails in the
+    integrator's run of b5) and f564 (passed in that run; impl-2-assembly lists it).
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
 ## Build and check
 
-Requirements: .NET SDK 11, Node 24, and git. Measuring against NativeAOT needs the Emscripten SDK (`EMSDK`). The
-framework build fetches dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` (or `IL2WASM_CACHE`).
+Requirements: .NET SDK 11, Node 24, and git, on Windows or Linux (everything below runs on both; on Linux run the
+test runner as `Il2Wasm.IL.Tests` or `dotnet Il2Wasm.IL.Tests.dll`, with `DOTNET_ROOT` set if .NET is not installed
+system-wide). Measuring against NativeAOT needs the Emscripten SDK (`EMSDK`). The framework build fetches
+dotnet/runtime's sources into `%LOCALAPPDATA%/il2wasm` on Windows, `~/.local/share/il2wasm` on Linux (or
+`IL2WASM_CACHE`). It reads every source with LF line endings, so a CRLF checkout builds the same bytes.
 
 ```bash
 dotnet build il2wasm.sln -c Release
@@ -109,7 +149,7 @@ $T                               # everything except cycles and threads (also: a
 $T cycles                        # cycle groups (by name only)
 $T threads                       # threads (by name only; or one program: t023)
 IL2WASM_IL_CHECKED=1 $T          # checked build: freed memory poisoned, counts verified
-bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles, each under a memory cap
+bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles (memory cap on Windows)
 ```
 
 Other checks. The header of each tool says how to run it.
@@ -121,16 +161,23 @@ Other checks. The header of each tool says how to run it.
 | `tools/selfhost-il.mjs` | The self-hosted compiler's output against the .NET build's, byte for byte (docs/SELFHOST-IL.md has the recipe). |
 | `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages); host-imports-check also runs the probe as on a page's main thread (`host/run.mjs --no-block`). |
 | `tools/page-check.mjs` | A module with one thread on a real Chromium page's main thread (`host/web/run-page.mjs`), through Playwright. |
-| `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
-| `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
+| `tools/determinism.sh` | The framework and module hashes. Run it twice on each machine and compare; CI compares Linux with Windows. |
+| `tools/watch-run.mjs` | Runs a command under a time cap and, on Windows, a memory cap. gate-il.sh uses it. |
 | `tools/net-test-server.mjs`, `tools/web-net-check.mjs` | The local HTTP and WebSocket server of the network tests (the IL test runner starts it for f240 to f243), and the browser host's network in a headless Chromium: modules' output against the Node host's (a one-thread module on the page's own thread against `--no-block`), and the page-thread imports. |
+| `tools/web-checks.mjs` | The web stack's checks in one run: host-imports-check, page-check, web-bindings-check, web-bindings-page-check, and web-net-check on f240 (threaded and with one thread) and f241. Needs Playwright's Chromium. About 6 minutes. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
+| `tools/upstream-report.mjs` | Regenerates docs/UPSTREAM.md (what il2wasm changes in dotnet/runtime's sources). Needs Mono's CoreLib sources checked out (its header says how); rerun when a manifest under `src/Il2Wasm/Upstream` changes. |
 
 Every suite runs on GitHub; the desk runs single programs only.
 - `ci.yml` (push to main, pull requests, by hand): the retired check, then the IL tests sharded over 12 runners
-  (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
+  (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs, all on
+  ubuntu-latest; and `determinism`, which builds the same programs on Linux and Windows and compares the hashes (the
+  step summary has the table, the artifacts the modules). Linux jobs set up in 55-90 s against Windows' 90-145 s, and
+  the shards ran about 10% faster (2232 s against 2475 s over five shards, with ±30% noise per shard either way).
   The account runs ~20 jobs at once (GitHub Free), so a work/** push runs nothing: agents run the suites in their cloud
   containers and run `gh workflow run ci.yml --ref <branch>` once, before a merge. Documentation-only pushes run nothing.
+- `web.yml` (the same triggers as ci.yml): `tools/web-checks.mjs` on one Windows runner, with Playwright's Chromium.
+  A branch that changes only the web side can run it alone once it is on main (`gh workflow run web.yml --ref <branch>`).
 - `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
   win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
 - `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
@@ -138,7 +185,7 @@ Every suite runs on GitHub; the desk runs single programs only.
   The table goes to the step summary, the JSON to the artifacts.
 - `selfhost.yml` (push to main, or by hand): il2wasm compiles itself; the self-hosted module must compile the samples
   (tools/selfhost-il/Samples) to the .NET build's bytes.
-- `probe.yml` (by hand): a few test programs by prefix, `-f programs="f223 t035" [-f checked=true] [-f repeat=20]
+- `probe.yml` (by hand, on Linux; `-f os=windows-latest` for Windows): a few test programs by prefix, `-f programs="f223 t035" [-f checked=true] [-f repeat=20]
   [-f env="KEY=VALUE"]`, without a local build.
 - `netwasm-oracle.yml` (by hand) records the NetWasm oracle under linux-x64.
 
@@ -187,7 +234,7 @@ These are standing decisions. Follow them unless the owner changes them.
   rather than reinventing it. Only the memory model is original.
 - **No special treatment** for any module. Embedders restrict what a module can do in their own host. A P/Invoke with
   no wasm library becomes a DllNotFoundException at run time plus a build warning (SPEC 8).
-- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7.3).
+- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7).
 - **Speed:** about 5% slower than NativeAOT on average is acceptable. Frame spikes are not. Measure time per phase
   before changing code for speed.
 - **Threads** must be faster than no threads, and load flakes and hangs are bugs.

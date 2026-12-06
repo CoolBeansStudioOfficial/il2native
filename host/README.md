@@ -12,7 +12,7 @@ this repository:
 | Node | `run.mjs` (entry), `engine.mjs`, `fs.mjs`, `http.mjs` + `io.mjs` (+ `io-core.mjs`), `spawner.mjs` + `worker.mjs` | console, time, files (a directory of the machine as `/`), HTTP and WebSockets (Node's fetch and WebSocket), threads |
 | Browser | `web/run-module.mjs` (page), `web/module-worker.mjs`, `web/il2wasm-web.mjs`, `web/io-worker.mjs` (+ `io-core.mjs`), `web/vfs.mjs`, `web/server.mjs` | console, time, files in memory (packs), threads from a fixed pool, HTTP and WebSockets (the page's fetch and WebSocket; for a module on the page's own thread, see below) |
 | Browser page's main thread | `web/run-page.mjs`, `web/il2wasm-web.mjs` | a module with one thread driven by the page's event loop (below); console, time, the packages' host imports, HTTP and WebSockets (the page's fetch and WebSocket, `pageNet`) |
-| Godot | `godot-bridge.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | the `godot.*` imports (GodotSharp's `NativeFuncs`) |
+| Godot | `godot-bridge.mjs` + `table.mjs` with `godot-replay.mjs` (no engine) or `web/godot-web.mjs` (stock web export) | stock GodotSharp's engine functions, handed to the game's `godotsharp_game_main_init` as a table of function pointers (tests/Godot/proof5_hello2d/README.md) |
 
 ## Threads: never start a thread from a busy worker
 
@@ -130,6 +130,5 @@ except the paths its command line names and those it wrote, which the entry read
 of a module that started a thread, has a file open, moved its working directory or used HTTP or a WebSocket.
 What is written is the memory as the entry left it, so after a large program the snapshot is large;
 `IL2WASM_SNAPSHOT_KEEP=1` never writes one that holds again (one made with a small program stays small).
-`IL2WASM_SNAPSHOT_WHY=1` says what was done; `tools/snapshot-check.sh` proves each rule; `tools/selfsnap.mjs` compares
-the compiler's modules on a snapshot with the .NET-hosted compiler's and times them. `IL2WASM_REPEAT=n` calls the
-entry n times in one instance (what an embedder that keeps the module pays for a later call).
+`IL2WASM_SNAPSHOT_WHY=1` says on stderr why a snapshot was not used and what was written. `IL2WASM_REPEAT=n` calls
+the entry n times in one instance (what an embedder that keeps the module pays for a later call).

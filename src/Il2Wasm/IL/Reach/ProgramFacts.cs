@@ -151,6 +151,7 @@ public sealed class ProgramFacts : ISccpOracle
         foreach (var t in sum.TypeObjects) TypeObjects.Add(t);
         foreach (var fm in sum.FunctionPointers) MarkIndirect(fm);
         foreach (var t in sum.ArrayElementTypes) ArrayElementTypes.Add(t);
+        foreach (var t in sum.EmitTypes) EmitTypes.Add(t);
         ArrayElementUnknown |= sum.ArrayElementUnknown;
         foreach (var t in sum.AttributeQueryTargets) AttributeQueryTargets.Add(t);
         foreach (var t in sum.AttributeQueryTypes) AttributeQueryTypes.Add(t);
@@ -186,6 +187,8 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The types code that can run makes arrays of at run time, by name (typeof straight into
     /// Array.CreateInstance or MakeArrayType).</summary>
     public readonly HashSet<TypeDesc> ArrayElementTypes = [];
+    /// <summary>The types code that can run names into a DynamicMethod's IL (Summary.EmitTypes): arrays and boxes of them are made at run time.</summary>
+    public readonly HashSet<TypeDesc> EmitTypes = [];
     /// <summary>Code that can run makes an array of a Type that is not a typeof (Array.CreateInstance, MakeArrayType): the element type may be any.</summary>
     public bool ArrayElementUnknown;
     /// <summary>The Type objects the code that can run asks attributes of (the first argument of a query), and the
@@ -346,6 +349,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects; IL2WASM_NO_TYPE_OBJECTS=1: not).</summary>
     static Val? TypeObjectCall(MethodDesc m, Val[] args)
     {
+        if (!Sccp.s_noTypeObjects && GetTypeOfConstantName(m, args) is { } named) return named;
         if (Sccp.s_noTypeObjects || args.Length != 1 || m.Signature.Length != 0 || m.Signature.IsStatic) return null;
         if (m.OwningType is not MetadataType ot) return null;
         string owner = ot.GetNamespace() + "." + ot.GetName();
@@ -361,6 +365,32 @@ public sealed class ProgramFacts : ISccpOracle
                 _ => null,
             };
         return null;
+    }
+
+    /// <summary>Type.GetType(name[, throwOnError[, ignoreCase]]) of a constant name that names a type (FlowBuilder.FindType, the
+    /// rule the type flow names it by, which makes it a type the program can ask for): that type's Type object, as the runtime's
+    /// lookup (TypeInfo.GetTypeByName) would give it; the call has no other effect when it finds the type, so it goes, and with it
+    /// the runtime's parser when no other call needs it. Not for a name ignoring case (two types may differ only in case: the
+    /// runtime's table picks), nor for a by-ref or pointer type (no type object of its own here) or a generic instance (whose reflection data only the runtime's call makes), nor a name it finds nothing for
+    /// (null or a TypeLoadException: the runtime's call).</summary>
+    static Val? GetTypeOfConstantName(MethodDesc m, Val[] args)
+    {
+        if (!m.Signature.IsStatic || m.Signature.Length is < 1 or > 3 || args.Length != m.Signature.Length || !m.Signature[0].IsString || m.GetName() != "GetType"
+            || m.OwningType is not MetadataType o || o.GetName() != "Type" || o.GetNamespace() != "System") return null;
+        for (int i = 1; i < m.Signature.Length; i++) if (!m.Signature[i].IsWellKnownType(Internal.TypeSystem.WellKnownType.Boolean)) return null;
+        if (args[0].Obj is not string name) return null;
+        if (m.Signature.Length == 3 && !(args[2].IsConst && args[2].V == 0)) return null;
+        if (FlowBuilder.FindType(m.Context, name) is not { } t || t.IsByRef || t.IsPointer || t.IsFunctionPointer
+            || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || ContainsByRefOrPointer(t)) return null;
+        return Val.Object(t, null);
+
+        // (a by-ref or a pointer anywhere, or a generic instance: an instance a name gives may be one the program never makes,
+        // whose type object has no reflection data of its own here (its name, its arguments); the runtime's call makes it whole)
+        static bool ContainsByRefOrPointer(TypeDesc t)
+        {
+            if (t is Internal.TypeSystem.ParameterizedType p) return p.IsByRef || p.IsPointer || ContainsByRefOrPointer(p.ParameterType);
+            return t.HasInstantiation;
+        }
     }
 
     static (string? Ns, string Name, string Full)? PlainName(MetadataType t)

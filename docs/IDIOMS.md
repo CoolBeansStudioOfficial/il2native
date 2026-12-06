@@ -3,8 +3,8 @@
 An idiom rule rewrites a shape of IL whose meaning under a tracing collector would be lost under counting. It is
 matched on the operations and types of the IL, never on the name of a library method, and it never changes a library's
 IL: the same rule serves any language that compiles to IL. Rules live in `Memory/Idioms.cs`; each has a switch that
-turns it off (`IL2WASM_NO_<RULE>`) and a break twin that makes the behaviour it prevents come back, so a test can see
-it fail. A rule runs as the importer ends (`Importer.Run` calls `Idioms.Apply`), so the solver, the plan and the
+turns it off (`IL2WASM_NO_<RULE>`); the weak-target rule also has a break twin that makes the behaviour it prevents
+come back, so a test can see it fail. A rule runs as the importer ends (`Importer.Run` calls `Idioms.Apply`), so the solver, the plan and the
 inliner see ordinary code: a variable, a store, a call.
 
 ## Weak targets (`IL2WASM_NO_WEAK_IDIOM`, `IL2WASM_WEAK_IDIOM_BREAK`)

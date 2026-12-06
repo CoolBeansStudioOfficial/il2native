@@ -66,6 +66,7 @@ sealed partial class FunctionLowering
         _frameSize = (_frameSize + 15) & ~15;
         if (body.UsesLocAlloc && _frameSize == 0) _frameSize = 16;
         if (_frameSize > 0) { _fb = E.AddLocal(ValType.I32); _spEntry = E.AddLocal(ValType.I32); }
+        if (body.UsesLocAlloc && _frameSize > 0) _spLive = E.AddLocal(ValType.I32);
         // (no frame, but handlers: the stack pointer at entry, which a catch puts back, RestoreFrame)
         else if (body.Regions.Count > 1 && !NoSpAtCatch) _spEntry = E.AddLocal(ValType.I32);
     }
@@ -86,6 +87,9 @@ sealed partial class FunctionLowering
     bool _frameBaseEscapes;
     /// <summary>The stack pointer on entry (a frame, or handlers): the frame is given back by setting it again.</summary>
     int _spEntry = -1;
+    /// <summary>A function with stackalloc: the stack pointer below its last one, which a catch puts back (the memory
+    /// stackalloc gave lives until the method returns, ECMA-335 III.3.47, a catch included).</summary>
+    int _spLive = -1;
 
     readonly Dictionary<Node, int> _slot = new();
     readonly Dictionary<(Node, int), int> _argSlot = new();
@@ -231,7 +235,8 @@ sealed partial class FunctionLowering
         // (a handler around the body when the function holds counts an exception must let go; a frame alone is put
         // back where the exception is caught: RestoreFrame)
         FindGcRegions();
-        bool hasRefs = _own.CountedValues.Count > 0 || _frameObjOrder.Count > 0 || _gcRegions.Count > 0
+        FindUnwindFree();
+        bool hasRefs = _own.CountedValues.Any(v => !IsUnwindFree(v)) || _frameObjOrder.Count > 0 || _gcRegions.Count > 0
             || _body.Vars.Any(v => v.Kind == VK.Ref || v.Kind == VK.Struct && v.ArgIndex < 0 && Kinds.Counted(v.Type))
             || _fb >= 0 && NoSpAtCatch
             || !s_noArgCopyUnwind && _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
@@ -240,6 +245,7 @@ sealed partial class FunctionLowering
             // (the shape the back end's frame promotion knows: Wasm/FrameSlots.cs)
             E.GGet(C.StackPointer); E.Tee(_spEntry); E.I32(_frameSize); E.Op(WOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
             E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Emit(WOp.MemoryFill);
+            if (_spLive >= 0) { E.Get(_fb); E.Set(_spLive); }
         }
         else if (_spEntry >= 0) { E.GGet(C.StackPointer); E.Set(_spEntry); }
         // (pre-create the locals of the reference values: the cleanup below names them all)
@@ -267,9 +273,9 @@ sealed partial class FunctionLowering
             foreach (var v in _own.CountedValues)
             {
                 // (a borrowed value holds no count; a frame object's children go below)
-                if (!Holds(v) || _frameObj.ContainsKey(v)) continue;
+                if (!Holds(v) || _frameObj.ContainsKey(v) || IsUnwindFree(v)) continue;
                 if (v.Kind == VK.Struct) { Rc(v, RcCategory.Unwind); Get(v); StructCounts(v.Type!, false); }
-                else if (_local.TryGetValue(v, out int l)) { Rc(v, RcCategory.Unwind); E.Get(l); E.Call(ReleaseFn(v)); }
+                else if (!CountElided(v) && _local.TryGetValue(v, out int l)) { Rc(v, RcCategory.Unwind); E.Get(l); E.Call(ReleaseFn(v)); }
             }
             foreach (var fo in _frameObjOrder) FrameDrop(fo);
             // (the copies of the struct arguments of the calls: the callee reads them, the caller owns their counts and lets them go after
@@ -431,7 +437,7 @@ sealed partial class FunctionLowering
                     E.Get(rb); Get(n.A[0]); E.I32(SizeOfStruct(n.A[0].Type!)); E.Emit(WOp.MemoryCopy);
                     if (Kinds.Counted(n.A[0].Type!) && !borrowed) { if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Result); E.Get(rb); StructCounts(n.A[0].Type!, true); } }
                 }
-                else if (n.A.Length > 0) { Get(n.A[0]); if (n.A[0].Kind == VK.Ref && (n.Moves & 1) == 0 && !borrowed) { Rc(n, RcCategory.Result); E.Call(RetainFn(n.A[0])); } if ((n.Moves & 1) != 0) Clear(n.A[0]); }
+                else if (n.A.Length > 0) { Get(n.A[0]); if (n.A[0].Kind == VK.Ref && (n.Moves & 1) == 0 && !borrowed) { CountRetain(n, RcCategory.Result, n.A[0]); } if ((n.Moves & 1) != 0) Clear(n.A[0]); }
             }
                 ReleaseVars();
                 PopFrame();
@@ -439,6 +445,8 @@ sealed partial class FunctionLowering
                 return;
             case Opc.Throw:
                 // il-runtime: throw null is a NullReferenceException; the trace and the first pass (Filters.cs)
+                // (a throw in a method traces hide notes the method, for Exception.TargetSite: FrameMethods.cs)
+                if (C.ThrowSiteNote(n.Inl?.Method ?? _body.Method) is int note and > 0) { E.I32(note); E.GSet(C.ThrowSiteGlobal); }
                 Get(n.A[0]); E.Call(C.Rt.NonNull); E.Call(C.ThrowHook);
                 Get(n.A[0]);
                 if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Generic); E.Call(C.Rt.Retain); }
@@ -447,6 +455,8 @@ sealed partial class FunctionLowering
             case Opc.Rethrow:
             {
                 var h = Enclosing(b.Region, RegionKind.Catch) ?? throw new InvalidProgramException("rethrow outside a catch");
+                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw)
+                if (Ir.Constants.FirstChance && C.RaiseFirstChanceFn is { } fc) { E.Get(_handlerLocals[h].obj); E.Call(fc); }
                 // il-runtime: a rethrow's first pass (Filters.cs)
                 E.Get(_handlerLocals[h].obj); E.Call(C.FirstPass);
                 E.I32(0); E.Set(_handlerLocals[h].obj); // (its count goes on with the exception)
@@ -492,7 +502,7 @@ sealed partial class FunctionLowering
             var v = phi.A[pi];
             Get(v);
             // (a borrowed phi, its inputs borrows of one path: no count)
-            if (v.Kind == VK.Ref && !_own.PhiMoves.Contains((phi, pi)) && Holds(phi)) { Rc(phi, RcCategory.Phi); E.Call(RetainFn(v)); }
+            if (v.Kind == VK.Ref && !_own.PhiMoves.Contains((phi, pi)) && Holds(phi)) { CountRetain(phi, RcCategory.Phi, v); }
         }
         foreach (var phi in s.Phis) if (phi.Kind != VK.Struct && _own.PhiMoves.Contains((phi, pi))) Clear(phi.A[pi]);
         for (int i = s.Phis.Count - 1; i >= 0; i--) if (s.Phis[i].Kind != VK.Struct) Set(s.Phis[i]);
@@ -501,8 +511,13 @@ sealed partial class FunctionLowering
     void Clear(Node v)
     {
         if (v.Kind == VK.Struct) { Get(v); E.I32(0); E.I32(SizeOfStruct(v.Type!)); E.Emit(WOp.MemoryFill); return; }
-        if (v.Kind == VK.Ref && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr)) { E.I32(0); E.Set(L(v)); }
+        if (v.Kind == VK.Ref && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr) && !IsUnwindFree(v)) { E.I32(0); E.Set(L(v)); }
     }
+
+    partial void FindUnwindFree();
+    /// <summary>v's count is never held at an operation that can throw (shift 2, FunctionLowering.Plan.cs).</summary>
+    partial void UnwindFree(Node v, ref bool free);
+    bool IsUnwindFree(Node v) { bool f = false; UnwindFree(v, ref f); return f; }
 
     // ---- GC-reported frame memory
     // (an idiom of the runtime's own code: `new GCFrameRegistration(p, n, areByRefs: false)` declares n object
@@ -650,7 +665,8 @@ sealed partial class FunctionLowering
                     E.Get(obj); E.Call(C.IsInstFn(h.CatchType)); E.If(); open = true;
                 }
                 // il-runtime: the catch took it: the exception's trace ends at this frame (DebugInfo.cs)
-                E.Get(obj); E.Call(C.OnCatchFn);
+                // (in an async method's MoveNext: it ends at an async frame, after which .NET's trace writes no "End of stack trace" line)
+                E.Get(obj); E.Call(IlCompiler.IsAsyncStateMachineMethod(_body.Method) ? C.OnAsyncCatchFn : C.OnCatchFn);
                 // il-runtime: an exception out of the handler lets the one in flight go (a rethrow hands it on)
                 {
                     int hx = E.AddLocal(ValType.ExnRef);
@@ -706,7 +722,8 @@ sealed partial class FunctionLowering
     void RestoreFrame()
     {
         if (SpAtCatchBreak) return;
-        if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
+        if (_spLive >= 0) { E.Get(_spLive); E.GSet(C.StackPointer); }
+        else if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
         else if (_spEntry >= 0) { E.Get(_spEntry); E.GSet(C.StackPointer); }
     }
 
@@ -738,6 +755,18 @@ sealed partial class FunctionLowering
         return null;
     }
 
+    /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
+    partial void LowerUniversal(Node n, ref bool done);
+    /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
+    /// when it emitted the call itself.</summary>
+    partial void MdNew(Node n, ArrayType mat, int rank, ref bool done);
+    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): sets put when the store at site is a handoff's put, so
+    /// that an initializing store goes through StoreRefLocked's exchange too. Without an implementation nothing changes.</summary>
+    partial void HandoffPut(Node site, ref bool put);
+    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): may replace the direct callee f of call n of m with a
+    /// function of the same signature (the moving wrapper at a MoveTake site). Without an implementation nothing changes.</summary>
+    partial void HandoffCallee(Node n, MethodDesc m, ref WasmFunction f);
+
     void EmitOp(Node n)
     {
         if (_gcRegions.Count > 0) RegisterGcRegion(n);
@@ -754,7 +783,7 @@ sealed partial class FunctionLowering
             case Opc.Arg: case Opc.Phi: return;
             case Opc.Const: return; // (materialised where used)
             case Opc.LdNull: E.I32(0); Set(n); return;
-            case Opc.LdStr: E.I32Addr(C.StringLiteral((string)n.X!)); Set(n); return;
+            case Opc.LdStr: E.I32Addr(n.I == Importer.LdStrLiteral ? C.IlLiteral((string)n.X!) : C.StringLiteral((string)n.X!)); Set(n); return;
             case Opc.Retain or Opc.Release when Kind(n) == CountKind.Elided: return;
             case Opc.Retain when n.A[0].Kind == VK.Struct: Rc(n, RcCategory.Naive); Get(n.A[0]); StructCounts(n.A[0].Type!, true); return;
             case Opc.Release when n.A[0].Kind == VK.Struct: Rc(n, RcCategory.Naive); Get(n.A[0]); StructCounts(n.A[0].Type!, false); Clear(n.A[0]); return;
@@ -763,6 +792,12 @@ sealed partial class FunctionLowering
                 if (n.A[0].Op is Opc.LdStr or Opc.LdNull) return;
                 // (a frame object's last use: its children go and its slot is emptied, 2.3)
                 if (_frameObj.ContainsKey(n.A[0])) { Rc(n, RcCategory.Naive); FrameDrop(n.A[0]); E.I32(0); E.Set(L(n.A[0])); return; }
+                if (IsUnwindFree(n.A[0]))
+                {
+                    // (a handler's entry releases what its try may hold; an exception never finds this value holding a count)
+                    if (_own.Categories[n] == RcCategory.Unwind) return;
+                    Rc(n, RcCategory.Naive); Get(n.A[0]); E.Call(ReleaseFn(n.A[0])); return;
+                }
                 Rc(n, RcCategory.Naive); Get(n.A[0]); E.Call(ReleaseFn(n.A[0])); E.I32(0); E.Set(L(n.A[0])); return;
             case Opc.CatchVal:
             {
@@ -812,6 +847,7 @@ sealed partial class FunctionLowering
                 int sz = Temp(ValType.I32);
                 Get(n.A[0]); E.I32(15); E.Op(WOp.I32Add); E.I32(-16); E.Op(WOp.I32And); E.Set(sz);
                 E.GGet(C.StackPointer); E.Get(sz); E.Op(WOp.I32Sub); E.GSet(C.StackPointer);
+                if (_spLive >= 0) { E.GGet(C.StackPointer); E.Set(_spLive); }
                 E.GGet(C.StackPointer); E.I32(0); E.Get(sz); E.Emit(WOp.MemoryFill);
                 E.GGet(C.StackPointer); Set(n);
                 return;
@@ -900,7 +936,7 @@ sealed partial class FunctionLowering
             }
             case Opc.VarLd:
                 VarGet((int)n.I);
-                if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(RetainFn(n)); }
+                if (n.Kind == VK.Ref && LoadRetains(n)) { CountRetain(n, LoadCategory(n), n); }
                 Set(n);
                 return;
             case Opc.VarSt:
@@ -913,7 +949,7 @@ sealed partial class FunctionLowering
                     bool oldGoes = OldReleased(n);
                     int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
                     if (oldGoes) { VarGet(vi); E.Set(old); }
-                    Get(n.A[0]); if ((n.Moves & 1) == 0) { Rc(n, RcCategory.StoreRetain); E.Call(RetainFn(n.A[0])); } VarSet(vi);
+                    Get(n.A[0]); if ((n.Moves & 1) == 0) { CountRetain(n, RcCategory.StoreRetain, n.A[0]); } VarSet(vi);
                     if (oldGoes) { Rc(n, RcCategory.StoreOld); E.Get(old); E.Call(ReleaseVarFn(vi)); }
                     MovedOut(n);
                 }
@@ -1121,9 +1157,9 @@ sealed partial class FunctionLowering
             // (a cast to Nullable<T> is one to T: a Nullable's box is its value's)
             case Opc.CastClass:
                 // (a cast to __Canon, a type argument of shared code: any reference, as NativeAOT's casting helper has it)
-                Get(n.A[0]); if (NonNullable((TypeDesc)n.X!) is not CanonBaseType) E.Call(C.CastFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); } Set(n); return;
+                Get(n.A[0]); if (NonNullable((TypeDesc)n.X!) is not CanonBaseType) E.Call(C.CastFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { CountRetain(n, RcCategory.Generic, n); } Set(n); return;
             case Opc.IsInst:
-                Get(n.A[0]); if (NonNullable((TypeDesc)n.X!) is not CanonBaseType) E.Call(C.IsInstFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { Rc(n, RcCategory.Generic); E.Call(RetainFn(n)); } Set(n); return;
+                Get(n.A[0]); if (NonNullable((TypeDesc)n.X!) is not CanonBaseType) E.Call(C.IsInstFn(NonNullable((TypeDesc)n.X!))); if (LoadRetains(n)) { CountRetain(n, RcCategory.Generic, n); } Set(n); return;
             case Opc.Box when ((TypeDesc)n.X!).IsNullable:
             {
                 // a Nullable<T> boxes as its value (a T's box), or as null when it has none (ECMA-335 III.4.1)
@@ -1273,10 +1309,12 @@ sealed partial class FunctionLowering
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             // (threads: an exchange under the place's lock, FunctionLowering.Threads.cs)
-            if (oldGoes && StoreRefLocked(addr, offset, v, moved, site)) return;
+            // (shift 3, a handoff's put on an initializing store also goes through the exchange: Lower/Handoffs.cs)
+            bool hput = false; HandoffPut(site, ref hput);
+            if ((oldGoes || hput) && StoreRefLocked(addr, offset, v, moved, site)) return;
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
             if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
-            E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); } E.Store(WOp.I32Store, offset);
+            E.Get(addr); Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v); } E.Store(WOp.I32Store, offset);
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(ReleaseOldFn(site, t)); }
         }
         else { E.Get(addr); Get(v); if (!VolatileStore(site, t, offset)) Store(t, offset); } // (volatile.: FunctionLowering.Threads.cs)
@@ -1289,7 +1327,7 @@ sealed partial class FunctionLowering
         bool oldGoes = OldReleased(site);
         int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
         if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
-        E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
+        E.Get(addr); Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v, store: true); } E.Store(WOp.I32Store, offset);
         E.Get(addr); E.Get(addr); E.Load(WOp.I32Load, offset); E.I32(upOff); E.Call(C.PartAttachFn);
         if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(addr); E.Get(old); E.I32(upOff); E.Call(C.PartDetachFn); }
     }
@@ -1301,7 +1339,7 @@ sealed partial class FunctionLowering
         bool oldGoes = OldReleased(site);
         int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
         if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
-        E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Store(WOp.I32Store, offset);
+        E.Get(addr); Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v, store: true); } E.Store(WOp.I32Store, offset);
         // (a list made here and moved in, count 1: attached, the slot's reference not counted, by the constant)
         if (moved && v.Op == Opc.NewObj)
         {
@@ -1325,7 +1363,7 @@ sealed partial class FunctionLowering
     void StoreUpField(int addr, int offset, Node v, bool moved, Node site, int slotOff)
     {
         int val = E.AddLocal(ValType.I32);
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Set(val);
+        Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v, store: true); } E.Set(val);
         if (OldReleased(site)) Rc(site, RcCategory.StoreOld);
         E.Get(addr); E.I32(offset); E.Get(val); E.I32(slotOff); E.Call(C.UpStoreFn);
     }
@@ -1346,7 +1384,7 @@ sealed partial class FunctionLowering
         int val = E.AddLocal(ValType.I32), old = E.AddLocal(ValType.I32);
         void Slot() { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } }
         void Container() => Get(site.A[0]);
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(StoreRetainFn(v)); } E.Set(val);
+        Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v, store: true); } E.Set(val);
         bool oldGoes = OldReleased(site);
         // The store's own first question, without a call (IL2WASM_NO_INLINE_LINKS=1: always the call):
         // - Fresh (the container proven fresh here): while the container is a plain object (a count above 0) and the
@@ -1359,7 +1397,11 @@ sealed partial class FunctionLowering
         // The plain way's old value is a plain container's, a plain counted reference (Rt.ArenaUnlinkFresh's first
         // case). Otherwise the fallback's link and unlink, as before.
         bool owned = gk == StoreKind.Link && Holds(site.A[0]) && site.A[0].Op is not (Opc.Const or Opc.LdNull);
-        if (!s_noInlineLinks && !IlCompiler.ThreadBuild && (gk == StoreKind.Fresh || owned))
+        // (threads: a container of a group no other thread can reach, Lower/LocalGroups.cs: its store is the unthreaded build's,
+        // the first question inline and the link and unlink without a lock, Rt.ArenaLinkLocal)
+        bool local = false;
+        LocalGroupStore(site, gk, ref local);
+        if (!s_noInlineLinks && (!IlCompiler.ThreadBuild || local && !IlCompiler.NoLocalInline) && (gk == StoreKind.Fresh || owned))
         {
             Container(); E.Load(WOp.I32Load); E.I32(owned ? 1 : 0); E.Op(owned ? WOp.I32Eq : WOp.I32GtS);
             E.Get(val); Container(); E.Op(WOp.I32Ne); E.Op(WOp.I32And);
@@ -1368,18 +1410,19 @@ sealed partial class FunctionLowering
             E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
             if (oldGoes) { Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release); }
             E.Else();
-            E.Get(val); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaLinkFn); E.Set(val);
+            E.Get(val); Container(); if (element) E.I32(0); else Slot(); E.Call(local ? C.ArenaLinkLocalFn : C.ArenaLinkFn); E.Set(val);
             if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); } else E.I32(0);
             E.Set(old);
             E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset);
-            E.Get(old); Container(); if (element) E.I32(0); else Slot(); E.Call(C.ArenaUnlinkFn);
+            E.Get(old); Container(); if (element) E.I32(0); else Slot(); E.Call(local ? C.ArenaUnlinkLocalFn : C.ArenaUnlinkFn);
             E.End();
             return;
         }
         // (threads: the link, the exchange and the unlink one step, the store's region: FunctionLowering.Threads.cs)
-        int took = StoreRegionEnter(addr, offset, site, gk);
+        // (a local store has no region: no other thread reaches its container, so the exchange is a plain one)
+        int took = local ? -2 : StoreRegionEnter(addr, offset, site, gk);
         E.Get(val);
-        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaLinkFreshFn : C.ArenaLinkFn); }
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? (local ? C.ArenaLinkFreshLocalFn : C.ArenaLinkFreshFn) : (local ? C.ArenaLinkLocalFn : C.ArenaLinkFn)); }
         else { Slot(); E.Call(C.LinkAtFn); }
         E.Set(val);
         if (oldGoes && IlCompiler.ThreadBuild) { StoreRegionExchange(addr, offset, val, took); E.Set(old); }
@@ -1391,11 +1434,13 @@ sealed partial class FunctionLowering
         }
         if (oldGoes) Rc(site, RcCategory.StoreOld);
         E.Get(old);
-        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? C.ArenaUnlinkFreshFn : C.ArenaUnlinkFn); }
+        if (gk is StoreKind.Link or StoreKind.Fresh) { Container(); if (element) E.I32(0); else Slot(); E.Call(gk == StoreKind.Fresh ? (local ? C.ArenaUnlinkFreshLocalFn : C.ArenaUnlinkFreshFn) : (local ? C.ArenaUnlinkLocalFn : C.ArenaUnlinkFn)); }
         else { Slot(); E.Call(C.UnlinkAtFn); }
         StoreRegionExit(took);
     }
     static readonly bool s_noInlineLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_INLINE_LINKS") == "1";
+    /// <summary>Shift 2's hook (Lower/LocalGroups.cs): the store's container is in a group no other thread can reach.</summary>
+    partial void LocalGroupStore(Node site, StoreKind gk, ref bool local);
 
     static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2WASM_NO_CONST_DIV") == "1";
 
@@ -1560,7 +1605,14 @@ sealed partial class FunctionLowering
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
         if (rdCall) RdStaticCallContext(n);
-        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
+        if (kind == CallKind.Direct)
+        {
+            // (shift 3, a call at a MoveTake site goes to a moving wrapper with the callee's signature: Lower/Handoffs.cs)
+            var f = Direct(n, m);
+            HandoffCallee(n, m, ref f);
+            E.Call(f);
+        }
+        else E.Call(GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);
@@ -1637,7 +1689,7 @@ sealed partial class FunctionLowering
             if (a.Kind != VK.Struct)
             {
                 Get(a);
-                if (a.Kind == VK.Ref && Conv(n, i) == ArgConv.KeepAlive && !ArgMoves(n, i)) { Rc(n, RcCategory.OwnedConvention); E.Call(RetainFn(a)); }
+                if (a.Kind == VK.Ref && Conv(n, i) == ArgConv.KeepAlive && !ArgMoves(n, i)) { CountRetain(n, RcCategory.OwnedConvention, a); }
                 continue;
             }
             int off = _argSlot[(n, i)];
@@ -1711,7 +1763,7 @@ sealed partial class FunctionLowering
                 E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.Op(WOp.Unreachable);
                 return;
             }
-            if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn)
+            if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn && !IlCompiler.IsOpenInstanceDelegate(fm0, t))
             {
                 Get(n.A[0]); E.Op(WOp.I32Eqz); E.If(); E.Call(C.DelegateNullThis()); E.End();
             }
@@ -1736,7 +1788,7 @@ sealed partial class FunctionLowering
             }
             else
             {
-                E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { Rc(n, RcCategory.StoreRetain); E.Call(StoreRetainFn(target)); } E.Store(WOp.I32Store, tOff);
+                E.Get(L(n)); Get(target); if (target.Kind == VK.Ref && !tMoves) { CountRetain(n, RcCategory.StoreRetain, target, store: true); } E.Store(WOp.I32Store, tOff);
             }
             if (tMoves) Clear(target);
             var fm = (MethodDesc)n.A[1].X!;

@@ -31,11 +31,18 @@ namespace Internal.IL
             return new EcmaMethodIL(method, rva);
         }
 
+        // (IL2WASM_NO_SYNCHRONIZED=1, a measurement switch only, it changes behaviour: the bodies are left as they are)
+        private static readonly bool s_noSynchronized = Environment.GetEnvironmentVariable("IL2WASM_NO_SYNCHRONIZED") == "1";
+
         private EcmaMethodIL(EcmaMethod method, int rva)
         {
             _method = method;
             _module = method.Module;
             _methodBody = _module.PEReader.GetMethodBody(rva);
+            // (il2wasm: a synchronized method's body takes its lock: EcmaMethodIL.Synchronized.cs; .NET refuses one in a
+            // value type with a TypeLoadException, which il2wasm does not raise: its body is left as it is)
+            if (method.IsSynchronized && !method.OwningType.IsValueType && !s_noSynchronized)
+                Synchronize();
         }
 
         public EcmaModule Module
@@ -75,7 +82,7 @@ namespace Internal.IL
         {
             get
             {
-                return _methodBody.MaxStack;
+                return _synthetic != null ? _maxStack : _methodBody.MaxStack;
             }
         }
 
@@ -134,6 +141,9 @@ namespace Internal.IL
 
         public override object GetObject(int token, NotFoundBehavior notFoundBehavior = NotFoundBehavior.Throw)
         {
+            if (_synthetic != null && (token & 0xFF000000) == SyntheticToken)
+                return _synthetic[token & 0xFFFFFF];
+
             // UserStrings cannot be wrapped in EntityHandle
             if ((token & 0xFF000000) == 0x70000000)
                 return _module.GetUserString(MetadataTokens.UserStringHandle(token));

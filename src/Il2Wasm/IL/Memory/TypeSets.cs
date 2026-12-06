@@ -103,7 +103,7 @@ public sealed partial class ProgramSolution
             if (acc == null) break;
             if (!ViewOfExactElements(e, own, st.Vars[a].Key)) continue;
             acc = Join(acc, st.Sets[a]);
-            if (s_topRoots && acc == null) _readTops.Add(VarCause(st, a));
+            if (s_topRoots && acc == null) _readTops.Add(st.Sets[a] == null ? VarCause(st, a) : ReadCapCause(st, id, a, reader));
         }
         return Filter(acc, e);
     }
@@ -174,8 +174,13 @@ public sealed partial class ProgramSolution
         public bool RawRefStore;
         /// <summary>The key variables a store of a reference through an address wrote (WriteThrough: a key the address
         /// names, or the Slot or Elem key of its type when the address is not known): Groups.cs reads them, a key so written
-        /// has stores no direct field or element store shows.</summary>
+        /// has stores no direct field or element store shows. Its readers that need every store seen read this one
+        /// (Groups.DelegateFieldTargets: "every write to the field is a store I indexed").</summary>
         public readonly HashSet<int> WrittenThrough = [];
+        /// <summary>WrittenThrough without the stores through a parameter address sites place (shift 2): those are their
+        /// callers' stores, which Groups closes or links at the store through the callers' hubs. Its readers are the hub
+        /// closings (Groups.ScanBodies' "a store through an address", LeafWrittenThrough).</summary>
+        public readonly HashSet<int> UnplacedWrittenThrough = [];
     }
 
     State? _ts;
@@ -192,6 +197,9 @@ public sealed partial class ProgramSolution
     readonly List<Cause> _readTops = new();
     int _causeIds;
     Cause NewCause(string kind, string desc, List<Cause>? from = null) => new() { Kind = kind, Desc = desc, From = from is { Count: > 0 } ? from : null, Id = _causeIds++ };
+    // (a read whose join with a known alias went over the cap: the read's own root, not the alias's)
+    readonly Dictionary<(int, int), Cause> _readCaps = new();
+    Cause ReadCapCause(State st, int id, int alias, MethodDesc reader) => _readCaps.TryGetValue((id, alias), out var c) ? c : _readCaps[(id, alias)] = NewCause("read-cap", $"{st.Vars[id]} read with its alias {st.Vars[alias]} over the cap in {reader}");
     Cause VarCause(State st, int id) => _varTop.TryGetValue(id, out var c) ? c : _varTop[id] = NewCause("unknown", st.Vars[id].ToString());
     List<Cause> OperandCauses(Node? n)
     {
@@ -621,6 +629,21 @@ public sealed partial class ProgramSolution
             var rc = rootCause.GetValueOrDefault(rid);
             Console.Error.WriteLine($"toproots: #{rank} {vars} vars (cumulative covered by union not computed; sum {cum}) [{rc?.Kind}] {rc?.Desc}");
         }
+        // (IL2WASM_TYPESETS_WHYTOP with TOPROOTS: the cause tree of each unknown variable whose name holds it)
+        if (s_whyTop != null)
+            foreach (var (id, c) in _varTop)
+            {
+                if (!st.Vars[id].ToString().Contains(s_whyTop)) continue;
+                var shown = new HashSet<Cause>(); int lines = 0;
+                void Show(Cause x, int depth)
+                {
+                    if (lines++ > 400) return;
+                    bool again = !shown.Add(x);
+                    Console.Error.WriteLine($"whychain: {new string(' ', 2 * Math.Min(depth, 40))}[{x.Kind}] {(x.Desc.Length > 300 ? x.Desc[..300] : x.Desc)}{(again ? " (again)" : "")}");
+                    if (!again && x.From != null) foreach (var f in x.From) Show(f, depth + 1);
+                }
+                Show(c, 0);
+            }
         // (how many unknown variables the top n roots reach together)
         foreach (int n in new[] { 1, 5, 10, 20, 50 })
         {
@@ -647,7 +670,10 @@ public sealed partial class ProgramSolution
         {
             if (k == LocalKey) continue;
             var key = Keys[k];
-            if (key.Kind is not (KeyKind.Field or KeyKind.Static)) continue;
+            // (a frame variable's key, with the per-local keys: its memory may be read through a reference the solve
+            // cannot place, a Slot read, which from now on sees its stores; its own reads see the Slots and the frame
+            // slot already, ReadLocal)
+            if (key.Kind is not (KeyKind.Field or KeyKind.Static) && !(!s_noLocalKeys && IsLocalVarKey(key))) continue;
             int id = VarId(st, new Var(VarKind.Key, null, 0, key));
             if (!st.Escaped.Add(id)) continue;
             // (it aliases the Slots now: its own alias list is made again, the Slots' writers' lists too, and it joins
@@ -678,6 +704,10 @@ public sealed partial class ProgramSolution
             case Opc.Call when n.X is MethodDesc cm:
             {
                 if (RefSlotApi(cm) != null && k == 0) return true;
+                // (an address given to a delegate's Invoke: Invoke has no body, so no AddrParam carries the address on to the
+                // stores through it. Its targets are external methods, whose stores through a ref parameter go to Slot(T).
+                // The address escapes, so its field's readers see those stores)
+                if (cm.OwningType.IsDelegate && Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(cm)) return false;
                 if (!IsIntrinsic(m, cm)) return true;
                 if (cm.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && cm.GetName() is "As" or "AsRef" or "AreSame" or "IsNullRef") return true;
                 return IntrinsicSignatures.WritesThroughFirstRef(cm) && k == 0;
@@ -712,6 +742,10 @@ public sealed partial class ProgramSolution
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] bool KeysMayAlias(State st, int rid, int wid)
     {
         MemKey r = st.Vars[rid].Key, w = st.Vars[wid].Key;
+        // (an escaped frame variable's key (EscapeKeys) reaches the reads through references the solve cannot place, of
+        // any reference type (the read's static type filters); a frame variable's own read sees the Slots in ReadLocal)
+        if (w.Kind == KeyKind.Var) return r.Kind == KeyKind.Slot && r.Target is TypeDesc { IsValueType: false };
+        if (r.Kind == KeyKind.Var) return false;
         if (w.Kind == KeyKind.Elem && r.Kind is KeyKind.Field or KeyKind.Static) return false;
         // (a field or a static and a Slot: the same memory only once the field's address escaped; two fields never)
         if (!s_noFieldEscapes)
@@ -803,7 +837,7 @@ public sealed partial class ProgramSolution
         {
             if (acc == null) break;
             acc = Join(acc, st.Sets[s]);
-            if (s_topRoots && acc == null) _readTops.Add(VarCause(st, s));
+            if (s_topRoots && acc == null) _readTops.Add(st.Sets[s] == null ? VarCause(st, s) : ReadCapCause(st, id, s, reader));
         }
         return Filter(acc, staticType);
     }
@@ -893,6 +927,13 @@ public sealed partial class ProgramSolution
                     if (IsParamStore(n) is { } ps && InitPatternField(ps.F) && !l.Contains(ps)) l.Add(ps);
         return _paramStores[m] = [.. l];
     }
+
+    /// <summary>(shift 2, Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
+    /// cannot call it (no ldftn, no runtime entry, no finalizer), so every call is one the IR shows.</summary>
+    internal bool ParamStoresAtCalls(MethodDesc m) => !s_noHolderKeys && !_tokMode && _externalParams != null && !_externalParams.Contains(m);
+
+    /// <summary>(shift 2) <see cref="ParamStores"/> for Groups.cs.</summary>
+    internal (FieldDesc F, int P)[] ParamStoresOf(MethodDesc m) => ParamStores(m);
 
     /// <summary>`StFld f [Arg 0, Arg p]` of a reference parameter p &gt; 0 into an instance field: (f, p); else null.</summary>
     static (FieldDesc F, int P)? IsParamStore(Node n) =>
@@ -1073,8 +1114,9 @@ public sealed partial class ProgramSolution
         cm.HasInstantiation && cm.Instantiation.Length == 1 && cm.GetName() == "GetArrayDataReference" && cm.Signature.Length == 1 && cm.Signature[0] is ArrayType
         && cm.OwningType is MetadataType { } t && t.GetName() == "MemoryMarshal" && t.GetNamespace() == "System.Runtime.InteropServices" ? cm.Instantiation[0] : null;
 
-    // IL2WASM_LOCAL_KEYS=1 (off by default: it did not split the component, and is not gated): a frame variable whose address is taken is unknown (one key for every frame, reads of it Top), as before.
-    static readonly bool s_noLocalKeys = Environment.GetEnvironmentVariable("IL2WASM_LOCAL_KEYS") != "1";
+    // The per-local keys (on by default): a frame variable whose address is taken has a key of its own (LocalVarKey), so an `out var`
+    // local reads what was stored into it. IL2WASM_LOCAL_KEYS=0: off, the rule before (one key for every frame, reads of it unknown).
+    static readonly bool s_noLocalKeys = Environment.GetEnvironmentVariable("IL2WASM_LOCAL_KEYS") == "0";
     readonly Dictionary<int, TypeDesc?> _localTypes = new();
 
     /// <summary>The key of a frame variable whose address is taken (Var, the method, the slot): what is stored through its address
@@ -1114,15 +1156,32 @@ public sealed partial class ProgramSolution
     IdSet? ReadLocal(State st, int keyId, TypeDesc? readType, TypeDesc? staticType, MethodDesc reader)
     {
         IdSet? acc = ReadKey(st, Keys[keyId], staticType, reader);
+        bool escaped = st.Ids.TryGetValue(new Var(VarKind.Key, null, 0, Keys[keyId]), out int vid) && st.Escaped.Contains(vid);
         if (acc != null && _localTypes.TryGetValue(keyId, out var lt) && lt != null)
-            foreach (var fd in RefFieldsOf(lt)) { acc = Join(acc, ReadKey(st, FKey(fd), staticType, reader)); if (acc == null) break; }
-        if (acc != null)
+            foreach (var fd in RefFieldsOf(lt))
+            {
+                acc = Join(acc, ReadKey(st, FKey(fd), staticType, reader));
+                // (an escaped variable's fields may have been written through references the solve cannot place: an
+                // inline array's elements through Unsafe.Add)
+                if (escaped && acc != null) acc = Join(acc, ReadKey(st, MemKey.Slot(fd.FieldType), staticType, reader));
+                if (acc == null) break;
+            }
+        // (an escaped variable may be the slot a [RawStores("frame")] method stores into: TypeInfo.Set's QCall result)
+        if (escaped && acc != null) acc = Join(acc, ReadKey(st, Keys[FrameKey], staticType, reader));
+        // (a variable whose address went where the solve cannot follow may have been written through a reference it
+        // cannot place: the Slots of the type read; one whose every address is known, only through them)
+        if (escaped && acc != null)
         {
             if (readType == null) return null;
             acc = Join(acc, ReadKey(st, MemKey.Slot(readType), staticType, reader));
         }
         return acc;
     }
+
+    int _frameKey = -1;
+    /// <summary>With the per-local keys, the key of what [RawStores("frame")] methods store into a caller's frame variable
+    /// (one whose address went where the solve cannot follow: an escaped variable's read sees it).</summary>
+    int FrameKey => _frameKey >= 0 ? _frameKey : _frameKey = Keys.Intern(MemKey.Var(-2));
 
     int _localKey = -1;
     /// <summary>The key id that stands for the method's own frame variables (a LocA): writes through it are the
@@ -1167,7 +1226,17 @@ public sealed partial class ProgramSolution
             {
                 addrs[a.Id] = IdSet.Empty; // (a cycle through phis: what the others add)
                 IdSet? acc = IdSet.Empty;
-                foreach (var x in a.A) { acc = JoinAddr(acc, AddrOf(m, x, st, addrs)); if (acc == null) break; }
+                // (with the per-local keys, the known addresses joined with an unknown one go where the solve cannot follow:
+                // they escape, after the evaluation, so that a read through the phi, a Slot read, sees their stores)
+                IdSet lostKnown = IdSet.Empty;
+                foreach (var x in a.A)
+                {
+                    var xa = AddrOf(m, x, st, addrs);
+                    if (!s_noLocalKeys && xa is { } kx) lostKnown = Pool.Join(lostKnown, kx);
+                    acc = JoinAddr(acc, xa);
+                    if (acc == null && s_noLocalKeys) break;
+                }
+                if (acc == null && !lostKnown.IsEmpty && _curState != null) _lostAddrs.Add(lostKnown);
                 r = acc;
                 break;
             }
@@ -1179,6 +1248,9 @@ public sealed partial class ProgramSolution
         if (_addrCollect.Count > 0) _addrCollect[^1].AddRange(mine);
         return r;
     }
+
+    // (the address sets a phi lost to an unknown address while a method was evaluated: escaped after its sinks)
+    readonly List<IdSet> _lostAddrs = [];
 
     /// <summary>The join of address sets (no cap: keys are few).</summary>
     IdSet? JoinAddr(IdSet? a, IdSet? b) => a is { } x && b is { } y ? Pool.Join(x, y) : null;
@@ -1192,6 +1264,9 @@ public sealed partial class ProgramSolution
         if (s_topRoots) _capped = false;
         var nw = JoinKeys(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
+        // (with the per-local keys: the addresses it held so far go where the solve cannot follow now, as an unknown
+        // parameter's or result's do)
+        if (nw == null && !s_noLocalKeys && !s_noFieldEscapes) EscapeKeys(st, old, enqueue);
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id)) _varTop[id] = NewCause("addr-unknown", st.Vars[id].ToString() + " by " + _curNode?.Op + " " + _curNode?.X + " of " + (_curNode != null && _curNode.A.Length > 0 ? _curNode.A[0].Op + " " + _curNode.A[0].X + (_curNode.A[0].A.Length > 0 ? " <- " + _curNode.A[0].A[0].Op + " " + _curNode.A[0].A[0].X : "") : "") + " in " + _curMethod);
         st.Sets[id] = nw;
         Notify(st, id, enqueue);
@@ -1218,22 +1293,34 @@ public sealed partial class ProgramSolution
         return addr.Type is ByRefType br ? ReadKey(st, MemKey.Slot(br.ParameterType), staticType, m) : null;
     }
 
+    /// <summary>A store of a reference through an address wrote key variable id (placed: through a parameter address sites
+    /// place, whose stores the callers' hubs take).</summary>
+    static void AddWrittenThrough(State st, int id, bool placed)
+    {
+        st.WrittenThrough.Add(id);
+        if (!placed) st.UnplacedWrittenThrough.Add(id);
+    }
+
     /// <summary>A store through a reference.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void WriteThrough(MethodDesc m, Node addr, Node value, State st, Dictionary<int, IdSet?> addrs, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
     {
         if (value.Kind != VK.Ref) return;
         if (AddrOf(m, addr, st, addrs) is { } keys)
         {
-            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); st.WrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k]))); }
+            // (shift 2, address sites: a store through a placed parameter is its callers' store, which Groups closes or links
+            // at the store through their hubs; its keys are written as always, and written through, but not unplaced)
+            bool placed = ClassifyAddress(addr) is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
+            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); AddWrittenThrough(st, VarId(st, new Var(VarKind.Key, null, 0, Keys[k])), placed); }
             return;
         }
         // (a method's [RawStores] contract, the trust boundary: "frame", a caller's frame variable whose address it was
         // handed, which the type sets read as unknown already; "elements", an array's element. IL2WASM_NO_RAW_STORES=1:
         // no contract, every such store into the slots of its type)
         var into = s_noRawStores ? null : RawStoresOf(m);
+        if (into == "frame" && !s_noLocalKeys) { Write(st, new Var(VarKind.Key, null, 0, Keys[FrameKey]), of(value), enqueue); return; }
         if (into is "frame" or "modeled") return;
         if (s_slotsTrace && addr.Type is ByRefType sb && of(value) == null) Console.Error.WriteLine($"typesets: unknown into {(into == "elements" ? "Elem" : "Slot")} {sb.ParameterType} from {m} (address {addr.Op} {addr.X})");
-        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); st.WrittenThrough.Add(VarId(st, wk)); }
+        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); AddWrittenThrough(st, VarId(st, wk), false); }
         // (a raw pointer: RawRefStore made every slot unknown)
     }
 
@@ -1274,6 +1361,7 @@ public sealed partial class ProgramSolution
         public MethodSummary? Summary;
         public HashSet<MethodDesc>? Intrinsics;
         public MethodDesc Method = null!;
+        public Body Body = null!;
     }
 
     readonly Dictionary<MethodDesc, MethodState> _methodStates = new();
@@ -1325,7 +1413,7 @@ public sealed partial class ProgramSolution
         {
             ms = _methodStates[m] = new MethodState
             {
-                Dense = new int[count], Summary = Summary(m), Method = m, Intrinsics = Summary(m) is { Intrinsics.Count: > 8 } isu ? [.. isu.Intrinsics] : null,
+                Dense = new int[count], Summary = Summary(m), Method = m, Body = body, Intrinsics = Summary(m) is { Intrinsics.Count: > 8 } isu ? [.. isu.Intrinsics] : null,
             };
             foreach (var bl in body.Blocks) foreach (var n in bl.Code) if (n.Op == Opc.LocA) ms.Taken.Add((int)n.I);
             ms.Blocks = Reachable(body);
@@ -1383,7 +1471,7 @@ public sealed partial class ProgramSolution
         // (only a reference value or a virtual call computes anything here, and only a store, a return, an allocation or a
         // call flows into a variable: the others are neither run nor sunk)
         void Push(Node n) { if (!queued[n.Id] && (n.Kind == VK.Ref || n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct)) { queued[n.Id] = true; work.Enqueue(n); } }
-        void Sink(Node n) { if (!isSink[n.Id] && (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.Ret or Opc.NewObj or Opc.Call || !s_noFieldEscapes && HasByRef(n))) { isSink[n.Id] = true; sinks.Add(n); } }
+        void Sink(Node n) { if (!isSink[n.Id] && (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.Ret or Opc.NewObj or Opc.Call || !s_noFieldEscapes && HasByRef(n) || !s_noLocalKeys && n.Op is Opc.VarSt or Opc.LocA && ms.Taken.Contains((int)n.I))) { isSink[n.Id] = true; sinks.Add(n); } }
         if (first)
             foreach (var bl in ms.Blocks)
             {
@@ -1415,6 +1503,8 @@ public sealed partial class ProgramSolution
                     {
                         var from = new List<Cause>(_readTops);
                         foreach (var a in n.A) if (a.Kind == VK.Ref && _nodeTop.TryGetValue((m, a.Id), out var ac)) from.Add(ac);
+                        // (a variable's read: the values stored to it are its causes too)
+                        if (n.Op == Opc.VarLd && ms.SlotStores.TryGetValue((int)n.I, out var sts)) foreach (var x in sts) if (_nodeTop.TryGetValue((m, x.Id), out var sc)) from.Add(sc);
                         _nodeTop[(m, n.Id)] = NewCause(from.Count > 0 ? "node-propagation" : _capped ? "node-cap" : "node", m + ": " + n.Op + " " + n.X + (n.Type != null ? " : " + n.Type : ""), from);
                     }
                     else _nodeTop.Remove((m, n.Id));
@@ -1439,6 +1529,7 @@ public sealed partial class ProgramSolution
         _nSinks += sinks.Count;
         foreach (var n in sinks) { _curNode = n; isSink[n.Id] = false; Sinks(m, n, st, of, enqueue, addrs); }
         _curNode = null;
+        if (_lostAddrs.Count > 0) { if (!s_noFieldEscapes) foreach (var lost in _lostAddrs) EscapeKeys(st, lost, enqueue); _lostAddrs.Clear(); }
         _curState = null;
         _tSinks += System.Diagnostics.Stopwatch.GetTimestamp() - ts;
         if (s_bodyDump is { } dm && m.ToString()!.Contains(dm, StringComparison.Ordinal))
@@ -1882,7 +1973,7 @@ public sealed partial class ProgramSolution
         {
             var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
             Write(st, k, Filter(v, e), enqueue);
-            st.WrittenThrough.Add(VarId(st, k));
+            AddWrittenThrough(st, VarId(st, k), false);
         }
         if (Real(arrays) is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
         foreach (int i in set.Items)
@@ -1913,7 +2004,7 @@ public sealed partial class ProgramSolution
         {
             var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
             Write(st, k, Filter(v, e), enqueue);
-            st.WrittenThrough.Add(VarId(st, k));
+            AddWrittenThrough(st, VarId(st, k), false);
         }
         if (Real(from) is not { } src || Real(to) is not { } dst) { Put(obj, null); return; }
         foreach (int j in dst.Items)
@@ -1964,7 +2055,7 @@ public sealed partial class ProgramSolution
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
         if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
         var r = new HashSet<MethodDesc>();
-        foreach (int i in set.Items) if (_host.Resolve(TypeOfId(i), slot) is { } impl) r.Add(impl);
+        foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
         return _targetsOver[(slot, set)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
@@ -2004,6 +2095,19 @@ public sealed partial class ProgramSolution
         if (n.Op is Opc.Call or Opc.NewObj) DelegateParamWrites(m, n, of, enqueue, addrs);
         switch (n.Op)
         {
+            // (the per-local keys: a variable whose address is taken holds, in its key, what is stored into it directly as
+            // well as through its address, and a parameter's key the arguments it was called with, so that a read through
+            // the address, here or in a callee, sees them all)
+            case Opc.VarSt when !s_noLocalKeys && n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+            {
+                var vb = ReaderState(m).Body;
+                int slot = (int)n.I;
+                Write(st, new Var(VarKind.Key, null, 0, Keys[LocalVarKey(m, slot, vb.Vars[slot].Type)]), of(n.A[0]), enqueue);
+                break;
+            }
+            case Opc.LocA when !s_noLocalKeys && ReaderState(m).Body is var pb && pb.Vars[(int)n.I] is { ArgIndex: >= 0 } pv && pv.Type is { } lpt && Kinds.Of(lpt) == VK.Ref:
+                Write(st, new Var(VarKind.Key, null, 0, Keys[LocalVarKey(m, (int)n.I, lpt)]), ReadVar(st, new Var(VarKind.Param, m, pv.ArgIndex, default), m), enqueue);
+                break;
             case Opc.StFld when !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
             case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1], n.A[0]); WriteFieldHolders(st, m, n, of, enqueue); break;
             case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0: Key(FKey(sf), n.A[0]); break;

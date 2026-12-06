@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Wasm.IL.Ir;
@@ -122,12 +123,15 @@ sealed class NoGroups : IGroupFacts
 /// admits. A component is cycle-capable when it has two types or a self-loop. A slot is Inside when it can hold a type of
 /// the component of a cycle-capable type that has it. References inside structs (a struct field, a box, an array of
 /// structs) are no edges: such slots stay plain counted references, so a cycle through one is not collected.</summary>
-sealed class SimpleGroups : IGroupFacts
+sealed partial class SimpleGroups : IGroupFacts
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47), as ProgramSolution's: a universal value may hold any reference. Never set without shift 4.</summary>
+    static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
+    static bool UniversalAnyReference(TypeDesc st) { bool any = false; UniversalStructNodeHook(st, ref any); return any; }
     readonly Dictionary<TypeDesc, int> _scc = new();
     readonly HashSet<FieldDesc> _insideFields = new();
     readonly List<TypeDesc> _cycleTypes = [];
-    readonly Dictionary<TypeDesc, bool> _addrLinks = new();
+    readonly ConcurrentDictionary<TypeDesc, bool> _addrLinks = new();   // (read on several lowering threads: a pure function of its key)
     readonly HashSet<TypeDesc> _visitsDependents = new();
     static readonly bool s_noDependentEdges = Environment.GetEnvironmentVariable("IL2WASM_NO_DEPENDENT_EDGES") == "1";
     public bool VisitsDependents(TypeDesc t) => _visitsDependents.Contains(t);
@@ -174,12 +178,9 @@ sealed class SimpleGroups : IGroupFacts
     public bool AddressStoreMayLink(TypeDesc valueType)
     {
         if (!Any) return false;
-        if (_addrLinks.TryGetValue(valueType, out var r)) return r;
         // (a value that can be of a cycle-capable type: the slot it lands in may be an Inside one; the run time asks
         // the slot's object, Rt.SlotOwner)
-        r = Kinds.Of(valueType) == VK.Ref && _cycleTypes.Any(c => c.CanCastTo(valueType));
-        _addrLinks[valueType] = r;
-        return r;
+        return _addrLinks.GetOrAdd(valueType, t => Kinds.Of(t) == VK.Ref && _cycleTypes.Any(c => c.CanCastTo(t)));
     }
 
     public static IGroupFacts Build(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed)
@@ -203,7 +204,8 @@ sealed class SimpleGroups : IGroupFacts
         }
         // (a struct's references, each by its own key: what a struct slot can hold)
         // (by the declared types: a struct's fields are written through addresses the type sets do not place)
-        int[] LeafTargets(TypeDesc st) => Leaves(st).SelectMany(lf => Cone(lf.FieldType)).Distinct().OrderBy(i => i).ToArray();
+        // (shift 4 piece B's hook: a universal value may hold any reference)
+        int[] LeafTargets(TypeDesc st) => UniversalAnyReference(st) ? Cone(st.Context.GetWellKnownType(WellKnownType.Object)) : Leaves(st).SelectMany(lf => Cone(lf.FieldType)).Distinct().OrderBy(i => i).ToArray();
         // each node's slots: (the field, or null for an array's elements; the node indices it can hold)
         var slots = new List<(FieldDesc? Field, int[] To)>[nodes.Count];
         for (int i = 0; i < nodes.Count; i++)

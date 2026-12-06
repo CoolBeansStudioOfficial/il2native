@@ -462,7 +462,14 @@ qualify-open-source-suts.py}` (headers), `eng/open-source-suts/*/packages.txt`, 
    it takes the name, namespace, source and inputs, and reads each fixture's JSON and source files. Only these programs
    are used, not NetWasm's harness code, and NetWasm's stored expectations are ignored. Each case becomes a standalone
    `net11.0` console project with a generated `Main` that calls `Run(i)` per input and prints the value, or the
-   exception type, and the trace if present.
+   exception type, and the trace if present. The evaluator also follows fixtures a test builds from files of the
+   checkout (the RuntimeJit corpus's whitelist), from a fixture factory of the harness's services (the complexity-growth
+   programs), and a runner's `Run(compilation, token)`. A fixture of `inputKind` `Emitted` is IL that a builder class of
+   the tests emits: the builder its test method constructs is taken unchanged, compiled with Roslyn and run once at
+   extract time, and the case references the emitted assembly (Extract/Emit.cs). A test method reached but not turned
+   into a case goes to `not-extracted.json` with the reason; a test of NetWasm's harness itself, which runs no program
+   of the suite (a process runner, a runner the test builds over test doubles, a compile that must be rejected, a
+   placeholder fixture), goes to `not-cases.json` instead.
 3. **Oracle.** Each case runs under .NET several times to flag cases whose result is not stable. A second .NET answer
    from another platform can be merged in (`merge-oracle`).
 4. **Run.** il2wasm compiles the same project and the module runs under il2wasm's host; the output must be byte-equal,

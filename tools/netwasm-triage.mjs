@@ -1,4 +1,6 @@
-// triage.mjs <results.json> [mode]: the failing NetWasm cases of a run, grouped by first cause
+// The failing NetWasm cases of a run (tools/netwasm-suite.mjs), grouped by first cause:
+//   node tools/netwasm-triage.mjs <results.json> [mode=shipped]
+// results.json is in the suite's work directory (<cache>/work-<commit>/results.json; the netwasm workflow's artifacts).
 import { readFileSync } from 'node:fs';
 const r = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const mode = process.argv[3] ?? 'shipped';

@@ -168,7 +168,7 @@ public sealed class Solver
             int n = _constructed.Count;
             _index ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
             foreach (int i in _index.Candidates(_constructed, slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
-                if (_host.Resolve(_constructed[i], slot) is { } impl)
+                foreach (var impl in CanonDispatch.Impls(_host, _constructed[i], slot))
                 {
                     OnResolved?.Invoke(slot, impl);
                     if (!_units.ContainsKey(impl)) { Root(impl); any = true; }
@@ -286,7 +286,7 @@ public sealed class Solver
 
     public ProgramSolution Solve()
     {
-        var sol = new ProgramSolution(_host) { Entry = Entry };
+        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound || Pipeline.NoFinalRoundGate };
         // (row a: Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Wasm.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
@@ -309,14 +309,17 @@ public sealed class Solver
         }
         foreach (var t in _constructed) sol.AddConstructed(t);
         foreach (var slot in _slots) sol.AddSlot(slot);
-        sol.Freeze();
+        sol.EndReach();
         Il2Wasm.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
+        // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
+        sol.PrepareAddressSites();
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); sol.SolveSiteTokens(_externalRoots); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
-        sol.SolveGroups();
-        Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Wasm.IL.Lower.PhaseLog.Mark("   site tokens"); }
         _typeSets = sol.TypeSetsSolved;
+        // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
+        // for the solved facts, whose release effects are made from them once; asked before, every method released
+        // anything and the facts stayed Wild for the round. They read only the type sets, solved above)
         foreach (var m in _order)
             if (_units[m] is { Summary: { } } u)
             {
@@ -327,6 +330,13 @@ public sealed class Solver
                     throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
             }
         Il2Wasm.IL.Lower.PhaseLog.Mark("   released");
+        sol.ReleasedSet = true;
+        sol.SolveGroups();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
+        // (the freeze, last in the solve: every whole-program answer lowering reads, the ownership facts among them, is
+        // computed here; lowering, parallel, only reads)
+        sol.Freeze();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   freeze");
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
         return sol;
@@ -369,7 +379,15 @@ public sealed class Solver
 /// asks for none pays nothing. Facts for a method outside the solution (a late import) are the top: unknown.</summary>
 public sealed partial class ProgramSolution
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ): the objects of an exact type t made at run time are universal templates' (Holder&lt;__UniversalCanon&gt;
+    /// for IGet&lt;Pair&gt;), which no CanCastTo finds; they join t's cone. Without shift 4 there is no implementation: the cone is unchanged.</summary>
+    partial void UniversalConeHook(TypeDesc t, ref int[] cone);
+
     readonly IReachHost _host;
+    /// <summary>Lowering expands a call of the method in place (an intrinsic: IReachHost.LoweredInline).</summary>
+    public bool LoweredInline(MethodDesc m) => _host.LoweredInline(m);
+    /// <summary>The method a constructor call becomes (string's static Ctor), or the constructor itself.</summary>
+    internal MethodDesc ConstructorTarget(MethodDesc ctor) => _host.ConstructorTarget(ctor);
     /// <summary>A covered method's body before lowering takes it (Signatures.Compute reads it; null once taken or when there is none).
     /// Use BodyOf when you need a body (it imports again when the held one is gone); HeldBody when you would rather skip the method than pay for an import.</summary>
     public Func<MethodDesc, Il2Wasm.IL.Ir.Body?> BodyOf { get; internal set; } = _ => null;
@@ -543,15 +561,19 @@ public sealed partial class ProgramSolution
         return n.Op == Il2Wasm.IL.Ir.Opc.Call && (Il2Wasm.IL.Ir.CallKind)n.Sub == Il2Wasm.IL.Ir.CallKind.Direct && n.A.Length == 0 && n.X is MethodDesc m && m.Signature.IsStatic ? m : null;
     }
 
-    readonly Dictionary<MethodDesc, bool> _persistentGetter = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _persistentGetter = new();
 
     /// <summary>A static method of no parameters every return of which is a read of a persistent static (Persistent),
     /// and that stores nothing and calls nothing (the field's type initializer may run first: a call effect, counted as
     /// the call's): its result is an object no release can free.</summary>
     public bool PersistentGetter(MethodDesc m)
     {
-        if (_persistentGetter.TryGetValue(m, out var r)) return r;
-        r = false;
+        return _persistentGetter.TryGetValue(m, out var r) ? r : _persistentGetter.GetOrAdd(m, ComputePersistentGetter);
+    }
+
+    bool ComputePersistentGetter(MethodDesc m)
+    {
+        bool r = false;
         try
         {
             if (Covers(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod typical)
@@ -570,7 +592,6 @@ public sealed partial class ProgramSolution
             }
         }
         catch (Exception) { r = false; }
-        _persistentGetter[m] = r;
         return r;
     }
 
@@ -694,8 +715,7 @@ public sealed partial class ProgramSolution
         }
     }
 
-    readonly Dictionary<FieldDesc, bool> _persistent = new();
-    bool? _reflectionSets;
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _persistent = new();
 
     /// <summary>A static readonly field that, once set, holds its object for the program's life (MEMORY-IR 2.5's
     /// Persistent, for one static): only its type's static constructor stores it, at one store outside any loop; no code
@@ -704,17 +724,14 @@ public sealed partial class ProgramSolution
     public bool Persistent(FieldDesc f)
     {
         f = f.GetTypicalFieldDefinition();
-        if (_persistent.TryGetValue(f, out var r)) return r;
-        r = ComputePersistent(f);
-        _persistent[f] = r;
-        return r;
+        return _persistent.TryGetValue(f, out var r) ? r : _persistent.GetOrAdd(f, ComputePersistent);
     }
 
     bool ComputePersistent(FieldDesc f)
     {
         if (!f.IsStatic || !f.IsInitOnly || f.IsThreadStatic || Il2Wasm.IL.Reach.ProgramFacts.Off) return false;
-        _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
-        if (_reflectionSets == true) return false;
+        // (hook B, shift 5: only a field reflection can set; ReflectionSetsFields for every field until shift 5's piece lands)
+        if (ReflectionSettable(f)) return false;
         var key = MemKey.Static(f);
         var writers = new List<MethodDesc>();
         // (the methods that store the static, in method order: one pass over every summary for all statics, StoreIdx)
@@ -754,7 +771,7 @@ public sealed partial class ProgramSolution
         return true;
     }
 
-    readonly Dictionary<FieldDesc, bool> _cctorOnly = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _cctorOnly = new();
 
     /// <summary>A static field no code stores but its own type's static constructor: no other method stores it or takes
     /// its address (the summaries' StaticsWritten), and reflection cannot set it. Weaker than Persistent (any number of
@@ -763,12 +780,16 @@ public sealed partial class ProgramSolution
     public bool WrittenOnlyByOwnCctor(FieldDesc f)
     {
         f = f.GetTypicalFieldDefinition();
-        if (_cctorOnly.TryGetValue(f, out var r)) return r;
-        r = f.IsStatic && !f.IsThreadStatic && !Il2Wasm.IL.Reach.ProgramFacts.Off;
+        return _cctorOnly.TryGetValue(f, out var r) ? r : _cctorOnly.GetOrAdd(f, ComputeCctorOnly);
+    }
+
+    bool ComputeCctorOnly(FieldDesc f)
+    {
+        bool r = f.IsStatic && !f.IsThreadStatic && !Il2Wasm.IL.Reach.ProgramFacts.Off;
         if (r)
         {
-            _reflectionSets ??= Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
-            if (_reflectionSets == true) r = false;
+            // (hook B, shift 5: as in ComputePersistent)
+            if (ReflectionSettable(f)) r = false;
         }
         if (r)
         {
@@ -778,7 +799,6 @@ public sealed partial class ProgramSolution
                 foreach (var m in StaticWritersOf(f))
                     if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { r = false; break; }
         }
-        _cctorOnly[f] = r;
         return r;
     }
 
@@ -929,6 +949,15 @@ public sealed partial class ProgramSolution
     /// reached in some round, or this is round 0); false: ObjectMarks' [ReleasesDependents] methods release none.</summary>
     public bool DependentsReleased { get; internal set; } = true;
 
+    /// <summary>This round's module is the one encoded (IReachHost.FinalRound; every round with
+    /// IL2WASM_NO_FINAL_ROUND_GATE=1). The solve's passes that only shape the encoded module run in it alone: OwnedStores'
+    /// cases that read the ownership facts, as Moves' takes do in the plan.</summary>
+    public bool FinalRound { get; init; } = true;
+
+    /// <summary>The released types of every method are set (Solver.Solve sets them before the groups); the facts,
+    /// whose release effects are made from them once, cannot be solved before.</summary>
+    internal bool ReleasedSet { get; set; }
+
     static bool ReleasesDependents(MethodDesc m) => m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em && em.HasCustomAttribute("Il2Wasm.Runtime", "ReleasesDependentsAttribute");
 
     /// <summary>Rt.Borrow&lt;T&gt;(int): an object from an address (no count of its own).</summary>
@@ -977,7 +1006,35 @@ public sealed partial class ProgramSolution
     internal void AddConstructed(TypeDesc t) => _constructed.Add(t);
     internal void AddSlot(MethodDesc slot) => Slots.Add(slot);
 
-    internal void Freeze() => _frozen = true;
+    /// <summary>The reach phase ended: no method or type is added after this, and the ids may be made.</summary>
+    internal void EndReach() => _frozen = true;
+
+    /// <summary>The freeze, last in the solve (SHIFT-2.md, shift 2's thread rule): the whole-program answers that were
+    /// computed on first use are computed here, so lowering, which runs in parallel, only reads the solution. The per-key
+    /// memos (Persistent, WrittenOnlyByOwnCctor, PersistentGetter, Targets by receiver, cones, DestroyTargets) are
+    /// ConcurrentDictionary GetOrAdd of a pure function of the key. The
+    /// ownership facts (Memory/Owners.cs) are solved here once the type sets are; before them (round 0) they are the top
+    /// and cost nothing. IL2WASM_NO_OWNERS=1: not solved.</summary>
+    internal void Freeze()
+    {
+        _ = Threaded;
+        _ = ReflectionSetsFields;
+        _ = StoreIdx;
+        if (ImmortalRootsOn) _ = ImmortalTypes;
+        // (the cones' index and the finalizers below each constructed type: whole-program, so here; the per-type answers
+        // after them are GetOrAdd memos. The method facts (SolveFacts) stay on first use: they read the intrinsic table,
+        // which lowering fills, Signatures.Compute)
+        EnsureIndex();
+        if (_val == null) PrepareDestroys();
+        // (the owners' solve, serial, here so that lowering in parallel only reads: in the encoded round, the only one whose
+        // consumers ask for it (OwnedStores' cases, Moves' takes); an earlier round that asks solves on first use, under its lock)
+        if (FinalRound || OwnerFacts.KeepLast)
+        {
+            var of = OwnerFacts.Of(this);
+            if (OwnerFacts.KeepLast) OwnerFacts.Last = of;
+        }
+        // (ThreadEscape.Freeze(), shift 3's, comes here once it lands: design-lead-3's DECISION, impl-3-handoff)
+    }
 
     bool _ids;
 
@@ -1011,6 +1068,8 @@ public sealed partial class ProgramSolution
     /// <summary>GC.GetGeneration is reached (from any assembly: a call, a delegate, a reflection record): the build records the births
     /// (Boundary/GenTable.cs).</summary>
     public bool AsksGeneration => _arrival.Any(m => m.GetName() == "GetGeneration" && m.OwningType is MetadataType t && t.GetName() == "GC" && t.GetNamespace() == "System");
+    /// <summary>A method of this namespace, type and name is reached (Lower/Threads.cs: the features a build is compiled again for).</summary>
+    public bool Reaches(string ns, string type, string name) => _arrival.Any(m => m.GetName() == name && m.OwningType is MetadataType t && t.GetName() == type && t.GetNamespace() == ns);
 
     /// <summary>The method's facts come from the solve (it was reached by the reach phase).</summary>
     public bool Covers(MethodDesc m) => _summaries.ContainsKey(m);
@@ -1024,25 +1083,24 @@ public sealed partial class ProgramSolution
         if (_targets.TryGetValue(slot, out var r)) return r;
         var set = new HashSet<MethodDesc>();
         // (only the constructed types the slot's owner admits can implement it: its cone)
-        foreach (int i in ConeOf(slot.OwningType)) if (_host.Resolve(_all![i], slot) is { } impl) set.Add(impl);
+        foreach (int i in ConeOf(slot.OwningType)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
         r = set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
         _targets[slot] = r;
         return r;
     }
 
-    readonly Dictionary<(MethodDesc, TypeDesc), MethodDesc[]> _targetsByReceiver = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(MethodDesc, TypeDesc), MethodDesc[]> _targetsByReceiver = new();
 
     /// <summary>A virtual or interface call's targets: the slot's implementations over the constructed types its
     /// receiver's static type admits (all the slot's targets when the receiver's type says nothing more).</summary>
     public IReadOnlyList<MethodDesc> Targets(MethodDesc slot, TypeDesc? receiver)
     {
-        if (receiver == null || receiver.IsObject || receiver == slot.OwningType || receiver.IsGenericParameter || receiver.IsValueType || receiver.IsPointer || receiver.IsByRef) return Targets(slot);
+        if (receiver == null || receiver.IsObject || receiver == slot.OwningType || receiver.IsGenericParameter || receiver.IsValueType || receiver.IsPointer || receiver.IsByRef || receiver.IsCanonicalSubtype(CanonicalFormKind.Any)) return Targets(slot);
         if (_targetsByReceiver.TryGetValue((slot, receiver), out var r)) return r;
         var set = new HashSet<MethodDesc>();
-        foreach (int i in ConeOf(receiver)) if (_host.Resolve(_all![i], slot) is { } impl) set.Add(impl);
+        foreach (int i in ConeOf(receiver)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
         r = set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
-        _targetsByReceiver[(slot, receiver)] = r;
-        return r;
+        return _targetsByReceiver.GetOrAdd((slot, receiver), r);
     }
 
     /// <summary>A call's possible targets: the method itself for a direct call, else the slot's targets over the call's
@@ -1054,7 +1112,7 @@ public sealed partial class ProgramSolution
         var rt = ReceiverTypes(call);
         if (rt.Saturated) return Targets(m);
         var set = new HashSet<MethodDesc>();
-        foreach (int t in rt.Types.Items) if (_host.Resolve(Types[t], m) is { } impl) set.Add(impl);
+        foreach (int t in rt.Types.Items) set.UnionWith(CanonDispatch.Impls(_host, Types[t], m));
         return set.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
@@ -1094,6 +1152,8 @@ public sealed partial class ProgramSolution
         var recv = call.A[0];
         if (recv.Op == Opc.NewObj && recv.X is MethodDesc ctor && Types.IdOf(ctor.OwningType) is int id and >= 0) return new TypeSet(Pool.Of(id), -1);
         var declared = recv.Type is { IsValueType: false } rtype ? rtype : m.OwningType;
+        // (a canonical form admits every type, as object does: ConeOf)
+        if (declared.IsCanonicalSubtype(CanonicalFormKind.Any)) declared = declared.Context.GetWellKnownType(WellKnownType.Object);
         int cone = Types.Intern(declared);
         var ids = new List<int>();
         for (int i = 0; i < _constructed.Count; i++)
@@ -1131,6 +1191,7 @@ public sealed partial class ProgramSolution
     {
         if (_facts != null) return;
         if (!_frozen) throw new InvalidOperationException("the solution is asked for facts before the reach phase ended");
+        if (!ReleasedSet) throw new InvalidOperationException("the solution is asked for facts before its released types are set");
         var clock = System.Diagnostics.Stopwatch.StartNew();
         int n = Methods.Count;
         // (3.6: a release runs the destroys of the value's types, the finalizers below them and the marks' hooks. Each
@@ -1322,7 +1383,7 @@ public sealed partial class ProgramSolution
     TypeDesc Object => _object ??= (_arrival.Count > 0 ? _arrival[0].Context : _constructed[0].Context).GetWellKnownType(WellKnownType.Object);
     TypeDesc? _object;
     List<TypeDesc>? _carriers;
-    readonly Dictionary<TypeDesc, int[]> _destroyTargets = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, int[]> _destroyTargets = new();
     int _onDestroy = -2, _onFinalize = -2;
     /// <summary>FinalizerThread.Enter and Leave (-1 outside the solution), which every finalizer runs between (Lower/Finalizers.cs).</summary>
     int[] _finThread = [];
@@ -1403,6 +1464,16 @@ public sealed partial class ProgramSolution
         return e;
     }
 
+    /// <summary>Whether a value of static type t can be an object whose own type has a finalizer (a constructed type
+    /// t admits that has one): its last release runs that finalizer inline (SPEC 4.4).</summary>
+    public bool MayBeFinalizable(TypeDesc t)
+    {
+        if (t.IsValueType || t.IsPointer || t.IsByRef) return false;
+        EnsureIndex();
+        foreach (int i in ConeOf(t)) if (FinalizerOf(_all![i]) != null) return true;
+        return false;
+    }
+
     static MethodDesc? FinalizerOf(TypeDesc x) =>
         x is DefType { IsValueType: false, IsInterface: false } && !x.IsArray && !x.IsString && !x.IsObject ? x.GetFinalizer() : null;
 
@@ -1420,9 +1491,7 @@ public sealed partial class ProgramSolution
             set.Add(_onDestroy);
             if (set.Count > 1 || set.Contains(-1)) set.Add(_onFinalize);
         }
-        r = [.. set];
-        _destroyTargets[t] = r;
-        return r;
+        return _destroyTargets.GetOrAdd(t, [.. set]);
     }
 
     // The finalizers below each type, as bit sets over the program's finalizers (bit i is _finIds[i]): _val per
@@ -1434,10 +1503,10 @@ public sealed partial class ProgramSolution
     ulong[][]? _val;
     TypeDesc[]? _all;
     Dictionary<TypeDesc, List<int>>? _byBase;
-    readonly Dictionary<TypeDesc, int[]> _cones = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, int[]> _cones = new();
     Il2Wasm.IL.Lower.DispatchIndex? _coneIndex;
     List<TypeDesc>? _allList;
-    readonly Dictionary<TypeDesc, ulong[]> _below = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, ulong[]> _below = new();
     bool _belowFinal;
 
     /// <summary>The constructed types (indices in _all) a static type admits.</summary>
@@ -1445,19 +1514,21 @@ public sealed partial class ProgramSolution
     {
         if (_cones.TryGetValue(t, out var r)) return r;
         EnsureIndex();
-        if (t.IsObject) r = Enumerable.Range(0, _all!.Length).ToArray();
+        // (a canonical form stands for every instantiation its shared code runs for, and no constructed type is canonical, so
+        // the filters below would give it an empty cone: __Canon, __UniversalCanon (a value type to the type system) and any
+        // type whose instantiation holds one, List<__Canon> or IEnumerable<__UniversalCanon>, admit every type, as object
+        // does; t649, coord shift-3-tokens 20261206-001111)
+        if (t.IsObject || t.IsCanonicalSubtype(CanonicalFormKind.Any)) r = Enumerable.Range(0, _all!.Length).ToArray();
         // (a generic delegate type can be variant: CanCastTo below)
         else if (t is DefType { IsInterface: false } && !t.IsArray && !(t.IsDelegate && t.HasInstantiation)) r = _byBase!.TryGetValue(t, out var l) ? [.. l] : [];
         else
         {
             // (an interface, an array, a variant delegate: the types whose base types or interfaces include the owner's definition
             // are the candidates, DispatchIndex; each is asked the cast itself)
-            _coneIndex ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
-            _allList ??= [.. _all!];
-            r = _coneIndex.Candidates(_allList, t, 0, _allList.Count).Where(i => _all![i].CanCastTo(t)).ToArray();
+            r = _coneIndex!.Candidates(_allList!, t, 0, _allList!.Count).Where(i => _all![i].CanCastTo(t)).ToArray();
         }
-        _cones[t] = r;
-        return r;
+        UniversalConeHook(t, ref r);
+        return _cones.GetOrAdd(t, r);
     }
 
     /// <summary>The finalizers a destroy of a value of static type t can reach: a reference's, those of every constructed
@@ -1467,8 +1538,7 @@ public sealed partial class ProgramSolution
         if (_belowFinal && _below.TryGetValue(t, out var known)) return known;
         var acc = new ulong[_words];
         BelowInto(t, acc, []);
-        if (_belowFinal) _below[t] = acc;
-        return acc;
+        return _belowFinal ? _below.GetOrAdd(t, acc) : acc;
     }
 
     void BelowInto(TypeDesc t, ulong[] acc, HashSet<TypeDesc> seen)
@@ -1489,14 +1559,19 @@ public sealed partial class ProgramSolution
     void EnsureIndex()
     {
         if (_all != null) return;
-        var all = _all = [.. Constructed];
-        _byBase = new Dictionary<TypeDesc, List<int>>();
+        TypeDesc[] all = [.. Constructed];
+        var byBase = new Dictionary<TypeDesc, List<int>>();
         for (int i = 0; i < all.Length; i++)
             for (var b = all[i]; b != null; b = b.BaseType)
             {
-                if (!_byBase.TryGetValue(b, out var l)) _byBase[b] = l = [];
+                if (!byBase.TryGetValue(b, out var l)) byBase[b] = l = [];
                 l.Add(i);
             }
+        _byBase = byBase;
+        _coneIndex = new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
+        _allList = [.. all];
+        // (last: the index is complete once _all is set, which is what the check above reads)
+        _all = all;
     }
 
     /// <summary>Per constructed type, the finalizers its destroy can run: its own, and those of what its counted fields
@@ -1577,6 +1652,7 @@ public sealed partial class ProgramSolution
     }
 
     static readonly bool s_noDestroyFieldSets = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_FIELD_SETS") == "1";
+    static readonly bool s_noHeldCastFilter = Environment.GetEnvironmentVariable("IL2WASM_NO_HELD_CAST_FILTER") == "1";
 
     /// <summary>What a constructed type's destroy can release: its counted children (ChildTypes), with a reference field
     /// of a class, or an array's reference elements, narrowed to the types the type sets say a load of it gives
@@ -1589,7 +1665,11 @@ public sealed partial class ProgramSolution
         if (x is ArrayType at)
         {
             if (!Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)) yield break;
-            if (!at.ElementType.IsValueType && ElementsHold(at.ElementType) is { } eh) { foreach (var h in eh) yield return h; }
+            // (an array's elements are of its element type: a store through a covariant view, an object[] that is a
+            // string[], is checked against the array's own element type, so the element key's other types, which a store
+            // into an aliasing key adds, are never in this array: ElementsHoldExact. A field holds values of its type, as
+            // a load of it reads them, ReadKey. IL2WASM_NO_HELD_CAST_FILTER=1: all of the keys' types)
+            if (!at.ElementType.IsValueType && (s_noHeldCastFilter ? ElementsHold(at.ElementType) : ElementsHoldExact(at.ElementType)) is { } eh) { foreach (var h in eh) yield return h; }
             else yield return at.ElementType;
             yield break;
         }
@@ -1597,7 +1677,7 @@ public sealed partial class ProgramSolution
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic || f.FieldType.IsPointer || f.FieldType.IsByRef || f.FieldType.IsFunctionPointer || f.FieldType.IsGenericParameter || !Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
-                if (!f.FieldType.IsValueType && FieldHolds(f) is { } held) { foreach (var h in held) yield return h; }
+                if (!f.FieldType.IsValueType && FieldHolds(f) is { } held) { foreach (var h in held) if (s_noHeldCastFilter || h.CanCastTo(f.FieldType)) yield return h; }
                 else yield return f.FieldType;
             }
     }
@@ -1681,4 +1761,33 @@ sealed class ProgramState
     /// <summary>WeakSlots.LinkDependent or ExchangeDependent: the only ways a dependent comes to exist.</summary>
     public static bool IsDependentSetter(MethodDesc m) => m.GetName() is "LinkDependent" or "ExchangeDependent"
         && m.OwningType is MetadataType t && t.GetName() == "WeakSlots" && t.GetNamespace() == "Il2Wasm.Runtime";
+}
+
+/// <summary>A dispatch slot's implementations on an exact type, for the solve. A slot whose owner is canonical (shared code's
+/// Base&lt;__Canon&gt;::Hit, IList&lt;__Canon&gt;::Add) is called on objects of exact types that are not canonical (Sub&lt;R3&gt;), and
+/// no exact type casts to a canonical form, so the compiler's dispatch (IReachHost.Resolve) finds nothing there: the slot is
+/// taken as each of the type's own bases or interfaces with the same canonical form has it (Base&lt;R3&gt;::Hit), as the shared
+/// code's vtable or interface call reaches it at run time.</summary>
+static class CanonDispatch
+{
+    public static IEnumerable<MethodDesc> Impls(IReachHost host, TypeDesc x, MethodDesc slot)
+    {
+        if (host.Resolve(x, slot) is { } impl) return [impl];
+        var owner = slot.OwningType;
+        if (owner is not InstantiatedType || !owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return [];
+        var kind = owner.IsCanonicalSubtype(CanonicalFormKind.Universal) ? CanonicalFormKind.Universal : CanonicalFormKind.Specific;
+        var def = owner.GetTypeDefinition();
+        var canon = owner.ConvertToCanonForm(kind);
+        List<MethodDesc>? r = null;
+        void Try(TypeDesc c)
+        {
+            if (c is not InstantiatedType it || c == owner || c.GetTypeDefinition() != def || c.ConvertToCanonForm(kind) != canon) return;
+            var s = c.Context.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), it);
+            if (slot.HasInstantiation) s = c.Context.GetInstantiatedMethod(s, slot.Instantiation);
+            if (host.Resolve(x, s) is { } m && !(r ??= []).Contains(m)) r.Add(m);
+        }
+        if (owner.IsInterface) foreach (var i in x.RuntimeInterfaces) Try(i);
+        else for (var b = x.BaseType; b != null; b = b.BaseType) Try(b);
+        return r ?? (IEnumerable<MethodDesc>)[];
+    }
 }

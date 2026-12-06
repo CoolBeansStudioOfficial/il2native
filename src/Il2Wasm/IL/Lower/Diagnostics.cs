@@ -71,7 +71,14 @@ namespace Il2Wasm.IL.Lower
         internal int LoweringPos = -1;
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
-            => Diagnostics.Add(Locate(new Diagnostic(severity, id, message), at, ilOffset));
+        {
+            var d = Locate(new Diagnostic(severity, id, message), at, ilOffset);
+            Diagnostics.Add(d);
+            if (s_diagNow) Console.Error.WriteLine($"diag: {d}");
+        }
+        /// <summary>IL2WASM_DIAG_NOW=1: each diagnostic also written to stderr when it is found (a long compile's
+        /// warnings, such as the reflection the type flow cannot follow, seen before the compile ends).</summary>
+        static readonly bool s_diagNow = Environment.GetEnvironmentVariable("IL2WASM_DIAG_NOW") == "1";
 
         internal void Warn(string id, string message, MethodDesc? at = null, int ilOffset = 0) => Report(DiagnosticSeverity.Warning, id, message, at, ilOffset);
 

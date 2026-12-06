@@ -29,6 +29,9 @@ public sealed class PlanVerifyException(string message) : Exception(message);
 /// 8. a call's argument conventions match the variant it calls (HandOver or KeepAlive exactly at the variant's owned
 ///    parameters, HandOver with its Moves bit); only direct sites call variants;
 /// 9. in a build without threads, no Atomic count, load or access kinds;
+/// 10. a take (Loads Take, shift 2's moves, docs/design/SHIFT-2.md 3.2): the load is Owned from its definition, its
+///    slot's overwrite (Stores InitAfterTake) follows in its block, and between them nothing reads the slot, calls,
+///    releases or can throw (Moves.Window); every InitAfterTake store is a take's overwrite;
 /// and every call to a target that may keep (7.4) is followed by its Rt.ReturnKeepers.Take (after the releases that follow the
 /// call, nothing else between). (Check 4, a flip's retain at the
 /// definition, is lowering's: a flipped load is an Owned load, which lowering counts.)</summary>
@@ -84,6 +87,9 @@ public static class Verify
             foreach (var n in entry.Code) if (n.Op == Opc.Retain && n.A[0].Op == Opc.Arg) _naiveArgs.Add(n.A[0]);
             var counted = _plan.CountedValues.ToHashSet();
             foreach (var v in _owned) if (!counted.Contains(v)) throw Fail("an Owned value is not in CountedValues (an exception would leave its count)", v);
+            foreach (var b in _body.Blocks)
+                foreach (var n in b.Code)
+                    if (_plan.Loads[n] == LoadKind.Take && Moves.OverwriteOf(n, stopAtRead: false) is { } ow) _overwrites.Add(ow);
             Static();
             Flow();
         }
@@ -105,6 +111,7 @@ public static class Verify
                     if (!Plan.IsRef(phi) || Kind(phi) != OwnKind.Guaranteed) continue;
                     // (its own root may be an input: the root holds its count where the phi is used, Use checks)
                     foreach (var a in phi.A)
+                        // (a phi is never a Next borrow, Plan.Validate: its path's root is a value, an argument, a static or a variable)
                         if (Plan.IsRef(a) && Kind(a) == OwnKind.Owned && !Plan.IsTrivial(a) && !(_plan.Own[phi].Path is { Root: RootKind.Val } pp && pp.Index == a.Id))
                             throw Fail("a Guaranteed phi has an Owned input other than its root (check 7)", phi, b);
                 }
@@ -127,6 +134,14 @@ public static class Verify
                         bool moved = (n.Moves >> j & 1) != 0;
                         var a = n.A[j];
                         if (moved && Plan.IsRef(a) && Kind(a) == OwnKind.Guaranteed) throw Fail("a Guaranteed value is moved (check 3)", a, b);
+                        // (a Next borrow, B10: used only by the operation its path names, with nothing between them in the
+                        // block that releases or calls: no count it relies on can go meanwhile)
+                        if (Plan.IsRef(a) && _plan.Own[a] is { Kind: OwnKind.Guaranteed, Path: { Root: RootKind.Next } np })
+                        {
+                            if (np.Index != n.Id || a.Block != b) throw Fail("a Next borrow used by another operation than its next (check 3)", a, b);
+                            for (int q = b.Code.IndexOf(a) + 1; q < i; q++)
+                                if (b.Code[q].Op is Opc.Release or Opc.Call or Opc.CallI or Opc.NewObj) throw Fail($"a Next borrow with {Body.Format(b.Code[q])} before its use (check 3)", a, b);
+                        }
                         if (call)
                         {
                             var c = args != null && j < args.Length ? args[j] : ArgConv.Lend;
@@ -141,6 +156,9 @@ public static class Verify
                         else if (n.Op == Opc.Ret && _ctx.Entry.Kind == VariantKind.BorrowReturn && Plan.IsRef(a) && !Plan.IsTrivial(a) && Kind(a) == OwnKind.Owned)
                             throw Fail("a borrowed-return entry returns an Owned value (its result must be a borrow of a parameter's path)", a, b);
                     }
+                    if (_plan.Loads[n] == LoadKind.Take) CheckTake(n, b);
+                    if (_plan.Stores[n] == StoreKind.InitAfterTake && !_overwrites.Contains(n))
+                        throw Fail("an InitAfterTake store that is no take's overwrite (check 10)", n, b);
                     if (!threaded && (_plan.Counts[n] == CountKind.Atomic || _plan.Loads[n] == LoadKind.LoadRetain || _plan.Accesses[n] == AccessKind.Atomic))
                         throw Fail("an atomic count, load or access in a build without threads (check 9)", n, b);
                     // (7.4: a call that may have held a keeper is followed by its take)
@@ -152,6 +170,18 @@ public static class Verify
                     }
                 }
             }
+        }
+
+        /// <summary>Check 10: the take's load is Owned and its first overwrite later in the block is planned InitAfterTake,
+        /// with Moves.Window's rule between them.</summary>
+        readonly HashSet<Node> _overwrites = [];
+
+        void CheckTake(Node l, Block b)
+        {
+            if (!Owned(l)) throw Fail("a take's load is not Owned (check 10)", l, b);
+            var s2 = Moves.OverwriteOf(l, stopAtRead: false);
+            if (s2 == null || _plan.Stores[s2] != StoreKind.InitAfterTake) throw Fail("a take's slot is not overwritten on its straight line by an InitAfterTake store (check 10)", l, b);
+            if (Moves.Window(l, s2, x => _plan.Stores[x] == StoreKind.Init) is { } why) throw Fail($"a take's window: {why} (check 10)", l, b);
         }
 
         // ---- the paths
@@ -330,6 +360,7 @@ public static class Verify
                     {
                         if (p.Root == RootKind.Val && _byId.TryGetValue(p.Index, out var r)) stack.Push((r, via));
                         else if (p.Root == RootKind.Arg) foreach (var arg in _body.Args) if (arg.I == p.Index && arg != x) stack.Push((arg, via));
+                        // (Static, Var: held by memory; Next: held across its one operation, which the check at uses enforces)
                     }
                     continue;
                 }

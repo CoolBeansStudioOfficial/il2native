@@ -90,6 +90,34 @@ static class SolverChecks
         }
         """;
 
+    // (the span rule's siblings, Memory/TypeRoots.cs: a forward move from a field reaches the same-typed fields at or after it in
+    // the layout, a move back or by an unknown offset every one of them; c830-c833 run these shapes against .NET)
+    const string FieldSiblings = """
+        using System;
+        using System.Runtime.CompilerServices;
+        using System.Runtime.InteropServices;
+        sealed class T3 { public object A; public object B; public object C; }
+        sealed class U3 { public object A; public object B; public object C; }
+        sealed class W3 { public object A; public object B; public object C; }
+        sealed class M1 { } sealed class M2 { } sealed class M3 { }
+        static class P
+        {
+            [MethodImpl(MethodImplOptions.NoInlining)] static object ReadTA(T3 t) => t.A;
+            [MethodImpl(MethodImplOptions.NoInlining)] static object ReadTC(T3 t) => t.C;
+            [MethodImpl(MethodImplOptions.NoInlining)] static object ReadUA(U3 u) => u.A;
+            [MethodImpl(MethodImplOptions.NoInlining)] static object ReadWA(W3 w) => w.A;
+            [MethodImpl(MethodImplOptions.NoInlining)] static void Mid(T3 t) => MemoryMarshal.CreateSpan(ref t.B, 2)[1] = new M1();
+            [MethodImpl(MethodImplOptions.NoInlining)] static void Back(U3 u) => Unsafe.Subtract(ref u.C, 2) = new M2();
+            [MethodImpl(MethodImplOptions.NoInlining)] static void Any(W3 w, int k) => Unsafe.Add(ref w.B, k) = new M3();
+            static void Main(string[] args)
+            {
+                var t = new T3 { A = "a", B = "b", C = "c" }; var u = new U3 { A = "a", B = "b", C = "c" }; var w = new W3 { A = "a", B = "b", C = "c" };
+                Mid(t); Back(u); Any(w, args.Length - 1);
+                Console.WriteLine(ReadTA(t) + "" + ReadTC(t) + ReadUA(u) + ReadWA(w));
+            }
+        }
+        """;
+
     // (EventSource.IsEnabled(), an ILLink stub: ArrayPool's Rent and Return test it)
     const string Stubs = """
         sealed class Log : System.Diagnostics.Tracing.EventSource { public static readonly Log Shared = new(); }
@@ -245,6 +273,24 @@ static class SolverChecks
                 sol.TypeSetsSolved && f != null && f.Count == 1 && f[0].EndsWith("Other"));
             c.True("type sets: one whose address escaped into a span sees the span's store: h.G " + Show(g),
                 sol.TypeSetsSolved && (g == null || g.Any(t => t.EndsWith("Marker"))));
+        }
+        {
+            // the span rule's siblings (Memory/TypeRoots.cs): forward from the middle field reaches the last, not the first; back,
+            // and by an unknown offset, reach the first
+            var sol = SecondSolve(dir, "typesets_siblings", FieldSiblings);
+            List<string>? ReadOf(string method, string field)
+            {
+                var m = sol.Methods.Items.First(x => x.GetName() == method && x.OwningType.ToString()!.EndsWith("P"));
+                var ld = sol.BodyOf(m)?.Blocks.SelectMany(b => b.Code).FirstOrDefault(n => n.Op == Il2Wasm.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == field);
+                return ld == null ? ["(no load)"] : sol.ExactTypes(m, ld)?.Select(t => t.ToString()!).ToList();
+            }
+            string Show(List<string>? l) => l == null ? "unknown" : "{" + string.Join(", ", l) + "}";
+            bool Has(List<string>? l, string t) => l == null || l.Any(x => x.EndsWith("]" + t));
+            var ta = ReadOf("ReadTA", "A"); var tc = ReadOf("ReadTC", "C"); var ua = ReadOf("ReadUA", "A"); var wa = ReadOf("ReadWA", "A");
+            c.True("type sets: a span made over the middle field does not reach the first: t.A " + Show(ta), sol.TypeSetsSolved && ta != null && !Has(ta, "M1"));
+            c.True("type sets: a span made over the middle field reaches the last: t.C " + Show(tc), sol.TypeSetsSolved && Has(tc, "M1"));
+            c.True("type sets: Unsafe.Subtract from the last field reaches the first: u.A " + Show(ua), sol.TypeSetsSolved && Has(ua, "M2"));
+            c.True("type sets: Unsafe.Add by an unknown offset reaches the first: w.A " + Show(wa), sol.TypeSetsSolved && Has(wa, "M3"));
         }
         {
             // an ILLink substitution's stub is in the solution with no effects (IL2WASM_NO_STUB_SUMMARIES=1: out of it, a

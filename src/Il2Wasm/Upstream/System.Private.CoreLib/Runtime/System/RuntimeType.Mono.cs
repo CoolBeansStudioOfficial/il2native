@@ -1464,13 +1464,30 @@ namespace System
                 instantiationRuntimeType[i] = rtInstantiationElem;
             }
 
+            return MakeGenericTypeOf(instantiationRuntimeType, genericParameters);
+        }
+
+        // il2wasm: MakeGenericType's end, for arguments that are all runtime types (TypeInfo.GetTypeByName's resolver, whose
+        // arguments always are: it needs none of the signature or builder types the public overload can make)
+        internal RuntimeType MakeGenericTypeOf(RuntimeType[] typeArguments)
+        {
+            if (!IsGenericTypeDefinition)
+                throw new InvalidOperationException(SR.Format(SR.Arg_NotGenericTypeDefinition, this));
+            RuntimeType[] genericParameters = GetGenericArgumentsInternal();
+            if (genericParameters.Length != typeArguments.Length)
+                throw new ArgumentException(SR.Argument_GenericArgsCount, nameof(typeArguments));
+            return MakeGenericTypeOf(typeArguments, genericParameters);
+        }
+
+        RuntimeType MakeGenericTypeOf(RuntimeType[] instantiationRuntimeType, RuntimeType[] genericParameters)
+        {
             SanityCheckGenericArguments(instantiationRuntimeType, genericParameters);
 
             Type? ret = null;
             MakeGenericType(this, instantiationRuntimeType, ObjectHandleOnStack.Create(ref ret));
             if (ret == null)
                 throw new TypeLoadException();
-            return ret;
+            return (RuntimeType)ret;
         }
 
         public override int GenericParameterPosition
@@ -1753,10 +1770,9 @@ namespace System
                 UpdateCached(flag);
         }
 
-        internal RuntimeType(object obj)
-        {
-            throw new NotImplementedException();
-        }
+        // il2wasm: Mono's RuntimeType(object), which only threw NotImplementedException and nothing calls, is left out: reflection found it where
+        // .NET has no such constructor (Activator.CreateInstance(rt, nonPublic binding, [object]) is "Constructor on type 'System.RuntimeType'
+        // not found." in .NET, t686)
 
         internal RuntimeConstructorInfo? GetDefaultConstructor()
         {

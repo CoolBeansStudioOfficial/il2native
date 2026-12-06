@@ -140,6 +140,8 @@ public sealed partial class IlCompiler
         // (what the round before asked for: a round never asks for less, so the thunks the last round makes are the ones the
         // rounds before seeded, and none is imported late)
         if (_carriedQueries != null) foreach (var q in _carriedQueries) Add(q);
+        // (an attribute's argument naming a type, for an annotated parameter, field or property: Assemblies.AnnotatedAttributeArguments)
+        foreach (var (t, mask) in _attributeArgumentTypes.ToList()) FlowSolver.DamQueries(t, mask, Add);
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gt && !gt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && gt.GetTypeDefinition() is EcmaType et)
                 Annotated(et.Module, et.MetadataReader.GetTypeDefinition(et.Handle).GetGenericParameters(), gt.Instantiation, Add);
@@ -228,6 +230,8 @@ public sealed partial class IlCompiler
         DelegateMethodQueries(queries);
         // (ldtoken of a field, method or constructor: the handle is the record entry, DelegateMethods.cs)
         TokenQueries(queries);
+        // (the frames' methods and the hidden throwers, when the program asks a frame for its method: FrameMethods.cs)
+        FrameMethodQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (_keptDefs.Count > 0)
@@ -251,6 +255,7 @@ public sealed partial class IlCompiler
         // (a type a query reaches through a base type or a name is a Type object the program can get)
         foreach (var q in queries) if (q.Target is MetadataType qt && q.Kind != QKind.Array && !qt.IsGenericDefinition && !qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_typeIds.ContainsKey(qt)) { Reflectable(qt); NoteTypeOf(qt); made = true; }
         var candidates = new List<TypeDesc>(_types);
+        foreach (var fo in _frameOwners) if (!candidates.Contains(fo)) candidates.Add(fo);
         var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects).Concat(open));
         // (the C# runtime binder looks a member up on the generic definition of a constructed type (SymbolTable.AddNamesInInheritanceHierarchy),
         // then finds the instance's member with the same metadata definition: the definitions of the framework instances the program has get records, without thunks)
@@ -264,7 +269,7 @@ public sealed partial class IlCompiler
         any = made;
         foreach (var t in candidates)
         {
-            bool openDef = t.IsGenericDefinition && literalNames != null && t is MetadataType odm && IsFrameworkModule(odm);
+            bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
             if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
@@ -272,8 +277,9 @@ public sealed partial class IlCompiler
             {
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
                 {
+                    var indexer = DefaultMemberName(mt);
                     foreach (var nm in MemberNamesOf(mt))
-                        if (literalNames.Has(mt, nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                        if ((literalNames.Has(mt, nm) || nm == indexer) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -445,6 +451,17 @@ public sealed partial class IlCompiler
         return _memberNames[t] = [.. set];
     }
 
+    /// <summary>The member name a type's [DefaultMember] gives (its own or a base's: an indexer's name, "Item" unless renamed), which the
+    /// binder reads from the attribute to find the type's indexer (RuntimeBinderExtensions.GetTypeIndexerName), not from a literal. Null: none.</summary>
+    static string? DefaultMemberName(MetadataType t)
+    {
+        for (var b = t; b != null; b = b.BaseType as MetadataType)
+            if (b.GetTypeDefinition() is EcmaType et && et.GetDecodedCustomAttribute("System.Reflection", "DefaultMemberAttribute") is { } v
+                && v.FixedArguments.Length == 1 && v.FixedArguments[0].Value is string name)
+                return name;
+        return null;
+    }
+
     static bool IsFrameworkModule(MetadataType t)
     {
         if (t.Module == t.Context.SystemModule) return true;
@@ -555,10 +572,13 @@ public sealed partial class IlCompiler
             {
                 if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
+                // (a member the runtime boundary adds that .NET's type does not have: not listed, Boundary/Runtime.cs NotReflectedAttribute)
+                if (em.HasCustomAttribute("Il2Wasm.Runtime", "NotReflectedAttribute")) continue;
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
-                    if (inherited || b.IsGenericDefinition) continue;
+                    // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
+                    if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
                     if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
