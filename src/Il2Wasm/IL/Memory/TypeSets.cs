@@ -82,7 +82,14 @@ public sealed partial class ProgramSolution
     bool ViewOfExactElements(TypeDesc e, MemKey own, MemKey k)
     {
         if (k.Kind is not (KeyKind.Elem or KeyKind.Slot)) return true;
+        // (an element key's type is the static element type of an array reference, and one that can point at an e[] is a u[] that
+        // e[] is assignable to: e casts to u (CanCastTo: base classes, interfaces, variance). A Slot's type is the value type of a
+        // store whose array is not typed as one, or the pointee type of a reference the solve cannot place (`ref Hidden` made from
+        // a pointer into an object[]): a Slot(V) with V narrower than e may still write e[]'s elements, so either direction. Today
+        // ReinterpretAliases below keeps every Slot whenever the program has a reinterpretation, which the corelib always gives;
+        // this keeps it without leaning on that)
         if (e.CanCastTo((TypeDesc)k.Target!)) return true;
+        if (k.Kind == KeyKind.Slot && ((TypeDesc)k.Target!).CanCastTo(e)) return true;
         return !s_noAliasPairs && ReinterpretAliases(own, k) || s_noAliasPairs;
     }
 
