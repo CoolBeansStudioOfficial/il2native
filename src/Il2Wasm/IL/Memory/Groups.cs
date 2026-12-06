@@ -223,18 +223,22 @@ public sealed partial class ProgramSolution
         return sb.ToString();
     }
 
-    List<int>? _writtenThroughSlots;
+    List<int>? _writtenThroughSlots, _unplacedWrittenThroughSlots;
 
     /// <summary>A store of a reference through an address may have written the key (TypeSets' WrittenThrough: the key
-    /// itself, or a Slot or Elem key it may alias), or a raw store of a reference made every slot unknown.</summary>
-    bool KeyWrittenThrough(MemKey k)
+    /// itself, or a Slot or Elem key it may alias), or a raw store of a reference made every slot unknown. unplaced: only the
+    /// stores address sites do not place (UnplacedWrittenThrough), for a hub closing (a placed store is closed or linked at
+    /// the callers' hubs); otherwise every store, for a reader that must see every write (DelegateFieldTargets).</summary>
+    bool KeyWrittenThrough(MemKey k, bool unplaced = false)
     {
         if (_ts is not { } st) return true;
         if (st.RawRefStore) return true;
         int id = VarId(st, new Var(VarKind.Key, null, 0, k));
-        if (st.WrittenThrough.Contains(id)) return true;
-        _writtenThroughSlots ??= st.WrittenThrough.Where(w => st.Vars[w].Key.Kind is KeyKind.Slot or KeyKind.Elem).OrderBy(w => w).ToList();
-        foreach (int w in _writtenThroughSlots) if (w != id && KeysMayAlias(st, id, w)) return true;
+        var set = unplaced ? st.UnplacedWrittenThrough : st.WrittenThrough;
+        if (set.Contains(id)) return true;
+        ref var slots = ref unplaced ? ref _unplacedWrittenThroughSlots : ref _writtenThroughSlots;
+        slots ??= set.Where(w => st.Vars[w].Key.Kind is KeyKind.Slot or KeyKind.Elem).OrderBy(w => w).ToList();
+        foreach (int w in slots) if (w != id && KeysMayAlias(st, id, w)) return true;
         return false;
     }
 
@@ -692,7 +696,7 @@ public sealed partial class ProgramSolution
             foreach (var f in InstanceFields(st))
             {
                 if (!Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
-                if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? LeafWrittenThrough(f.FieldType, depth + 1) : S.KeyWrittenThrough(FKey(f))) return true;
+                if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? LeafWrittenThrough(f.FieldType, depth + 1) : S.KeyWrittenThrough(FKey(f), unplaced: true)) return true;
             }
             return false;
         }
@@ -702,8 +706,9 @@ public sealed partial class ProgramSolution
             _reflectionSets = S.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
             if (_reflectionSets)
                 foreach (var h in _fieldHubs.Values) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
-            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!)) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
-            foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType))) Close(h, "a store through an address");
+            // (the stores address sites do not place: a placed one is closed or linked at the store, through its callers' hubs)
+            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!), unplaced: true) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
+            foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType), unplaced: true)) Close(h, "a store through an address");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
             foreach (var m in S.Methods.Items)
@@ -1812,6 +1817,7 @@ public sealed partial class ProgramSolution
             if (Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_FIELD_TARGETS") == "1") return null;
             EnsureDelegateFieldIndex();
             if (!_delegateFieldStores!.TryGetValue(f, out var stores) || stores.Count == 0) return null;
+            // (every store through an address, placed ones too: the targets are known only when every write is an indexed store)
             if (S.KeyWrittenThrough(FKey(f)) || _reflectionSets) return null;
             IdSet acc = IdSet.Empty;
             foreach (var (m, v) in stores)
