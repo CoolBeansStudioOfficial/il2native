@@ -123,8 +123,10 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         if (s.TypeObjects.Count > 0 && FromId is { } fromId)
         {
             sink.Static(new MethodNode(fromId), "typeof");
-            sink.Contribute(new Cell('a', fromId, 0), Val.Bottom);
-            Indirect(fromId, sink);
+            // (the id is lowering's, not known here, but every type id is allocated below Meta.ByRef and no typeof names a by-ref
+            // type: Range[0, ByRef-1], so RuntimeType.FromId's by-ref branch can fold; design-lead-6 DECISION 2026-12-06 02:38)
+            sink.Contribute(new Cell('a', fromId, 0), Val.Between(0, MetaByRef - 1));
+            sink.Contribute(new Cell('u', fromId), Val.Bottom);
         }
         foreach (var t in s.TypeObjects)
         {
@@ -316,6 +318,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     }
 
     TypeDesc Object => _ctx.GetWellKnownType(WellKnownType.Object);
+    /// <summary>Il2Wasm.Runtime.Meta.ByRef (the IL CoreLib's Boundary/Meta.cs): the bit of a by-ref type's id.</summary>
+    const int MetaByRef = 0x40000000;
     /// <summary>Type.FromId (null: none in this CoreLib).</summary>
     readonly MethodDesc? FromId;
 
