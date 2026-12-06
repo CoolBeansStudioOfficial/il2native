@@ -28,6 +28,7 @@ each run.
 | Speed vs NativeAOT-LLVM's WebAssembly build (`tools/bench.mjs`, 2026-12-05) | geometric mean 1.02x the time; peak memory 16.0 MB vs 71.3 MB; size 500.5 KB vs 1328.4 KB plus 170 KB of JavaScript |
 | Frame times (`tools/frames.mjs`, same run) | worst frames 0.16x to 0.83x NativeAOT's: no spikes |
 | Self-hosting | il2wasm compiles itself to a 13 MB module whose output matches the .NET build byte for byte (docs/SELFHOST-IL.md) |
+| Self-hosted compiler's speed | the self-hosted compiler runs 22-25x slower than NativeAOT-LLVM's WebAssembly build of it, with 3-4x the memory |
 | Determinism | the same module bytes on every run and machine (`tools/determinism.sh`) |
 
 Beyond the numbers:
@@ -96,12 +97,13 @@ assembly. Run `il2wasm` with no arguments to list its options. To publish from M
   imports (`host/engine.mjs` lists them), call the start export, then the module's exports. host/README.md covers
   Node, the browser, a page's main thread and threads.
 
-A step-by-step guide is coming in docs/GETTING-STARTED.md.
+[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) goes step by step from a fresh clone to hello and a small project (a class library, a NuGet package).
 
 ## Documentation
 
 | | |
 |---|---|
+| [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) | from a fresh clone to hello and a small project, step by step |
 | [docs/PRODUCT.md](docs/PRODUCT.md) | where a new user stands, what users expect, the product plan |
 | [docs/PACKAGES.md](docs/PACKAGES.md), [docs/PLUGINS.md](docs/PLUGINS.md), [docs/WEB-BINDINGS.md](docs/WEB-BINDINGS.md) | packages and host imports, compiler plugins, Web API bindings |
 | [docs/MEMORY-IR.md](docs/MEMORY-IR.md) | how memory works: counts decided at compile time, cycle groups |
