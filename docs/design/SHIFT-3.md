@@ -430,8 +430,18 @@ Follow-ups (backlog items, coord/backlog 02:32, unless noted):
   and the fold made at each direct call on the caller's argument set. It needs a hook in IlCompiler (shift 6). Build it
   once a profile shows Local locks matter. In a finalizer the local table is the interrupted thread's, so (b) must use
   MonitorOwner identity there or not elide.
-- **lock2/lock4 worst frames** (piece monitor): spin while the owner runs, then sleep in short slices. The 40,000-look
-  spin costs the worst frame at 3+ busy threads, and short spins cost the median.
+- **lock2/lock4 worst frames** (piece monitor): open. Not met on the container; cause measured as preempted holders
+  and tick-late wakes. Shift 3 merges with no Monitor policy change (lead, coord shift-3-monitor 04:10, 04:10:52). Counters on a877657, lock4, 4 cores, quiet: waiters were starved (handed their turn 350-430
+  times in a row, losing it each time to the thread that had just let go), but bounding that (a direct hand after 1, 4
+  or 16 lost turns, or after 500 us of waiting) was never clean on every scene in threads-ab --rounds 5 (best, K=4:
+  within noise; others cost lock2's median up to 1.34x or shared4's 1.37-1.44x). What stays at about 10 ms: the
+  holder preempted for 2-3 ms inside a microsecond lock (12-17 times a run) and sleepers woken a scheduler tick late
+  (3.4-4.4, 6, 8 ms) on a PREEMPT_NONE, NO_HZ_IDLE kernel; spin4 never sleeps and never meets either. A cap on
+  spinners (tried twice) costs the median. So section 5's "worst <= spinN worst + 1 ms" is not met by lock2/lock4 on
+  this kernel. Next: lock4/spin4 through bench.yml's threads job on GitHub's Windows runner after shift 3 lands (the
+  integrator); if the worst frames hold there, it reopens as work: losing 350-430 turns in a row is a fairness bug on
+  any kernel, and .NET's Lock bounds barging. t650-t653 pin Monitor's contended paths (reentry, TryEnter timeouts,
+  Wait/Pulse beside bargers, Enter(o, ref taken) with exceptions).
 - **Clone tokens:** predict span and address turn-offs so round 1 needs no second solve (impl-3-tokens).
 - **IlCompiler.PlainField:** the immortal-literal rule for struct field counts (shift 6).
 - **Allocation classes in the threaded build:** closed, not worth it. The threaded allocation share equals the single build's
