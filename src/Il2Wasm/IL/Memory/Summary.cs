@@ -448,12 +448,15 @@ public sealed class MethodSummary
         //   code is the methods' own (FilterMods for the frames up the stack);
         // - a node that may throw by itself (a cast, an element or a field of null, a check): the throw helpers lowering may call for it,
         //   every ThrowHelpers entry of LoweringCalls, each of which throws through Rt.OnThrow.
+        // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
+        // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
+        // OnThrow's own writes (class 1) are backlog A, with t805 and t808 as tests. design-lead-3 224417.
         // IL2WASM_NO_THROW_EDGES=1: none, as before)
-        if (!NoThrowEdges && (throwSite || rethrowSite || implicitSite))
+        if (!NoThrowEdges && Ir.Constants.FirstChance && (throwSite || rethrowSite || implicitSite))
         {
             var te = ThrowEdgesOf(body.Method.Context);
             if (throwSite && te.OnThrow != null) Calls.Add(te.OnThrow);
-            if (rethrowSite && Ir.Constants.FirstChance && te.RaiseFirstChance != null) Calls.Add(te.RaiseFirstChance);
+            if (rethrowSite && te.RaiseFirstChance != null) Calls.Add(te.RaiseFirstChance);
             if (implicitSite) foreach (var h in te.Helpers) Calls.Add(h);
         }
     }

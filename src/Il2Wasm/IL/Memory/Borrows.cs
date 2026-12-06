@@ -1418,7 +1418,7 @@ sealed class ProgramBorrows
         if (_filterMods is { } known) return known;
         var r = KeySet.Empty;
         // (a FirstChanceException handler runs at the throw, Rt.OnThrow, before any handler of any frame: the filters' timing. backlog 162817, t804)
-        bool throwJoined = MethodSummary.NoThrowEdges;
+        bool throwJoined = MethodSummary.NoThrowEdges || !Ir.Constants.FirstChance;
         foreach (var m in _s.Methods.Items)
         {
             if (!throwJoined) { throwJoined = true; if (MethodSummary.ThrowEdgesOf(m.Context).OnThrow is { } onThrow) r = r.Join(Of(onThrow), _s.Pool); }
