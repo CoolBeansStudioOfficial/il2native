@@ -35,11 +35,18 @@ sealed partial class FunctionLowering
     /// <summary>The ldftn nodes a delegate's creation consumes (their instance is its target: the delegate's thunk sets the context).</summary>
     readonly System.Collections.Generic.HashSet<Node> _delegateLdFtns = new();
 
+    /// <summary>Some node of the body's code passes the test.</summary>
+    bool AnyCode(Func<Node, bool> test)
+    {
+        foreach (var b in _body.Blocks) foreach (var x in b.Code) if (test(x)) return true;
+        return false;
+    }
+
     void PrepareRdLookups()
     {
         if (!IlContext.CanonEnabled) return;
         if (IlCompiler.InstCheck && InstantiationSource.IsShared(_body.Method)) C.NoteInstDeclared(_body);
-        if ((_body.Method.Signature.IsStatic && IlContext.IsCanonTemplate(_body.Method.OwningType) || GenericCtx || StructCtx) && _body.Blocks.Any(b => b.Code.Any(x => x.I != 0)))
+        if ((_body.Method.Signature.IsStatic && (IlContext.IsCanonTemplate(_body.Method.OwningType) || IlContext.IsUniversalTemplate(_body.Method.OwningType) /* HOOK(B) */) || GenericCtx || StructCtx) && AnyCode(x => x.I != 0))
         {
             // (a static method of a template: the instance it runs for is in the context global the caller set)
             _rdCtx = E.AddLocal(ValType.I32);

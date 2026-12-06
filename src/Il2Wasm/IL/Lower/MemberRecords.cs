@@ -734,14 +734,14 @@ public sealed partial class IlCompiler
 
     /// <summary>The signature a record lists for a method: for a method of a canonical template, the definition's own (its types name the generic parameters T,
     /// not __Canon, so that a made instance's reflection can say which argument a parameter is: DynTypes.InContext).</summary>
-    static MethodSignature RecordedSignature(MethodDesc m) => (IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && !m.IsGenericMethodDefinition ? m.GetTypicalMethodDefinition().Signature : m.Signature;
+    static MethodSignature RecordedSignature(MethodDesc m) => (IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m)) && !m.IsGenericMethodDefinition ? m.GetTypicalMethodDefinition().Signature : m.Signature;
 
-    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsCanonTemplate(f.OwningType) || f.OwningType.IsGenericDefinition && f.FieldType.ContainsSignatureVariables() ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
+    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsAnyTemplate(f.OwningType) || f.OwningType.IsGenericDefinition && f.FieldType.ContainsSignatureVariables() ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
 
     /// <summary>A type of a generic method definition signature with its own generic parameters (a signature variable names the
     /// parameter by index: the Instantiation of the definition holds the parameters themselves); other methods types as they are.</summary>
     static TypeDesc OpenOf(MethodDesc m, TypeDesc t)
-        => (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
+        => (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
 
     /// <summary>A generic method instance over __Canon (shared code made for any reference arguments): its record lists the definition's own signature, so a made instance can say which argument each parameter is.</summary>
     static bool IsCanonGenericInstance(MethodDesc m) => IlContext.CanonEnabled && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);

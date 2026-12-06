@@ -158,7 +158,7 @@ public sealed partial class IlCompiler
         for (; _canonScan < _constructedOrder.Count; _canonScan++)
         {
             var t = _constructedOrder[_canonScan];
-            if (!IlContext.IsCanonTemplate(t)) continue;
+            if (!IlContext.IsCanonTemplate(t) && !IlContext.IsUniversalTemplate(t)) continue; // (universal templates are templates too: their made instances get rows, records and the static constructor flag)
             _canonTemplateList.Add(t); if (s_traceCanon) System.Console.Error.WriteLine("canon template: " + t);
             Reflectable(t);
             any = true;
@@ -398,7 +398,9 @@ public sealed partial class IlCompiler
         {
             var dt = (DefType)t;
             W(final(t.GetTypeDefinition())); W(final(t)); W(t.IsValueType ? 0 : IlContext.HiddenIdOffset(dt));
-            W(dt.NonGCStaticFieldSize.AsInt); W(dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0); W(dt.ThreadNonGcStaticFieldSize.AsInt); W(dt.ThreadGcStaticFieldSize.AsInt);
+            // (a universal template's statics are laid out by each made instance, DynLayout.StaticAddress: no blocks here)
+            bool univ = IlContext.IsUniversalTemplate(t);
+            W(univ ? 0 : dt.NonGCStaticFieldSize.AsInt); W(univ ? 0 : dt.GCStaticFieldSize.AsInt); W(t.GetStaticConstructor() != null ? 1 : 0); W(univ ? 0 : dt.ThreadNonGcStaticFieldSize.AsInt); W(univ ? 0 : dt.ThreadGcStaticFieldSize.AsInt);
         }
         W(_specDefs.Count);
         foreach (var def in _specDefs)

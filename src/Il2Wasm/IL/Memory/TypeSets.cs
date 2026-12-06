@@ -940,6 +940,8 @@ public sealed partial class ProgramSolution
     IdSet? Exact(TypeDesc? t)
     {
         if (t == null) return null;
+        // (shift 4 piece B: a box of __UniversalCanon is a box of a value type known at run time only: no exact set)
+        if (Kinds.IsUniversal(t)) return null;
         if (t.IsNullable) t = t.Instantiation[0];
         if (_allIndex == null) { _allIndex = new(); for (int i = 0; i < _all!.Length; i++) _allIndex[_all[i]] = i; }
         if (_exact.TryGetValue(t, out var known)) return known;
@@ -1634,6 +1636,7 @@ public sealed partial class ProgramSolution
             case Opc.Call when n.X is MethodDesc m && m.OwningType is MetadataType g && g.GetName() == "Generics" && g.GetNamespace() == "Il2Wasm.Runtime" && m.HasInstantiation:
             {
                 var t = m.Instantiation[0];
+                if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (shift 4 piece B: T is known at run time only; lowering asks its descriptor)
                 switch (m.GetName())
                 {
                     case "IsNullable": return t.IsNullable ? 1 : 0;

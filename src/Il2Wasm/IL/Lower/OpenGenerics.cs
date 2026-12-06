@@ -67,6 +67,18 @@ public sealed partial class IlCompiler
                     if (canon.IsCanonicalSubtype(CanonicalFormKind.Any)) made.Add(canon);
                 }
                 catch (TypeSystemException) { }
+                // (and the universal template, Cell<__UniversalCanon>, for an instance over arguments the program compiles no code for, value types
+                // included (docs/design/SHIFT-4.md 2.2, decision 1: every unconstrained definition the flow names); a parameter constrained to
+                // reference types is served by __Canon alone)
+                if (IlContext.UniversalActive && UniversalParametersOk(md))
+                {
+                    try
+                    {
+                        var univ = md.Context.GetInstantiatedType(md, new Instantiation(IlContext.Repeated(md.Context.UniversalCanonType, md.Instantiation.Length)));
+                        if (IlContext.IsUniversalTemplate(univ)) { made.Add(univ); NoteUniversalTemplate(univ); }
+                    }
+                    catch (TypeSystemException) { }
+                }
             }
             // (a definition the flow does not name, a MakeGenericType of any definition the program has a Type object of: with canonical code active a
             // run-time made instance of it is served by its template, made above, so no exact instance is made for it: they were every generic class named by a typeof,
@@ -159,6 +171,26 @@ public sealed partial class IlCompiler
         return true;
     }
 
+    /// <summary>Whether __UniversalCanon can stand for every parameter of the definition: none is constrained to reference types (__Canon serves those) or to an
+    /// interface with static abstract members (generic math, which universal code cannot call).</summary>
+    static bool UniversalParametersOk(MetadataType def)
+    {
+        // (one type parameter: universal lowering tells a universal value's parameter by its type, which the canonical form shares
+        // between parameters; several need the runtime-determined form per value, the next step)
+        if (def.Instantiation.Length != 1) return false;
+        foreach (var p in def.Instantiation)
+        {
+            if (p is not GenericParameterDesc gp) continue;
+            if (gp.HasReferenceTypeConstraint) return false;
+            foreach (var c in gp.TypeConstraints)
+            {
+                if (HasStaticAbstract(c)) return false;
+                foreach (var ri in c.RuntimeInterfaces) if (HasStaticAbstract(ri)) return false;
+            }
+        }
+        return true;
+    }
+
     static bool HasStaticAbstract(TypeDesc t) => t.IsInterface && t.GetMethods().Any(m => m.Signature.IsStatic && m.IsVirtual);
 
     /// <summary>The Enumerable methods a reached Queryable method stands for: EnumerableRewriter maps the Queryable.ThenBy&lt;Person, int&gt; of a query's expression tree to the Enumerable method of
@@ -197,8 +229,8 @@ public sealed partial class IlCompiler
     /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
     internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
 
-    /// <summary>Not a canonical subtype, or the template itself (the compiler's code for the shared instances).</summary>
-    internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t);
+    /// <summary>Not a canonical subtype, or a template itself (the compiler's code for the shared instances: __Canon's, or universal).</summary>
+    internal static bool NotCanon(TypeDesc t) => !t.IsCanonicalSubtype(CanonicalFormKind.Any) || IsCanonTemplate(t) || IlContext.IsUniversalTemplate(t);
 
     /// <summary>Whether the definition's base or one of its interfaces is an instance of a generic definition that a type the program names is an instance of.</summary>
     static bool NamesSupertypeDefinition(MetadataType md, HashSet<TypeDesc> named)

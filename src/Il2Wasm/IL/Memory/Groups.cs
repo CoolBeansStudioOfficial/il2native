@@ -206,6 +206,7 @@ public sealed partial class ProgramSolution
     /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47): the struct's references are known at run time only (a universal value), so it may hold any
     /// reference. Without shift 4 there is no implementation: never set.</summary>
     static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
+    static bool UniversalStruct(TypeDesc st) { bool any = false; UniversalStructNodeHook(st, ref any); return any; }
 
     /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
     public GroupFacts? GroupFacts { get; private set; }
@@ -919,6 +920,8 @@ public sealed partial class ProgramSolution
                 foreach (var h in _fieldHubs.Values) if (S.ReflectionSettable(h.Field!)) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
             // (the stores address sites do not place: a placed one is closed or linked at the store, through its callers' hubs)
             foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!), unplaced: true) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
+            // (shift 4 piece B: a universal value's references are stored by its descriptor at run time, UnivLinkedFn, which no scan sees)
+            foreach (var h in _fieldHubs.Values) if (h.Struct && h.Type != null && UniversalStruct(h.Type)) Close(h, "a universal value (laid out at run time)");
             foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType), unplaced: true)) Close(h, "a store through an address");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
