@@ -404,7 +404,7 @@ public sealed partial class ProgramSolution
     {
         // (the parameters of an externally callable method, a delegate's fields, a raw store's slots: unknown)
         IdSet? init = IdSet.Empty;
-        if (v.Kind is VarKind.Param or VarKind.AddrParam && _externalParams!.Contains(v.Method!)) init = null;
+        if (v.Kind is VarKind.Param or VarKind.AddrParam && _externalParams!.Contains(v.Method!)) init = ExternalParameter(v.Method!, v.Index);
         if (v.Kind == VarKind.AddrRet && !Covers(v.Method!)) init = null;
         // (a constructor's this: the object an allocation made, of exactly its type, whoever allocated it; a base
         // constructor's comes from its subclasses' constructors in the IR)
@@ -642,6 +642,7 @@ public sealed partial class ProgramSolution
     void EscapeKeys(State st, IdSet? keys, Action<MethodDesc> enqueue)
     {
         if (keys is not { } ks) return;
+        ks = EscapeSiblings(ks);
         foreach (int k in ks.Items)
         {
             if (k == LocalKey) continue;
@@ -1147,11 +1148,12 @@ public sealed partial class ProgramSolution
         switch (a.Op)
         {
             case Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA when AddressKeyOf(a) is { } k: r = Pool.Of(Keys.Intern(k)); break;
-            case Opc.LocA: r = s_noLocalKeys ? Pool.Of(LocalKey) : Pool.Of(LocalVarKey(m, (int)a.I, (a.Type as ByRefType)?.ParameterType)); break;
+            case Opc.LocA: r = LocalAddress(m, a) ?? (s_noLocalKeys ? Pool.Of(LocalKey) : Pool.Of(LocalVarKey(m, (int)a.I, (a.Type as ByRefType)?.ParameterType))); break;
             // (a ref field's value: the addresses stored into that field, whichever span or struct holds it)
             case Opc.LdFld when !s_noRefFields && IsRef(a) && a.X is FieldDesc rf && rf.FieldType is ByRefType: r = ReadVar(st, new Var(VarKind.Key, null, 0, FKey(rf)), m); break;
             case Opc.Arg when IsRef(a): r = ReadVar(st, new Var(VarKind.AddrParam, m, (int)a.I, default), m); break;
             case Opc.Call when a.X is MethodDesc cm && IsRef(a) && ElementAddress(m, a, cm, st, addrs) is { } ea: r = ea; break;
+            case Opc.Call when a.X is MethodDesc cm && IsRef(a) && SpanElementAddress(cm, a, x => AddrOf(m, x, st, addrs)) is { } sa: r = sa; break;
             case Opc.Call when a.X is MethodDesc cm && IsRef(a):
             {
                 var su = Summary(m);
@@ -1723,6 +1725,7 @@ public sealed partial class ProgramSolution
                 // addresses: the slot's value)
                 if (RefSlotApi(cm) is "exchange" or "read" && n.A.Length > 0 && IsRef(n.A[0])) return ReadThrough(m, n.A[0], n.Type, st, addrs);
                 if (!s_noArrayModel && ArraysApi(cm) == "get" && n.A.Length > 0 && !InCopySlow(m)) return BoxedElements(st, of(n.A[0]), m);
+                if (ReflectionInvokeResult(cm, n) is { } rr) return rr;
                 if (!s_noReflectRules && !_tokMode && IsBorrowObject(cm) && ReflectBorrow(st, m) is { } rb) return rb.Set;
                 var su = Summary(m);
                 if (IsIntrinsic(m, cm))
@@ -1998,6 +2001,7 @@ public sealed partial class ProgramSolution
                 else if (IsRef(call.A[i])) WriteAddr(st, new Var(VarKind.AddrParam, target, i + skip, default), AddrOf(m, call.A[i], st, addrs), enqueue);
             }
         }
+        if (n.Op is Opc.Call or Opc.NewObj) DelegateParamWrites(m, n, of, enqueue, addrs);
         switch (n.Op)
         {
             case Opc.StFld when !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
