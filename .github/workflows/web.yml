@@ -1,0 +1,27 @@
+# The web stack's checks (tools/web-checks.mjs: host imports, a page's event loop, the web bindings against a fake web
+# and in Chromium, the browser host's network), on the same triggers as ci.yml. Its own workflow, so that a branch that
+# changes only the web side can dispatch it alone (gh workflow run web.yml --ref work/<task>).
+name: web
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  web:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      # Playwright and its Chromium, for the browser checks (not kept in the repository: no package.json)
+      - shell: pwsh
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install chromium
+      - shell: pwsh
+        run: node tools/web-checks.mjs
