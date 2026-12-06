@@ -428,14 +428,16 @@ namespace System.Threading
 
         /// <summary>A record of a waiting thread: [0] the next in its queue, [4] its word (1 once a thread handed it the
         /// lock's turn, 3 once an exit made it the owner), [8] 1 once pulsed (a Wait's record moved to the queue of those
-        /// waiting to enter), [12] how many turns it was handed and lost to a thread that came first, [16] its owner id.</summary>
+        /// waiting to enter), [12] 1 once it is starved (StarvedNs), [16] its owner id.</summary>
         const int WaiterSize = 20;
-        /// <summary>A thread waiting to enter that was handed its turn this many times and lost it each time to a thread
-        /// that came first (the one that let go takes the lock again before the waiter has seen its word: a lock taken
-        /// and let go in a loop) is handed the lock itself by the next exit, while it still looks at its word: so no
-        /// thread waits through hundreds of lost turns (lock4's worst frames). A sleeping waiter is never made the owner
-        /// (the lock would wait for its wake); it competes when woken, and looks after one loss.</summary>
-        const int Starved = 1;
+        /// <summary>A thread waiting to enter that has waited this long and then lost a handed turn to a thread that came
+        /// first (the one that let go takes the lock again before the waiter has seen its word: a lock taken and let go
+        /// in a loop) is starved: the next exit makes it the owner while it still looks at its word, instead of handing
+        /// it a turn it would lose again (lock4 had waiters lose hundreds of turns in a row, milliseconds). Shorter waits
+        /// keep the barging, which is what makes a contended lock fast (lock2/shared4 medians: a hand after any loss
+        /// cost them a third). A sleeping waiter is never made the owner (the lock would wait for its wake); it
+        /// competes when woken. .NET's Lock bounds barging the same way, by time.</summary>
+        const long StarvedNs = 500000;
 
         static int NewWaiter()
         {
@@ -501,13 +503,14 @@ namespace System.Threading
         /// <summary>The lock is another thread's: spin a little, then sleep in the queue until an exit hands this thread
         /// its turn, and try again (an exit lets the lock go and wakes the first waiter, which takes it unless a thread
         /// came first: so a lock taken and let go often is not handed through a sleeping thread each time; a thread that lost
-        /// its turn goes back to the front, and once it has lost Starved times an exit makes it the owner).</summary>
+        /// its turn goes back to the front, and once it is starved (StarvedNs) an exit makes it the owner).</summary>
         static bool TakeContended(int key, int me, int millisecondsTimeout)
         {
             if (millisecondsTimeout == 0)
                 return false;
             long end = millisecondsTimeout < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)millisecondsTimeout * 1000000;
-            int spins = 0, losses = 0;
+            int spins = 0;
+            long since = 0; bool starved = false;
             while (true)
             {
                 int e = Lookup(key);
@@ -541,8 +544,8 @@ namespace System.Threading
                 }
                 // (a thread that lost its turn keeps its place at the front)
                 int r = NewWaiter();
-                Mem.StoreI32(r + 12, losses); Mem.StoreI32(r + 16, me);
-                if (losses > 0) Prepend(e, NEnterHead, r); else Append(e, NEnterHead, r);
+                Mem.StoreI32(r + 12, starved ? 1 : 0); Mem.StoreI32(r + 16, me);
+                if (since != 0) Prepend(e, NEnterHead, r); else { Append(e, NEnterHead, r); since = Engine.MonotonicNs(); }
                 Waits.Unlock(ref I32(e + NQLock));
                 bool woken = Waits.AwaitHand(ref I32(r + 4), left, false);
                 if (!woken)
@@ -567,7 +570,7 @@ namespace System.Threading
                     return true;
                 }
                 Rt.Free(r, WaiterSize);
-                losses++;
+                if (!starved && Engine.MonotonicNs() - since >= StarvedNs) starved = true;
                 spins = Spins / 2;
             }
         }
@@ -612,7 +615,7 @@ namespace System.Threading
             int st = StateOf(w) & ~OwnerMask;
             if (Mem.LoadI32(e + NEnterHead) == 0) st &= ~EnterWaiters;
             // (nobody else changes the state now: the owner is this thread, and the flags change under the queue lock)
-            if (first != 0 && Mem.LoadI32(first + 12) >= Starved)
+            if (first != 0 && Mem.LoadI32(first + 12) != 0)
             {
                 // a starved waiter that still looks: the owner from here on (the state first, so it is its own once it
                 // sees its word; a waiter gone to sleep meanwhile is not, and the state goes back)
