@@ -32,12 +32,20 @@ sealed partial class FunctionLowering
     internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
         && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
 
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? sol.ThreadEscape.OfNode(_body.Method, v) == ThreadClass.Shared : sol.ThreadEscape.MayShareNode(_body.Method, v)));
+    bool Shares(Node v) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v)));
 
     /// <summary>SHIFT-3.md 2.4 (design-lead-3's split): a Sendable value's counts, and the loads and stores of the slots of a
     /// Sendable container, are plain: no two threads ever hold a Sendable object (SPEC 4.5), and the put and the take that move
     /// it (an exchange, or the place lock) order every plain count the two threads make. IL2WASM_SENDABLE_PLAIN=1 turns it on:
     /// off by default until piece handoff's classes are right for a capture every thread holds (t649).</summary>
+    // (rule 2 of design-lead-3's MERGED 00:34: a Sendable object that may be a cycle group's member, or a part, keeps the
+    // atomic counts: group membership wins. The same type test as the loop-free counts', Threads.cs CountWithoutLoopAt)
+    bool SharedOrSendableMember(ProgramSolution sol, Node v) => sol.ThreadEscape.OfNode(_body.Method, v) switch
+    {
+        ThreadClass.Shared => true,
+        ThreadClass.Sendable => !C.CountWithoutLoopAt(_body.Method, v),
+        _ => false,
+    };
     static readonly bool s_sendablePlain = System.Environment.GetEnvironmentVariable("IL2WASM_SENDABLE_PLAIN") == "1";
 
     /// <summary>This function was imported after the thread escape analysis (a late import: a runtime function generated code calls, a
