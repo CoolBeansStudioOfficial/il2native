@@ -200,6 +200,10 @@ public sealed partial class IlCompiler
         return one;
     }
 
+    /// <summary>An intrinsic another shift lowers in a file of its own (shift 3: Rt.LocalLock in Lower/MonitorElision.cs), after the
+    /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
+    partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
+
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
     const int ExtraRounds = 4;
 
@@ -1257,11 +1261,15 @@ public sealed partial class IlCompiler
         var key = ((MetadataType)m.OwningType).GetName() + "." + m.GetName();
         fl.PushArgs(n);
         if (key.StartsWith("TypeInfo.") && TryTypeInfo(e, key[9..])) { fl.SetResult(n); return true; }
+        bool shifted = false;
+        ShiftIntrinsic(key, e, n, fl, ref shifted); // (shift 3's lock elision: Rt.LocalLock, Lower/MonitorElision.cs)
+        if (shifted) return true;
         switch (key)
         {
             // (reflection's tables, empty for now: no assembly, resource, name or instance records are kept yet; a
             // type has no reflection record and no generic parameter is a type with an id)
             // (the assemblies and their kept attributes, the manifest resources: Assemblies.cs)
+            case "InternPool.Literals": _internWanted = true; e.I32Addr(new LateAddr(() => _internTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.AssemblyNames": _assembliesWanted = true; e.I32Addr(new LateAddr(() => _assemblyTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.ManifestResources": _assembliesWanted = true; _resourcesWanted = true; e.I32Addr(new LateAddr(() => _resourceTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.FieldPlans":
@@ -1898,6 +1906,7 @@ public sealed partial class IlCompiler
         EmitFrameTables();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
+        EmitInternTable(); // (string.Intern's literal table, when the runtime asks for it: InternTable.cs)
         EmitFinSwapLate(); // (the finalizer thread's statics, once every block of thread statics is known: Finalizers.cs)
     }
 
