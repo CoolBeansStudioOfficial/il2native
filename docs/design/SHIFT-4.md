@@ -366,7 +366,7 @@ when each listed commit is on main or merged together in `work/integrate`.
 
 | Hook | File (owner) | For | Commit |
 |---|---|---|---|
-| T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
+| T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | work/shift-6 6774976 |
 | B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
 | B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
 | DispatchCasesHook declaration and call in the dispatch writer (3.1 item 3, amended 2026-12-06) | Lower/IlCompiler.cs (shift 6) | B, D | work/shift-6 26d7e8d (cherry-pick of work/shift-6-needs 8cf51d3535; byte-identical without shift 4); D's implementation goes in the meeting commit |
