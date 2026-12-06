@@ -517,6 +517,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         if (m.Signature.IsStatic || m.IsConstructor) sink.Static(new InitNode(m.OwningType), why);
         int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
+        // (the value behind a value type's receiver, which a primitive's method reads: values' DispatchFacts.UnknownReceiver)
+        if (!m.Signature.IsStatic && m.OwningType.IsValueType) sink.Contribute(new Cell('a', m, -1), Val.Bottom);
         Indirect(m, sink);
     }
 

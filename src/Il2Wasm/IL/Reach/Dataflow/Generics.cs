@@ -92,6 +92,7 @@ public sealed class GenericsSource : IDependencySource
             // (a dispatch: the implementation's arguments are not known here)
             int n = impl.Signature.Length + (impl.Signature.IsStatic ? 0 : 1);
             for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', impl, i), Val.Bottom);
+            if (!impl.Signature.IsStatic && impl.OwningType.IsValueType) sink.Contribute(new Cell('a', impl, -1), Val.Bottom);
             sink.Contribute(new Cell('u', impl), Val.Bottom);
         }
     }
