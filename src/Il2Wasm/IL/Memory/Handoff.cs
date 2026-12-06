@@ -43,12 +43,57 @@ public sealed class InterimOwnership : IOwnershipFacts
     internal sealed class BodyInfo
     {
         public required Body Body;
-        public readonly Dictionary<Node, List<Node>> Users = new();
+        Dictionary<Node, List<Node>>? _users;
+        Dictionary<Node, int>? _pos;
+        /// <summary>Each node's users (made on first use: most methods' are never asked).</summary>
+        public Dictionary<Node, List<Node>> Users
+        {
+            get
+            {
+                if (_users != null) return _users;
+                var users = new Dictionary<Node, List<Node>>();
+                foreach (var bl in Body.Blocks)
+                    foreach (var n in bl.Phis.Concat(bl.Code))
+                        foreach (var a in n.A)
+                        {
+                            if (!users.TryGetValue(a, out var l)) users[a] = l = [];
+                            l.Add(n);
+                        }
+                return _users = users;
+            }
+        }
         /// <summary>A node's index in its block's code (phis: -1).</summary>
-        public readonly Dictionary<Node, int> Pos = new();
+        public Dictionary<Node, int> Pos
+        {
+            get
+            {
+                if (_pos != null) return _pos;
+                var pos = new Dictionary<Node, int>();
+                foreach (var bl in Body.Blocks)
+                {
+                    foreach (var n in bl.Phis) pos[n] = -1;
+                    for (int i = 0; i < bl.Code.Count; i++) pos[bl.Code[i]] = i;
+                }
+                return _pos = pos;
+            }
+        }
     }
 
     readonly Dictionary<MethodDesc, BodyInfo?> _bodies = new();
+
+    /// <summary>Some method is opaque (<see cref="Opaque"/>): a caller the proof cannot see, so no parameter is passed unique.</summary>
+    internal bool AnyUnheld { get { if (_callers == null) BuildCallers(); return _anyUnheld; } }
+
+    /// <summary>A method the solve summarized whose body neither it holds nor BodyOf gives again (lowering took it, an earlier phase
+    /// let it go) though it does something: it could call, store or load anything, unseen. One without a body that does nothing the
+    /// summary shows (an extern, an intrinsic, a substituted stub) is not: the IR calls it as it calls an intrinsic.</summary>
+    internal bool Opaque(MethodDesc m)
+    {
+        if (_sol.Summary(m) is not { } s || Info(m) != null) return false;
+        Body? b = null;
+        try { b = _sol.BodyOf?.Invoke(m); } catch { b = null; }
+        return b != null || s.Calls.Count > 0 || s.FieldStores.Count > 0 || s.StaticsWritten.Count > 0 || s.Intrinsics.Count > 0;
+    }
 
     /// <summary>The body the solve holds for the method, with its users (null: none; the method is then not known to the proof).</summary>
     internal BodyInfo? Info(MethodDesc m)
@@ -58,17 +103,6 @@ public sealed class InterimOwnership : IOwnershipFacts
         try { b = _sol.HeldBody(m); } catch { b = null; }
         if (b == null) return _bodies[m] = null;
         var info = new BodyInfo { Body = b };
-        foreach (var bl in b.Blocks)
-        {
-            foreach (var n in bl.Phis) info.Pos[n] = -1;
-            for (int i = 0; i < bl.Code.Count; i++) info.Pos[bl.Code[i]] = i;
-            foreach (var n in bl.Phis.Concat(bl.Code))
-                foreach (var a in n.A)
-                {
-                    if (!info.Users.TryGetValue(a, out var l)) info.Users[a] = l = [];
-                    l.Add(n);
-                }
-        }
         return _bodies[m] = info;
     }
 
@@ -92,7 +126,7 @@ public sealed class InterimOwnership : IOwnershipFacts
             {
                 // (a method with a body the solve does not hold could call anything; one without a body (an intrinsic, an extern, a
                 // stub) calls nothing the IR shows)
-                if (_sol.Summary(m) != null) { Body? b = null; try { b = _sol.BodyOf(m); } catch { b = null; } if (b != null) _anyUnheld = true; }
+                if (Opaque(m)) _anyUnheld = true;
                 continue;
             }
             foreach (var bl in info.Body.Blocks)
@@ -115,9 +149,37 @@ public sealed class InterimOwnership : IOwnershipFacts
     public Node? TakeAt(MethodDesc m, Node load)
     {
         if (!IsLoadOfRef(load) || Info(m) is not { } info || !info.Pos.TryGetValue(load, out int pos) || pos < 0) return null;
+        var walked = new HashSet<Node>();
         bool Same(Node n) => load.Op == Opc.LdElem
-            ? n.Op == Opc.StElem && n.A.Length > 2 && n.A[0] == load.A[0] && n.A[1] == load.A[1]
-            : n.Op == Opc.StFld && n.A.Length > 1 && n.A[0] == load.A[0] && Equals(n.X, load.X);
+            ? n.Op == Opc.StElem && n.A.Length > 2 && SameValue(n.A[0], load.A[0], 0) && n.A[1] == load.A[1]
+            : n.Op == Opc.StFld && n.A.Length > 1 && SameValue(n.A[0], load.A[0], 0) && Equals(n.X, load.X);
+        // (the same object: one node, or two loads of one field of the same object with nothing between them that writes: a reload,
+        // which the memory model lets a compiler fold into one load (ECMA-335 I.12.6.4), as `var x = b.Slots[i]; b.Slots[i] = null;` has)
+        bool SameValue(Node x, Node y, int depth)
+        {
+            if (x == y) return true;
+            if (depth > 4 || x.Op != Opc.LdFld || y.Op != Opc.LdFld || !Equals(x.X, y.X) || x.A.Length != 1 || y.A.Length != 1) return false;
+            if (!SameValue(x.A[0], y.A[0], depth + 1) || x.Block != y.Block && (x.Block != load.Block && y.Block != load.Block)) return false;
+            return Quiet(x, load) && Quiet(y, load);
+        }
+        // (from the node to the load, in its block (or the load's block from its start, when the node is in the block before it, which
+        // flows only into it), nothing writes memory or runs code)
+        bool Quiet(Node from, Node to)
+        {
+            if (walked.Contains(from)) return true;
+            if (!info.Pos.TryGetValue(from, out int fp) || fp < 0) return false;
+            if (from.Block != to.Block)
+            {
+                if (to.Block.Preds.Count != 1 || to.Block.Preds[0] != from.Block || from.Block.Succs.Count != 1) return false;
+                for (int k = fp + 1; k < from.Block.Code.Count; k++) if (!QuietOp(from.Block.Code[k])) return false;
+                fp = -1;
+            }
+            int tp = info.Pos[to];
+            for (int k = fp + 1; k < tp && k < to.Block.Code.Count; k++) if (!QuietOp(to.Block.Code[k])) return false;
+            return true;
+        }
+        static bool QuietOp(Node n) => n.Op is Opc.Const or Opc.Cmp or Opc.Bin or Opc.Un or Opc.Conv or Opc.LdNull or Opc.LocA or Opc.VarLd or Opc.VarSt
+            or Opc.Select or Opc.LdFld or Opc.LdElem or Opc.LdLen or Opc.Retain or Opc.Br;
         bool OtherLoadOfKey(Node n) => load.Op == Opc.LdElem
             ? n.Op is Opc.LdElem or Opc.LdElemA
             : n.Op is Opc.LdFld or Opc.LdFldA && n.X is FieldDesc f && load.X is FieldDesc lf && f.GetTypicalFieldDefinition() == lf.GetTypicalFieldDefinition();
@@ -128,6 +190,7 @@ public sealed class InterimOwnership : IOwnershipFacts
         {
             if (i >= block.Code.Count) return null;
             var n = block.Code[i++];
+            walked.Add(n);
             if (Same(n))
             {
                 var v = n.A[^1];
@@ -144,6 +207,8 @@ public sealed class InterimOwnership : IOwnershipFacts
                 case Opc.VarSt:
                     inits.Remove(n.I); break;
                 case Opc.LdFld when n.Kind != VK.Ref || n.A.Length == 0 || n.A[0].Kind != VK.Ref:
+                    break;
+                case Opc.LdFld when load.Op == Opc.LdElem: // (a reload of the array's field, for the store: reads only)
                     break;
                 case Opc.Br when block.Succs.Count == 1 && block.Succs[0].Preds.Count == 1 && block.Succs[0].Region == block.Region && block.Succs[0].Phis.Count == 0:
                     block = block.Succs[0]; i = 0; break;
@@ -197,9 +262,15 @@ public sealed class InterimOwnership : IOwnershipFacts
                 if (k < 0 || k >= call.A.Length) { r = false; break; }
                 var a = call.A[k];
                 if (a.Op == Opc.LdNull) continue;
-                if (call.A.Count(x => x == a) != 1 || !UniqueLastUse(caller, call, k)) { r = false; break; }
+                if (call.A.Count(x => x == a) != 1 || !UniqueLastUse(caller, call, k))
+                {
+                    if (s_why != null && m.ToString()!.Contains(s_why)) Console.Error.WriteLine("handoff:   " + a.Op + " v" + a.Id + " at v" + call.Id + " in " + caller + (Info(caller) is { } ci && Source(caller, ci, a) ? ": used in the frame after" : ": no unique source"));
+                    r = false; break;
+                }
             }
-        if (!r && s_why != null && m.ToString()!.Contains(s_why)) Console.Error.WriteLine("handoff: parameter " + index + " of " + m + " is not passed unique" + (_anyUnheld ? " (a body not held)" : ""));
+        if (!r && s_why != null && m.ToString()!.Contains(s_why)) Console.Error.WriteLine("handoff: parameter " + index + " of " + m + " is not passed unique" + (_anyUnheld ? " (a body not held)" : "")
+            + (m.IsVirtual ? " (virtual)" : "") + (_addressTaken.Contains(m) ? " (address taken)" : "") + (_sol.ExternalRoots is { } er && er.Contains(m) ? " (an external root)" : "")
+            + (_callers!.TryGetValue(m, out var cs) ? " (" + cs.Count + " calls)" : " (no calls; keys named so: " + string.Join(", ", _callers.Keys.Where(k => k.GetName() == m.GetName() && k.OwningType.GetTypeDefinition() == m.OwningType.GetTypeDefinition()).Select(k => k + (k == m ? "=" : "!=") + (k.Equals(m) ? "eq" : "ne"))) + ")"));
         return _passed[(m, index)] = r;
     }
 
@@ -324,8 +395,10 @@ public sealed class Handoff
     readonly Dictionary<object, HashSet<int>> _handoff = new();
     /// <summary>The block copies (a move entry's call): a copy that is not a proven move stores every element of its source again.</summary>
     readonly List<(MethodDesc M, Node N, IdSet? Src, TypeDesc? SrcType)> _copies = [];
-    readonly Dictionary<(MethodDesc, Node), HandoffOp> _ops = new();
-    readonly Dictionary<(MethodDesc, Node), Node> _clears = new();
+    // (by node id: lowering's body is the one the solve held, or the same one imported again (IL2WASM_MEM_REIMPORT=1), whose
+    // nodes have the same ids)
+    readonly Dictionary<(MethodDesc, int), HandoffOp> _ops = new();
+    readonly Dictionary<(MethodDesc, int), int> _clears = new();
     bool _built, _noKeys;
     readonly Dictionary<int, bool> _unique = new();
 
@@ -451,7 +524,118 @@ public sealed class Handoff
             : IntrinsicSignatures.Known(c) ? IntrinsicSignatures.Of(c).Writes is IntrinsicWrites.Wild or IntrinsicWrites.RefSlot or IntrinsicWrites.Chars
             : Trusted(c) && _interim.Info(c) != null ? c.GetName() is "ClearCounted" or "ClearElements"
             : _sol.Summary(c) is not { } s || s.FieldStores.Count > 0 || s.StaticsWritten.Count > 0 || s.Intrinsics.Count > 0 || s.Calls.Count > 0;
+        _rawWrites[c] = writes;
         return _rawCallee[c] = gives || writes;
+    }
+
+    readonly Dictionary<MethodDesc, bool> _rawWrites = new();
+    /// <summary>The raw callee may write program memory (not only give back an address).</summary>
+    bool RawWrites(MethodDesc c) { RawCallee(c); return _rawWrites[c]; }
+
+    /// <summary>The address a call gives (GetRawData's, GetArrayDataReference's) is used in m only to read numbers: loads of a kind
+    /// that is no reference, through address arithmetic, phis, locals and reinterpretations (a call that gives an address and writes
+    /// nothing, Unsafe.As's or Unsafe.Add's). Reading an object's bits that are no slot cannot take, put or keep a slot's value, so
+    /// such a call is no raw access for the proof (Enum.Equals compares two boxes' raw data so).</summary>
+    bool AddressReadsNumbers(MethodDesc m, Node call)
+    {
+        if (_interim.Info(m) is not { } info) return false;
+        var seen = new HashSet<Node>();
+        var todo = new Stack<Node>();
+        todo.Push(call);
+        while (todo.Count > 0)
+        {
+            var v = todo.Pop();
+            if (!seen.Add(v)) continue;
+            foreach (var u in info.Users.GetValueOrDefault(v) ?? [])
+                switch (u.Op)
+                {
+                    case Opc.LdInd when u.Kind != VK.Ref: break;
+                    case Opc.Cmp: break;
+                    case Opc.Bin or Opc.Conv or Opc.Phi or Opc.Select: todo.Push(u); break;
+                    case Opc.VarSt:
+                        foreach (var b in info.Body.Blocks) foreach (var ld in b.Code) if (ld.Op == Opc.VarLd && ld.I == u.I) todo.Push(ld);
+                        break;
+                    case Opc.Call when u.X is MethodDesc c && u.Sub == (byte)CallKind.Direct && Kinds.Of(c.Signature.ReturnType) == VK.Ptr
+                                       && (_interim.Info(c) == null || Trusted(c)) && !RawWrites(c):
+                        todo.Push(u); break;
+                    default: return false;
+                }
+        }
+        return true;
+    }
+
+    readonly HashSet<int> _kept = [];
+    readonly HashSet<TypeDesc> _keptTop = [];
+    readonly Dictionary<(MethodDesc, int), bool> _keptParam = new();
+
+    /// <summary>A number an intrinsic made of a reference (its address: Rt.AddressOf; or any other number of it, taken alike) is kept
+    /// where another thread can find it: stored to memory (a raw store's value, a field, a static, an element), returned, or given to
+    /// a method that keeps that parameter so. A weak handle's slot (GCHandle), the weak slots' map (WeakSlots), a dependent handle and
+    /// ObjectMarks keep their targets so: whoever reads the handle back can count the object while its holder does, so such an object
+    /// is no unique value (docs/TRUST-BOUNDARY.md, handoff's contract). By the stores, not by the names.</summary>
+    bool NumberKept(MethodDesc m, Node num, int depth = 0)
+    {
+        if (_interim.Info(m) is not { } info) return true;
+        var seen = new HashSet<Node>();
+        var todo = new Stack<Node>();
+        todo.Push(num);
+        while (todo.Count > 0)
+        {
+            var v = todo.Pop();
+            if (!seen.Add(v)) continue;
+            foreach (var u in info.Users.GetValueOrDefault(v) ?? [])
+                switch (u.Op)
+                {
+                    case Opc.Bin or Opc.Conv or Opc.Phi or Opc.Select: todo.Push(u); break;
+                    case Opc.VarSt:
+                        foreach (var b in info.Body.Blocks) foreach (var ld in b.Code) if (ld.Op == Opc.VarLd && ld.I == u.I) todo.Push(ld);
+                        break;
+                    case Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd when u.A.Length > 0 && u.A[^1] == v: return true;
+                    case Opc.Ret: return true;
+                    case Opc.Call or Opc.NewObj when u.X is MethodDesc c:
+                        for (int k = 0; k < u.A.Length; k++)
+                        {
+                            if (u.A[k] != v) continue;
+                            int p = u.Op == Opc.NewObj ? k + 1 : k;
+                            if (IntrinsicSignatures.Known(c)) { if (k > 0 && IntrinsicSignatures.Of(c).Writes != IntrinsicWrites.None) return true; }
+                            else if (u.Op == Opc.Call && u.Sub != (byte)CallKind.Direct) return true;
+                            else if (_interim.Info(c) == null) { if (_sol.Summary(c) is not { } su || su.FieldStores.Count > 0 || su.StaticsWritten.Count > 0 || su.Intrinsics.Count > 0 || su.Calls.Count > 0) return true; }
+                            else if (ParamNumberKept(c, p, depth + 1)) return true;
+                        }
+                        break;
+                    case Opc.Intrinsic or Opc.CallI: return true;
+                }
+        }
+        return false;
+    }
+
+    bool ParamNumberKept(MethodDesc c, int p, int depth)
+    {
+        if (_keptParam.TryGetValue((c, p), out bool r)) return r;
+        if (depth > 16 || _interim.Info(c) is not { } info || p >= info.Body.Args.Length) return true;
+        _keptParam[(c, p)] = false;
+        return _keptParam[(c, p)] = NumberKept(c, info.Body.Args[p], depth);
+    }
+
+    /// <summary>An intrinsic that makes a number of a reference argument (Rt.AddressOf, Rt.TypeIdOf: its table entry writes nothing and
+    /// it gives an integer): the argument is kept if the number is (<see cref="NumberKept"/>).</summary>
+    /// <para>Rt.Share(o) is the runtime's own declaration that o is kept where another thread reads it back (GCHandle's and
+    /// DependentHandle's stores call it before they store; section 4.5): its argument is kept, by its tokens or, without a set, every
+    /// object of its type. A number kept is a reference kept for the objects of the argument's known tokens; one with no token set
+    /// (Monitor's lock table, keyed by the address of any object locked: a key never read back as a reference) is no evidence alone.</para>
+    void Keeps(MethodDesc m, Node n, MethodDesc callee)
+    {
+        bool share = callee.GetName() == "Share" && callee.OwningType is MetadataType st && st.GetName() == "Rt" && st.GetNamespace() == "Il2Wasm.Runtime";
+        if (!share && (!IntrinsicSignatures.Known(callee) || Kinds.Of(callee.Signature.ReturnType) is not (VK.I32 or VK.I64))) return;
+        bool any = false;
+        foreach (var a in n.A) any |= a.Kind == VK.Ref;
+        if (!any || !share && !NumberKept(m, n)) return;
+        foreach (var a in n.A)
+        {
+            if (a.Kind != VK.Ref) continue;
+            if (Tokens(m, a) is { } ids) { foreach (int t in ids.Items) if (_kept.Add(t)) Why(t, "kept " + (share ? "(Rt.Share)" : "by its number at " + callee) + " in " + m); }
+            else if (share && a.Type != null) { _keptTop.Add(a.Type); if (s_why != null) Console.Error.WriteLine("handoff: kept Top of " + a.Type + " (Rt.Share) in " + m); }
+        }
     }
 
     void Raw(MethodDesc m, Node a, Node at)
@@ -469,10 +653,13 @@ public sealed class Handoff
         l.Add(a);
     }
 
+    static readonly bool s_time = Environment.GetEnvironmentVariable("IL2WASM_HANDOFF_TIME") == "1";
     void Build()
     {
         _built = true;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var cone = MoveCone();
+        if (s_time) Console.Error.WriteLine($"handoff-time: cone {sw.ElapsedMilliseconds} ms");
         foreach (var m in _sol.Methods.Items)
         {
             if (_sol.Summary(m) == null) continue;
@@ -480,9 +667,7 @@ public sealed class Handoff
             {
                 // (a method with no body: an extern, an intrinsic or a substituted stub, which the IR calls as it calls an intrinsic: its
                 // arguments are raw, below. A method with a body the solve does not hold could touch any slot: no handoff key)
-                Body? unheld = null;
-                try { unheld = _sol.BodyOf?.Invoke(m); } catch { unheld = null; }
-                if (unheld == null) continue;
+                if (!_interim.Opaque(m)) continue;
                 if (s_trace && !_noKeys) Console.Error.WriteLine("handoff: no body held for " + m + ": no handoff key");
                 _noKeys = true; continue;
             }
@@ -528,6 +713,7 @@ public sealed class Handoff
                                 for (int i = 0; i < n.A.Length; i++) if (i != si && i != di) Raw(m, n.A[i], n);
                                 break;
                             }
+                            if (!inCone) Keeps(m, n, callee);
                             // (a call into the runtime boundary that stores a reference it is given: a store of each reference argument)
                             if (!trusted && Trusted(callee))
                                 for (int i = 0; i < n.A.Length; i++)
@@ -540,15 +726,18 @@ public sealed class Handoff
                             // naming its type or casting it is not)
                             bool raw = n.Op == Opc.Call && n.Sub != (byte)CallKind.Direct
                                 ? (_sol.CallTargetsOf(m, n.Id) ?? _sol.CallTargets(n)) is { Count: > 0 } ts && ts.Any(t => (_interim.Info(t) == null || Trusted(t) || cone.Contains(t)) && RawCallee(t))
-                                : (_interim.Info(callee) == null || Trusted(callee) || cone.Contains(callee)) && RawCallee(callee);
+                                : (_interim.Info(callee) == null || Trusted(callee) || cone.Contains(callee)) && RawCallee(callee)
+                                  && (RawWrites(callee) || !AddressReadsNumbers(m, n));
                             if (raw) foreach (var a in n.A) Raw(m, a, n);
                             break;
                         }
                     }
                 }
         }
+        if (s_time) Console.Error.WriteLine($"handoff-time: index {sw.ElapsedMilliseconds} ms");
         if (_noKeys) return;
         foreach (var (key, accesses) in _keys) Solve(key, accesses);
+        if (s_time) Console.Error.WriteLine($"handoff-time: keys {sw.ElapsedMilliseconds} ms ({_keys.Count} keys)");
     }
 
     bool CastsTo(int t, TypeDesc? declared) => declared == null || _sol.TokenType(t).CanCastTo(declared);
@@ -574,7 +763,7 @@ public sealed class Handoff
             if (a.Kind == Load)
             {
                 if (_own.TakeAt(a.M, a.N) is not { } clear) Fail(a.Base, a.BaseType, "a load that is not a take in " + a.M);
-                else { _clears[(a.M, a.N)] = clear; _clearStores.Add((a.M, clear)); }
+                else { _clears[(a.M, a.N.Id)] = clear.Id; _clearStores.Add((a.M, clear)); }
             }
         foreach (var a in accesses)
         {
@@ -617,7 +806,7 @@ public sealed class Handoff
         {
             if (!Intersects(a.Base, a.BaseType, h)) continue;
             var op = a.Kind switch { Load => HandoffOp.Take, Store => IsClear(a) ? HandoffOp.None : HandoffOp.Put, Move => HandoffOp.MoveTake, _ => HandoffOp.None };
-            if (op != HandoffOp.None) _ops[(a.M, a.N)] = op;
+            if (op != HandoffOp.None) _ops[(a.M, a.N.Id)] = op;
         }
         if (s_trace) Console.Error.WriteLine("handoff: key " + (key is FieldDesc f ? f.ToString() : "elements") + ": " + string.Join(", ", h.Select(t => Name(t))));
     }
@@ -697,6 +886,13 @@ public sealed class Handoff
 
     /// <summary>Every store of a reference that may be one of this token's objects is the last use of a unique value, and the token
     /// reaches nothing that could keep it unseen: at every moment at most one slot, or one frame, holds each of its objects.</summary>
+    /// <summary>ThreadEscape.Freeze: the index and every key's proof made now (lowering only reads them).</summary>
+    internal void Freeze() { if (!_built) Build(); }
+
+    /// <summary>The proof was made without some method's body (lowering had taken it: the escape was built after lowering began), so it
+    /// could prove nothing: no key, or no parameter consumed.</summary>
+    internal bool Blind { get { if (!_built) Build(); return _noKeys || _interim.AnyUnheld; } }
+
     internal bool UniquelyStored(int tok)
     {
         if (!_built) Build();
@@ -704,10 +900,11 @@ public sealed class Handoff
         if (_unique.TryGetValue(tok, out bool r)) return r;
         r = !_raw.Contains(tok) && !_rawTop.Any(t => CastsTo(tok, t));
         if (!r) Why(tok, "not uniquely stored: reaches an intrinsic, an indirect call or a method without a body");
+        if (r && (_kept.Contains(tok) || _keptTop.Any(t => CastsTo(tok, t)))) { r = false; Why(tok, "not uniquely stored: kept by the runtime boundary (a handle, a mark, a table)"); }
         if (r)
             foreach (var (m, n, src, srcType) in _copies)
             {
-                if (_ops.TryGetValue((m, n), out var op) && op == HandoffOp.MoveTake) continue;
+                if (_ops.TryGetValue((m, n.Id), out var op) && op == HandoffOp.MoveTake) continue;
                 if (ElementsMayHold(src, srcType, tok)) { r = false; Why(tok, "not uniquely stored: a block copy in " + m); break; }
             }
         if (r)
@@ -738,7 +935,7 @@ public sealed class Handoff
     /// <summary>The handoff operation at a site; None where the site's containers are not handoff containers, or none is shared.</summary>
     internal HandoffOp OpAt(MethodDesc m, Node site, Func<int, ThreadClass> classOf)
     {
-        if (!_built || _noKeys || !_ops.TryGetValue((m, site), out var op)) return HandoffOp.None;
+        if (!_built || _noKeys || !_ops.TryGetValue((m, site.Id), out var op)) return HandoffOp.None;
         // (a site whose containers are all unshared: the plain load and store)
         var b = site.Op == Opc.Call ? site.A[IsMoveEntry((MethodDesc)site.X!, out int si, out _) ? si : 0] : site.A[0];
         if (Tokens(m, b) is { } ids && !ids.Items.ToArray().Any(t => classOf(t) == ThreadClass.Shared)) return HandoffOp.None;
@@ -746,7 +943,27 @@ public sealed class Handoff
     }
 
     /// <summary>The clearing store of a take.</summary>
-    internal Node? ClearOf(MethodDesc m, Node take) => _clears.GetValueOrDefault((m, take));
+    internal int? ClearIdOf(MethodDesc m, Node take) => _clears.TryGetValue((m, take.Id), out int c) ? c : null;
+
+    /// <summary>The node after the take, in its block or the straight line of single-predecessor blocks it falls into (where a take's
+    /// clear is), that the predicate picks.</summary>
+    internal static Node? After(Node take, Func<Node, bool> pick)
+    {
+        var block = take.Block;
+        int i = block.Code.IndexOf(take) + 1;
+        if (i <= 0) return null;
+        for (int steps = 0; steps < 256; steps++)
+        {
+            if (i >= block.Code.Count)
+            {
+                if (block.Succs.Count != 1 || block.Succs[0].Preds.Count != 1) return null;
+                block = block.Succs[0]; i = 0; continue;
+            }
+            var n = block.Code[i++];
+            if (pick(n)) return n;
+        }
+        return null;
+    }
 
     internal int KeyCount => _handoff.Count;
 }
