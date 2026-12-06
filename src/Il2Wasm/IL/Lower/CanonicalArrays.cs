@@ -21,9 +21,7 @@ namespace Il2Wasm.IL.Lower;
 
 public sealed partial class IlCompiler
 {
-    // ---- the hooks of CanonicalSpecs.cs (piece A's file, work/shift-4-dict e4bbea7): until they are merged here these are compiled only with
-    // CANON_ARRAY_HOOKS (a partial method's body needs its declaration); without them CanonicalSpecs.cs keeps today's SZ cases.
-#if CANON_ARRAY_HOOKS
+    // ---- the hooks of CanonicalSpecs.cs (piece A's file)
     /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
     /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
     /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes). design-lead-4's ruling, coord shift-4-arrays 2026-12-05.</summary>
@@ -47,7 +45,6 @@ public sealed partial class IlCompiler
 
     /// <summary>The program's arrays of __Canon that are not vectors (the templates of the made arrays of their ranks).</summary>
     partial void MdTemplatesHook(List<ArrayType> into) => into.AddRange(_constructedOrder.OfType<ArrayType>().Where(a => !a.IsSzArray && a.ElementType is CanonBaseType && _typeIds.ContainsKey(a)));
-#endif
 
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
     internal const int MaxArrayRank = 32;
