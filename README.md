@@ -23,11 +23,11 @@ each run.
 
 | | |
 |---|---|
-| Test suites (Linux, 4 cores, 2026-12-06) | 989 programs pass against .NET's own output, shipped and with runtime checks (four large ones compile in up to 6.5 GB and run alone); cycles 209/209; threads 409/409 |
+| Test suites (Linux, 4 cores, 2026-12-06) | 989 programs pass against .NET's own output, shipped and with runtime checks (four large ones compile in up to 6.5 GB and run alone); cycles 362/362; threads 421/421 |
 | .NET's own test programs ([NetWasm suite](tools/netwasm-suite.mjs)) | 445 of 470 stable cases pass |
 | Speed vs NativeAOT-LLVM's WebAssembly build (`tools/bench.mjs`, 2026-12-05) | geometric mean 1.02x the time; peak memory 16.0 MB vs 71.3 MB; size 500.5 KB vs 1328.4 KB plus 170 KB of JavaScript |
 | Frame times (`tools/frames.mjs`, same run) | worst frames 0.16x to 0.83x NativeAOT's: no spikes |
-| Self-hosting | il2wasm compiles itself to a 13 MB module whose output matches the .NET build byte for byte (docs/SELFHOST-IL.md) |
+| Self-hosting | **Broken on main since 2026-12-06 (batch b2, 0f15c3dd):** il2wasm still compiles itself, but the self-hosted compiler hangs on hello; a bisect is running (docs/STATUS.md, open item 10). Before b2, its output matched the .NET build byte for byte (docs/SELFHOST-IL.md) |
 | Self-hosted compiler's speed | the self-hosted compiler runs 22-25x slower than NativeAOT-LLVM's WebAssembly build of it, with 3-4x the memory |
 | Determinism | the same module bytes on every run and machine (`tools/determinism.sh`) |
 
