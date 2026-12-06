@@ -148,12 +148,10 @@ public sealed partial class ProgramSolution
         return Pool.Of(ids);
     }
 
-    /// <summary>An instance field's offset in our layout (Types/IlContext.FieldOffset), or -1 when the layout cannot give it.</summary>
-    static int OffsetOrMinus(FieldDesc f)
-    {
-        try { return Il2Wasm.IL.Types.IlContext.FieldOffset(f); }
-        catch (Exception) { return -1; }
-    }
+    /// <summary>An instance field's offset in our layout (FieldDesc.Offset, as Types/IlContext.FieldOffset reads it), or -1 when the
+    /// layout cannot give one: LayoutInt.Indeterminate, the offset of a field after a field whose size depends on a shared type
+    /// argument. Any other failure of the layout is the layout's error and is not caught.</summary>
+    static int OffsetOrMinus(FieldDesc f) => f.Offset is var o && o.IsIndeterminate ? -1 : o.AsInt;
 
     static readonly bool s_noEscapeSiblings = Environment.GetEnvironmentVariable("IL2WASM_NO_ESCAPE_SIBLINGS") == "1";
 
