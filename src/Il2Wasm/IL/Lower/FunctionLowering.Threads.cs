@@ -56,14 +56,17 @@ sealed partial class FunctionLowering
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
-        if (InPartProtocol || !Shares(v)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); return retain ? C.RetainPlain : C.ReleasePlain; }
+        if (InPartProtocol || !Shares(v)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); NotePlainCount(); return retain ? C.RetainPlain : C.ReleasePlain; }
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
-    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? NotedPlainRelease() : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
-    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
+    WasmFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
+    /// <summary>The method has a plain count, for the tests (KeepEscape: ThreadEscape.PlainCountIn, "// atomic-counts:").</summary>
+    void NotePlainCount() { if (C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NotePlainCount(_body.Method); }
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
     /// object's field or element another thread may reach, a static a worker touches, or a place known only by its

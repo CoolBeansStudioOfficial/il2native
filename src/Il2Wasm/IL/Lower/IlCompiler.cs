@@ -129,6 +129,7 @@ public sealed partial class IlCompiler
 
     internal MethodDesc CoreMethod(string ns, string type, string name)
     {
+        CheckLoweringCall(ns, type, name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
         var r = t.GetMethods().FirstOrDefault(m => m.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         // (the generated code calls it with arguments of its own)
@@ -138,10 +139,19 @@ public sealed partial class IlCompiler
 
     MethodDesc? TryCoreMethod(string ns, string type, string name)
     {
+        CheckLoweringCall(ns, type, name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
         if (r != null) Facts.MarkIndirect(r);
         return r;
+    }
+
+    /// <summary>A core method lowering calls by itself is a worker's root in a threaded build (Memory/LoweringCalls.cs): one that is
+    /// not listed there fails the build, so the thread escape analysis cannot miss it.</summary>
+    static void CheckLoweringCall(string ns, string type, string name)
+    {
+        if (!Il2Wasm.IL.Memory.LoweringCalls.Listed(ns, type, name))
+            throw new InvalidOperationException($"lowering calls {ns}.{type}.{name}, which Memory/LoweringCalls.cs does not list: add it there (a threaded build's analysis takes each listed method for a worker's root)");
     }
 
     // ------------------------------------------------------------------ the whole program

@@ -302,6 +302,32 @@ static class EndToEnd
                     bool off = Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_TOKENS") == "1";
                     c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
                 }
+                // ("// worker-statics: System.RuntimeType.s_byId, ...": statics of any module's types, by namespace, type and field name,
+                // that the analysis takes for a worker's (what they hold is counted atomically): the statics of code no summary names, as
+                // lowering's calls run it (Memory/LoweringCalls.cs); a type the module does not have fails the check)
+                foreach (var wl in lines.Where(l => l.StartsWith("// worker-statics: ")))
+                    foreach (var fn in wl[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = fn.LastIndexOf('.');
+                        string tn = fn[..dot], fname = fn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var f = t?.GetFields().FirstOrDefault(x => x.IsStatic && x.GetName() == fname);
+                        bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
+                        c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
+                    }
+                // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
+                // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
+                // for one thread's; a method the module does not have fails the check; a build without threads has no plain counts)
+                foreach (var al in lines.Where(l => l.StartsWith("// atomic-counts: ")))
+                    foreach (var mn in al[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = mn.LastIndexOf('.');
+                        string tn = mn[..dot], mname = mn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                        bool plain = info.Escape == null || ms.Any(info.Escape.PlainCountIn);
+                        c.True($"{name}: the counts of {mn} are atomic (lowering says {(ms.Count == 0 ? "no such method" : plain ? "some are plain" : "atomic")})", ms.Count > 0 && !plain);
+                    }
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
                 if (lt >= 0 && programTypes)

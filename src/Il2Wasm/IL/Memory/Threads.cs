@@ -20,7 +20,10 @@ namespace Il2Wasm.IL.Memory;
 /// Threads.Run (the worker's start) by the reach phase's call graph (direct calls, a slot call's implementations over
 /// the constructed types its receiver admits, every delegate's method at a delegate invoke or calli, every static
 /// constructor a use may start, every finalizer: they run inline on whichever thread lets go). The thread pool's queues
-/// are such statics, so Task.Run, ThreadPool.QueueUserWorkItem and timers publish what they enqueue by the same rule;</item>
+/// are such statics, so Task.Run, ThreadPool.QueueUserWorkItem and timers publish what they enqueue by the same rule.
+/// The core methods lowering calls by itself (Memory/LoweringCalls.cs) are reached too, though no summary names their calls:
+/// Type.FromId from each method with a typeof, ldtoken or Object.GetType (and from an indirect call, which may run an attribute's
+/// factory), the rest as roots, since any thread may run the code that makes them;</item>
 /// <item>the closure: a shared type's instance fields' type sets (an array's elements', a struct field's own fields',
 /// a delegate's targets as its construction sites made them; a set the type sets do not know is the cone of the
 /// field's declared type over the constructed types).</item>
@@ -50,6 +53,9 @@ public sealed class ThreadEscape
     readonly Dictionary<FieldDesc, bool> _emptyArrayStatic = new();
     readonly Dictionary<MethodDesc, MethodDesc?> _parent = new();
     static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_WHY") is { Length: > 0 } y ? y : null;
+    static readonly bool s_noLoweringRoots = Environment.GetEnvironmentVariable("IL2WASM_NO_LOWERING_ROOTS") == "1";
+    /// <summary>Object.GetType, whose call lowering makes a call of Type.FromId.</summary>
+    static bool IsGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic && m.OwningType.IsObject;
     readonly Dictionary<TypeDesc, string> _why = new();
     readonly ProgramSolution _sol;
     readonly TypeDesc[] _constructed;
@@ -228,6 +234,22 @@ public sealed class ThreadEscape
         // (a delegate made by reflection calls a method no construction site names: any delegate may call anything)
         if (methods.Any(m => m.GetName() is "CreateDelegate" or "CreateDelegateInternal" && m.OwningType is MetadataType dt && dt.GetNamespace() is "System" or "System.Reflection"))
         { Trace("delegates made by reflection: every object may be shared"); return false; }
+        // (the core methods lowering calls by itself, Memory/LoweringCalls.cs: no summary names those calls, so the closure below would
+        // not reach them from the code that makes them; any thread may run that code: a worker's roots, as the finalizers)
+        // Type.FromId has known requesters, so it gets edges instead: a typeof or ldtoken (Summary.TypeObjects; a shared generic's typeof of a
+        // type argument is one too, CanonicalLookups) and Object.GetType (Runtime2) lower to its call; an attribute's factory makes the
+        // Type values of its arguments with it (Assemblies.AttributeValue), and Meta runs the factories through the table: an indirect call's.
+        // IL2WASM_NO_LOWERING_ROOTS=1: none of this, as before (the escape of what lowering's calls run is then missed)
+        var lowering = s_noLoweringRoots ? [] : methods.Where(LoweringCalls.Contains).ToList();
+        var fromId = lowering.FirstOrDefault(m => m.GetName() == "FromId" && m.OwningType is MetadataType ft && ft.GetName() == "Type" && ft.GetNamespace() == "System");
+        if (fromId != null)
+        {
+            lowering.Remove(fromId);
+            foreach (var m in methods)
+                if (_sol.Summary(m) is { } s && (s.TypeObjects.Count > 0 || s.Calls.Any(IsGetType) || s.Intrinsics.Any(IsGetType)))
+                { if (!calledBy.TryGetValue(m, out var l)) calledBy[m] = l = []; l.Add(fromId); }
+        }
+        Trace($"lowering's calls: {lowering.Count} roots{(fromId != null ? ", and Type.FromId by its requesters" : "")}");
         var thread = run.Context.SystemModule.GetType("System.Threading"u8, "Thread"u8, throwIfNotFound: false);
         var takes = new List<TypeDesc>();
         foreach (var m in methods)
@@ -252,6 +274,7 @@ public sealed class ThreadEscape
             Add(run);
             foreach (var f in finalizers) Add(f);
             foreach (var lm in anywhere) Add(lm);
+            foreach (var lm in lowering) Add(lm);
             bool pointersSeen = false;
             var invoked = new HashSet<TypeDesc>();
             while (q.Count > 0)
@@ -265,7 +288,7 @@ public sealed class ThreadEscape
                 // (a delegate's Invoke: the methods of the delegates a worker can reach of a type that converts to it,
                 // variance included)
                 foreach (var dt in s.DelegateInvokes) invoked.Add(dt);
-                if (s.CallsIndirect && !pointersSeen) { pointersSeen = true; foreach (var fp in functionPointers) Add(fp); }
+                if (s.CallsIndirect && !pointersSeen) { pointersSeen = true; foreach (var fp in functionPointers) Add(fp); if (fromId != null) Add(fromId); }
                 if (q.Count == 0)
                     for (int k = 0; k < sites.Count; k++)
                         if (invokable.Contains(k) && invoked.Any(dt => sites[k].Delegate == dt || sites[k].Delegate.CanCastTo(dt))) Add(sites[k].Target);
@@ -509,6 +532,13 @@ public sealed class ThreadEscape
         foreach (var d in sharedStructs) _sharedStructs.Add(d);
         Trace($"site tokens: {shared.Count} shared of {_sol.SiteTokenTime.Tokens} sites and {_constructed.Length} types; shared types {before} -> {_shared.Count}");
     }
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _plainCounts = new();
+    /// <summary>Lowering gave the method a plain (non-atomic) count, for the tests (IlCompiler.KeepEscape).</summary>
+    internal void NotePlainCount(MethodDesc m) => _plainCounts.TryAdd(m, true);
+    /// <summary>The method has a plain count: its lowering took one of its values, frame variables or replaced slot values for no
+    /// other thread's (with IlCompiler.KeepEscape; the threaded build).</summary>
+    public bool PlainCountIn(MethodDesc m) => _plainCounts.ContainsKey(m);
 
     /// <summary>The site tokens of a class (by definition) that may be shared and how many it has, for the tests: (shared, total).</summary>
     public (int Shared, int Total) TokenReport(TypeDesc def)
