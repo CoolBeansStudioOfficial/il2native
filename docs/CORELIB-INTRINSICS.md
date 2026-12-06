@@ -159,7 +159,6 @@ All 251 are `static extern`. Generic methods are marked `<T>`; `ref int` is a `r
 - `F32FromBits` (int) -> float
 - `F64Bits` (double) -> long
 - `F64FromBits` (long) -> double
-- `FirstChance` (object) -> void
 - `FirstChanceWanted` () -> bool
 - `Floor` (double) -> double
 - `FloorF` (float) -> float

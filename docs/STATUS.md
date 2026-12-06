@@ -85,6 +85,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    `run-page.mjs` and `pageNet`, against the Node host). A one-thread build run where the main thread may block (plain Node without
    `--no-block`) has no completion path: the pump thread cannot start, so its first request throws
    `PlatformNotSupportedException`. Serving it would mean polling the completions inside EventLoop.Wait32's pump.
+9. **Frames of library methods have no method.** Lower/FrameMethods.cs maps the program's frames (and the [StackTraceHidden]
+   throwers' throw sites) to their methods, so StackFrame.GetMethod is null for a frame of a library method, and
+   Exception.TargetSite and Source are null and `<unknown>` for an exception a library method throws outside such a helper,
+   where .NET gives the method and "System.Private.CoreLib". Listing the library's frames costs a record per method on any
+   stack; measure before adding them. A frame of a static constructor has no method yet.
 
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.

@@ -1,4 +1,3 @@
-// PENDING: StackFrame.GetMethod() returns null and MethodBase.GetCurrentMethod throws NotSupportedException: no frame methods in the IL compiler (Rt.FramesWanted/FrameMethods are 0)
 // Ported from tests/Conformance/154_frame_methods.cs (the old suite): the same program.
 // The methods of stack frames (section 6.3): StackFrame.GetMethod of the running code's frames and of an
 // exception's, Exception.TargetSite, MethodBase.GetCurrentMethod, in methods, constructors, properties, generic

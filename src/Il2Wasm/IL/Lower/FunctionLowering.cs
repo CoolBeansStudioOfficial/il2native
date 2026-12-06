@@ -439,6 +439,8 @@ sealed partial class FunctionLowering
                 return;
             case Opc.Throw:
                 // il-runtime: throw null is a NullReferenceException; the trace and the first pass (Filters.cs)
+                // (a throw in a method traces hide notes the method, for Exception.TargetSite: FrameMethods.cs)
+                if (C.ThrowSiteNote(n.Inl?.Method ?? _body.Method) is int note and > 0) { E.I32(note); E.GSet(C.ThrowSiteGlobal); }
                 Get(n.A[0]); E.Call(C.Rt.NonNull); E.Call(C.ThrowHook);
                 Get(n.A[0]);
                 if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Generic); E.Call(C.Rt.Retain); }
@@ -447,6 +449,8 @@ sealed partial class FunctionLowering
             case Opc.Rethrow:
             {
                 var h = Enclosing(b.Region, RegionKind.Catch) ?? throw new InvalidProgramException("rethrow outside a catch");
+                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw)
+                if (Ir.Constants.FirstChance && C.RaiseFirstChanceFn is { } fc) { E.Get(_handlerLocals[h].obj); E.Call(fc); }
                 // il-runtime: a rethrow's first pass (Filters.cs)
                 E.Get(_handlerLocals[h].obj); E.Call(C.FirstPass);
                 E.I32(0); E.Set(_handlerLocals[h].obj); // (its count goes on with the exception)
@@ -650,7 +654,8 @@ sealed partial class FunctionLowering
                     E.Get(obj); E.Call(C.IsInstFn(h.CatchType)); E.If(); open = true;
                 }
                 // il-runtime: the catch took it: the exception's trace ends at this frame (DebugInfo.cs)
-                E.Get(obj); E.Call(C.OnCatchFn);
+                // (in an async method's MoveNext: it ends at an async frame, after which .NET's trace writes no "End of stack trace" line)
+                E.Get(obj); E.Call(IlCompiler.IsAsyncStateMachineMethod(_body.Method) ? C.OnAsyncCatchFn : C.OnCatchFn);
                 // il-runtime: an exception out of the handler lets the one in flight go (a rethrow hands it on)
                 {
                     int hx = E.AddLocal(ValType.ExnRef);

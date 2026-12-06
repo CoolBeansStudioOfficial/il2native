@@ -39,7 +39,15 @@ namespace System.Reflection
         }
 
         [RequiresUnreferencedCode("Metadata for the method might be incomplete or removed")]
-                public static MethodBase? GetCurrentMethod() => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's GetCurrentMethod): il2wasm's reflection reads the compiler's metadata");
+        // il2wasm: the method of the calling frame, by its name in the trace (Meta.FrameMethod: the compiler's table of the frames'
+        // methods); hidden from traces, so the caller's frame is the first, whether or not this method is inlined
+        [System.Diagnostics.StackTraceHidden]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public static MethodBase? GetCurrentMethod()
+        {
+            var frames = System.Diagnostics.StackTrace.CurrentFrames();
+            return frames.Count == 0 ? null : Il2Wasm.Runtime.Meta.FrameMethod(frames[0].internalMethodName);
+        }
 
         internal virtual ReadOnlySpan<ParameterInfo> GetParametersAsSpan()
         {

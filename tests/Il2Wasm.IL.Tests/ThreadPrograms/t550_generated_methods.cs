@@ -1,5 +1,5 @@
-// PENDING: MethodBase.GetCurrentMethod throws NotSupportedException ("reflection (Mono's GetCurrentMethod)") and StackFrame.GetMethod() is null: no frame methods in the IL compiler
-// Ported from tests/Conformance/155_generated_methods.cs (the old suite): the same program.
+// Ported from tests/Conformance/155_generated_methods.cs (the old suite): the same program, with the frames .NET does not guarantee
+// (a small method its JIT inlines, a call in tail position it makes a jump) kept by NoInlining and calls out of tail position.
 // Reflection on the methods the C# compiler makes (section 6.3): lambdas (on the singleton <>c, on a display class,
 // on the type itself when they capture only this), local functions (static, by a struct of captures, converted to a
 // delegate), nested ones, iterators' and async methods' MoveNext, their names with the compiler's ordinals, their
@@ -100,7 +100,8 @@ static class Program
         Console.WriteLine("current: " + Show(current()));
         Action thrower = () => throw new ArgumentException("lambda");
         try { thrower(); } catch (Exception e) { Console.WriteLine("target: " + Show(e.TargetSite)); }
-        Func<MethodBase> caller = () => Caller();
+        // (the call is not the lambda's last act: .NET's JIT makes a call in tail position a jump, whose frame is gone, and does not guarantee it)
+        Func<MethodBase> caller = () => { var m = Caller(); GC.KeepAlive(m); return m; };
         Console.WriteLine("caller: " + Show(caller()));
         // an anonymous method (delegate { }) is a lambda too
         Action<int> anon = delegate (int v) { Console.WriteLine("anon " + v); };
@@ -124,6 +125,8 @@ static class Program
         Func<int, int> twice = Twice;
         Console.WriteLine("twice: " + Show(twice.Method));
         MethodBase Here() => MethodBase.GetCurrentMethod();
+        // (not inlined: .NET's JIT inlines a small method, whose frame is then gone, and does not guarantee it)
+        [MethodImpl(MethodImplOptions.NoInlining)]
         MethodBase PlusFrame() { _ = p; return new StackFrame(0).GetMethod(); }
         // a local function in a local function
         int Outer(int a) { int Inner(int b) => b + a + p; return Inner(1); }
@@ -135,6 +138,7 @@ static class Program
     static void StructClosure(int q)
     {
         // captures by a struct passed by reference, and its frame
+        [MethodImpl(MethodImplOptions.NoInlining)]
         MethodBase Probe(int v) { _ = q + v; return new StackFrame(0).GetMethod(); }
         Console.WriteLine("probe: " + Show(Probe(1)));
         // an async lambda and an iterator local function: their state machines are classes of their own
@@ -169,12 +173,15 @@ static class Program
         Console.WriteLine("async machine: " + ShowType(ra.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType));
         try { FailAsync("no").GetAwaiter().GetResult(); } catch (Exception e) { Console.WriteLine("async target: " + Show(e.TargetSite)); }
         // the frames of an exception through a lambda and a local function
-        try { Func<int> f = () => Deep(0); f(); }
+        // (no call in tail position, and Deep not inlined: .NET's JIT makes a call in tail position a jump and inlines a small method, and
+        // either frame is then gone, which .NET does not guarantee)
+        try { Func<int> f = () => Deep(0) + 1; f(); }
         catch (Exception e)
         {
             var st = new StackTrace(e, false);
             for (int i = 0; i < st.FrameCount; i++) Console.WriteLine(i + ": " + st.GetFrame(i).GetMethod()?.Name + " " + st.GetFrame(i).GetMethod()?.DeclaringType);
         }
-        static int Deep(int d) => d > 2 ? throw new DivideByZeroException() : Deep(d + 1);
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int Deep(int d) => d > 2 ? throw new DivideByZeroException() : Deep(d + 1) + 1;
     }
 }

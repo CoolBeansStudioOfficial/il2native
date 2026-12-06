@@ -227,6 +227,8 @@ public sealed partial class IlCompiler
         DelegateMethodQueries(queries);
         // (ldtoken of a field, method or constructor: the handle is the record entry, DelegateMethods.cs)
         TokenQueries(queries);
+        // (the frames' methods and the hidden throwers, when the program asks a frame for its method: FrameMethods.cs)
+        FrameMethodQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (_keptDefs.Count > 0)
@@ -250,6 +252,7 @@ public sealed partial class IlCompiler
         // (a type a query reaches through a base type or a name is a Type object the program can get)
         foreach (var q in queries) if (q.Target is MetadataType qt && q.Kind != QKind.Array && !qt.IsGenericDefinition && !qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_typeIds.ContainsKey(qt)) { Reflectable(qt); NoteTypeOf(qt); made = true; }
         var candidates = new List<TypeDesc>(_types);
+        foreach (var fo in _frameOwners) if (!candidates.Contains(fo)) candidates.Add(fo);
         var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects).Concat(open));
         // (the C# runtime binder looks a member up on the generic definition of a constructed type (SymbolTable.AddNamesInInheritanceHierarchy),
         // then finds the instance's member with the same metadata definition: the definitions of the framework instances the program has get records, without thunks)
@@ -263,7 +266,7 @@ public sealed partial class IlCompiler
         any = made;
         foreach (var t in candidates)
         {
-            bool openDef = t.IsGenericDefinition && literalNames != null && t is MetadataType odm && IsFrameworkModule(odm);
+            bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
             if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
@@ -551,7 +554,8 @@ public sealed partial class IlCompiler
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
-                    if (inherited || b.IsGenericDefinition) continue;
+                    // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
+                    if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
                     if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;

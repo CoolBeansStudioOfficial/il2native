@@ -1,4 +1,3 @@
-// PENDING: async and iterator frames print as <Later>d__2.MoveNext() with extra "End of stack trace" lines: .NET's names need the frames' methods (Rt.FramesWanted is 0 in the IL compiler)
 // Ported from tests/Conformance/153_trace_shapes.cs (the old suite): the same program.
 // The shapes of trace frames (section 6.3): generic methods and types, nested types, operators, conversions,
 // indexers, properties, static constructors, iterators, async methods, local functions, and two methods with the

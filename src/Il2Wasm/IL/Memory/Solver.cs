@@ -1012,6 +1012,8 @@ public sealed partial class ProgramSolution
     /// <summary>GC.GetGeneration is reached (from any assembly: a call, a delegate, a reflection record): the build records the births
     /// (Boundary/GenTable.cs).</summary>
     public bool AsksGeneration => _arrival.Any(m => m.GetName() == "GetGeneration" && m.OwningType is MetadataType t && t.GetName() == "GC" && t.GetNamespace() == "System");
+    /// <summary>A method of this namespace, type and name is reached (Lower/Threads.cs: the features a build is compiled again for).</summary>
+    public bool Reaches(string ns, string type, string name) => _arrival.Any(m => m.GetName() == name && m.OwningType is MetadataType t && t.GetName() == type && t.GetNamespace() == ns);
 
     /// <summary>The method's facts come from the solve (it was reached by the reach phase).</summary>
     public bool Covers(MethodDesc m) => _summaries.ContainsKey(m);

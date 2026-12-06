@@ -1,5 +1,5 @@
-// PENDING: StackFrame.GetMethod() is null for an exception's frames (prints empty names): no frame methods in the IL compiler (Rt.FramesWanted is 0)
-// Ported from tests/Conformance/156_generated_names.cs (the old suite): the same program.
+// Ported from tests/Conformance/156_generated_names.cs (the old suite): the same program, with the frames .NET does not guarantee
+// (a small method its JIT inlines, a call in tail position it makes a jump) kept by NoInlining and calls out of tail position.
 // The names the C# compiler gives lambdas and local functions in the places lowering gives scopes of their own
 // (section 6.3): a foreach's collection and its variable, initializers, using, catch, switch sections, loops, nested
 // and curried lambdas, expression trees, queries, generic methods, an instance method; as Delegate.Method and as a
@@ -81,12 +81,15 @@ static class Program
         P((Func<T, T>)Id);
     }
 
-    static int Deep(Func<int> f) => f();
+    // (not inlined, and its call not in tail position: .NET's JIT inlines a small method and makes a call in tail position a jump, and
+    // either frame is then gone, which .NET does not guarantee)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static int Deep(Func<int> f) => f() + 1;
 
     static void Traces()
     {
         int z = 0;
-        try { Deep(() => Deep(() => 10 / z)); }
+        try { Deep(() => Deep(() => 10 / z) + 1); }
         catch (DivideByZeroException e)
         {
             var st = new StackTrace(e, false);
