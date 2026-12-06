@@ -81,7 +81,10 @@ public sealed partial class IlCompiler : IReachHost
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return false;
         if (em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")) return true;
         if (m.OwningType is not MetadataType ot || ot.Module != _ctx.SystemModule) return false;
-        if (IsUpstreamIntrinsic(m)) return true;
+        // (the engine's host: Interlocked's Exchange and CompareExchange are expanded only for byte and ushort (TryUpstreamIntrinsic);
+        // the other overloads are functions, whose bodies the engine must see. The rounds keep their rule: Dependencies.cs)
+        if (IsUpstreamIntrinsic(m)) return !_flowHost || !(ot.GetName() == "Interlocked" && m.GetName() is "Exchange" or "CompareExchange")
+            || m.Signature[1].Category is TypeFlags.Byte or TypeFlags.UInt16;
         // (Activation.cs's RuntimeType cases)
         return ot.GetName() == "RuntimeType" && ot.GetNamespace() == "System" && m.GetName() is "CreateInstanceOfT" or "CreateInstanceMono" or "CallDefaultStructConstructor";
     }

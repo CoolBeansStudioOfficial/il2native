@@ -133,7 +133,7 @@ public sealed partial class IlCompiler
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
         var r = t.GetMethods().FirstOrDefault(m => m.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         // (the generated code calls it with arguments of its own)
-        Facts.MarkIndirect(r);
+        CoreIndirect(r);
         return r;
     }
 
@@ -142,7 +142,7 @@ public sealed partial class IlCompiler
         CheckLoweringCall(ns, type, name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
-        if (r != null) Facts.MarkIndirect(r);
+        if (r != null) CoreIndirect(r);
         return r;
     }
 
@@ -152,6 +152,27 @@ public sealed partial class IlCompiler
     {
         if (!Il2Wasm.IL.Memory.LoweringCalls.Listed(ns, type, name))
             throw new InvalidOperationException($"lowering calls {ns}.{type}.{name}, which Memory/LoweringCalls.cs does not list: add it there (a threaded build's analysis takes each listed method for a worker's root)");
+    }
+
+    /// <summary>A core method the generated code may call with arguments of its own: reached other than by a seen call. In the
+    /// rounds a write (ProgramFacts.MarkIndirect). Lowering from the fixed point (IL2WASM_DATAFLOW) writes nothing: the lookup is
+    /// pure (many are only asked whether the method is reached), and FunctionFor checks it when the generated code calls it
+    /// (CoreCalled; design-lead-6, coord/shift-1-parallel 20261206-024633).</summary>
+    void CoreIndirect(MethodDesc r)
+    {
+        if (_flow == null) Facts.MarkIndirect(r);
+        else _coreAsked.Add(r);
+    }
+    readonly HashSet<MethodDesc> _coreAsked = [];
+    readonly HashSet<MethodDesc> _coreChecked = [];
+
+    /// <summary>Lowering from the fixed point: a core method the generated code calls (looked up by CoreMethod or TryCoreMethod,
+    /// called from no seen call) must be settled as needs declares a runtime helper, every argument and 'u' Bottom; else a miss.</summary>
+    void CoreCalled(MethodDesc m)
+    {
+        if (!_coreAsked.Contains(m) || _compiling != null && Facts.IsDirectCallee(_compiling, m) || !_coreChecked.Add(m)) return;
+        if (_flow!.Value(new Il2Wasm.IL.Reach.Dataflow.Cell('u', m)).State != Il2Wasm.IL.Reach.Val.S.Bottom)
+            Require(new Il2Wasm.IL.Reach.Dataflow.RuntimeHelperNode(m), "core method called with the generated code's arguments");
     }
 
     // ------------------------------------------------------------------ the whole program
@@ -165,7 +186,7 @@ public sealed partial class IlCompiler
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
         // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
-        if (s_dataflow && _round == 0) DataflowProbe(entry);
+        if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -247,19 +268,6 @@ public sealed partial class IlCompiler
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
 
     static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
-
-    /// <summary>The prototype's probe (docs/design/SHIFT-6.md 4.1): a compiler of its own, whose imports read no facts, reached by
-    /// the dataflow engine from the entry and the exports.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void DataflowProbe(MethodDesc? entry)
-    {
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
-        CarryOver(x);
-        var roots = new List<MethodDesc>();
-        if (entry != null) roots.Add(entry);
-        foreach (var em in ExportModulesOf(entry)) foreach (var (_, m) in ExportMethods(em)) roots.Add(m);
-        Il2Wasm.IL.Reach.Dataflow.MethodSource.Probe(x, roots);
-    }
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
     const int ExtraRounds = 4;
@@ -714,9 +722,11 @@ public sealed partial class IlCompiler
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (_flow != null) CoreCalled(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
         NoteAsker(m);
         if (_functions.TryGetValue(m, out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "function");
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
         // delegate's Invoke)
@@ -728,6 +738,8 @@ public sealed partial class IlCompiler
             _functions[m] = f;
             return f;
         }
+        // (the dataflow engine: a marked instance method no receiver reaches cannot run: a trap, declaring nothing, Dependencies.cs)
+        if (_flow != null && NoReceiver(m)) return _functions[m] = NoReceiverTrap(m);
         // (CountObjects: the runtime's allocation and free of objects counted, il2wasm_live reads the count)
         if (CountObjects && m.OwningType is MetadataType { Name: var _ } rtt && rtt.GetName() == "Rt" && rtt.GetNamespace() == "Il2Wasm.Runtime"
             && m.GetName() is "AllocObject" or "FreeObject" or "FreeFixed" or "FreeObjectArena" && !_countWrapping)
@@ -794,6 +806,7 @@ public sealed partial class IlCompiler
         if (v.Kind == Il2Wasm.IL.Memory.VariantKind.Entry) return FunctionFor(m);
         NoteAsker(m);
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "variant");
         // (only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import,
         // a P/Invoke, an internal call, the counted allocator)
         var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
@@ -803,6 +816,7 @@ public sealed partial class IlCompiler
         if (Il2Wasm.IL.Memory.Pipeline.Verify && Solution != null && Solution.Covers(m) && !Il2Wasm.IL.Memory.Signatures.VariantsOf(Solution, m).Contains(v))
             throw new Il2Wasm.IL.Memory.PlanVerifyException($"{m}: the variant {v.Suffix} is not one Signatures.VariantsOf makes");
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (_flow != null) CoreCalled(m);
         f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
         SetFrame(f, m);
         SetFamilyHook(f, m, v.Suffix);
@@ -998,6 +1012,7 @@ public sealed partial class IlCompiler
     {
         TypeId(t);
         Needs.Type(t, _compiling);
+        Require(new Il2Wasm.IL.Reach.Dataflow.ConstructedNode(t), "constructed");
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
@@ -1016,6 +1031,8 @@ public sealed partial class IlCompiler
     internal WasmFunction DispatchFor(MethodDesc slot)
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
+        // (an instantiated generic virtual slot is the engine's GvmUseNode, as MethodSource declares it)
+        Require(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Wasm.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Wasm.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
         // override of the method's definition on the receiver's type, instantiated as called: NativeAOT's resolution)
         f = Module.AddFunction("dispatch " + slot, Sig(slot));
