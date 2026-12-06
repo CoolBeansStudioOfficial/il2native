@@ -1,4 +1,4 @@
-// Speed, peak memory and size against NativeAOT (SPEC sections 1, 7.6, 10) on the same target: NativeAOT compiled to
+// Speed, peak memory and size against NativeAOT (SPEC 1) on the same target: NativeAOT compiled to
 // WebAssembly (NativeAOT-LLVM, tools/bench-naot-wasm, linked by Emscripten) and il2wasm's module, both run in Node (V8).
 // Builds tools/bench with both, runs both, and prints the comparison. Run it after every change that can move speed:
 //   node tools/bench.mjs [--runs N] [--rebuild-aot] [--aot-dir dir] [--fw framework] [--no-build] [--json file]

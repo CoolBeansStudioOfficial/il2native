@@ -65,7 +65,8 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
      made yet (the netwasm-oracle workflow). Left out still: System.Net.Http.Desktop.Tests (an xUnit project over
      NetWasm's own System.Net.Http sources).
 
-   `node tools/netwasm-triage.mjs` sorts the failures of the last run.
+   `node tools/netwasm-triage.mjs <results.json>` sorts the failures of a run (the suite's work directory, or the
+   netwasm workflow's artifacts).
 2. **Ported old-suite programs that fail.** 231 of tests/Conformance's 233 programs are ported into the IL tests
    (072_http and 145_size_hello are not). 20 of the ports are parked in tests/Il2Wasm.IL.Tests/PendingPrograms, which no
    suite runs, each with its cause in a PENDING line: make one pass, then move it to its suite's directory.
@@ -124,7 +125,7 @@ $T                               # everything except cycles and threads (also: a
 $T cycles                        # cycle groups (by name only)
 $T threads                       # threads (by name only; or one program: t023)
 IL2WASM_IL_CHECKED=1 $T          # checked build: freed memory poisoned, counts verified
-bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles, each under a memory cap
+bash tools/gate-il.sh            # the gate before a merge: default, naive, verify, checked, cycles (memory cap on Windows)
 ```
 
 Other checks. The header of each tool says how to run it.
@@ -137,9 +138,10 @@ Other checks. The header of each tool says how to run it.
 | `tools/packages.mjs`, `tools/host-imports-check.mjs` | NuGet packages, native libraries and package host imports (tests/Packages); host-imports-check also runs the probe as on a page's main thread (`host/run.mjs --no-block`). |
 | `tools/page-check.mjs` | A module with one thread on a real Chromium page's main thread (`host/web/run-page.mjs`), through Playwright. |
 | `tools/determinism.sh` | The framework and module hashes. Run it twice on each machine and compare; CI compares Linux with Windows. |
-| `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
+| `tools/watch-run.mjs` | Runs a command under a time cap and, on Windows, a memory cap. gate-il.sh uses it. |
 | `tools/net-test-server.mjs`, `tools/web-net-check.mjs` | The local HTTP and WebSocket server of the network tests (the IL test runner starts it for f240 to f243), and the browser host's network in a headless Chromium: modules' output against the Node host's (a one-thread module on the page's own thread against `--no-block`), and the page-thread imports. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
+| `tools/upstream-report.mjs` | Regenerates docs/UPSTREAM.md (what il2wasm changes in dotnet/runtime's sources). Needs Mono's CoreLib sources checked out (its header says how); rerun when a manifest under `src/Il2Wasm/Upstream` changes. |
 
 Every suite runs on GitHub; the desk runs single programs only.
 - `ci.yml` (push to main, pull requests, by hand): the retired check, then the IL tests sharded over 12 runners
@@ -205,7 +207,7 @@ These are standing decisions. Follow them unless the owner changes them.
   rather than reinventing it. Only the memory model is original.
 - **No special treatment** for any module. Embedders restrict what a module can do in their own host. A P/Invoke with
   no wasm library becomes a DllNotFoundException at run time plus a build warning (SPEC 8).
-- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7.3).
+- **Determinism is a must.** NaN canonicalization on float stores stays (SPEC 7).
 - **Speed:** about 5% slower than NativeAOT on average is acceptable. Frame spikes are not. Measure time per phase
   before changing code for speed.
 - **Threads** must be faster than no threads, and load flakes and hangs are bugs.

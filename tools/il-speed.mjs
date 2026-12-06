@@ -1,12 +1,12 @@
 // Speed of the IL front end's modules against NativeAOT-LLVM's WebAssembly build in the same engine (Node, V8): tools/bench
 // (bench.mjs's kernels) and tools/frames (frames.mjs's scenes), each compiled by the IL front end in several
-// configurations (by environment: naive counting, the ownership plan). bench.mjs and frames.mjs build with the old
-// front end; this builds the same sources with the IL front end (one .cs each: the sources plus a Main, through the IL
+// configurations (by environment: naive counting, the ownership plan). bench.mjs and frames.mjs build one configuration
+// (the environment's); this builds the same sources in several (one .cs each: the sources plus a Main, through the IL
 // tests' `framework` mode) and times them the way those tools do. Building needs the Emscripten SDK (the desk);
 // running needs only Node, so a build directory can be copied to another machine and run there.
 //   node tools/il-speed.mjs build <dir> [--fw <framework>] [--tests <Il2Wasm.IL.Tests.dll>] [--config name=K=V,K=V ...] [--rebuild-aot]
 //   node tools/il-speed.mjs run <dir> [--runs N] [--js-young MB] [--json file] [--only bench|frames]
-// Default configs: naive (IL2WASM_MEM_NAIVE=1) and plan (IL2WASM_MEM_PLAN=1). Runs are interleaved (NativeAOT, then
+// Default configs: naive (IL2WASM_MEM_NAIVE=1) and plan (IL2WASM_MEM_PLAN=1, a no-op: the plan is the default). Runs are interleaved (NativeAOT, then
 // each config, per run); each statistic is the best (bench: the best of five in-process repetitions, then the best
 // over the runs; frames: the lowest over the runs, as frames.mjs does).
 import { execFileSync, spawnSync } from 'node:child_process';

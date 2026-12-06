@@ -2,13 +2,15 @@
 
 Part of docs/CORELIB.md. The core library (src/Il2Wasm/Upstream/System.Private.CoreLib) declares some methods with no
 IL body, and the compiler lowers each call by name. This file lists them. The code is the authority: the lowering is
-`IlCompiler.TryIntrinsic` (src/Il2Wasm/IL/Lower/IlCompiler.cs), `IlCompiler.TryUpstreamIntrinsic` (Runtime2.cs) and
-Activation.cs (`RuntimeType.CreateInstanceOfT` and friends), and the memory model's contract for each one is the hand
-table `Memory/IntrinsicSignatures.cs` (what it writes, whether it releases, whether it returns). A method that is
-marked but missing from that table counts as writing anything and running anything, which is sound and slow.
+`IlCompiler.TryIntrinsic` (src/Il2Wasm/IL/Lower/IlCompiler.cs, with the cycle groups' cases in `TryGroupIntrinsic`,
+Groups.cs, and the thread cases in Threads.cs), `IlCompiler.TryUpstreamIntrinsic` (Runtime2.cs) and Activation.cs
+(`RuntimeType.CreateInstanceOfT` and friends), and the memory model's contract for each one is the hand table
+`Memory/IntrinsicSignatures.cs` (what it writes, whether it releases, whether it returns). A method that is marked
+but missing from that table counts as writing anything and running anything, which is sound and slow.
 
 The signatures below are read from the built CoreLib (`dotnet tools/BuildCoreLib/bin/Release/net11.0/BuildCoreLib.dll
-natives`, which prints them by kind). The comment above each declaration in Boundary/Runtime.cs says what it is for.
+natives`, which prints them by kind). The comment above each declaration (in Boundary/, mostly Runtime.cs) says what
+it is for.
 
 ## Counts
 
@@ -17,11 +19,12 @@ natives`, which prints them by kind). The comment above each declaration in Boun
 | `[Il2Wasm.Runtime.Intrinsic]` methods, all `extern` (section 1A) | **251** (Atomic 15, DynTypes 10, Generics 6, Il2WasmArrays 6, Mem 19, Rt 152, TextScan 4, TypeInfo 38, System.Delegate 1) |
 | `[System.Runtime.CompilerServices.Intrinsic]` methods in the Mono half of CoreLib (section 1B) | **20**, all with C# bodies |
 | `[Il2Wasm.Runtime.Intrinsic]` static fields (section 2) | **41** fields in 12 declarations, all in `Rt` |
-| Upstream methods the compiler replaces by name (section 3) | 40 names |
+| Upstream methods the compiler replaces by name (section 3) | 41 names |
 | `[Import]` methods (section 4) | **64** declarations in 7 files, plus 145 generated copies |
 
 `Il2Wasm.Runtime.IntrinsicAttribute` and `ImportAttribute` are declared in Boundary/Runtime.cs. The compiler recognizes
-them by full name; it never looks at the System attribute (section 1B).
+them by full name. The lowering never looks at the System attribute (section 1B); the analyses only treat its methods
+as opaque (`Reach/ProgramFacts.Opaque`).
 
 ## Rules of the lowering
 
@@ -39,8 +42,9 @@ them by full name; it never looks at the System attribute (section 1B).
    lowered, so the lowering emits placeholders that are patched at the end.
 5. **Some intrinsics change the whole-program analysis.** `Rt.MarkConstructed<T>`, `Rt.TypeName`, `Rt.IsInstanceOf<T>`
    and the `Activator` cases make a type constructed or request names and tables.
-6. **NaN canonicalization is in the intrinsics** (SPEC 7.3): `Unsafe.As` between a float type and a non-float type, and
-   `Rt.CopySign`, canonicalize first; `ConvertToIntegerNative` saturates and maps NaN to 0 on every machine.
+6. **NaN handling** (SPEC 7): `Rt.CopySign` canonicalizes its operand first (`rt.canon_f64`); `ConvertToIntegerNative`
+   saturates and maps NaN to 0 on every machine. `Unsafe.As` and the `Rt.F32Bits`/`F64Bits` family are plain
+   reinterpretations.
 7. **Thread mode is whole-program.** In a module with threads the static fields of section 2 are thread-static (in the
    thread's block, addressed from `Rt.TlsBase`); without threads they are plain statics.
 
@@ -87,7 +91,7 @@ All 251 are `static extern`. Generic methods are marked `<T>`; `ref int` is a `r
 - `IsEnum<T>` () -> bool
 - `IsNullable<T>` () -> bool
 - `New<T>` (string) -> object
-- `New<T>` (string) -> object
+- `New<T1,T2>` (string) -> object
 - `NewOfNullableArg<T>` (string) -> object
 
 #### Il2WasmArrays (6)
@@ -112,7 +116,7 @@ All 251 are `static extern`. Generic methods are marked `<T>`; `ref int` is a `r
 - `LoadI8` (int) -> int
 - `LoadU16` (int) -> int
 - `LoadU8` (int) -> int
-- `RefI32` ref int(int)
+- `RefI32` (int) -> ref int
 - `Size` () -> int
 - `StoreF32` (int,float) -> void
 - `StoreF64` (int,double) -> void
@@ -138,7 +142,7 @@ All 251 are `static extern`. Generic methods are marked `<T>`; `ref int` is a `r
 - `ArrayGrow` (int,int,int,int) -> int
 - `ArrayMoveMode` () -> int
 - `ArrayRankAt` (int) -> int
-- `Borrow<T>` (int) -> !!0
+- `Borrow<T>` (int) -> T
 - `BoxDataOffset<T>` () -> int
 - `BulkEnter` () -> void
 - `BulkExit` () -> void
@@ -219,7 +223,7 @@ All 251 are `static extern`. Generic methods are marked `<T>`; `ref int` is a `r
 - `NoUtf8Write` () -> bool
 - `NoWaitingTop` () -> bool
 - `NodePathBreak` () -> int
-- `NullRef<T>` !!ref 0()
+- `NullRef<T>` () -> ref T
 - `ObjectArrayDelegate` (int,Func`2<object[],object>) -> Delegate
 - `PartListInfo` (int) -> int
 - `PartUOff` (int) -> int
@@ -256,7 +260,7 @@ All 251 are `static extern`. Generic methods are marked `<T>`; `ref int` is a `r
 - `StateWorkerEnter` () -> void
 - `StateWorkerExit` () -> void
 - `StaticsEnd` () -> int
-- `Take<T>` (int) -> !!0
+- `Take<T>` (int) -> T
 - `TakeThrowSite` () -> int
 - `ThreadId` () -> int
 - `ThreadMode` () -> bool
@@ -368,7 +372,7 @@ IL (`Reach/ProgramFacts.Opaque`).
 
 | Method | What it lowers to |
 |---|---|
-| `BitOperations.LeadingZeroCount`, `TrailingZeroCount`, `PopCount`, `Log2`, `RotateLeft`, `RotateRight` | `clz`, `ctz`, `popcnt`, `rotl`, `rotr` of the operand's width |
+| `BitOperations.LeadingZeroCount`, `TrailingZeroCount`, `PopCount`, `Log2`, `RotateLeft`, `RotateRight` | `clz`, `ctz`, `popcnt`, `31 - clz(v \| 1)` (63 for 64 bits), `rotl`, `rotr` of the operand's width |
 | `Unsafe.AsPointer`, `AsRef` | nothing: the address stays |
 | `Unsafe.As` | nothing; `As<T>(object)` retains when the plan needs its own count |
 | `Unsafe.AreSame`, `IsAddressGreaterThan`, `IsAddressLessThan` | `i32.eq`, `i32.gt_u`, `i32.lt_u` |
@@ -466,7 +470,10 @@ The `Interop.Sys.Fs`, `Interop.Sys.Env` and related rows of CoreLib are the file
 libraries' `Interop.Sys` calls reach. **Generated copies:** `Generated/Interop.Boundary.g.cs` of System.Console,
 System.IO.Compression, System.IO.MemoryMappedFiles, System.Net.Primitives and System.Security.Cryptography each declare
 the same 29 imports (`Interop.Sys.Env.Block` and the 28 `Interop.Sys.Fs.*` rows), with the same names: 145 declarations.
+Those libraries, and System.Net.Http (`BrowserHttpInterop.Host`), are not built from source today: tools/BuildCoreLib
+builds CoreLib and the five libraries of docs/CORELIB.md section 1, and the framework has the pack's IL for the rest, so
+their declarations reach no module. host/http.mjs still provides the `http_*` imports.
 
 Two other routes lead to a call without IL. Library methods marked `[Il2Wasm.Runtime.MissingCapability(...)]`
-(Boundary/MissingCapability.cs) are a build error where reached. P/Invokes and internal calls go through the binding
-table of docs/CORELIB.md section 7.
+(Boundary/MissingCapability.cs) throw `PlatformNotSupportedException` where reached, and the build warns (IL2W3001).
+P/Invokes and internal calls go through the binding table of docs/CORELIB.md section 7.
