@@ -879,6 +879,21 @@ namespace Il2Wasm.Runtime
         // for references from outside what it owns (NoteOutside walks to it). A walk only for the kind whose number is
         // kept: in the self-hosted compiler 26 million walks to a top, most for marks of checks of the other kind.
         const int MarkHeld = 2, MarkOutside = 4;
+        /// <summary>A top's note (odd): its number n, bit 1 its kind (set: references from outside what it owns, NoteOutside;
+        /// clear: members code holds, TopHeld), and NoteChecked: the check that wrote it saw this number, and nothing has
+        /// changed it since. DrainKills does not walk such a top again: the walk would see what the last one saw. Set only
+        /// where a check fails (Dropped); every change to the number writes the note through NoteOf, which clears it.
+        /// Until 2026-12-06 a top was walked at every queueing: 76518ef1's DyingNote queues a failed top at every
+        /// destruction that passes it, and DrainKills walked the self-hosted compiler's whole live state at each, so that
+        /// hello never ended (selfhost.yml since b2). (A member's mark has bit 0 clear, and bit 2 is MarkOutside there.)</summary>
+        const int NoteChecked = 4;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static int NoteN(int note) => note >> 3;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static int NoteOf(int n, int kind) => (n << 3) | kind;
+        /// <summary>IL2WASM_NO_RECHECK_GATE=1 (at compile time): DrainKills walks a failed top at every queueing, as before
+        /// 2026-12-06 (NoteChecked).</summary>
+        [Intrinsic] static extern bool NoRecheckGate();
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static bool HeldMarked(int note) => (note & (1 | MarkHeld)) != 0;
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -945,6 +960,9 @@ namespace Il2Wasm.Runtime
                 ChkSay("DEADEDGE " + TypeName(Borrow<object>(o)) + " +" + off + ((b & 16) != 0 ? " elem" : "") + " bits " + (b & 3) + " -> " + TypeName(Borrow<object>(c)) + (c == top ? " TOP" : "") + (ownerEdge ? " owner" : " notowner"));
             }
         }
+        /// <summary>The export il2wasm_dropstats (IL2WASM_DROP_STATS=1): the totals at the end, which the host prints; a
+        /// test's bound on the walks of the check at the drop reads them ("// drop-walked-max: n", test c802).</summary>
+        public static void DropStatsReport() { if (DropStats()) DsPrint(); }
         static void DsPrint()
         {
             if (s_dsBuf == 0) s_dsBuf = Alloc(4096);
@@ -3440,7 +3458,7 @@ namespace Il2Wasm.Runtime
                 // (a destruction's survivor, QueueCheck: kept by what it owns alone? A top whose check failed is looked at
                 // again by its note's number)
                 // (or a top whose number of references from outside came to zero as their holders died, DyingNote)
-                else if ((StickyHolds() ? (PLM(w) & 1) == 0 : (PLM(w) & 3) == 3) && DropCandidate(w)) Dropped(w);
+                else if ((StickyHolds() ? (PLM(w) & 1) == 0 : (PLM(w) & 3) == 3 && (NoRecheckGate() || (PLM(w) & NoteChecked) == 0)) && DropCandidate(w)) Dropped(w);
             }
         }
 
@@ -3586,16 +3604,16 @@ namespace Il2Wasm.Runtime
             if ((PL(val, 28) & 0x55555555) != 0 && (PL(val, 24) & Elems) == 0) Reevaluate(val);
         }
 
-        [Intrinsic] static int s_adQ, s_adN, s_adTop, s_adRoot, s_adCount, s_adOver;
-        const int AdoptWalkMax = 64;
+        [Intrinsic] static int s_adQ, s_adN, s_adCap, s_adTop, s_adRoot, s_adCount;
 
         /// <summary>The member (with what it owns) has just come under a top whose check at the drop failed by
         /// references from outside what it owns (NoteOutside's number). Its references into that tree were outside ones
         /// when they were counted (at the check, or by NoteOutside as they came), and are inside ones now: they come off
         /// the number, and at zero the top is looked at again. Until 2026-12-05 nothing took them off: a value of a
         /// ConditionalWeakTable adopted by its key after the check kept the key's whole dead structure for as long as
-        /// the group lived (test c584). What it owns is walked up to AdoptWalkMax members; past that, the top is simply
-        /// looked at again (QueueCheck), which is never wrong, only slower.</summary>
+        /// the group lived (test c584). What it owns is walked to its end, so that the number stays exact: a top whose number
+        /// is not known would have to be walked again at every adoption under it (NoteChecked). Until 2026-12-06 the walk
+        /// stopped at 64 members and queued the top instead.</summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         static void AdoptedUnderNote(int v)
         {
@@ -3604,22 +3622,33 @@ namespace Il2Wasm.Runtime
             if (t == 0 || t == v) return;
             int o = PLM(t);
             if ((o & 3) != 3) return;
-            if (s_adQ == 0) s_adQ = Alloc(4 * AdoptWalkMax);
             int sa = s_visitArena, sm = s_visitMode, so = s_visitObj, se = s_visitElem;
-            s_adTop = t; s_adRoot = v; s_adCount = 0; s_adOver = 0; s_adN = 0;
-            Mem.StoreI32(s_adQ, v); s_adN = 1;
-            for (int i = 0; i < s_adN && s_adOver == 0; i++)
+            s_adTop = t; s_adRoot = v; s_adCount = 0; s_adN = 0;
+            AdPush(v);
+            for (int i = 0; i < s_adN; i++)
             {
                 int m = Mem.LoadI32(s_adQ + 4 * i);
                 s_visitMode = 22; s_visitObj = m; s_visitElem = 0;
                 ArenaVisitObject(m);
             }
             s_visitArena = sa; s_visitMode = sm; s_visitObj = so; s_visitElem = se;
-            if (s_adOver != 0) { QueueCheck(t); return; }
             if (s_adCount == 0) return;
-            int n = (o >> 2) - s_adCount;
-            if (n > 0) PSM(t, (n << 2) | 3);
-            else QueueCheck(t);
+            int n = NoteN(o) - s_adCount;
+            if (n > 0) PSM(t, NoteOf(n, 3));
+            else { PSM(t, NoteOf(0, 3)); QueueCheck(t); }
+        }
+
+        static void AdPush(int m)
+        {
+            if (s_adN == s_adCap)
+            {
+                int cap = s_adCap == 0 ? 64 : s_adCap * 2;
+                int nq = Alloc(cap * 4);
+                if (s_adQ != 0) { Mem.Copy(nq, s_adQ, s_adN * 4); Free(s_adQ, s_adCap * 4); }
+                s_adQ = nq; s_adCap = cap;
+            }
+            Mem.StoreI32(s_adQ + 4 * s_adN, m);
+            s_adN++;
         }
 
         /// <summary>ArenaVisit's mode 22 (AdoptedUnderNote): a member of what the adopted member owns, pushed; a counted
@@ -3629,8 +3658,7 @@ namespace Il2Wasm.Runtime
             int m = s_visitObj;
             if (PL(child, 20) == m && (PL(child, 24) & Owned) != 0)
             {
-                if (s_adN == AdoptWalkMax) { s_adOver = 1; return; }
-                Mem.StoreI32(s_adQ + 4 * s_adN, child); s_adN++;
+                AdPush(child);
                 return;
             }
             int ti = s_visitElem != 0 ? -1 : SlotIndex(m, slot);
@@ -4253,7 +4281,7 @@ namespace Il2Wasm.Runtime
                 for (int i = 0; i < s_trN; i++) { int m = Mem.LoadI32(s_trQ + 4 * i); PS(m, 24, PL(m, 24) & ~Dying); if (m != x && (PLM(m) & 1) == 0) PSM(m, PLM(m) | (inside ? MarkHeld : MarkOutside)); }
                 // (the note: odd; bit 1 clear, how many of them outside code holds, TopHeld; set, how many references
                 // from members outside what it owns are left into it, NoteOutside)
-                PSM(x, inside ? (held << 2) | 1 : (outside << 2) | 3);
+                PSM(x, (inside ? NoteOf(held, 1) : NoteOf(outside, 3)) | NoteChecked);
                 if (!ThreadMode()) s_failedTops++; else Atomic.Add32(ref s_failedTops, 1);
                 s_trial = 0;
                 return false;
@@ -4283,8 +4311,9 @@ namespace Il2Wasm.Runtime
             if (t == 0) return 0;
             int o = PLM(t);
             if ((o & 3) != 1) return 0;
-            int n = (o >> 2) + d;
-            if (n > 0) { PSM(t, (n << 2) | 1); return 0; }
+            int n = NoteN(o) + d;
+            if (n > 0) { PSM(t, NoteOf(n, 1)); return 0; }
+            PSM(t, NoteOf(0, 1));
             return t;
         }
 
@@ -4298,8 +4327,9 @@ namespace Il2Wasm.Runtime
             if (t == 0) return 0;
             int o = PLM(t);
             if ((o & 3) != 3 || Under(container, t)) return 0;
-            int n = (o >> 2) + d;
-            if (n > 0) { PSM(t, (n << 2) | 3); return 0; }
+            int n = NoteN(o) + d;
+            if (n > 0) { PSM(t, NoteOf(n, 3)); return 0; }
+            PSM(t, NoteOf(0, 3));
             return t;
         }
 

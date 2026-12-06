@@ -107,6 +107,7 @@ public static class LoweringCalls
         ("Il2Wasm.Runtime", "Rt", "LinkSite"),
         ("Il2Wasm.Runtime", "Rt", "LoadRetainSlow"),
         ("Il2Wasm.Runtime", "Rt", "MemStatsReport"),
+        ("Il2Wasm.Runtime", "Rt", "DropStatsReport"),
         ("Il2Wasm.Runtime", "Rt", "OnAsyncCatch"),
         ("Il2Wasm.Runtime", "Rt", "OnCatch"),
         ("Il2Wasm.Runtime", "Rt", "OnThrow"),

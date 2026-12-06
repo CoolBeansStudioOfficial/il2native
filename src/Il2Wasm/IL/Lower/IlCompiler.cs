@@ -1698,6 +1698,13 @@ public sealed partial class IlCompiler
             mf.Exports.Add("il2wasm_memstats");
             new Emitter(mf).Call(FunctionFor(memstats));
         }
+        // IL2WASM_DROP_STATS=1: the check at the drop's totals, which the host prints at the end (Runtime.cs, DropStatsReport)
+        if (Environment.GetEnvironmentVariable("IL2WASM_DROP_STATS") == "1" && TryCoreMethod("Il2Wasm.Runtime", "Rt", "DropStatsReport") is { } dropstats)
+        {
+            var df = Module.AddFunction("il2wasm_dropstats", new FuncType([], []));
+            df.Exports.Add("il2wasm_dropstats");
+            new Emitter(df).Call(FunctionFor(dropstats));
+        }
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Wasm.Runtime", "Rt", "FreeObject"));
         // (the part protocol's calls the generated destroys make, asked for before the last compile: a call asked for later has no body)
