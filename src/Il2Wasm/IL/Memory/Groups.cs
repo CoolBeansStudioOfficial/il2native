@@ -1419,6 +1419,19 @@ public sealed partial class ProgramSolution
                     if (o.Kind != Origin.Heap && Il2Wasm.IL.Ir.Kinds.IsStruct(t)) { G._wildStructStores++; G._wildStructTypes.Add(t); }
                     return;
                 }
+                // (a method whose raw store is "modeled", Il2WasmArrays.SetBoxed (Array.SetValue): a store of a struct whose references may
+                // close a cycle into an element of each array type of such structs the array can be, the run time's AssignElement, linked by
+                // CopyAssignFn when its elements are Inside. An array of references is stored through an address in SetBoxed's body, a site there)
+                if (n.A.Length == 3 && G.S.OwnersRawStores(cm) == "modeled")
+                {
+                    HashSet<TypeDesc>? exact = null;
+                    if (G.S.ExactTypes(M, n.A[0]) is { } ex) { exact = []; foreach (var t in ex) exact.Add(t); }
+                    var hubs = new List<Hub>();
+                    foreach (var (at, h) in G._elemHubs)
+                        if (at is ArrayType a && Il2Wasm.IL.Ir.Kinds.IsStruct(a.ElementType) && Counted(a.ElementType) && (exact == null || exact.Contains(at))) hubs.Add(h);
+                    if (hubs.Count > 0) Add(n, Shape.Move, [.. hubs], null, null, null);
+                    return;
+                }
                 // (inside Buffer.Memmove<T> itself the move is its callers': their calls are the sites)
                 if (moveRefs && !(M.GetName() == "Memmove" && M.OwningType is MetadataType { } mo && mo.GetName() == "Buffer" && mo.GetNamespace() == "System"))
                     Add(n, Shape.Move, [], null, null, null, unknown: true);

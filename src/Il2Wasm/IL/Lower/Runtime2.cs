@@ -878,11 +878,12 @@ public sealed partial class IlCompiler
     /// <summary>IL2WASM_NO_CLEAR_IN_ORDER=1: Array.Clear of references releases them all before the zeros (as before).</summary>
     static readonly bool s_noClearInOrder = Environment.GetEnvironmentVariable("IL2WASM_NO_CLEAR_IN_ORDER") == "1";
 
-    /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear.</summary>
+    /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear, assign.</summary>
     internal WasmFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
     {
         "copy" => new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32, ValType.I32, ValType.I32], []),
         "clear" => new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []),
+        "assign" => new FuncType([ValType.I32, ValType.I32, ValType.I32], [ValType.I32]),
         _ => new FuncType([ValType.I32], [ValType.I32]),
     });
 
@@ -916,6 +917,11 @@ public sealed partial class IlCompiler
                         Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4);
                         e.Call(MoveStructsFn(et)); e.Op(WOp.Drop); e.Op(WOp.Return);
                         break;
+                    case "assign" when _groups is { } g5 && g5.IsInsideElements(a) && Kinds.Of(et) == VK.Struct && Kinds.Counted(et):
+                        // (arr, element address, the new bytes) -> 1: Array.SetValue's store of a struct, linked (CopyAssignFn); other arrays 0
+                        e.Get(1); e.Get(2); e.Call(CopyAssignFn(et)); e.I32(1); e.Op(WOp.Return);
+                        break;
+                    case "assign": e.I32(0); e.Op(WOp.Return); break;
                     case "clear" when _groups is { } g4 && g4.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
                         Elem(e, 0, 1, es, d); e.Get(2); e.Call(ClearStructsFn(et)); e.Op(WOp.Return);
                         break;
