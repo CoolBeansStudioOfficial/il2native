@@ -473,6 +473,19 @@ threads 409/409, cycles 209/209, default 987/2 (f448 and f451, OutOfMemory under
   - The fix puts lowering-made calls into Solve's existing calledBy/anywhere table.
   - Follow-up: a Summary field for lowering-made calls that every walker reads (threads, reach, effects), so the next
     callee of this class isn't missed. The fix's audit lists those callees.
+  - **Landed** in main's fast lane, main 39a9f7c7 (work/t800-lowering-roots 5d6e14d0, reviewed by design-lead-3).
+    - The fix is a closed list, not a table edit. Memory/LoweringCalls.cs names every core method lowering calls by
+      itself (127 names), and IlCompiler.CoreMethod/TryCoreMethod refuse a name it does not list. So a new
+      lowering-made call cannot be added without being classified.
+    - ThreadEscape gives Type.FromId an edge from each requester (a typeof or ldtoken, Object.GetType, an indirect call
+      that may run an attribute's factory), and makes the other listed methods a worker's roots.
+      IL2WASM_NO_LOWERING_ROOTS=1 restores the old behaviour.
+    - Late imports record every requester, not only the first (IlCompiler.NoteAsker; t688 fails without it).
+    - Checks: "// worker-statics:", "// atomic-counts:", "// worker-runs:", "// late-requesters:". t687 fails 3 checks
+      without the change; t688 fails 1. Threads 418/418, then 421/421 both modes with b4.
+  - Still open: impl-3-sync's follow-up tests (t682, t683, t685, t689, reserved), reviewed by design-lead-3. The Summary
+    field above stays a follow-up: LoweringCalls.cs closes the list for ThreadEscape, while reach and effects still read
+    it through their own paths.
 - **t680, the C3 determinism defect** (t622's merged-group count varied 6-8 between runs): owned by shift 5's C3
   fixer (SHIFT-5.md 2.9). t622 now counts only what is the same on every run (live-uncounted).
 - **B13, immortal-instance classes** (shift 5, impl-5-b7): RuntimeType values are counted and cycle-capable in the IL
