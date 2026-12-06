@@ -346,6 +346,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects; IL2WASM_NO_TYPE_OBJECTS=1: not).</summary>
     static Val? TypeObjectCall(MethodDesc m, Val[] args)
     {
+        if (!Sccp.s_noTypeObjects && GetTypeOfConstantName(m, args) is { } named) return named;
         if (Sccp.s_noTypeObjects || args.Length != 1 || m.Signature.Length != 0 || m.Signature.IsStatic) return null;
         if (m.OwningType is not MetadataType ot) return null;
         string owner = ot.GetNamespace() + "." + ot.GetName();
@@ -361,6 +362,31 @@ public sealed class ProgramFacts : ISccpOracle
                 _ => null,
             };
         return null;
+    }
+
+    /// <summary>Type.GetType(name[, throwOnError[, ignoreCase]]) of a constant name that names a type (FlowBuilder.FindType, the
+    /// rule the type flow names it by, which makes it a type the program can ask for): that type's Type object, as the runtime's
+    /// lookup (TypeInfo.GetTypeByName) would give it; the call has no other effect when it finds the type, so it goes, and with it
+    /// the runtime's parser when no other call needs it. Not for a name ignoring case (two types may differ only in case: the
+    /// runtime's table picks), nor for a by-ref or pointer type (no type object of its own here), nor a name it finds nothing for
+    /// (null or a TypeLoadException: the runtime's call).</summary>
+    static Val? GetTypeOfConstantName(MethodDesc m, Val[] args)
+    {
+        if (!m.Signature.IsStatic || m.Signature.Length is < 1 or > 3 || args.Length != m.Signature.Length || !m.Signature[0].IsString || m.GetName() != "GetType"
+            || m.OwningType is not MetadataType o || o.GetName() != "Type" || o.GetNamespace() != "System") return null;
+        for (int i = 1; i < m.Signature.Length; i++) if (!m.Signature[i].IsWellKnownType(Internal.TypeSystem.WellKnownType.Boolean)) return null;
+        if (args[0].Obj is not string name) return null;
+        if (m.Signature.Length == 3 && !(args[2].IsConst && args[2].V == 0)) return null;
+        if (FlowBuilder.FindType(m.Context, name) is not { } t || t.IsByRef || t.IsPointer || t.IsFunctionPointer
+            || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || ContainsByRefOrPointer(t)) return null;
+        return Val.Object(t, null);
+
+        static bool ContainsByRefOrPointer(TypeDesc t)
+        {
+            if (t is Internal.TypeSystem.ParameterizedType p) return p.IsByRef || p.IsPointer || ContainsByRefOrPointer(p.ParameterType);
+            for (int i = 0; i < t.Instantiation.Length; i++) if (ContainsByRefOrPointer(t.Instantiation[i])) return true;
+            return false;
+        }
     }
 
     static (string? Ns, string Name, string Full)? PlainName(MetadataType t)
