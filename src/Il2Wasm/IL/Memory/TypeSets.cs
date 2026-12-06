@@ -893,6 +893,13 @@ public sealed partial class ProgramSolution
         return _paramStores[m] = [.. l];
     }
 
+    /// <summary>(shift 2, Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
+    /// cannot call it (no ldftn, no runtime entry, no finalizer), so every call is one the IR shows.</summary>
+    internal bool ParamStoresAtCalls(MethodDesc m) => !s_noHolderKeys && !_tokMode && _externalParams != null && !_externalParams.Contains(m);
+
+    /// <summary>(shift 2) <see cref="ParamStores"/> for Groups.cs.</summary>
+    internal (FieldDesc F, int P)[] ParamStoresOf(MethodDesc m) => ParamStores(m);
+
     /// <summary>`StFld f [Arg 0, Arg p]` of a reference parameter p &gt; 0 into an instance field: (f, p); else null.</summary>
     static (FieldDesc F, int P)? IsParamStore(Node n) =>
         n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
