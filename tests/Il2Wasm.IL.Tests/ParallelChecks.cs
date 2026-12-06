@@ -15,7 +15,8 @@ static class ParallelChecks
         c.Section("parallel: the import executor (540)");
         Executor(c);
         var fw = EndToEnd.FrameworkDir();
-        if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs): 541-542 skipped"); return; }
+        if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs): 541-547 skipped"); return; }
+        WaveChecks.Run(c, fw);
         int workers = Math.Max(2, ParallelImportExecutor.Workers() is > 1 and var w ? w : Math.Min(Environment.ProcessorCount, 16));
         c.Section("parallel: hello's imports, serial vs parallel (541)");
         Imports(c, fw, "p541_hello", File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "hello42.cs")), workers, "p543");
