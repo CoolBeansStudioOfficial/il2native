@@ -1286,6 +1286,19 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ intrinsics
 
+    /// <summary>The intrinsic's lowering takes a count of its result (Rt.Borrow: retains the object it reads). The one
+    /// source of this for the plan (Plan.Kinds' Next borrows, B10) and for the lowering, which checked builds assert
+    /// agree.</summary>
+    internal static bool IntrinsicRetainsResult(MethodDesc m) => IntrinsicKey(m) == "Rt.Borrow";
+
+    /// <summary>A call the compiler expands itself (an Il2Wasm.Runtime method with the Intrinsic attribute): it keeps
+    /// none of its operands, it reads them where the call is.</summary>
+    internal static bool IsIntrinsic(MethodDesc m) => IntrinsicKey(m) != null;
+
+    static string? IntrinsicKey(MethodDesc m) =>
+        m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")
+            ? ((MetadataType)m.OwningType).GetName() + "." + m.GetName() : null;
+
     internal bool TryIntrinsic(Emitter e, MethodDesc m, Node n, FunctionLowering fl)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return false;
@@ -1505,7 +1518,18 @@ public sealed partial class IlCompiler
             case "Mem.Grow": e.Emit(WOp.MemoryGrow); break;
             case "Rt.AddressOf": break;
             case "Rt.Take": if (m.Instantiation[0] is { IsValueType: false, IsInterface: false, IsObject: false } tk && tk is not MetadataType { IsAbstract: true }) Constructed(tk); break;
-            case "Rt.Borrow": e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
+            // (the object read takes a count, unless the plan has the code hold it across its one next operation: a
+            // Next borrow, Plan.Kinds, B10; checked builds assert the plan's shape and IntrinsicRetainsResult agree)
+            case "Rt.Borrow":
+                if (Checked && !IntrinsicRetainsResult(m)) throw new InvalidOperationException($"IL2WASM: {m}'s lowering retains its result, but IntrinsicRetainsResult says no");
+                if (fl.BorrowPathOf(n) is { } bp)
+                {
+                    if (Checked && !(bp.Root == Memory.RootKind.Next && bp.Steps.Length == 0 && n.Block.Code.IndexOf(n) is var bi && bi >= 0 && bi + 1 < n.Block.Code.Count
+                        && n.Block.Code[bi + 1] is { Op: Opc.Call, HasValue: false, X: MethodDesc um } u && u.Id == bp.Index && IsIntrinsic(um) && u.A.Count(a => a == n) == 1))
+                        throw new InvalidOperationException($"IL2WASM: {m} in {n.Block} holds no count, but is not a Next borrow of its next operation");
+                    break;
+                }
+                e.Call(fl.InPartProtocol ? RetainPlain : Rt.Retain); break;
             case "Rt.TypeId": e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); break;
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
