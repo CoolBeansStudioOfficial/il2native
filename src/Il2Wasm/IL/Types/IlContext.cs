@@ -161,9 +161,9 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// from a descriptor (Boundary/DynLayout.cs).</summary>
     public static readonly bool UniversalEnabled = CanonEnabled && Environment.GetEnvironmentVariable("IL2WASM_NO_UNIVERSAL") != "1";
 
-    /// <summary>IL2WASM_UNIVERSAL_PROTO=1: universal templates are made (piece B's lowering is incomplete until its hooks in
-    /// FunctionLowering.cs and IlCompiler.cs land; without it no template is made and the module is byte-identical).</summary>
-    public static readonly bool UniversalActive = UniversalEnabled && Environment.GetEnvironmentVariable("IL2WASM_UNIVERSAL_PROTO") == "1";
+    /// <summary>Universal templates are made and their code lowered (phase D, D1: on with universal canonical code; IL2WASM_NO_UNIVERSAL=1
+    /// turns both off).</summary>
+    public static readonly bool UniversalActive = UniversalEnabled;
 
     /// <summary>A generic class instance with a __UniversalCanon argument (Cell&lt;__UniversalCanon&gt;, Dictionary&lt;__Canon,__UniversalCanon&gt;):
     /// the code of every instance made at run time over arguments the program compiles no instance for.</summary>
