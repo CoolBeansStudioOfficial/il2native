@@ -6,6 +6,7 @@ using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Types;
 using Il2Wasm.Wasm;
 using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
 using WOp = Il2Wasm.Wasm.Op;
 
 namespace Il2Wasm.IL.Lower;
@@ -51,23 +52,123 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2WASM_NO_MD_TEMPLATES") == "1";
 
-    /// <summary>The ranks of the arrays that are not vectors reflection can make, from the CreateInstance overloads and MakeArrayType(int) the
-    /// program calls; `any` when one of them takes the rank from its arguments.</summary>
+    /// <summary>The ranks of the arrays that are not vectors reflection can make (design-lead-4's rule, coord shift-4-arrays 2026-12-06 020500):
+    /// a rank-taking creator (Array.CreateInstance with lengths, Type.MakeArrayType(int)) called from code outside CoreLib, or reachable by
+    /// reflection (a MethodInfo.Invoke thunk of it) or as a function pointer (a ldftn outside CoreLib): the call's constant rank when the IL gives it, else every rank.
+    /// CoreLib's own calls add nothing by themselves: their ranks come from what the program passes in (a SignatureArrayType the program made
+    /// with MakeArrayType, counted at that call). `any` when some site's rank is not known.</summary>
     (SortedSet<int> Ranks, bool Any) ReflectedArrayRanks()
     {
         var ranks = new SortedSet<int>();
         bool any = false;
         foreach (var m in ArrayCreators())
+            if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
+        foreach (var m in _functions.Keys.Concat(_why.Keys).ToList())
         {
-            if (!_functions.ContainsKey(m) && !_why.ContainsKey(m)) continue; // (compiled: plain or as a variant)
-            var sig = m.Signature;
-            if (m.GetName() == "MakeArrayType") { if (sig.Length == 1) any = true; continue; }
-            // (CreateInstance(Type, int, int) and (Type, int, int, int): their rank; the others take lengths as arrays (any rank, and rank 1
-            // with lower bounds: T[*]))
-            if (m.GetName() == "CreateInstance" && sig.Length is 3 or 4 && Enumerable.Range(1, sig.Length - 1).All(i => sig[i].IsWellKnownType(WellKnownType.Int32))) ranks.Add(sig.Length - 1);
-            else if (sig.Length >= 2 && sig[1] is ArrayType) any = true;
+            if (m.GetTypicalMethodDefinition() is not EcmaMethod em || (em.Module == _ctx.SystemModule && !s_traceCreatorSites)) continue;
+            var sites = CreatorSites(em);
+            if (em.Module == _ctx.SystemModule) continue; // (traced only: CoreLib's ranks come from what the program passes in)
+            foreach (int r in sites)
+            {
+                if (r < 0) any = true; else ranks.Add(r);
+            }
         }
+        if (s_traceCreatorSites) Console.Error.WriteLine($"array creator ranks: any={any} {string.Join(",", ranks)}");
         return (ranks, any);
+    }
+
+    static readonly bool s_traceCreatorSites = Environment.GetEnvironmentVariable("IL2WASM_TRACE_ARRAY_CREATORS") == "1";
+    readonly Dictionary<EcmaMethod, int[]> _creatorSites = new();
+
+    /// <summary>A creator whose rank is an argument: Array.CreateInstance with lengths as arrays or as two or three ints, Type.MakeArrayType(int)
+    /// (any override); CreateInstance(Type, int) makes a vector and CreateInstanceFromArrayType's rank is its array type's (made by one of these).</summary>
+    static bool RankTaking(MethodDesc m)
+    {
+        string name = m.GetName();
+        if (name is not ("MakeArrayType" or "CreateInstance") || m.HasInstantiation) return false;
+        var sig = m.Signature;
+        if (name == "MakeArrayType") return sig.Length == 1;
+        if ( m.OwningType is not MetadataType mt || mt.GetName() != "Array" || mt.GetNamespace() != "System") return false;
+        return sig.Length >= 2 && (sig[1] is ArrayType || sig.Length >= 3 && sig[1].IsWellKnownType(WellKnownType.Int32));
+    }
+
+    /// <summary>The ranks of the rank-taking creator calls in a method's IL (-1: one whose rank the IL does not give): a fixed overload's own rank,
+    /// MakeArrayType(n) after a constant n, lengths `new int[] { ... }` of a constant size made just before the call; also a ldftn of one.</summary>
+    int[] CreatorSites(EcmaMethod em)
+    {
+        if (_creatorSites.TryGetValue(em, out var found)) return found;
+        var list = new List<int>();
+        if (Internal.IL.EcmaMethodIL.Create(em) is { } il)
+        {
+            var bytes = il.GetILBytes();
+            // (the branch targets: a value seen just before one may not be the only one reaching it (`c ? 2 : 3`), so what was seen ends there)
+            var targets = new HashSet<int>();
+            var rd = new Internal.IL.ILReader(bytes);
+            while (rd.HasNext)
+            {
+                var op = rd.ReadILOpcode();
+                if (op is >= Internal.IL.ILOpcode.br_s and <= Internal.IL.ILOpcode.blt_un or Internal.IL.ILOpcode.leave or Internal.IL.ILOpcode.leave_s)
+                    targets.Add(rd.ReadBranchDestination(op));
+                else if (op == Internal.IL.ILOpcode.switch_)
+                {
+                    uint n = rd.ReadILUInt32();
+                    int end = rd.Offset + checked((int)(n * 4));
+                    for (uint i = 0; i < n; i++) targets.Add(end + (int)rd.ReadILUInt32());
+                }
+                else rd.Skip(op);
+            }
+            rd = new Internal.IL.ILReader(bytes);
+            int lastConst = int.MinValue, lastLenArray = -1;
+            while (rd.HasNext)
+            {
+                if (targets.Contains(rd.Offset)) { lastConst = int.MinValue; lastLenArray = -1; }
+                var op = rd.ReadILOpcode();
+                int c = op switch
+                {
+                    >= Internal.IL.ILOpcode.ldc_i4_0 and <= Internal.IL.ILOpcode.ldc_i4_8 => op - Internal.IL.ILOpcode.ldc_i4_0,
+                    Internal.IL.ILOpcode.ldc_i4_m1 => -1,
+                    Internal.IL.ILOpcode.ldc_i4_s => (sbyte)rd.ReadILByte(),
+                    Internal.IL.ILOpcode.ldc_i4 => (int)rd.ReadILUInt32(),
+                    _ => int.MinValue,
+                };
+                if (c != int.MinValue) { lastConst = c; continue; }
+                if (op == Internal.IL.ILOpcode.newarr)
+                {
+                    // (lengths as `new int[] { a, b, c }`: its size, when constant)
+                    var at = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as TypeDesc;
+                    lastLenArray = at != null && at.IsWellKnownType(WellKnownType.Int32) && lastConst is >= 0 ? lastConst : -1;
+                    lastConst = int.MinValue;
+                    continue;
+                }
+                if (op is Internal.IL.ILOpcode.call or Internal.IL.ILOpcode.callvirt or Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn or Internal.IL.ILOpcode.newobj)
+                {
+                    var callee = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as MethodDesc;
+                    // (a call that may hand back another array ends the lengths array seen; RuntimeHelpers.InitializeArray fills it)
+                    if (callee?.GetName() != "InitializeArray" && !(callee != null && RankTaking(callee) && callee.GetName() == "CreateInstance" && callee.Signature[1] is ArrayType)) lastLenArray = -1;
+                    if (callee is { } target && RankTaking(target))
+                    {
+                        var sig = target.Signature;
+                        int r = op is Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn ? -1
+                            : target.GetName() == "MakeArrayType" ? (lastConst == int.MinValue ? -1 : lastConst is >= 1 and <= MaxArrayRank ? lastConst : 0)
+                            : sig[1] is ArrayType ? (lastLenArray < 0 ? -1 : lastLenArray is >= 1 and <= MaxArrayRank ? lastLenArray : 0)
+                            : sig.Length - 1;
+                        // (0: a constant rank .NET refuses (0, negative, above 32: its exceptions), which makes nothing)
+                        if (r != 0) list.Add(r);
+                        if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {target}: rank {(r < 0 ? "any" : r == 0 ? "none (.NET throws)" : r.ToString())}");
+                    }
+                    lastConst = int.MinValue;
+                    continue;
+                }
+                // (an element of the lengths array (dup, ldc, stelem) keeps the size seen; anything else that is not a constant ends it)
+                if (op is not (Internal.IL.ILOpcode.dup or Internal.IL.ILOpcode.stelem_i4 or Internal.IL.ILOpcode.ldtoken or Internal.IL.ILOpcode.ldloc_0 or Internal.IL.ILOpcode.ldloc_1
+                    or Internal.IL.ILOpcode.ldloc_2 or Internal.IL.ILOpcode.ldloc_3 or Internal.IL.ILOpcode.ldloc_s or Internal.IL.ILOpcode.ldarg_0
+                    or Internal.IL.ILOpcode.ldarg_1 or Internal.IL.ILOpcode.ldarg_2 or Internal.IL.ILOpcode.ldarg_3 or Internal.IL.ILOpcode.ldarg_s))
+                    lastLenArray = -1;
+                lastConst = int.MinValue;
+                rd.Skip(op);
+            }
+        }
+        return _creatorSites[em] = list.ToArray();
     }
 
     List<MethodDesc>? _arrayCreators;
@@ -89,6 +190,7 @@ public sealed partial class IlCompiler
     /// reflection names. True: something was constructed.</summary>
     bool RequestArrayTemplates(IEnumerable<TypeDesc> elements)
     {
+        if (s_traceCreatorSites) Console.Error.WriteLine("RequestArrayTemplates");
         if (s_noMdTemplates) return false;
         var (ranks, any) = ReflectedArrayRanks();
         bool made = false;
