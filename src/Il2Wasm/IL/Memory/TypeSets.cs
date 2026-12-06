@@ -2073,7 +2073,13 @@ public sealed partial class ProgramSolution
         if (_targetsOver.TryGetValue((slot, set, tokenSets), out var known)) return known;
         var r = new HashSet<MethodDesc>();
         foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
-        return _targetsOver[(slot, set, tokenSets)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
+        // (sorted by stable key, as before; the keys of distinct methods differ)
+        var keyed = new List<(string K, MethodDesc M)>(r.Count);
+        foreach (var x in r) keyed.Add((StableKey.Of(x), x));
+        keyed.Sort((a, b) => string.CompareOrdinal(a.K, b.K));
+        var sorted = new MethodDesc[keyed.Count];
+        for (int i = 0; i < sorted.Length; i++) sorted[i] = keyed[i].M;
+        return _targetsOver[(slot, set, tokenSets)] = sorted;
     }
 
     // (a slot's targets over a receiver set: the same for every call that asks; keyed by the mode the set is read in, since

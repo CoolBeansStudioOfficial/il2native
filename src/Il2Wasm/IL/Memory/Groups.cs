@@ -671,7 +671,14 @@ public sealed partial class ProgramSolution
                 foreach (var x in ex) { r.Add(x); seen++; }
                 if (seen == 0) return Unknown(wl, "the list store's object set empty though the store is reached");
             }
-            if (Groups.Trace != null) Console.Error.WriteLine($"groups: delegate lists: the list stores' objects {r.Count} ({string.Join(", ", r.Select(x => StableKey.Of(x)).Order(StringComparer.Ordinal).Take(8))})");
+            if (Groups.Trace != null)
+            {
+                var names = new List<string>(r.Count);
+                foreach (var x in r) names.Add(StableKey.Of(x));
+                names.Sort(StringComparer.Ordinal);
+                if (names.Count > 8) names.RemoveRange(8, names.Count - 8);
+                Console.Error.WriteLine($"groups: delegate lists: the list stores' objects {r.Count} ({string.Join(", ", names)})");
+            }
             return _listReceivers = r;
         }
 
