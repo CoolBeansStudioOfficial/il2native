@@ -8,8 +8,8 @@
 // time. The program ends when nothing is left to run (no timer, no work, no host operation pending: Node's loop is empty; once an
 // async Main has ended, a timer or host operation still pending no longer counts, as in .NET),
 // or at an unhandled exception; the end-of-run reports (IL2WASM_PRINT_LIVE, the heap check) are made then.
-import { readFileSync, writeFileSync, writeSync } from 'node:fs';
-import { il2wasmImports, threadImports } from './engine.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { il2wasmImports, threadImports, writeAll } from './engine.mjs';
 import { startIo, hostDrivenCompletions } from './http.mjs';
 import { inlineNet, usesNet } from './io-core.mjs';
 import { openSnapshot } from './snapshot.mjs';
@@ -63,7 +63,8 @@ let threadsStarted = false, httpUsed = false;
 // (shared memory for a module with threads; a module that runs no thread may declare unshared memory, and gets it)
 const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared });
 let buf = '';
-const flush = () => { if (buf) { writeSync(1, buf); buf = ''; } };
+let reported = false; // (an exception was reported: a trap that follows is the instance ending itself, as FailFast and a finalizer's exception end it)
+const flush = () => { if (buf) { writeAll(1, buf); buf = ''; } };
 let threaded = process.env.IL2WASM_UNBUFFERED === "1"; // once a worker exists (or IL2WASM_UNBUFFERED=1), output is written through at once so it interleaves in order
 // (--no-block, set below: through at once too, as a package's JavaScript writes its own and calls the module from its own loop)
 // (the host's event loop, --no-block: the export calls it makes run one at a time from Node's loop, never inside a call into
@@ -78,9 +79,10 @@ const out = {
     mainAsync: () => { mainPending = true; },
     mainFinished: (code) => { mainPending = false; mainDone = true; hostTimer?.unref(); /* (once the async Main has ended a timer does not keep the process alive, as in .NET: e.g. HttpClient's timeout, whose host timer stays set after its token source is disposed) */ if (code !== 0 && process.exitCode === undefined) process.exitCode = code; },
   } : undefined,
-  write: (s) => { if (threaded) { writeSync(1, s); return; } buf += s; if (buf.length > 65536) flush(); },
+  write: (s) => { if (threaded) { writeAll(1, s); return; } buf += s; if (buf.length > 65536) flush(); },
   error: (type, message, stack) => {
     flush();
+    reported = true;
     process.stderr.write(`Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n`);
     process.exitCode = 3;
     if (noBlock) { ended = true; if (hostTimer) clearTimeout(hostTimer); hostTimer = null; }
@@ -153,7 +155,13 @@ let r, failed = true;
 for (let n = +(process.env.IL2WASM_REPEAT || 1), i = 1; i <= n; i++) {
   const t = performance.now();
   failed = true;
-  try { r = fn(); failed = false; } finally { flush(); }
+  try { r = fn(); failed = false; }
+  catch (e) {
+    // (the module reported an exception and then trapped: it ended itself, as .NET's process ends; nothing more runs)
+    if (reported && e instanceof WebAssembly.RuntimeError) { flush(); process.exit(3); }
+    throw e;
+  }
+  finally { flush(); }
   if (n > 1) process.stderr.write(`[host] call ${i} of ${entry}: ${(performance.now() - t).toFixed(0)} ms
 `);
 }
