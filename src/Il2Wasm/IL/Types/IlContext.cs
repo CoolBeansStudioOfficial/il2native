@@ -194,6 +194,29 @@ public sealed class IlContext : MetadataTypeSystemContext
         catch (TypeSystemException) { return null; }
     }
 
+    /// <summary>The callee shared code reaches when its owner or instantiation holds __UniversalCanon (KeyValuePair&lt;__UniversalCanon,int&gt;..ctor):
+    /// each argument canonicalized on its own, so __UniversalCanon and what holds it stay, and the others take their __Canon forms
+    /// (KeyValuePair&lt;__UniversalCanon,int&gt;, Dictionary&lt;__Canon,__UniversalCanon&gt;). GetCanonMethodTarget(Specific) would make every
+    /// argument __UniversalCanon, as CoreRT's universal canonical form does, and that would pass an int where the callee takes a universal value.
+    /// Null when the callee holds no __UniversalCanon.</summary>
+    public static MethodDesc? UniversalCallee(MethodDesc m)
+    {
+        if (!UniversalEnabled || !m.IsCanonicalMethod(CanonicalFormKind.Universal) && !m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null;
+        var ctx = m.Context;
+        TypeDesc Map(TypeDesc a) =>
+            a == ctx.UniversalCanonType ? a
+            : a is InstantiatedType it && it.IsCanonicalSubtype(CanonicalFormKind.Universal) ? ctx.GetInstantiatedType((MetadataType)it.GetTypeDefinition(), new Instantiation(Enumerable.Range(0, it.Instantiation.Length).Select(i => Map(it.Instantiation[i])).ToArray()))
+            : a.ConvertToCanonForm(CanonicalFormKind.Specific);
+        try
+        {
+            var owner = Map(m.OwningType);
+            var typical = m.GetTypicalMethodDefinition();
+            var onOwner = owner is InstantiatedType io ? ctx.GetMethodForInstantiatedType(typical, io) : typical;
+            return m.HasInstantiation ? ctx.GetInstantiatedMethod(onOwner, new Instantiation(Enumerable.Range(0, m.Instantiation.Length).Select(i => Map(m.Instantiation[i])).ToArray())) : onOwner;
+        }
+        catch (TypeSystemException) { return null; }
+    }
+
     /// <summary>A __Canon template or a universal one (the code made instances run on).</summary>
     public static bool IsAnyTemplate(TypeDesc t) => IsCanonTemplate(t) || IsUniversalTemplate(t);
 
