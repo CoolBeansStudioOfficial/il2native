@@ -29,10 +29,12 @@ namespace Il2Wasm.IL.Memory;
 /// clone off, and the solve runs again, when the clone's roots reach an address (an element's or a field's address, a span, a
 /// raw intrinsic) or the array model (Array.Copy, GetValue/SetValue), where the solve would read or write its slots by type.
 /// <para>IL2WASM_NO_CLONE_TOKENS=1: none (FreshInfo's call tokens over the type's keys, as before). IL2WASM_CLONE_TOKENS_TRACE=1:
-/// what was made and why a clone was turned off. Bounded by IL2WASM_SITE_TOKEN_MAX with the other tokens.</para></summary>
+/// what was made and why a clone was turned off. IL2WASM_NO_CLONE_PREDICT=1: no prediction before the solve (PredictOffs; the
+/// audit alone, which then runs the solve again; the module is the same). Bounded by IL2WASM_SITE_TOKEN_MAX with the other tokens.</para></summary>
 public sealed partial class ProgramSolution
 {
     static readonly bool s_noCloneTokens = Environment.GetEnvironmentVariable("IL2WASM_NO_CLONE_TOKENS") == "1";
+    static readonly bool s_noClonePredict = Environment.GetEnvironmentVariable("IL2WASM_NO_CLONE_PREDICT") == "1";
     static readonly bool s_cloneTrace = Environment.GetEnvironmentVariable("IL2WASM_CLONE_TOKENS_TRACE") == "1";
     static readonly bool s_cloneMemberTrace = Environment.GetEnvironmentVariable("IL2WASM_CLONE_TOKENS_TRACE") == "2";
     readonly HashSet<int> _memberIds = new();
@@ -633,6 +635,7 @@ public sealed partial class ProgramSolution
     /// so the audit would fire there; what the prediction misses, the audit still finds.</summary>
     void PredictOffs()
     {
+        if (s_noClonePredict) return;
         var memo = new Dictionary<(MethodDesc, int), bool>();
         foreach (var c in _clones)
         {
