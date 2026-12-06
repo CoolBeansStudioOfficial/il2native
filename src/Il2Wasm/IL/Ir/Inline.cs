@@ -135,8 +135,9 @@ public static class Inline
         if (replaced.Count == 0 || !s_sourceFacts.TryGetValue(body, out var facts) || facts.Count == 0) return;
         var gone = new HashSet<int>();
         foreach (var (removed, kept) in replaced) { facts.Remove(removed); facts.Remove(kept); gone.Add(removed.Id); }
-        foreach (var n in facts.Where(kv => kv.Value.Own.Path is { Root: RootKind.Val } vp && gone.Contains(vp.Index)).Select(kv => kv.Key).ToList())
-            facts.Remove(n);
+        var drop = new List<Node>();
+        foreach (var kv in facts) if (kv.Value.Own.Path is { Root: RootKind.Val } vp && gone.Contains(vp.Index)) drop.Add(kv.Key);
+        foreach (var n in drop) facts.Remove(n);
     }
 
     /// <summary>Per caller plan: whether its step ran, and the methods inlined into it.</summary>

@@ -286,6 +286,7 @@ sealed partial class FunctionLowering
         foreach (var v in _own.CountedValues) if (v.Op != Opc.Const && v.Kind != VK.Struct) L(v);
         PrepareRdLookups();
         UniversalFrame(); // (shift 4: the storage of the universal values, below the fixed frame)
+        if (UniversalBodySkipped) { E.Op(WOp.Unreachable); return; } // (shift 4: a universal body the gate refused throws at entry)
         // (the shape the back end's passes know: block $ok, block $c (exnref), try_table, the body, br $ok)
         Label? cleanup = null, ok = null;
         int exn = -1;

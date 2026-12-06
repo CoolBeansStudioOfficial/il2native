@@ -156,7 +156,8 @@ namespace Il2Wasm.Runtime
                 types[i] = DynTypes.EvalExpr(ref p, args);
                 forceRef[i] = (Mem.LoadI32(p) & 1) != 0;
                 p += 4;
-                if (types[i] < 0) throw new TypeLoadException("il2wasm: a field type of " + TypeInfo.FullName(exactId) + " cannot be made");
+                // (a field type the program has no code for, P[] behind List<P>: as for the instance itself, today's NotSupported)
+                if (types[i] < 0) throw new PlatformNotSupportedException("il2wasm: a field type of " + TypeInfo.FullName(exactId) + " is not a type the program makes (no code exists for it)");
             }
             var offsets = new int[k];
             int cursor = start, maxAlign = value ? 1 : 4;
@@ -250,7 +251,7 @@ namespace Il2Wasm.Runtime
                 int t = DynTypes.EvalExpr(ref p, args);
                 bool forceRef = (Mem.LoadI32(p) & 1) != 0;
                 p += 4;
-                if (t < 0) throw new TypeLoadException("il2wasm: a static field type of " + TypeInfo.FullName(exactId) + " cannot be made");
+                if (t < 0) throw new PlatformNotSupportedException("il2wasm: a static field type of " + TypeInfo.FullName(exactId) + " is not a type the program makes (no code exists for it)");
                 bool isRef = forceRef || (TypeInfo.Flags(t) & 1) == 0;
                 int size = isRef ? 4 : Size(DescOf(t)), align = isRef ? 4 : Math.Max(1, Align(DescOf(t)));
                 if (align > 8) align = 8;

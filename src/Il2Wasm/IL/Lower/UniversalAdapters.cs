@@ -26,7 +26,9 @@ public sealed partial class IlCompiler
     /// itself when the conventions agree, else its adapter). Shift 6's dispatch writer adds them through piece D's IDispatchCases.</summary>
     internal IReadOnlyList<(TypeDesc Template, WasmFunction Fn)> UniversalCases(MethodDesc slot)
     {
-        return UniversalImplementations(slot).Select(p => (p.Template, AdapterFor(slot, p.Impl))).ToList();
+        var cases = new List<(TypeDesc Template, WasmFunction Fn)>();
+        foreach (var p in UniversalImplementations(slot)) cases.Add((p.Template, AdapterFor(slot, p.Impl)));
+        return cases;
     }
 
     /// <summary>ResolveDispatch's part (each round): the universal implementations a slot's cases will call get compiled; true when one was queued.</summary>
@@ -45,7 +47,7 @@ public sealed partial class IlCompiler
             yield break;
         if (owner.ConvertToCanonForm(CanonicalFormKind.Universal) is not InstantiatedType uowner || uowner == owner) yield break;
         var uslot = _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), uowner);
-        foreach (var t in _univTemplates.ToList())
+        foreach (var t in new List<TypeDesc>(_univTemplates))
         {
             if (!_typeIds.ContainsKey(t) || !t.CanCastTo(uowner)) continue;
             if (Implementation(t, uslot) is { IsAbstract: false } impl) yield return (t, impl);

@@ -74,7 +74,7 @@ public sealed partial class IlCompiler
                 {
                     try
                     {
-                        var univ = md.Context.GetInstantiatedType(md, new Instantiation(Enumerable.Repeat<TypeDesc>(md.Context.UniversalCanonType, md.Instantiation.Length).ToArray()));
+                        var univ = md.Context.GetInstantiatedType(md, new Instantiation(IlContext.Repeated(md.Context.UniversalCanonType, md.Instantiation.Length)));
                         if (IlContext.IsUniversalTemplate(univ)) { made.Add(univ); NoteUniversalTemplate(univ); }
                     }
                     catch (TypeSystemException) { }
@@ -183,7 +183,10 @@ public sealed partial class IlCompiler
             if (p is not GenericParameterDesc gp) continue;
             if (gp.HasReferenceTypeConstraint) return false;
             foreach (var c in gp.TypeConstraints)
-                if (HasStaticAbstract(c) || c.RuntimeInterfaces.Any(HasStaticAbstract)) return false;
+            {
+                if (HasStaticAbstract(c)) return false;
+                foreach (var ri in c.RuntimeInterfaces) if (HasStaticAbstract(ri)) return false;
+            }
         }
         return true;
     }

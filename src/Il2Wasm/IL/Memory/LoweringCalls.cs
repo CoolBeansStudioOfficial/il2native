@@ -59,6 +59,7 @@ public static class LoweringCalls
         ("Il2Wasm.Runtime", "DynTypes", "UnivNoteImpl"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivTypeElemSizeImpl"),
         ("Il2Wasm.Runtime", "DynLayout", "DescOf"),
+        // (shift 4 piece B: universal code over descriptors, Lower/UniversalLowering.cs)
         ("Il2Wasm.Runtime", "DynLayout", "ArgDescOfId"),
         ("Il2Wasm.Runtime", "DynLayout", "ReleaseAt"),
         ("Il2Wasm.Runtime", "DynLayout", "RetainAt"),
