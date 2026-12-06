@@ -1892,52 +1892,6 @@ public sealed partial class IlCompiler
 
     string?[] _typeNamesByFinal = [];
 
-    static readonly bool s_noIdSwitch = Environment.GetEnvironmentVariable("IL2WASM_NO_ID_SWITCH") == "1";
-    /// <summary>IL2WASM_ID_SWITCH_ALWAYS=1: the br_table for every switch with a case, however few its tests (a test of the
-    /// table form on the suites' small programs, whose switches are chains otherwise).</summary>
-    static readonly bool s_idSwitchAlways = Environment.GetEnvironmentVariable("IL2WASM_ID_SWITCH_ALWAYS") == "1";
-    /// <summary>At most this many tests, EmitIdSwitch writes the chain of tests: a few compares cost less than a br_table's
-    /// bounds check and indirect jump.</summary>
-    internal const int MaxIdChainTests = 8;
-
-    /// <summary>Whether cases with these ids are dispatched by a br_table (EmitIdSwitch's table form): more than
-    /// MaxIdChainTests tests (ranges of consecutive ids, as EmitIdTest counts them), unless IL2WASM_NO_ID_SWITCH=1.</summary>
-    internal static bool UseIdSwitch(IEnumerable<IEnumerable<int>> caseIds) =>
-        !s_noIdSwitch && (s_idSwitchAlways ? caseIds.Any(ids => ids.Any()) : caseIds.Sum(IdRanges) > MaxIdChainTests);
-
-    static int IdRanges(IEnumerable<int> idsIn)
-    {
-        var ids = idsIn.Distinct().OrderBy(x => x).ToList();
-        int n = 0;
-        for (int i = 0; i < ids.Count; i++) if (i == 0 || ids[i] != ids[i - 1] + 1) n++;
-        return n;
-    }
-
-    /// <summary>A switch on a final type id: each case's body runs when tid is one of its ids, and must leave the function
-    /// (return or trap); an id no case has goes on past the switch. Of two cases with one id, the earlier wins, as in a
-    /// chain of tests. A chain over many types is a scan per call that grows with the program (a self-compile's arena
-    /// dispatchers tested about 10,000 ids each, 35% of its time: shift 5 B7), so above MaxIdChainTests tests it is a
-    /// br_table, as rt.destroy's (DestroyDepth.cs), as far as the highest id with a case; a higher id takes the default.
-    /// At most MaxIdChainTests, or IL2WASM_NO_ID_SWITCH=1: the chain of EmitIdTest tests, the same bytes as before.</summary>
-    internal static void EmitIdSwitch(Emitter e, int tid, IReadOnlyList<(IReadOnlyList<int> Ids, Action Body)> cases)
-    {
-        if (!UseIdSwitch(cases.Select(c => c.Ids)))
-        {
-            foreach (var (ids, body) in cases) { EmitIdTest(e, tid, ids); e.If(); body(); e.End(); }
-            return;
-        }
-        var dflt = e.Block();
-        var labels = new Label[cases.Count];
-        for (int k = cases.Count - 1; k >= 0; k--) labels[k] = e.Block();
-        var targets = new Label[cases.SelectMany(c => c.Ids).Max() + 1];
-        Array.Fill(targets, dflt);
-        // (the later cases first, so that an earlier case's id overwrites them)
-        for (int k = cases.Count - 1; k >= 0; k--) foreach (int id in cases[k].Ids) targets[id] = labels[k];
-        e.Get(tid); e.BrTable(targets, dflt);
-        foreach (var (_, body) in cases) { e.End(); body(); }
-        e.End();
-    }
-
     /// <summary>tid is one of the ids: ranges of consecutive ids, each one unsigned comparison.</summary>
     static void EmitIdTest(Emitter e, int tid, IEnumerable<int> idsIn)
     {
