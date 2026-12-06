@@ -314,9 +314,10 @@ public sealed class Solver
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
         if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); sol.SolveSiteTokens(_externalRoots); Il2Wasm.IL.Lower.PhaseLog.Mark("   type sets"); }
-        sol.SolveGroups();
-        Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
         _typeSets = sol.TypeSetsSolved;
+        // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
+        // for the solved facts, whose release effects are made from them once; asked before, every method released
+        // anything and the facts stayed Wild for the round. They read only the type sets, solved above)
         foreach (var m in _order)
             if (_units[m] is { Summary: { } } u)
             {
@@ -327,6 +328,9 @@ public sealed class Solver
                     throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
             }
         Il2Wasm.IL.Lower.PhaseLog.Mark("   released");
+        sol.ReleasedSet = true;
+        sol.SolveGroups();
+        Il2Wasm.IL.Lower.PhaseLog.Mark("   groups");
         // (the freeze, last in the solve: every whole-program answer lowering reads, the ownership facts among them, is
         // computed here; lowering, parallel, only reads)
         sol.Freeze();
@@ -943,6 +947,10 @@ public sealed partial class ProgramSolution
     /// reached in some round, or this is round 0); false: ObjectMarks' [ReleasesDependents] methods release none.</summary>
     public bool DependentsReleased { get; internal set; } = true;
 
+    /// <summary>The released types of every method are set (Solver.Solve sets them before the groups); the facts,
+    /// whose release effects are made from them once, cannot be solved before.</summary>
+    internal bool ReleasedSet { get; set; }
+
     static bool ReleasesDependents(MethodDesc m) => m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em && em.HasCustomAttribute("Il2Wasm.Runtime", "ReleasesDependentsAttribute");
 
     /// <summary>Rt.Borrow&lt;T&gt;(int): an object from an address (no count of its own).</summary>
@@ -1167,6 +1175,7 @@ public sealed partial class ProgramSolution
     {
         if (_facts != null) return;
         if (!_frozen) throw new InvalidOperationException("the solution is asked for facts before the reach phase ended");
+        if (!ReleasedSet) throw new InvalidOperationException("the solution is asked for facts before its released types are set");
         var clock = System.Diagnostics.Stopwatch.StartNew();
         int n = Methods.Count;
         // (3.6: a release runs the destroys of the value's types, the finalizers below them and the marks' hooks. Each
