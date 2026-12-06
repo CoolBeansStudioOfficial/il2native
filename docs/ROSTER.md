@@ -59,6 +59,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
   Delegate.Mono.cs: the lead lends). Tests c820-c829.
 - **B4 `impl-5-suites`:** merge c707 (work/shift-5-c707), main, and run shift 5 against main, every suite both modes;
   bench-ab, frames-ab; then the design lead posts READY TO MERGE.
+- **B7 `impl-5-switch` (top priority, lead 10:26):** O(1) type switches. The self-hosted compiler spends 35-45% of its time in linear chains of type-id tests over ~10,000 cycle-capable types (Groups.cs EmitGroupsLate's arena Dispatch; IlCompiler.GenerateLate's dispatch stubs): make them a br_table or a per-id table, as destroy already is (DestroyDepth.cs). Scope and done-condition: `coord/shift-5/20261206-102648-lead.md`. Groups.cs's EmitGroupsLate emit code is lent to B7.
 
 ### Phase C, shift 2 (design lead: `design-lead-2`)
 
