@@ -4386,13 +4386,22 @@ namespace Il2Wasm.Runtime
         /// group, they end up in one arena and the stored reference becomes an inside one, or an up-reference.
         /// Returns the value to store. `slot`: the slot's address, 0 for an array's element.
         /// </summary>
-        public static int ArenaLink(int val, int container, int slot)
+        public static int ArenaLink(int val, int container, int slot) => ArenaLinkWith(val, container, slot, false);
+
+        /// <summary>ArenaLink of a store whose container the compiler proved in a group no other thread can reach (shift 2, arena 4b
+        /// step 4, Lower/LocalGroups.cs: every cycle-capable type the container can be is of a component Rt.GroupLocalType calls
+        /// local): the container's group is taken by no lock and the store has no region. What the link touches is of that group
+        /// alone (CanLink: a value of another group is linked to nothing; ArenaLinkJoined walks the group's own), whose members
+        /// are on LocalStripe, which every stripe question already treats as this thread's.</summary>
+        public static int ArenaLinkLocal(int val, int container, int slot) => ArenaLinkWith(val, container, slot, true);
+
+        static int ArenaLinkWith(int val, int container, int slot, bool local)
         {
             OpStat(0);
             if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
             if (container == 0) return val;
-            // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs)
-            if (ThreadMode() && t_regionC == container) RegionLock(container, val, true);
+            // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs; a local one has none)
+            if (ThreadMode() && !local && t_regionC == container) RegionLock(container, val, true);
             // Nothing to link, and nothing of the container's to change: no lock. The value is null, or its own class
             // cannot be on a cycle with the container's (the site can store others that can: a list of nodes takes a
             // leaf), so the reference is a plain counted one whatever becomes of the two; and the slot is one whose
@@ -4427,6 +4436,8 @@ namespace Il2Wasm.Runtime
             if (t_backN != 0) AfterStore();
             int mk = -1;
             if (!ThreadMode()) RuntimeLock();
+            // (a local store: nothing to lock; the mark, so that what waited for this thread's locks still runs at the end)
+            else if (local) { mk = t_lkN; t_linkOver = 0; }
             else if (t_regionC != container || t_regionMk < 0) mk = LinkLock(val, container);
             // (what the slot's bits said of the value it held: for the ArenaUnlink that follows the store)
             int i = Mem.LoadI32(container) < -1 ? SlotIndex(container, slot) : -1;
@@ -4478,6 +4489,14 @@ namespace Il2Wasm.Runtime
             return ArenaLink(val, container, slot);
         }
 
+        /// <summary>ArenaLinkFresh of a local store (ArenaLinkLocal).</summary>
+        public static int ArenaLinkFreshLocal(int val, int container, int slot)
+        {
+            if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
+            if (container == 0 || Mem.LoadI32(container) > 0 && val != container) { t_prevSlot = 0; return val; }
+            return ArenaLinkWith(val, container, slot, true);
+        }
+
         /// <summary>ArenaLink where the storing code holds the container in a local variable that owns its reference
         /// (the compiler saw that every value the variable gets is a new object or a call's result). When that
         /// reference is the only one (count 1), no object anywhere refers to the container, so nothing the stored
@@ -4495,6 +4514,13 @@ namespace Il2Wasm.Runtime
         {
             if (container == 0 || Mem.LoadI32(container) > 0) { Release(Borrow<object>(old)); return; }
             ArenaUnlink(old, container, slot);
+        }
+
+        /// <summary>ArenaUnlinkFresh of a local store (ArenaLinkLocal).</summary>
+        public static void ArenaUnlinkFreshLocal(int old, int container, int slot)
+        {
+            if (container == 0 || Mem.LoadI32(container) > 0) { Release(Borrow<object>(old)); return; }
+            ArenaUnlinkLocal(old, container, slot);
         }
 
         /// <summary>A plain object whose one count is the reference being linked (a new object stored into a member's
@@ -5476,7 +5502,16 @@ namespace Il2Wasm.Runtime
             if (t_backN != 0) AfterStore();
         }
 
-        static void ArenaUnlinkOld(int old, int container, int slot)
+        /// <summary>ArenaUnlink of a local store (ArenaLinkLocal): the container's group is taken by no lock.</summary>
+        public static void ArenaUnlinkLocal(int old, int container, int slot)
+        {
+            ArenaUnlinkWith(old, container, slot, true);
+            if (t_backN != 0) AfterStore();
+        }
+
+        static void ArenaUnlinkOld(int old, int container, int slot) => ArenaUnlinkWith(old, container, slot, false);
+
+        static void ArenaUnlinkWith(int old, int container, int slot, bool local)
         {
             // what the slot held, by its bits before the store (ArenaLink noted them); -1: not known, by the counts
             int bits = -1;
@@ -5489,6 +5524,7 @@ namespace Il2Wasm.Runtime
             if (ThreadMode() && PinnedPlain(container)) { Release(Borrow<object>(old)); return; }
             int mk = -1;
             if (!ThreadMode()) RuntimeLock();
+            else if (local) mk = t_lkN;
             else
             {
                 // (the container's group: an old value of another is no inside reference, and is read nothing of)

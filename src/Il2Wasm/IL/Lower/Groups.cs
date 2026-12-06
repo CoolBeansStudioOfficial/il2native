@@ -280,6 +280,7 @@ public sealed partial class IlCompiler
         local.ExceptWith(shared);
         if (trace) Console.Error.WriteLine($"threads: {local.Count} of {local.Count + shared.Count} cycle components local to one thread: " + string.Join(", ", cycle.Where(t => local.Contains(g.SccOf(t))).Take(20)));
         foreach (var t in cycle) esc.NoteGroupLocal(t, local.Contains(g.SccOf(t)));
+        VerifyStaticLocal(local, cycle);
         return local;
     }
 
