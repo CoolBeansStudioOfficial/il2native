@@ -561,6 +561,12 @@ frozen values).
   was a dependent released at count zero by OnDestroy after it died in the same ArenaDestroyPlain (ObjectMarks
   ReleaseDependent, as arena.clear's rt.release_live). Being verified; sent to main on its own after the LINQ fix.
 
+- **piece 4b, arena run time (lead QUESTION 00:08, design-lead-2's own after acyclic was archived):** (1) stores through
+  an address derived from a known object lowered as Link on that container instead of LinkAt (no SlotOwner page lookup,
+  no arena_is_slot); (2) the remaining LinkAt's is_slot from an inline per-type slot bitmap; (3) arena_visit's callers
+  on the self-compile profiled, the slot-bits path where a visit only collects linked slots. Each on a switch,
+  measured on frames, bench and the self-compile profile (SHIFT-5.md 1.2a: arena_is_slot 15.5%, arena_visit 15.6%).
+
 ## 6. Risks
 
 - **R1, soundness of Unique.** A store the analysis does not see makes a borrow unsound (a use after free). Mitigation:
