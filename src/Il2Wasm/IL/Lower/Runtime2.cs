@@ -670,6 +670,9 @@ public sealed partial class IlCompiler
             {
                 if (!IsReflectable(t) || t is not MetadataType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsGenericDefinition) continue;
                 var name = TypeName(t);
+                // (a generic definition by its FullName, as Type.GetType names it: without its parameters, "List`1", where
+                // TypeName has "List`1[T]"; TypeInfo.TypeByPlainName drops them likewise)
+                if (t.IsGenericDefinition && name.IndexOf('[') is int pb and > 0) name = name[..pb];
                 nb.AddRange(BitConverter.GetBytes(-name.Length)); nb.AddRange(BitConverter.GetBytes(final(t)));
                 made++;
             }

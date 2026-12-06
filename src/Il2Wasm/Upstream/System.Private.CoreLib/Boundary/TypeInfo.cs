@@ -127,14 +127,21 @@ namespace Il2Wasm.Runtime
             throw new InvalidOperationException(SR.InvalidOperation_NotGenericType);
         }
 
-        /// <summary>RuntimeTypeHandle.GetTypeByName (manifest substitution): the type of that name among the program's
-        /// and CoreLib's, as Type.GetType looks (an assembly-qualified name: its type part).</summary>
+        /// <summary>RuntimeTypeHandle.GetTypeByName (manifest substitution), Type.GetType(string): the name parsed and resolved as
+        /// CoreCLR's RuntimeType.GetType does it, by the framework's own parser (TypeNameParser) and resolver (TypeNameResolver:
+        /// generic arguments in brackets, assembly-qualified or not, arrays, pointers, by-refs, nested types), whose leaves, the
+        /// names of types that are not constructed, are looked up in the module's table (TypeByPlainName). Mono's runtime parses
+        /// the name natively, so its managed code hands the whole name over; here no name was parsed at all.</summary>
         public static RuntimeType? GetTypeByName(string typeName, bool throwOnError, bool ignoreCase, ref System.Threading.StackCrawlMark stackMark)
         {
             ArgumentNullException.ThrowIfNull(typeName);
-            string name = typeName.Trim();
-            int comma = name.IndexOf(',');
-            if (comma >= 0 && name.IndexOf('[') < 0) name = name.Substring(0, comma).Trim();
+            return (RuntimeType?)System.Reflection.TypeNameResolver.GetType(typeName, null, null, throwOnError, ignoreCase, ref stackMark);
+        }
+
+        /// <summary>The type of a full name that names no constructed type (no generic arguments, no array; nested types with '+'),
+        /// among the types the program can ask for by name: the leaf of GetTypeByName's resolver.</summary>
+        public static RuntimeType? TypeByPlainName(string name, bool throwOnError, bool ignoreCase)
+        {
             int t = NameTable(), n = Mem.LoadI32(t);
             for (int i = 0; i < n; i++)
             {
@@ -142,12 +149,20 @@ namespace Il2Wasm.Runtime
                 // long as the one looked for)
                 int np = Mem.LoadI32(t + 4 + 8 * i);
                 if (np < 0 && -np != name.Length) continue;
-                string s = np < 0 ? FullName(Mem.LoadI32(t + 8 + 8 * i)) : Rt.Borrow<string>(np);
+                string s = np < 0 ? DefinitionFullName(Mem.LoadI32(t + 8 + 8 * i)) : Rt.Borrow<string>(np);
                 if (string.Equals(s, name, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     return RuntimeType.FromId(Mem.LoadI32(t + 8 + 8 * i));
             }
             if (throwOnError) throw new TypeLoadException("Could not load type '" + name + "'.");
             return null;
+        }
+
+        /// <summary>A type's name as the table's length has it: a generic definition's FullName, without its parameters ("List`1",
+        /// where the module's name is "List`1[T]"; the compiler's name table, Lower/Runtime2.cs, counts it so), any other type's name.</summary>
+        static string DefinitionFullName(int id)
+        {
+            string s = FullName(id);
+            return IsGenericTypeDefinition(id) && s.IndexOf('[') is int b and > 0 ? s.Substring(0, b) : s;
         }
 
         /// <summary>The type id a QCall handle carries (its handle: the RuntimeType's handle value).</summary>
