@@ -371,6 +371,7 @@ when each listed commit is on main or merged together in `work/integrate`.
 | B item 9 (SizeOfAny 0 for a universal value) | Lower/Runtime2.cs (piece C) | B | work/shift-4-arrays a2bfbe1b |
 | B item 8 (template tests in RecordedSignature, RecordedFieldType, OpenOf) | Lower/MemberRecords.cs (shift 4 after shift 5 reflect's MERGED; lead DECISION: disjoint hunks, no merge of work/shift-5) | B | after shift 5's MERGED |
 | shift 6 prototype 6a32af3 | Reach/Dataflow/* (shift 6) | A | merged into work/shift-4-dict |
+| IInstantiationSource declared by shift 6 (same three members, same namespace); shift 4 deletes its own declaration (Instantiation.cs, the interface block only) in the commit that meets work/shift-6, whichever lands second | Reach/Dataflow/Generics.cs (shift 6); Reach/Dataflow/Instantiation.cs (shift 4, A) | A | work/shift-6-reflect f851d26b |
 
 ## 6. Risks
 
