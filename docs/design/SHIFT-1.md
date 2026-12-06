@@ -175,7 +175,10 @@ the framework is laid out.
   then compare the set counts.
   - If nothing grew, every (c) read saw a complete set, so the bytes equal the serial bytes.
   - If a set grew, restore the snapshot and lower that pass serially. With rounds, this applies to a round that ships
-    anyway. With shift 6's single lowering, it applies to every pass where a set grew.
+    anyway. With shift 6's single lowering, the engine settles these sets before lowering: they are declared as nodes,
+    per SHIFT-6.md 2.4. Growth is then a counted bug: the driver lowers again, and IL2WASM_DATAFLOW_CHECK fails the
+    compile (design-lead-6, shift-1-parallel 20261206-013550). So in dataflow mode the fallback should never fire, and
+    5b reports its count next to needs' miss counts.
   This costs one serial pass in the rare growing case. Piece 5b checks for it in a test, and every new shared set must be
   classified the same way before 5b turns waves on.
 
