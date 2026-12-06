@@ -367,8 +367,8 @@ when each listed commit is on main or merged together in `work/integrate`.
 | Hook | File (owner) | For | Commit |
 |---|---|---|---|
 | T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | work/shift-6 6774976 |
-| B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
-| B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
+| B item 4 (DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) and RequestUniversalCases: six partials | Lower/IlCompiler.cs (shift 6) | B, C | work/shift-6-needs 4dacf4f61f (byte-identical without shift 4); B's own copies of the six declarations are deleted in the meeting commit (CS0756) |
+| B item 1 (RdIndexOf) | Ir/Importer.cs (shift 6, impl-6-idioms) | B | accepted in principle by design-lead-6; signature to impl-6-idioms |
 | DispatchCasesHook declaration and call in the dispatch writer (3.1 item 3, amended 2026-12-06) | Lower/IlCompiler.cs (shift 6) | B, D | work/shift-6 26d7e8d (cherry-pick of work/shift-6-needs 8cf51d3535; byte-identical without shift 4); D's implementation goes in the meeting commit |
 | SetFamilyHook declaration and calls | Lower/IlCompiler.cs (shift 6) | D | work/shift-6 edb789c6; D's implementation line goes in the meeting commit |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
