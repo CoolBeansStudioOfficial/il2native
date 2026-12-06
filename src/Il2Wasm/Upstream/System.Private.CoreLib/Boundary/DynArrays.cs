@@ -129,7 +129,8 @@ namespace Il2Wasm.Runtime
         {
             int a = IsDynamic(elem) ? -1 : TypeInfo.ArrayOf(elem);
             if (a >= 0 || !Rt.CanonOn() || elem < 0) return a;
-            if ((TypeInfo.Flags2(elem) & 32) != 0 || (TypeInfo.Flags(elem) & 4) != 0 && TypeInfo.Rank(elem) != 1) return -1;
+            // (an array of any rank is an element as any reference type is: Plum[,][]; the guard on md elements predates made md arrays)
+            if ((TypeInfo.Flags2(elem) & 32) != 0) return -1;
             // (a value type: only a made instance of a shared generic struct, whose template has a program array: Entry<__Canon,int>[])
             if (ArrayTemplateFor(elem) < 0) return -1;
             return Intern(ArrayDef, new[] { elem }, true);
