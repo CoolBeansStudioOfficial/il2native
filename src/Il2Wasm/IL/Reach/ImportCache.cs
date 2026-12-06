@@ -226,7 +226,7 @@ public sealed class ImportCache
         PersistedImports(CacheStore store, Il2Wasm.IL.Types.IlContext ctx, Func<ModuleDesc, bool> isFramework, HashSet<string> programTags, CacheSettings settings)
         {
             _store = store; _ctx = ctx; _programTags = programTags;
-            _symbols = new SymbolCodec(ctx) { IsFrameworkModule = m => isFramework(m) };
+            _symbols = new SymbolCodec(ctx) { IsFrameworkModule = m => isFramework(m), LoadsModules = false };
             _codec = new ImportCodec(_symbols, isFramework);
             Verify = settings.Mode == CacheMode.Verify; Stats = settings.Stats;
         }

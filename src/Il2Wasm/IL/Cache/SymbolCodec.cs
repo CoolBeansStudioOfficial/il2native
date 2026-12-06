@@ -35,6 +35,11 @@ public sealed class SymbolCodec
     /// <summary>Which modules are the framework's (default: those in the system module's directory).</summary>
     public Func<EcmaModule, bool>? IsFrameworkModule { get; init; }
 
+    /// <summary>Whether reading a module this compile has not loaded loads it (on by default). Off, such a module reads as
+    /// a <see cref="CacheFormatException"/>: loading a module changes the compile (ImportCache: a stored entry another
+    /// program wrote must not load that program's modules into this one).</summary>
+    public bool LoadsModules { get; init; } = true;
+
     // tags (part of the format: never renumber; a new kind takes a new number)
     const byte TDef = 1, TInst = 2, TSzArray = 3, TMdArray = 4, TPointer = 5, TByRef = 6, TFnPtr = 7, TCanon = 8,
         TUniversalCanon = 9, TGenericParam = 10, TTypeVar = 11, TMethodVar = 12, TRuntimeDetermined = 13;
@@ -268,6 +273,7 @@ public sealed class SymbolCodec
         if (_moduleOf.TryGetValue(mvid, out var m)) return m;
         foreach (var lm in _ctx.Modules)
             if (_mvidOf.GetOrAdd(lm, static x => x.MetadataReader.GetGuid(x.MetadataReader.GetModuleDefinition().Mvid)) == mvid) return _moduleOf[mvid] = lm;
+        if (!LoadsModules) throw new CacheFormatException($"module {mvid} is not loaded in this compile");
         // (not loaded yet in this compile: find its file among the inputs by MVID, without loading the others)
         string? name;
         lock (this)

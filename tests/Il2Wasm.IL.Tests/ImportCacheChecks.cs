@@ -5,6 +5,7 @@ using Il2Wasm.IL.Cache;
 using Il2Wasm.IL.Ir;
 using Il2Wasm.IL.Reach;
 using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
 
 namespace Il2Wasm.IL.Tests;
 
@@ -18,7 +19,10 @@ namespace Il2Wasm.IL.Tests;
 /// 513: across programs: one program's store serves another's imports (hits), and the second's module is its cold one.
 /// 514: a damaged stored entry is a miss, never an error.
 /// 515: programs side by side with the CoreLib (as the end-to-end suite builds them, so each counts as the framework's):
-/// one program's entries do not load that program into another's compile, and the second's module is its cold one.</summary>
+/// one program's entries do not load that program into another's compile, and the second's module is its cold one; also
+/// with entries planted under every key the second compile looks up that name the first program's types.
+/// 516: SymbolCodec.LoadsModules: off, an entity of a module the context has not loaded reads as CacheFormatException and
+/// loads nothing; on (the default), it loads the module.</summary>
 static class ImportCacheChecks
 {
     static readonly string[] s_programs = ["01_static_arith", "03_objects", "04_strings", "05_exceptions"];
@@ -54,6 +58,9 @@ static class ImportCacheChecks
 
         c.Section("import cache: programs beside the CoreLib (515)");
         SideBySide(c, s_programs[1], s_programs[2], Path.Combine(root, "side"));
+
+        c.Section("import cache: SymbolCodec.LoadsModules (516)");
+        LoadsModules(c, s_programs[1], s_programs[2]);
     }
 
     static string Source(string name) => File.ReadAllText(Build.Here("Programs/" + name + ".cs"));
@@ -201,7 +208,7 @@ static class ImportCacheChecks
 
     /// <summary>A program built beside the CoreLib and the other programs, compiled with every assembly there as an input
     /// (EndToEnd.CompileOnFramework's way): the module and the modules the compile loaded.</summary>
-    static (byte[] Module, string[] Loaded) SideBySideCompile(string mode, string dir, string name)
+    static string SharedDir()
     {
         var shared = Path.Combine(Build.Dir, "import-cache-shared");
         Directory.CreateDirectory(shared);
@@ -213,17 +220,31 @@ static class ImportCacheChecks
             var dll = Path.Combine(shared, asm + ".dll");
             if (!File.Exists(dll)) File.Copy(Build.Program(asm, Source(p)), dll);
         }
-        var name0 = name + "_side";
+        return shared;
+    }
+
+    /// <summary>A context over every assembly beside the CoreLib, with the CoreLib and <paramref name="name"/>'s program loaded.</summary>
+    static Il2Wasm.IL.Types.IlContext SideContext(string name, out EcmaModule program)
+    {
+        var ctx = new Il2Wasm.IL.Types.IlContext();
+        ctx.AddAssemblies(Directory.GetFiles(SharedDir(), "*.dll").OrderBy(f => f, StringComparer.Ordinal));
+        ctx.SetCoreLib();
+        program = (EcmaModule)ctx.Load(name + "_side");
+        return ctx;
+    }
+
+    static string[] Loaded(Il2Wasm.IL.Types.IlContext ctx) => ctx.Modules.Select(m => m.Assembly.GetName().Name!).ToArray();
+
+    static (byte[] Module, string[] Loaded) SideBySideCompile(string mode, string dir, string name)
+    {
         return WithCache(mode, dir, () =>
         {
-            var ctx = new Il2Wasm.IL.Types.IlContext();
-            ctx.AddAssemblies(Directory.GetFiles(shared, "*.dll").OrderBy(f => f, StringComparer.Ordinal));
-            ctx.SetCoreLib();
-            var entry = ctx.Load(name0).EntryPoint ?? throw new Exception(name + " has no entry point");
+            var ctx = SideContext(name, out var program);
+            var entry = program.EntryPoint ?? throw new Exception(name + " has no entry point");
             var comp = new Il2Wasm.IL.Lower.IlCompiler(ctx) { Checked = EndToEnd.s_checked };
             comp.LiveCounter = ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
             var bytes = comp.Compile(entry);
-            return (bytes, ctx.Modules.Select(m => m.Assembly.GetName().Name!).ToArray());
+            return (bytes, Loaded(ctx));
         });
     }
 
@@ -237,6 +258,47 @@ static class ImportCacheChecks
         c.True($"515 {b} beside {a}: the module is the off one ({bc.StoreHits} store hits)", bWarm.AsSpan().SequenceEqual(bOff));
         var (bVerify, _) = SideBySideCompile("verify", dir, b);
         c.True($"515 {b} beside {a}: verify mode's module is the off one", bVerify.AsSpan().SequenceEqual(bOff));
+
+        // (planted: under every key b's compile looks up, an entry whose first read names a type of a's program)
+        var pdir = dir + "-planted";
+        SideBySideCompile("on", pdir, b);   // (its store's configuration key, and the methods it imports)
+        var methods = ImportCache.Last!.Entries().Select(e => e.Method).ToList();
+        var config = ImportCache.PersistedImports.LastConfig;
+        if (config == null || methods.Count == 0) { c.True($"515 {b}: a store was opened and imports kept", false); return; }
+        var ctxA = SideContext(a, out var progA);
+        var typeA = progA.GetAllTypes().First(t => t.GetName() != "<Module>");
+        var w = new CacheWriter(64);
+        w.Byte(ImportCodec.Version);
+        new ImportCodec(new SymbolCodec(ctxA), _ => true).WriteReads(ref w, [('c', typeA, 0, "never")]);
+        var planted = w.ToArray();
+        var symbolsB = new SymbolCodec((Il2Wasm.IL.Types.IlContext)methods[0].Context);
+        int written = 0;
+        using (var store = CacheStore.Open(pdir + "-2", config, new CacheSettings(Il2Wasm.IL.Cache.CacheMode.On, pdir + "-2", false, CacheSettings.DefaultCap))!)
+            foreach (var m in methods)
+                foreach (var tier in new[] { Tier.Framework, Tier.Program })
+                    store.Put(QueryKind.Import, tier, ImportCache.PersistedImports.KeyFor(symbolsB, m, 0), planted);
+        foreach (var _ in methods) written += 2;
+        var (bPlanted, plantedLoaded) = SideBySideCompile("on", pdir + "-2", b);   // (a store of the planted entries only: the first value for a key wins)
+        c.True($"515 {b}: {written} planted entries naming {a}'s {typeA} load nothing (loaded: {string.Join(", ", plantedLoaded.Except(offLoaded))}) and give the off module",
+            written > 0 && !plantedLoaded.Except(offLoaded).Any() && bPlanted.AsSpan().SequenceEqual(bOff));
+    }
+
+    static void LoadsModules(Checks c, string a, string b)
+    {
+        var ctxA = SideContext(a, out var progA);
+        var typeA = progA.GetAllTypes().First(t => t.GetName() != "<Module>");
+        var w = new CacheWriter(64);
+        new SymbolCodec(ctxA).Write(ref w, typeA);
+        var bytes = w.ToArray();
+        var ctxB = SideContext(b, out _);
+        var before = Loaded(ctxB);
+        string? error = null;
+        try { var r = new CacheReader(bytes); new SymbolCodec(ctxB) { LoadsModules = false }.ReadType(ref r); }
+        catch (CacheFormatException e) { error = e.Message; }
+        c.True($"516 LoadsModules off: {typeA} of a module not loaded reads as CacheFormatException ({error}) and loads nothing", error != null && Loaded(ctxB).SequenceEqual(before));
+        var r2 = new CacheReader(bytes);
+        var t2 = new SymbolCodec(ctxB).ReadType(ref r2);
+        c.True($"516 LoadsModules on (the default): it loads the module and reads {t2}", t2.ToString() == typeA.ToString() && Loaded(ctxB).Length == before.Length + 1);
     }
 
     /// <summary>Damaged entries written through the store under every key the compile's imports have (both tiers, the first
