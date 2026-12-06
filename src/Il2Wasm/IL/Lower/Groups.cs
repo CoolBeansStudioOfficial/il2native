@@ -227,10 +227,13 @@ public sealed partial class IlCompiler
             e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
             // (one case a type, by its final id: a br_table over the cycle-capable types, IdSwitch.cs, the chain of tests for
             // a few; an id with no case goes on to the default, 0 for is_slot)
-            EmitIdSwitch(e, tid, per.Select(p => ((IReadOnlyCollection<int>)new[] { final(p.Key) }, (Action)(() =>
+            var cases = new List<(IReadOnlyCollection<int>, Action)>(per.Count);
+            foreach (var p in per)
             {
-                e.Get(0); if (withOffset) e.Get(1); e.Call(p.Value); e.Op(WOp.Return);
-            }))).ToList(), fn.Name);
+                var target = p.Value;
+                cases.Add((new[] { final(p.Key) }, () => { e.Get(0); if (withOffset) e.Get(1); e.Call(target); e.Op(WOp.Return); }));
+            }
+            EmitIdSwitch(e, tid, cases, fn.Name);
             if (withOffset) e.I32(0);
         }
         Dispatch(_clearDisp, clear);

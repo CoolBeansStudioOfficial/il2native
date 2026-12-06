@@ -123,6 +123,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     O(lowerings x S); frames should measure it (lead 203958).
 11. **Known failures from batch b5 (C6, work/shift-2-main), fixed forward by impl-2-assembly:** f579 (fails in the
     integrator's run of b5) and f564 (passed in that run; impl-2-assembly lists it).
+12. **The self-compile runs out of memory since b5 (fixed forward: work/no-linq-analysis, impl-bisect).** C6's new
+    analysis code called LINQ on new element types, and the self-compile reaches each Enumerable iterator's generic
+    virtual overrides once per element type: 175,147 methods against b4's 155,441, and the 0x320000000 heap ran out
+    after the groups phase. Those sites are loops now (156,672 methods), and LinqChecks (the tests' "linq" group) holds
+    the calls into Enumerable from Memory and Ir at today's count. mix's timeout (item 10) is checked after it.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
