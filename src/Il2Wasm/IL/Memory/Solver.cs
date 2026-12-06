@@ -1445,7 +1445,11 @@ public sealed partial class ProgramSolution
     {
         if (_cones.TryGetValue(t, out var r)) return r;
         EnsureIndex();
-        if (t.IsObject) r = Enumerable.Range(0, _all!.Length).ToArray();
+        // (a canonical form stands for every instantiation its shared code runs for, and no constructed type is canonical, so
+        // the filters below would give it an empty cone: __Canon, __UniversalCanon (a value type to the type system) and any
+        // type whose instantiation holds one, List<__Canon> or IEnumerable<__UniversalCanon>, admit every type, as object
+        // does; t649, coord shift-3-tokens 20261206-001111)
+        if (t.IsObject || t.IsCanonicalSubtype(CanonicalFormKind.Any)) r = Enumerable.Range(0, _all!.Length).ToArray();
         // (a generic delegate type can be variant: CanCastTo below)
         else if (t is DefType { IsInterface: false } && !t.IsArray && !(t.IsDelegate && t.HasInstantiation)) r = _byBase!.TryGetValue(t, out var l) ? [.. l] : [];
         else
