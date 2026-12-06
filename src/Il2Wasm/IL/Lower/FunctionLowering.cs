@@ -122,6 +122,7 @@ sealed partial class FunctionLowering
     partial void UniversalCounts(TypeDesc t, bool retain, ref bool done);
     partial void UniversalSlot(int at, TypeDesc t);
     partial void UniversalFrame();
+    partial void UniversalStore(int dst, Node v, TypeDesc t, bool moved, Node site, ref bool done);
     bool Univ(TypeDesc t) { bool u = false; UniversalType(t, ref u); return u; }
     /// <summary>A struct's size on the stack: its layout's, or a universal value's descriptor's.</summary>
     void PushStructSize(TypeDesc t) { bool done = false; if (Univ(t)) UniversalSize(t, ref done); if (!done) E.I32(SizeOfStruct(t)); }
@@ -169,6 +170,7 @@ sealed partial class FunctionLowering
         int dst = E.AddLocal(ValType.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
         E.Set(dst);
+        bool ud = false; UniversalStore(dst, v, t, moved, site, ref ud); if (ud) return; // (shift 4: a universal value into cycle-group slots)
         if (C.LinksLeaves(t))
         {
             // (a struct whose references may land in Inside slots: each stored through its address, Lower/Groups.cs;
