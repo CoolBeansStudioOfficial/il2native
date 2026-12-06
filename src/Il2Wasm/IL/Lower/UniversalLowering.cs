@@ -646,6 +646,28 @@ sealed partial class FunctionLowering
 
     bool _univTrapped;
 
+    /// <summary>The body is not lowered as universal code: UniversalTrap made it throw at entry, and Run lowers nothing after (the rest may hold
+    /// operations no lowering of a universal value has, which would stop the compiler).</summary>
+    internal bool UniversalBodySkipped => _univTrapped;
+
+    /// <summary>The gate (lead 215326): a universal template's body is lowered only if universal lowering handles every node of it. The first
+    /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. An array of a universal element (its element's
+    /// access, address or creation: D2 step 2, Boundary/DynArrays.cs) is the case refused today.</summary>
+    string? UniversalRefusal(TypeDesc u)
+    {
+        static bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType);
+        foreach (var b in _body.Blocks)
+            foreach (var n in b.Code)
+                switch (n.Op)
+                {
+                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt):
+                        return "an element of an array of a type argument (universal arrays are not made yet)";
+                    case Opc.NewArr when UnivArray(n.Type):
+                        return "a new array of a type argument (universal arrays are not made yet)";
+                }
+        return null;
+    }
+
     /// <summary>Universal code this lowering cannot make yet: the method throws PlatformNotSupportedException at entry (DynTypes.Unsupported,
     /// as shared code's other unsupported operations do), the rest compiles but is never reached.</summary>
     void UniversalTrap(string what)
@@ -717,6 +739,7 @@ sealed partial class FunctionLowering
             UniversalTrap("a value of a type made over a type argument");
             return;
         }
+        if (UniversalRefusal(u) is { } refused) { UniversalTrap(refused); return; }
         var def = owner.GetTypeDefinition();
         C.Reflectable(def);
         _univDesc = E.AddLocal(ValType.I32); _univSize = E.AddLocal(ValType.I32);
