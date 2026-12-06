@@ -56,6 +56,7 @@ try
         if (c.Wants("groups")) GroupChecks.Run(c);
         if (c.Wants("split")) SplitChecks.Run(c);
         if (c.Wants("holder")) HolderChecks.Run(c);
+        if (c.Wants("idswitch")) IdSwitchChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);

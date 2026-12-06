@@ -84,4 +84,25 @@ public sealed partial class IlCompiler
             for (int i = 0; i < s.Count; i++) if (i == 0 || s[i] != s[i - 1] + 1) ranges++;
         }
     }
+
+    /// <summary>For the suite's check (IdSwitchChecks): a module of one exported function (id) -> case number, or -1
+    /// past the switch, per named list of cases; whether each took the table.</summary>
+    public static byte[] IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases)> switches, out bool[] tables)
+    {
+        var m = new WasmModule();
+        tables = new bool[switches.Count];
+        for (int s = 0; s < switches.Count; s++)
+        {
+            var (name, cs) = switches[s];
+            var f = m.AddFunction(name, new FuncType([ValType.I32], [ValType.I32]));
+            f.Exports.Add(name);
+            var e = new Emitter(f);
+            var list = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
+            for (int k = 0; k < cs.Length; k++) { int kk = k; list.Add((cs[k], () => { e.I32(kk); e.Op(WOp.Return); })); }
+            EmitIdSwitch(e, 0, list);
+            e.I32(-1);
+            tables[s] = f.Body.Any(i => i.Op == WOp.BrTable);
+        }
+        return m.Encode(optimize: false).Bytes;
+    }
 }
