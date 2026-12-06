@@ -131,6 +131,10 @@ public sealed partial class ProgramSolution
     IdSet? ReadElemsOf(State st, MemKey k, IdSet? receivers, TypeDesc? staticType, MethodDesc reader)
     {
         if (s_noExactReads || s_noExactElements || Real(receivers) is not { } rs || rs.Count == 0) return ReadKey(st, k, staticType, reader);
+        // (outside the token solve, a set mapped by Real holds constructed types only: an id past them is a site token read in
+        // the wrong mode, the c553 class TargetsOver guards too)
+        if (!_tokMode && rs.Items[^1] >= _all!.Length)
+            throw new InvalidOperationException($"type sets: an element read in {reader} saw id {rs.Items[^1]} past the {_all.Length} constructed types outside the token solve");
         var elems = new List<TypeDesc>(2);
         foreach (int i in rs.Items)
         {
