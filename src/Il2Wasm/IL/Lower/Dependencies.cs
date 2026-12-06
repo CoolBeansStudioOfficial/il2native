@@ -194,8 +194,12 @@ public sealed partial class IlCompiler
     /// <summary>A marked instance method whose receiver is Top at the fixed point: no way in passes a value for `this`
     /// (a call on null passes Null, a callvirt on null throws in its caller), so its body cannot run (DECISION 20261206-004830,
     /// with core's half: MethodSource imports it only once `this` descends).</summary>
-    bool NoReceiver(MethodDesc m) => _flow != null && !m.Signature.IsStatic && _flow.IsMarked(new MethodNode(m))
+    bool NoReceiver(MethodDesc m) => s_noReceiverTrap && _flow != null && !m.Signature.IsStatic && _flow.IsMarked(new MethodNode(m))
         && _flow.Value(new Cell('a', m, 0)).State == Val.S.Top;
+    /// <summary>Off until core's half is in (every way in contributes `this`, Result.NoReceiver): read from the cell alone it is
+    /// unsound, a method reached by reflection, a thunk or canonical code having its `this` Top (7,530 traps, 40 more failures
+    /// in the default suite). IL2WASM_DATAFLOW_NORECEIVER=1 turns it on.</summary>
+    static readonly bool s_noReceiverTrap = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_NORECEIVER") == "1";
 
     /// <summary>The body of a method no receiver reaches: unreachable, and with IL2WASM_DATAFLOW_CHECK=1 a report first
     /// (Environment.FailFast, declared at the root under the check), counted in DataflowTraps.</summary>
