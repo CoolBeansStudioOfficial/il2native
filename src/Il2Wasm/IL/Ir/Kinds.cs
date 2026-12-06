@@ -57,6 +57,11 @@ public static class Kinds
     public static bool IsUniversal(TypeDesc t) =>
         t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
+    /// <summary>`box T` can be null: a Nullable&lt;T&gt; without a value boxes as null (ECMA-335 III.4.1), and so can __UniversalCanon itself, which
+    /// stands for any type argument, a Nullable or a reference one included. A struct over it (KeyValuePair&lt;T,int&gt;) boxes as a new object.
+    /// Every fold that takes a box for not null asks this (without universal code it is IsNullable).</summary>
+    public static bool BoxMayBeNull(TypeDesc t) => t.IsNullable || t == t.Context.UniversalCanonType;
+
     /// <summary>A value of the type holds counts: a reference, or a struct with references in it.</summary>
     /// <summary>(A universal value may hold references: counted, its descriptor says which at run time.)</summary>
     public static bool Counted(TypeDesc t) => Of(t) switch { VK.Ref => true, VK.Struct => IsUniversal(t) || ((DefType)t).ContainsGCPointers, _ => false };
