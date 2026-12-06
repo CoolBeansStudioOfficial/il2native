@@ -62,6 +62,7 @@ try
         if (c.Wants("dataflow-values")) ValuesDataflowChecks.Run(c);
         if (c.Wants("dataflow-idioms")) IdiomDataflowChecks.Run(c);
         if (c.Wants("linq")) LinqChecks.Run(c);
+        if (c.Wants("needs")) NeedsChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
