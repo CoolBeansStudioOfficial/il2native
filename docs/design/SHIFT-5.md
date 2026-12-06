@@ -401,9 +401,10 @@ cones, so emptying the 13 frontier keys alone does not split it; peeling the gro
     3. Thread array cleared after Join: no change.
     4. Thread.Sleep(300) after the final query: no change.
     So the expression trees' ConstantExpression(closure) is what joins the closures to the static caches' group.
-  - **Done-condition for this class:** t680, in ThreadPrograms, because the merge's timing needs threads. impl-3-counts
-    writes it from t622's program. It expects 0 closures, the same count every run, and lands with C3's fix. t622
-    meanwhile asserts only the deterministic counts.
+  - **Done-condition for this class:** t680, in ThreadPrograms, because the merge's timing needs threads. It is written
+    by whoever fixes C3, as that fix's first commit, from t622's old closure line (lead 103014; impl-3-counts renamed).
+    It expects 0 closures, the same count every run. t622 meanwhile counts only DisplayClass0_0 and Person
+    (`// live-uncounted:`, work/shift-3 e57b58e9).
 - **C4, Delegate::_target / _list,** Top by the type sets' rule. After C1-C3: measure TargetsNode reading hook E's
   pseudo nodes for _target instead of the rule.
 
@@ -416,7 +417,44 @@ Pieces, in order (each verified by the suites; on the self-compile once main's o
 | B5b | the general fix: the type sets carry a dictionary key's set through KeyValuePair<,>.Deconstruct's out and the enumerator's Current.Key, so such an out gets what was put in as keys, not Top. Done only when the analysis alone reaches the split with B5a reverted locally. Design reviewed by design-lead-5 before code; TypeSets.cs in the queue (after local keys) | Memory/TypeSets.cs (shift 5) | c820-c829 | impl-5-tags |
 | B6 `impl-5-preinit` | C1 | Lower/Preinit/Emit.cs, Preinit's manager (shift 6's, lent by the lead) | none new: byte identity on every suite module and the self-compile's split check | backlog ITEM |
 | B7 `impl-5-cwt` | C2 | Memory/Groups.cs (shift 2's, lent) | c835-c839 | backlog ITEM |
-| B8 | C4 measurement | read-only | - | after B5-B7 |
+| B8 | C4's design (design-lead-5 104152): delegate targets per creation site (hook E's pseudo nodes), and Delegate._target read through the same facts | Memory/Groups.cs delegate hubs (shift 2's, lent by line), TypeSets.cs (queue) | c84x | impl-5-tags |
+| B9 | C3's address stores, as one class: field and element addresses get keys that escape only when the address goes where the solve can't follow (local keys' rule, extended); the two unproven stores listed apart | Memory/TypeSets.cs (queue) | c85x | after B8's design |
+
+B7's original row (CWT values, C2) is renamed B7-cwt. **B7 "O(1) type switches"** (lead 102648, top priority) is split:
+- B7a, impl-5-b7: Groups.cs EmitGroupsLate's arena Dispatch chains;
+- B7b, impl-5-switch: IlCompiler.GenerateLate's dispatch stubs.
+
+The shared helper is Lower/IdSwitch.cs (design-lead-5 103047). It uses a br_table on the final id when the chain is long and
+dense, and the chain otherwise. Every body leaves, with `unreachable` after it in table mode. Spans above 65,520 keep the
+chain.
+
+**The map of the split** (impl-5-tags 103311, measured on work/shift-5 0064e552 + B5a, self-compile round 1):
+- **Baseline:** largest component 11,585 of 11,730 capable types.
+- **Nine parallel routes** join the type system to the round, each enough alone:
+  - C4, the per-D delegate target hubs plus Delegate._target, both needed: cut, it gives 11,585 → 7,287;
+  - seven C3 slots, each worth about 4,900 types once C4 is cut:
+    - AsyncStateMachineBox.StateMachine;
+    - object[] elements;
+    - ExceptionDispatchInfo._exception;
+    - Dictionary<FieldDesc,object> entries;
+    - HeaderStoreItemInfo.ParsedAndInvalidValues;
+    - DiagNode<KeyValuePair<string,object>>.Value;
+    - KeyValuePair<string,object>[] elements.
+- **All nine cut:** largest 2,256, the compiler's own IR (Body, Block, Node, Importer, the passes' closures). It is a real
+  cycle, the floor no analysis may split. Another 1,276 types are the delegate types' own slots.
+- **C1** (PreinitState) is on the delegate route only. Cutting it alone changes nothing.
+
+**The self-compile's thread line** (impl-5-tags 103727, same base): 15,383 of 15,383 constructed types are shared,
+saturated by CustomAttributeTypedArgument._value, a C3 shape. B5a does not change it.
+
+**Where the self-hosted time goes** (impl-5-proof3 102613, the CPU profiles of hello):
+- memory management is 82% of the self-hosted run, against 30% (the GC) under NativeAOT-LLVM;
+- the arenas' linear type chains alone are 35%;
+- dispatch stubs are 10%;
+- counts are 23%;
+- locks are 8%.
+
+That is why B7 comes first.
 
 ## 3. Interfaces
 
