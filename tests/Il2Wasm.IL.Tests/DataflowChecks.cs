@@ -12,7 +12,7 @@ namespace Il2Wasm.IL.Tests;
 /// when the type is never constructed;</item>
 /// <item>a fact that keeps descending is widened, so the run ends;</item>
 /// <item>the check finds a source that is not monotone;</item>
-/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor, code after an inline-expanded intrinsic stays executable, and a call only the final body makes passes its arguments (the IL CoreLib);</item>
+/// <item>the same graph gives the same nodes, ids and edges twice; ReadOnlySpan&lt;char&gt;.ToString needs string.Ctor, code after an inline-expanded intrinsic stays executable, a call only the final body makes passes its arguments, and an instance method with no receiver is not imported (the IL CoreLib);</item>
 /// <item>(core) a batch's reads are registered before its sink calls are replayed, and the order its sources run in does
 /// not change the graph; a coarse read runs its reader again only when its answer changes; a resumed run equals a run with
 /// every root from the start; each node's reads are recorded with their answers; a node no longer depended on is not live;
@@ -166,6 +166,26 @@ static class DataflowChecks
             var concat = Live(r755c, "String", "Concat8") ?? r755c.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Concat8");
             c.True("755 a call only the final body makes passes the final body's arguments",
                 concat != null && r755c.Value(new Cell('a', concat.Method, 0)).State != Val.S.Bottom && !r755c.NotMonotone.Any(v => v.Contains("df755c")));
+            // (a call the facts introduced is a replacement: Use's argument is exactly a D1 when Use is first imported, so its
+            // final body calls D1.M directly; Later, reached a few calls further on, passes a D2, and Use's call becomes a
+            // dispatch. The direct call is lost under weaker facts, which the check accepts for a call only the final body made.
+            // Exact argument types are values' facts: on core alone the argument is NonNull and the call never devirtualizes.)
+            var r755f = OnFramework("df755f", "abstract class B { public abstract int M(); } class D1 : B { public override int M() => 1; } class D2 : B { public override int M() => 2; } class P { static int Use(B b) => b.M(); static int Later() => Use(new D2()); static int C1() => C2(); static int C2() => C3(); static int C3() => Later(); static int Main() { return Use(new D1()) + C1(); } }");
+            c.True("755 a devirtualized call lost when the receiver's types grow is an allowed loss (a call the facts introduced)",
+                Live(r755f, "D2", "M") != null && !r755f.NotMonotone.Any(v => v.Contains("df755f")));
+            // (no receiver, no body: an instance method of a class never constructed, called on a field that holds null, gets Null
+            // for `this` (callvirt: .NET throws in the caller; C# emits no `call` there) and is imported, so Side is reached; f07's
+            // ManualResetEventSlim.Set(bool), whose receiver no way in passes (no ManualResetEventSlim is made), is marked, not
+            // imported (Result.NoReceiver), and the Lock code behind it is not marked)
+            var r755d = OnFramework("df755d", "class C { public void M() { P.Side(); } } class P { public static int s; static C? f; public static void Side() { s++; } static int Main() { try { f!.M(); } catch (System.NullReferenceException) { return 1; } return 0; } }");
+            var cm = Live(r755d, "C", "M");
+            c.True("755 an instance method called on null is imported (its `this` is Null, not Top)", cm != null && !r755d.NoReceiver(cm.Method) && Live(r755d, "P", "Side") != null);
+            var f07Rel = System.IO.Path.Combine("tests", "Il2Wasm.IL.Tests", "FrameworkPrograms", "f07_boxed_structs.cs");
+            var f07 = System.IO.File.ReadAllText(System.IO.File.Exists(f07Rel) ? f07Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f07Rel));
+            var r755e = OnFramework("df755e", f07);
+            var set = r755e.NodesOf<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Set" && n.Method.OwningType.ToString()!.Contains("ManualResetEventSlim") && n.Method.Signature.Length == 1);
+            c.True("755 a marked instance method no way in passes a receiver to is not imported, and what it would call is not marked",
+                set != null && r755e.NoReceiver(set.Method) && !r755e.NodesOf<MethodNode>().Any(n => n.Method.GetName() == "TryEnterSlow"));
             // (an intrinsic expanded where it is called (RuntimeType.CreateInstanceMono) has a return fact of Bottom, so the
             // code after a call to it is not waiting on a Top return: RuntimeType.CreateInstanceDefaultCtor, rooted alone,
             // returns what CreateInstanceMono gives, Bottom; without it, Top, and its callers' code after the call never runs)

@@ -27,6 +27,10 @@ public sealed class Result : IFactView
     /// <summary>The live nodes, in id order.</summary>
     public IEnumerable<DepNode> LiveNodes { get { _live ??= _e.Live(); var nodes = _e.MarkedNodes; for (int i = 0; i < nodes.Count; i++) if (_live.Contains(i)) yield return nodes[i]; } }
 
+    /// <summary>A marked instance method whose `this` is Top at the fixed point: no way in passes a receiver, so its body cannot
+    /// run and was not imported. Lowering lowers it as a trap that declares nothing (DECISION shift-6-core 00:48).</summary>
+    public bool NoReceiver(MethodDesc m) => IsMarked(new MethodNode(m)) && MethodSource.NoReceiver(m, this);
+
     /// <summary>The nodes the check found not monotone (IL2WASM_DATAFLOW_CHECK=log), in the order found.</summary>
     public IReadOnlyList<string> NotMonotone => _e.ViolationsOf;
 

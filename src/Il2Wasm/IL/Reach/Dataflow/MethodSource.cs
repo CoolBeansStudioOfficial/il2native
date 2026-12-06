@@ -118,33 +118,53 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// (Generics.New's constructor) stays. Meets: each executable direct call's and constructor call's argument values under
     /// that propagation, in node order (what MethodSummary.ArgMeets records of the first body, here of the final one:
     /// a call's arguments come from the body the call is in, SHIFT-6.md 2.4).</summary>
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
+    /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
+    /// Constructs: the same for the types a newobj, newarr or box makes.
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
     {
         var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
-        HashSet<MethodDesc> yes = [], no = [];
+        HashSet<MethodDesc> yes = [], no = [], slotYes = [], slotNo = [];
+        HashSet<TypeDesc> madeYes = [], madeNo = [];
         var meets = new List<(MethodDesc, Val[])>();
         foreach (var b in body.Blocks)
         {
             bool runs = exec.Contains(b);
             var into = runs ? yes : no;
             foreach (var n in b.Code)
+            {
+                var made = runs ? madeYes : madeNo;
+                switch (n.Op)
+                {
+                    case Opc.NewObj when n.X is MethodDesc nm: made.Add(nm.OwningType); break;
+                    case Opc.NewArr when n.Type is ArrayType at: made.Add(at); break;
+                    case Opc.Box when n.X is TypeDesc bt: made.Add(bt.IsNullable ? bt.Instantiation[0] : bt); break;
+                }
                 if (n.X is MethodDesc md)
                 {
                     into.Add(md);
                     if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) into.Add(_host.ConstructorTarget(md));
+                    if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn) (runs ? slotYes : slotNo).Add(md);
                     if (!runs) continue;
                     if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct) meets.Add((md, n.A.Select((_, i) => sccp.Operand(n, i)).ToArray()));
                     else if (n.Op == Opc.NewObj) meets.Add((md, [Val.NonNull, .. n.A.Select((_, i) => sccp.Operand(n, i))]));
                 }
+            }
         }
-        return (c => yes.Contains(c) || !no.Contains(c), meets);
+        return (c => yes.Contains(c) || !no.Contains(c), meets, x => slotYes.Contains(x) || !slotNo.Contains(x), t => madeYes.Contains(t) || !madeNo.Contains(t));
     }
+
+    /// <summary>An instance method no way in has passed a receiver to yet: its `this` cell is Top.</summary>
+    internal static bool NoReceiver(MethodDesc m, IFactView facts) => !m.Signature.IsStatic && facts.Value(new Cell('a', m, 0)).State == Val.S.Top;
 
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
         // (an intrinsic is expanded where it is called; its own body is never lowered: as the worklist)
         if (_host.LoweredInline(m)) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        // (an instance method runs only on an object: while no way in has passed a receiver (`this` Top) its body cannot run, so
+        // it is not imported; it is once the cell descends. A call on null passes Null and imports. DECISION shift-6-core 00:48:
+        // ruling B taken at the callee; lowering lowers such a method as a trap, Result.NoReceiver.)
+        if (NoReceiver(m, facts)) return;
         System.Threading.Interlocked.Increment(ref Imports);
         IReadOnlyCollection<MethodDesc> introduced;
         ImportedMethod? imported;
@@ -156,39 +176,49 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
-        Func<MethodDesc, bool>? executable = null;
+        Func<MethodDesc, bool>? executable = null, executableSlot = null;
+        Func<TypeDesc, bool>? executableMade = null;
         var meets = s.ArgMeets;
-        if (u.Body != null) (executable, meets) = ExecutableCalls(u.Body, first);
+        if (u.Body != null) (executable, meets, executableSlot, executableMade) = ExecutableCalls(u.Body, first);
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>(meets.Select(x => x.Callee));
         u.Body = null;
         _summaries[m] = s;
         // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
         // and function pointers (SHIFT-6.md 2.4); a call the facts introduced counts, one they removed is gone. A helper a
-        // fact-guarded rule put in place of a call is a replacement, whatever its block.)
+        // fact-guarded rule put in place of a call is a replacement.)
         var declared = new HashSet<MethodDesc>();
         foreach (var c in introduced.OrderBy(x => s.Calls.IndexOf(x) is var i and >= 0 ? i : int.MaxValue).ThenBy(x => x.ToString(), StringComparer.Ordinal))
         {
+            // (a helper in a block the final body's propagation found not executable is not declared, like any call: 00:54)
+            if (executable != null && !executable(c)) continue;
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
             // (a helper the final body calls in executable code has its arguments met there; one called only in code its
             // propagation found not executable has none: unknown. DECISION 23:44 item 2, as refined 00:13 and 00:41.)
             if (!met.Contains(c)) Unknown(c, sink);
         }
+        // (a call of the final body that the first body's executable code does not make (MethodSummary.Direct and the
+        // constructors' targets: known on a cache hit too) was introduced by the facts the import read: a devirtualized
+        // target, Concat8, a format hole. It is a replacement, as are its argument contributions (DECISION shift-6-core 00:51).)
+        var firstCalls = new HashSet<MethodDesc>(s.Direct);
+        foreach (var d in s.Direct) if (d.IsConstructor && d.OwningType is not ArrayType) firstCalls.Add(_host.ConstructorTarget(d));
         foreach (var c in s.Calls)
         {
             if (declared.Contains(c)) continue;
             if (executable != null && !executable(c) && !s.FunctionPointers.Contains(c)) continue;
             declared.Add(c);
-            sink.Static(new MethodNode(c), "call");
+            if (firstCalls.Contains(c) || s.FunctionPointers.Contains(c)) sink.Static(new MethodNode(c), "call");
+            else sink.Replacement(new MethodNode(c), "call the facts introduced");
             if (!met.Contains(c)) Unknown(c, sink);
         }
         foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
         foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
         foreach (var f in s.StaticsWritten) sink.Static(new InitNode(f.OwningType), "static written");
-        foreach (var t in s.Constructs) sink.Static(new ConstructedNode(t), "new");
+        foreach (var t in s.Constructs) if (executableMade == null || executableMade(t)) sink.Static(new ConstructedNode(t), "new");
         foreach (var slot in s.Slots)
-            sink.Static(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot), "callvirt");
+            if (executableSlot == null || executableSlot(slot))
+                sink.Static(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot), "callvirt");
         // (once a mark can be set, every destroy calls ObjectMarks.OnDestroy and a finalizable one OnFinalize: Solver.MarksReached)
         if (m.GetName() == "SetAt" && m.OwningType is MetadataType om && om.GetName() == "ObjectMarks" && om.GetNamespace() == "Il2Wasm.Runtime")
             foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.Static(new MethodNode(x), "object marks"); Unknown(x, sink); }

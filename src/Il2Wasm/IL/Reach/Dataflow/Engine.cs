@@ -288,6 +288,8 @@ public sealed class Engine
             if (prev.TryGetValue(c, out var pv))
             {
                 bool weaker = v is Val vv ? Val.Meet((Val)pv, vv).Equals(vv) : ((TypeSet)pv).Meet((TypeSet)v).Equals((TypeSet)v);
+                // (a replacement's argument cells may become different once a read answer changed, as the replacement may go)
+                if (!weaker && c.Kind == 'a' && c.Key is Internal.TypeSystem.MethodDesc am && (replacedBefore?.Contains(new MethodNode(am)) == true || replaced?.Contains(new MethodNode(am)) == true) && ReadChanged(id)) { prev[c] = v; continue; }
                 if (!weaker) { Violation(id, $"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)"); continue; }
             }
             prev[c] = v;
