@@ -43,7 +43,7 @@ public static class Plan
     internal static readonly ConditionalWeakTable<Body, HashSet<Node>> KnownKeeps = new();
 
     /// <summary>Counters for the report (all plans of the process).</summary>
-    public static int Keepers, MovedKeepers, MissedKeepers, Takes, Flips, Plans;
+    public static int Keepers, MovedKeepers, MissedKeepers, Takes, Flips, ArmFlips, Plans;
 
     /// <summary>IL2WASM_PLAN_STATS=1: the counters, and each method whose returned address keeps a base the protocol
     /// does not reach, on stderr when the process exits.</summary>
@@ -58,7 +58,7 @@ public static class Plan
         if (s_stats)
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
-                Console.Error.WriteLine($"plan: {Plans} plans, {Keepers} keepers held ({MovedKeepers} moved), {Takes} takes, {MissedKeepers} keeps not handed on, {Flips} flips, {InitStores.Found} init stores ({InitStores.Skipped} bodies past the budget), {FrameObjects.Found} frame objects, {Verify.Checked} verified");
+                Console.Error.WriteLine($"plan: {Plans} plans, {Keepers} keepers held ({MovedKeepers} moved), {Takes} takes, {Moves.Found} slot takes ({Moves.Rewrites} windows made), {MissedKeepers} keeps not handed on, {Flips} flips ({ArmFlips} arm counts), {InitStores.Found} init stores ({InitStores.Skipped} bodies past the budget), {FrameObjects.Found} frame objects, {Verify.Checked} verified");
                 foreach (var m in s_missed) Console.Error.WriteLine("plan: keep not handed on: " + m);
                 if (s_takeDump) foreach (var (k, c) in s_takeCallees.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal)) Console.Error.WriteLine($"plan: take after {k}: {c}");
             };
@@ -339,6 +339,8 @@ public static class Plan
     /// <summary>IL2WASM_NO_FORWARD_AS=1: Unsafe.As(object)'s result is counted as a call's (a retain, a release).</summary>
     static readonly bool s_noPersistent = Environment.GetEnvironmentVariable("IL2WASM_NO_PERSISTENT_LOADS") == "1";
     static readonly bool s_noForwardAs = Environment.GetEnvironmentVariable("IL2WASM_NO_FORWARD_AS") == "1";
+    /// <summary>IL2WASM_NO_CAST_FORWARD=1: a cast (castclass, isinst) of a value this body owns takes a count of its own.</summary>
+    static readonly bool s_noCastForward = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_FORWARD") == "1";
 
     /// <summary>Unsafe.As&lt;T&gt;(object), the reference forwarding cast (lowering's intrinsic: its operand as it is).</summary>
     internal static bool IsForwardingAs(Node n) => n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct && n.Kind == VK.Ref && n.A.Length == 1 && n.A[0].Kind == VK.Ref
@@ -372,6 +374,8 @@ public static class Plan
 
         public MethodPlan Run()
         {
+            // (shift 2's moves: a take's window made first, so every analysis below sees the moved store, Moves.cs)
+            Moves.Prepare(_ctx);
             _init = InitStores.Find(_ctx);
             var info = Ownership.Analyze(_body);
             var borrows = Borrows.Analyze(_ctx, info);
@@ -380,12 +384,15 @@ public static class Plan
             _mayKeep = _keeper != null && MayKeep(_ctx.Solution, _ctx.Method, _ctx.Entry);
             foreach (var b in _body.Blocks) { foreach (var n in b.Phis) _byId[n.Id] = n; foreach (var n in b.Code) _byId[n.Id] = n; }
             Kinds(info, borrows);
+            SlotTakes();
             Variants(info);
             Validate();
+            ArmCounts();
             InsertTakes();
             FindBases();
             Liveness();
             foreach (var b in _body.Blocks) Insert(b);
+            TakeWindows();
             EntryRetains();
             return Result();
         }
@@ -460,7 +467,13 @@ public static class Plan
                 foreach (var b in _body.Blocks)
                     foreach (var v in b.Code)
                     {
-                        if (!IsForwardingAs(v) || !_kind.ContainsKey(v)) continue;
+                        // (and a cast, castclass or isinst: the same object or null, 2.1's forwarding operations)
+                        if (!(IsForwardingAs(v) || !s_noCastForward && v.Op is Opc.CastClass or Opc.IsInst && v.Kind == VK.Ref && v.A.Length == 1 && v.A[0].Kind == VK.Ref) || !_kind.ContainsKey(v)) continue;
+                        if (v.Op is Opc.CastClass or Opc.IsInst && KindOf(v) == OwnKind.Guaranteed) continue;
+                        // (not a cast of a handler's value, `catch (Exception) when (...)`: the exception in flight's count
+                        // is the runtime's, and a filter that throws re-enters the dispatch while the borrow is out (r04's
+                        // ThrowingFilter, checked: a retain of a freed object). Handlers are cold; counted as before)
+                        if (v.Op is Opc.CastClass or Opc.IsInst && v.A[0].Op == Opc.CatchVal) continue;
                         var a = v.A[0];
                         var k = KindOf(a);
                         if (k == OwnKind.Trivial) { _kind[v] = OwnKind.Trivial; _path.Remove(v); }
@@ -497,8 +510,75 @@ public static class Plan
 
         void Flip(Node v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
 
+        static readonly bool s_noArmCounts = Environment.GetEnvironmentVariable("IL2WASM_NO_ARM_COUNTS") == "1";
+
+        /// <summary>Shift 2's arm counts (SHIFT-2.md 2.4, a move counted as a copy): a borrowed phi with a null or literal
+        /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
+        /// inputs are counted on their edges and the null arm counts nothing, where the store counted every pass. The
+        /// phi's only use is the store, so no borrow is rooted in it.</summary>
+        void ArmCounts()
+        {
+            if (s_noArmCounts) return;
+            Dictionary<Node, int>? uses = null;
+            foreach (var b in _body.Blocks)
+                foreach (var v in b.Phis)
+                {
+                    if (!IsRef(v) || KindOf(v) != OwnKind.Guaranteed || _persistentPhis.Contains(v)) continue;
+                    if (!v.A.Any(x => IsRef(x) && IsTrivial(x)) || v.A.All(x => !IsRef(x) || IsTrivial(x))) continue;
+                    if (uses == null)
+                    {
+                        uses = [];
+                        foreach (var c in _body.Blocks)
+                            foreach (var n in c.Phis.Concat(c.Code))
+                                foreach (var x in n.A) uses[x] = uses.TryGetValue(x, out int k) ? k + 1 : 1;
+                    }
+                    if (!uses.TryGetValue(v, out int count) || count != 1 || !StoreOf(v)) continue;
+                    Flip(v);
+                    _armPhis.Add(v);
+                    ArmFlips++;
+                }
+
+            bool StoreOf(Node v)
+            {
+                foreach (var b in _body.Blocks)
+                    foreach (var n in b.Code)
+                        if (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem && n.A.Length > 0 && n.A[^1] == v && Consumes(n, n.A.Length - 1)) return true;
+                return false;
+            }
+        }
+
+        // ---- takes (SHIFT-2.md 2.4, 3.2; Moves.cs)
+
+        /// <summary>The planned takes: load to overwrite.</summary>
+        Dictionary<Node, Node> _slotTakes = [];
+
+        /// <summary>A take's load holds the slot's count from its definition: Owned, with no retain (lowering reads
+        /// Loads[load] = Take), whatever Borrows made it.</summary>
+        void SlotTakes()
+        {
+            _slotTakes = Moves.Find(_ctx, n => _init.Contains(n));
+            foreach (var l in _slotTakes.Keys) { _kind[l] = OwnKind.Owned; _path.Remove(l); }
+        }
+
+        /// <summary>The releases the insertion put between a take's load and its overwrite (other values' last uses there,
+        /// or the load's own when nothing else uses it) wait until after the overwrite: a release may run a destroy or a
+        /// finalizer, which must not find the slot pointing at an object whose count the load holds (Moves.Window).</summary>
+        void TakeWindows()
+        {
+            foreach (var (l, s2) in _slotTakes.OrderBy(p => p.Key.Id))
+            {
+                var moved = Moves.After(l).TakeWhile(n => n != s2).Where(n => n.Op == Opc.Release).ToList();
+                foreach (var r in moved) r.Block.Code.Remove(r);
+                var code = s2.Block.Code;
+                code.InsertRange(code.IndexOf(s2) + 1, moved);
+                foreach (var r in moved) r.Block = s2.Block;
+            }
+        }
+
         /// <summary>The phis made borrows of persistent statics (their inputs are such loads, getters or phis).</summary>
         readonly HashSet<Node> _persistentPhis = [];
+        /// <summary>The phis ArmCounts made Owned.</summary>
+        readonly HashSet<Node> _armPhis = [];
 
         /// <summary>A borrow whose object a persistent static holds: a load of one, a getter's borrowed return of one, or a
         /// phi over them (the persistent rule above).</summary>
@@ -836,6 +916,12 @@ public static class Plan
                 foreach (var phi in s.Phis)
                 {
                     var v = phi.A[pi];
+                    // (a null or a literal gives the phi a count it never needs: no retain on the edge, shift 2's arm
+                    // counts. IL2WASM_NO_ARM_COUNTS=1: retained as before)
+                    if (IsRef(v) && IsTrivial(v) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
+                    // (IL2WASM_TAKES_BREAK=1: an arm-counted phi's borrowed input is not counted either, so the store holds
+                    // a count nobody took: the negative tests' use after free)
+                    if (Moves.Break && IsRef(v) && _armPhis.Contains(phi) && KindOf(v) == OwnKind.Guaranteed) { _phiMoves.Add((phi, pi)); continue; }
                     if (!IsRef(v) || !Owned(v) || !Owned(phi)) continue;
                     if (!liveOn.Contains(v)) { _phiMoves.Add((phi, pi)); liveOn.Add(v); }
                 }
@@ -1095,6 +1181,8 @@ public static class Plan
             foreach (var (n, c) in _cat) plan.Categories[n] = c;
             // (5.3's Init: a store into an object only this code knows, whose field is still null)
             foreach (var n in _init) plan.Stores[n] = StoreKind.Init;
+            // (2.4's takes: the load keeps the slot's count, the overwrite releases nothing)
+            foreach (var (l, s2) in _slotTakes) { plan.Loads[l] = LoadKind.Take; plan.Stores[s2] = StoreKind.InitAfterTake; }
             // (2.3's FrameOwned: an object nothing outside this frame can reach)
             foreach (var n in FrameObjects.Find(_ctx)) plan.Allocs[n] = AllocKind.FrameOwned;
             if (_keeps.Count > 0) KnownKeeps.AddOrUpdate(_body, _keeps);
