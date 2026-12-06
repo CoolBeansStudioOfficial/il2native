@@ -73,7 +73,7 @@ static class P
 
     static void Main()
     {
-        PutRef d = PutViaDelegate;
+        var d = new PutRef(PutViaDelegate);   // (not a method group's conversion, which C# caches in a static: the leak check would count it)
         int total = 0;
         for (int i = 0; i < 6; i++) total += Local(i) + Field(i) + Element(i) + Delegated(i, d) + Kept(i);
         Console.WriteLine(total);
