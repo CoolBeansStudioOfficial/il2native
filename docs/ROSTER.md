@@ -107,8 +107,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 ### Phase G, shift 7: product (design lead: `design-lead-7`)
 
 From `work/shift-7` df9f6a9b and docs/PRODUCT.md section 4: distribution (NuGet package, prebuilt framework,
-templates; NuGet credentials and release tags stay with the owner), browser loader and publish, dev loop, `.d.ts`,
-platforms, docs. The design lead splits it into pieces when phase F is under way.
+templates), browser loader and publish, dev loop, `.d.ts`, platforms, docs. Publishing needs no credentials: the owner set up nuget.org Trusted Publishing (repository CoolBeansStudioOfficial/il2wasm, workflow `release.yml`, environment `production`; repository variable `NUGET_USER` exists), and SHIFT-7.md's `release.yml` matches it. Use the owner's logo, `IL2Wasm Logo.svg` at the repository root, for the package icon (a PNG made from it), README and docs. The one owner step: a release happens only when the owner pushes a `v*` tag; no session pushes one. The design lead splits it into pieces when phase F is under way.
 
 ## 4. Never stuck
 
