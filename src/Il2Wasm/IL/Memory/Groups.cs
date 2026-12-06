@@ -2941,6 +2941,25 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
+            // (shift 2: what the unproven stores on capable components store, by the value's source; the stores through addresses
+            // nothing places, by the address's source; the methods with the most of either)
+            static string Src(Node? x) => x == null ? "none" : x.Op switch
+            {
+                Opc.Arg => x.I == 0 ? "this" : "argument",
+                Opc.Call or Opc.CallI => "call result",
+                Opc.NewObj => "newobj", Opc.LdFld => "field read", Opc.LdSFld => "static read",
+                Opc.LdElem => "element read", Opc.LdInd or Opc.LdObj => "read through an address", Opc.Phi => "phi",
+                Opc.CastClass or Opc.IsInst => "cast", Opc.LdFldA => "field address", Opc.LdElemA => "element address",
+                _ => x.Op.ToString(),
+            };
+            var unp = _sites.Where(s => s.Reason == StoreReason.Fallback && !s.Delegated && !s.Unknown && s.Hubs.Any(HubCapable)).ToList();
+            sb.Append($"groups: unproven stores on capable hubs: {unp.Count}; by value: {string.Join(", ", unp.GroupBy(s => Src(s.Value)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}"))}; " +
+                $"by container: {string.Join(", ", unp.GroupBy(s => Src(s.Base)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            sb.Append($"groups: unproven stores on capable hubs, top methods: {string.Join(", ", unp.GroupBy(s => StableKey.Of(s.M)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            var unk = _sites.Where(s => s.Unknown && s.Shape == Shape.Address).ToList();
+            static string AddrSrc(Node n) => n.A.Length == 0 ? "none" : n.A[0].Op is Opc.Call or Opc.CallI && n.A[0].X is MethodDesc am ? "ref return of " + StableKey.Of(am) : Src(n.A[0]);
+            sb.Append($"groups: stores through addresses nothing places: {unk.Count}; by address: {string.Join(", ", unk.GroupBy(s => AddrSrc(s.N)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}; " +
+                $"top methods: {string.Join(", ", unk.GroupBy(s => StableKey.Of(s.M)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}\n");
             sb.Append($"groups: site hubs per holder: {_siteHolderNarrowed} store sites narrowed to their receivers' holders; setter sites: {_setters} plain setters proven at {_setterCallSites} calls\n");
             if (Groups.Trace is "2" or "3")
                 foreach (var (c, types) in capable)
@@ -2967,7 +2986,7 @@ public sealed partial class ProgramSolution
 
         public void Dump(string file)
         {
-            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}").OrderBy(l => l, StringComparer.Ordinal);
+            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}{(s.Reason == StoreReason.Fallback ? $" value={s.Value?.Op.ToString() ?? "none"} base={s.Base?.Op.ToString() ?? "none"}{(s.Unknown ? " unknown" : "")}" : "")}").OrderBy(l => l, StringComparer.Ordinal);
             var sb = new StringBuilder("# groups\n");
             foreach (var h in _hubs.OrderBy(h => h.Name, StringComparer.Ordinal)) sb.Append($"hub {h.Name} closing={h.Closing} capable={HubCapable(h)} escaped={h.AddressEscaped} {h.Why}\n");
             foreach (var l in lines) sb.Append(l).Append('\n');
