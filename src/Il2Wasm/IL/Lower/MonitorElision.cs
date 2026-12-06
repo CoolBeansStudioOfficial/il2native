@@ -26,6 +26,13 @@ namespace Il2Wasm.IL.Lower;
 /// The call-site design (lock entries found by pattern through forwarders, a twin of each lowered with Rt.LocalLock true, the
 /// fold made on the caller's argument set at each direct call) is SHIFT-3.md's follow-up (t648 pins the soundness side).
 /// IL2WASM_NO_MONITOR_LOCAL=1: false everywhere; IL2WASM_MONITOR_LOCAL_WHY=1: the monitor-local tokens and why others are not.
+///
+/// Finalizers (SPEC 4.4): a finalizer runs inline on the thread whose release freed its object, so it shares that thread's
+/// local table, while the shared table records it as the finalizer thread (FinalizerThread.MonitorOwner). The local table
+/// keeps no owner: a finalizer would re-enter a local lock the code it interrupted holds, where .NET's finalizer thread
+/// would block. So no site inside a finalizer, or inside what one may call, is elided, unless the local table records the
+/// MonitorOwner identity per entry.
+///
 /// IL2WASM_EXPERIMENT_MONITOR_LOCAL=1 (a measurement and the elided path's test, unsound in general): every site of the
 /// program is elided, CoreLib's included, so only for a program whose every locked object stays on the thread that made it
 /// (t638). Per method it would be unsound even there: a Monitor call that is not inlined (Wait) is a site of its own, and

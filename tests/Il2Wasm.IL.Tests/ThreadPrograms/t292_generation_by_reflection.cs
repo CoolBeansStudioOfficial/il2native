@@ -25,7 +25,8 @@ static class Program
         Console.WriteLine("after full collect worker's " + Gen(get, made) + " mine young " + (Gen(get, mine) <= 1));
         GC.Collect(0);
         int m1 = Gen(get, mine);
-        Console.WriteLine("after collect(0) worker's " + Gen(get, made) + " mine at least 1 " + (m1 >= 1));
+        // (whether .NET's GC escalates a gen-0 collection is its own heuristic: 1 run alone, 2 inside the test process)
+        Console.WriteLine("after collect(0) worker's at least 1 " + (Gen(get, made) >= 1) + " mine at least 1 " + (m1 >= 1));
         GC.Collect(1);
         // (whether .NET promotes on a gen-1 collection is its own heuristic: 1 on a GitHub runner, 2 on the desk)
         Console.WriteLine("after collect(1) worker's at least 1 " + (Gen(get, made) >= 1) + " mine at least 1 " + (Gen(get, mine) >= m1));
