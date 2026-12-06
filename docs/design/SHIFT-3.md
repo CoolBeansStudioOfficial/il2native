@@ -443,6 +443,11 @@ Follow-ups (backlog items, coord/backlog 02:32, unless noted):
   any kernel, and .NET's Lock bounds barging. t650-t653 pin Monitor's contended paths (reentry, TryEnter timeouts,
   Wait/Pulse beside bargers, Enter(o, ref taken) with exceptions).
 - **Clone tokens:** predict span and address turn-offs so round 1 needs no second solve (impl-3-tokens).
+- **The token solve on the self-compile:** not made today (99,376 sites past the 60,000 cap; one stderr line says so).
+  With the cap at 250,000 it costs about 2x the ordinary type sets per round (20.7 s against 9.7 s in round 1, 3.5 GB
+  allocated, about 1 GB held through lowering), roughly 20% of the self-compile, so the cap stays (impl-3-counts,
+  coord shift-3-counts 04:28). Ways down, none built: clone prediction removes the second pass (about -45%); solve once,
+  in the last solving round; a demand-driven closure. Its value there waits on the Instr.Ref saturation fix (local keys).
 - **IlCompiler.PlainField:** the immortal-literal rule for struct field counts (shift 6).
 - **Allocation classes in the threaded build:** closed, not worth it. The threaded allocation share equals the single build's
   (pchurn 2.18% against 2.13% of busy time), and a per-thread hot table's ceiling is under 1% (impl-3-handoff, backlog 02:38).
