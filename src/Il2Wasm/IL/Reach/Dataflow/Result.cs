@@ -20,7 +20,11 @@ public sealed class Result : IFactView
 
     /// <summary>The marked nodes, in id order.</summary>
     public IEnumerable<DepNode> Nodes => _e.MarkedNodes;
-    public IEnumerable<T> NodesOf<T>() where T : DepNode => _e.MarkedNodes.OfType<T>();
+    public IEnumerable<T> NodesOf<T>() where T : DepNode
+    {
+        // a loop, not OfType: no LINQ in src/Il2Wasm/IL (LinqChecks, lead 212200); as lazy as OfType, in the same order
+        foreach (var n in _e.MarkedNodes) if (n is T t) yield return t;
+    }
     HashSet<int>? _live;
     /// <summary>The node is needed at the fixed point: the roots reach it through the nodes' last dependencies (Engine.Live).</summary>
     public bool IsLive(DepNode n) { _live ??= _e.Live(); return _live.Contains(_e.IdOf(n)); }

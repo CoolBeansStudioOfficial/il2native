@@ -536,7 +536,8 @@ sealed class Analyzer
             foreach (var (k, e) in steps) { if (p == null) return null; p = Next(p, new PathStep(_pb.Id(k), e)); }
             return p;
         }
-        var keys = steps.Select(s => s.Key).ToList();
+        var keys = new List<MemKey>(steps.Count);
+        foreach (var s in steps) keys.Add(s.Key);
         // (a single step is re-rooted at the base's Owned value when its parent flips; several are re-rooted with all of them)
         switch (b.Kind)
         {
@@ -555,7 +556,9 @@ sealed class Analyzer
                     if (keys.Count == 1) sg.OriginBase = baseNode; else sg.Rerootable = false;
                     return Member(sg);
                 }
-                var g = NewGroup(n, p, pg.Keys.Concat(keys), pg);
+                var gk = new List<MemKey>(pg.Keys.Count + keys.Count);
+                gk.AddRange(pg.Keys); gk.AddRange(keys);
+                var g = NewGroup(n, p, gk, pg);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 if (pg.Path.Root == RootKind.Val) g.RootNode = pg.RootNode;
                 return Member(g);
@@ -587,8 +590,13 @@ sealed class Analyzer
         int k = -1;
         for (int j = 0; j < n.A.Length; j++) if (Plan.ParamOf(n, j) == rb.Index) { k = j; break; }
         if (k < 0 || n.A[k].Kind != VK.Ref) return null;
-        var steps = rb.Steps.Select(s => (sol.Keys[s.Key], s.Elem)).ToList();
-        if (steps.Any(s => s.Item1.Kind is not (KeyKind.Field or KeyKind.Elem))) return null;
+        var steps = new List<(MemKey, bool)>(rb.Steps.Length);
+        foreach (var s in rb.Steps)
+        {
+            var key = sol.Keys[s.Key];
+            if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return null;
+            steps.Add((key, s.Elem));
+        }
         var r = Steps(n, n.A[k], steps);
         if (r.Kind == PK.Member) Borrows.Count(Borrows.Stat.ResultPath);
         return r;
@@ -1366,8 +1374,9 @@ sealed class ProgramBorrows
             if (su.CallsUnknown) return m + " (a call it cannot see: calli, a delegate, an unresolved target)";
             foreach (var im in su.Intrinsics)
                 if (!su.IntrinsicsByAddress.Contains(im) && ProgramSolution.IntrinsicEffects(_s, m, im).Wild) return m + " (the intrinsic " + im + ")";
-            var cs = su.Calls.Concat(su.SlotCalls.SelectMany(sc => (sc.NodeId >= 0 ? _s.CallTargetsOf(m, sc.NodeId) : null) ?? _s.Targets(sc.Slot)))
-                .Concat(su.Initializes.Select(x => x.GetStaticConstructor()).Where(x => x != null).Cast<MethodDesc>());
+            var cs = new List<MethodDesc>(su.Calls);
+            foreach (var sc in su.SlotCalls) cs.AddRange((sc.NodeId >= 0 ? _s.CallTargetsOf(m, sc.NodeId) : null) ?? _s.Targets(sc.Slot));
+            foreach (var x in su.Initializes) if (x.GetStaticConstructor() is { } cctor) cs.Add(cctor);
             foreach (var c in cs) if (Walk(c, depth + 1) is { } r) return m + " -> " + r;
             return m + " (wild through a cycle)";
         }

@@ -689,6 +689,30 @@ public sealed partial class ProgramSolution
         /// does nothing but those stores: `this` and the parameters are used by them alone, besides a constructor's call of
         /// object's. Then the state at each call is the state at the store, so a call's proof is the store's. Null otherwise.
         /// IL2WASM_NO_SETTER_SITES=1: none.</summary>
+        /// <summary>The sites grouped by a name, most first ("name count", joined by ", "): ties by name when byName, else
+        /// in first-seen order; at most take groups.</summary>
+        static string Counts(List<Site> sites, Func<Site, string> key, bool byName, int take)
+        {
+            var names = new List<string>();
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var site in sites)
+            {
+                var k = key(site);
+                if (counts.TryGetValue(k, out int c)) counts[k] = c + 1; else { counts[k] = 1; names.Add(k); }
+            }
+            var order = new List<int>(names.Count);
+            for (int i = 0; i < names.Count; i++) order.Add(i);
+            order.Sort((x, y) =>
+            {
+                int c = counts[names[y]].CompareTo(counts[names[x]]);
+                if (c == 0 && byName) c = StringComparer.Ordinal.Compare(names[x], names[y]);
+                return c != 0 ? c : x.CompareTo(y);
+            });
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < order.Count && i < take; i++) { if (i > 0) sb.Append(", "); sb.Append(names[order[i]]).Append(' ').Append(counts[names[order[i]]]); }
+            return sb.ToString();
+        }
+
         internal (FieldDesc F, int P)[]? SetterStores(MethodDesc m) => _setterStores.GetOrAdd(m, ComputeSetterStores);
 
         (FieldDesc F, int P)[]? ComputeSetterStores(MethodDesc m)
@@ -716,7 +740,9 @@ public sealed partial class ProgramSolution
                 }
             }
             // (each parameter stored once: a second store of it would make the first call proof the state after the first store)
-            if (stores.Select(x => x.P).Distinct().Count() != stores.Length) return null;
+            var ps = new HashSet<int>();
+            foreach (var x in stores) ps.Add(x.P);
+            if (ps.Count != stores.Length) return null;
             System.Threading.Interlocked.Increment(ref _setters);
             return stores;
         }
@@ -3343,13 +3369,13 @@ public sealed partial class ProgramSolution
                 _ => x.Op.ToString(),
             };
             var unp = _sites.Where(s => s.Reason == StoreReason.Fallback && !s.Delegated && !s.Unknown && s.Hubs.Any(HubCapable)).ToList();
-            sb.Append($"groups: unproven stores on capable hubs: {unp.Count}; by value: {string.Join(", ", unp.GroupBy(s => Src(s.Value)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}"))}; " +
-                $"by container: {string.Join(", ", unp.GroupBy(s => Src(s.Base)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}"))}\n");
-            sb.Append($"groups: unproven stores on capable hubs, top methods: {string.Join(", ", unp.GroupBy(s => StableKey.Of(s.M)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            sb.Append($"groups: unproven stores on capable hubs: {unp.Count}; by value: {Counts(unp, s => Src(s.Value), false, int.MaxValue)}; " +
+                $"by container: {Counts(unp, s => Src(s.Base), false, int.MaxValue)}\n");
+            sb.Append($"groups: unproven stores on capable hubs, top methods: {Counts(unp, s => StableKey.Of(s.M), true, 15)}\n");
             var unk = _sites.Where(s => s.Unknown && s.Shape == Shape.Address).ToList();
             static string AddrSrc(Node n) => n.A.Length == 0 ? "none" : n.A[0].Op is Opc.Call or Opc.CallI && n.A[0].X is MethodDesc am ? "ref return of " + StableKey.Of(am) : Src(n.A[0]);
-            sb.Append($"groups: stores through addresses nothing places: {unk.Count}; by address: {string.Join(", ", unk.GroupBy(s => AddrSrc(s.N)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}; " +
-                $"top methods: {string.Join(", ", unk.GroupBy(s => StableKey.Of(s.M)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            sb.Append($"groups: stores through addresses nothing places: {unk.Count}; by address: {Counts(unk, s => AddrSrc(s.N), true, 15)}; " +
+                $"top methods: {Counts(unk, s => StableKey.Of(s.M), true, 15)}\n");
             sb.Append($"groups: site hubs per holder: {_siteHolderNarrowed} store sites narrowed to their receivers' holders; setter sites: {_setters} plain setters proven at {_setterCallSites} calls\n");
             if (Groups.Trace is "2" or "3")
                 foreach (var (comps, types) in capable)

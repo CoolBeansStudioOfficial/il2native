@@ -271,7 +271,7 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return [];
-        lock (Gate) return HeldFlow(m) is { } f && f.Holds(load) ? f.CallTakes(load).ToList() : [];
+        lock (Gate) return HeldFlow(m) is { } f && f.Holds(load) ? new List<(Node Call, SlotRef Slot)>(f.CallTakes(load)) : [];
     }
 
     internal BodyOwners? HeldBody(MethodDesc m) { lock (Gate) return HeldFlow(m) is { } f ? new BodyOwners(this, f) : null; }
@@ -470,9 +470,12 @@ public sealed partial class OwnerFacts
         FinalTakesShared = takesShared;
 
         foreach (var m in methods) if (_methods.TryGetValue(m, out var mo)) { var fm = m; mo._finish = w => FinishWrites(fm, w); }
-        int sharedCount = _sharedWhy.Count(x => x != null);
+        int sharedCount = 0;
+        foreach (var x in _sharedWhy) if (x != null) sharedCount++;
+        int storeCount = 0;
+        foreach (var f in _flows.Values) storeCount += f.Stores.Count;
         Stats = (clock.ElapsedMilliseconds, GC.GetAllocatedBytesForCurrentThread() - bytes0, bodies.Count, flowsMade, iterations, _sharedWhy.Length, sharedCount,
-            _flows.Values.Sum(f => f.Stores.Count), System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
+            storeCount, System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
         foreach (var (m, b) in bodies) _heldBodies[m] = b;
         _flows.Clear();
         _flows.TrimExcess();
@@ -503,7 +506,17 @@ public sealed partial class OwnerFacts
 
     static bool SameResult(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
         a.ResultProv.Equals(b.ResultProv) && Equals(a.ResultPath, b.ResultPath) && a.StoredParams == b.StoredParams && a.StoresUnknown == b.StoresUnknown
-        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && a.Takes.SequenceEqual(b.Takes) && a.Writes.SequenceEqual(b.Writes);
+        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && SameSlots(a.Takes, b.Takes) && SameSlots(a.Writes, b.Writes);
+
+    static bool SameSlots(IReadOnlyList<SlotRef> a, IReadOnlyList<SlotRef> b)
+    {
+        if (a.Count != b.Count) return false;
+        var eq = EqualityComparer<SlotRef>.Default;
+        for (int i = 0; i < a.Count; i++) if (!eq.Equals(a[i], b[i])) return false;
+        return true;
+    }
+
+    static T[] Filled<T>(T v, int n) { var a = new T[n]; Array.Fill(a, v); return a; }
 
     /// <summary>A covered method whose body is not held (an ILLink stub, a body let go): what its summary says.</summary>
     MethodOwners Unheld(MethodDesc m)
@@ -517,8 +530,8 @@ public sealed partial class OwnerFacts
             ResultProv = stub ? Prov.Detached : Prov.Top,
             StoredParams = stub ? 0 : ~0u,
             StoresUnknown = stub ? 0 : ~0u,
-            ParamKeys = Enumerable.Repeat(IdSet.Empty, np).ToArray(),
-            ParamProv = Enumerable.Repeat(Prov.Top, np).ToArray(),
+            ParamKeys = Filled(IdSet.Empty, np),
+            ParamProv = Filled(Prov.Top, np),
         };
     }
 
@@ -532,7 +545,7 @@ public sealed partial class OwnerFacts
             if (_methods.TryGetValue(m, out var mo))
             {
                 int np = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
-                mo.ParamProv = Enumerable.Repeat(External(m) || !_flows.ContainsKey(m) && mo.StoredParams == ~0u ? Prov.Top : Prov.Detached, np).ToArray();
+                mo.ParamProv = Filled(External(m) || !_flows.ContainsKey(m) && mo.StoredParams == ~0u ? Prov.Top : Prov.Detached, np);
             }
         var callersOf = new Dictionary<MethodDesc, List<MethodDesc>>();
         foreach (var (m, f) in _flows)
@@ -659,7 +672,9 @@ public sealed partial class OwnerFacts
         // (every key interned by now has an entry)
         while (why.Count < S.Keys.Count) why.Add(null);
         if (Break) for (int k = 0; k < why.Count; k++) why[k] = null;
-        return [.. why.Select(w => w?.ToString())];
+        var text = new string?[why.Count];
+        for (int k = 0; k < why.Count; k++) text[k] = why[k]?.ToString();
+        return text;
     }
 
     /// <summary>Why a key is Shared, made into text only for the keys that are.</summary>
@@ -676,12 +691,15 @@ public sealed partial class OwnerFacts
         var facts = _sol.Facts(m);
         var set = new HashSet<SlotRef>(writes);
         if (facts.Mods.Wild) set.Add(new SlotRef(AccessPath.AnyRoot, -1));
-        var named = new HashSet<int>(set.Select(w => w.Key));
+        var named = new HashSet<int>();
+        foreach (var w in set) named.Add(w.Key);
         foreach (int k in facts.Mods.Keys.Items) if (!named.Contains(k)) set.Add(new SlotRef(AccessPath.AnyRoot, k));
         if (set.Count > 64)
         {
-            var keys = set.Select(w => w.Key).Distinct().ToList();
-            set = new HashSet<SlotRef>(keys.Select(k => new SlotRef(AccessPath.AnyRoot, k)));
+            var seen = new HashSet<int>();
+            var any = new HashSet<SlotRef>();
+            foreach (var w in set) if (seen.Add(w.Key)) any.Add(new SlotRef(AccessPath.AnyRoot, w.Key));
+            set = any;
         }
         return Sorted(set);
     }
@@ -690,7 +708,7 @@ public sealed partial class OwnerFacts
     /// solve's own deterministic order); the dump sorts by name.</summary>
     internal List<SlotRef> Sorted(IEnumerable<SlotRef> slots)
     {
-        var l = slots.ToList();
+        var l = new List<SlotRef>(slots);
         l.Sort(CompareSlots);
         return l;
     }
@@ -831,7 +849,7 @@ public sealed class BodyOwners
     /// <summary>The calls after <paramref name="load"/> in its block, with nothing between that may throw or touch the slot,
     /// whose callee's Takes (in the call's argument paths) clear the slot the load read (a field or a static slot: an
     /// element's index is no path).</summary>
-    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) { if (Flow == null) return []; lock (_facts!.Gate) return Flow.CallTakes(load).ToList(); }
+    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) { if (Flow == null) return []; lock (_facts!.Gate) return new List<(Node Call, SlotRef Slot)>(Flow.CallTakes(load)); }
 }
 
 public sealed partial class ProgramSolution
@@ -1509,9 +1527,12 @@ internal sealed class BodyFlow
             }
             else if (ns == "System" && name == "Buffer" && mn == "Memmove" && cm.HasInstantiation && OwnerFacts.Counted(cm.Instantiation[0]) && !InsideMemmove())
             {
-                foreach (var a in n.A.Take(2))
+                for (int ai = 0; ai < n.A.Length && ai < 2; ai++)
+                {
+                    var a = n.A[ai];
                     if (AddrKeys(a) is { } ks) { if (!ks.Frame) foreach (int k in ks.Keys.Items) foreach (int sk in Stored(k, cm.Instantiation[0])) Copies.Add((sk, n)); }
                     else Copies.Add((S.Keys.Intern(MemKey.Slot(cm.Instantiation[0])), n));
+                }
             }
             else if (ns == "Il2Wasm.Runtime" && name == "Rt" && mn == "MoveRefs" && !InsideMemmove()) Copies.Add((-2, n));
         }
@@ -1544,8 +1565,11 @@ internal sealed class BodyFlow
     /// object (a loop back to the store that does not pass through a definition making a new one).</summary>
     void DoubleStoresOf()
     {
-        foreach (var (c, evs) in _events.OrderBy(e => e.Key))
+        var classes = new List<int>(_events.Keys);
+        classes.Sort();
+        foreach (int c in classes)
         {
+            var evs = _events[c];
             bool twice = evs.Count >= 2 || evs.Count == 1 && MayRepeat(c, evs[0].Site);
             if (!twice) continue;
             foreach (var (site, keys, _) in evs) foreach (int k in keys.Items) DoubleStores.Add((k, site));
@@ -1900,10 +1924,17 @@ internal sealed class BodyFlow
             foreach (var (_, keys, unknown) in evs) { mo.ParamKeys[i] = S.Pool.Join(mo.ParamKeys[i], keys); if (unknown) mo.StoresUnknown |= 1u << i; }
         }
         // writes, capped (FinishWrites adds what Mods has beyond them once the solve is done)
-        mo.Writes = F.Sorted(_writeKeys != null ? _writeKeys.Select(k => new SlotRef(AccessPath.AnyRoot, k)) : _writes);
+        if (_writeKeys != null)
+        {
+            var anyWrites = new List<SlotRef>(_writeKeys.Count);
+            foreach (int k in _writeKeys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
+            mo.Writes = F.Sorted(anyWrites);
+        }
+        else mo.Writes = F.Sorted(_writes);
         // takes: a take of a field or static slot of the method's roots whose value it returns
         var takes = new HashSet<SlotRef>();
-        var retClasses = new HashSet<int>(_rets.Select(ClassOf));
+        var retClasses = new HashSet<int>();
+        foreach (var x in _rets) retClasses.Add(ClassOf(x));
         foreach (var (l, _) in _takes)
         {
             if (l.Op == Opc.LdElem || !retClasses.Contains(ClassOf(l))) continue;

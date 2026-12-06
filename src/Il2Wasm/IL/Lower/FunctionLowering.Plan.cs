@@ -200,7 +200,8 @@ sealed partial class FunctionLowering
         if (cand.Count == 0) return;
         if (s_unwindElideBreak) { _unwindFree = cand; return; }
         var thrown = new HashSet<Node>();
-        var heldIn = _body.Blocks.ToDictionary(b => b, _ => new HashSet<Node>());
+        var heldIn = new Dictionary<Block, HashSet<Node>>(_body.Blocks.Count);
+        foreach (var b in _body.Blocks) heldIn[b] = new HashSet<Node>();
         var ends = Ownership.FinallyEnds(_body);
         var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b).ToList());
         for (bool changed = true; changed;)
