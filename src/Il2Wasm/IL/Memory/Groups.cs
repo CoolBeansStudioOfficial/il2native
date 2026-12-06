@@ -2702,6 +2702,7 @@ public sealed partial class ProgramSolution
                 foreach (int c in comps) number[c] = gn;
                 foreach (int t in types) { facts.SccByType[_all[t]] = gn; facts.CapableTypes.Add(_all[t]); }
             }
+            CheckOneGroupPerType(capableComps, facts, number);
             foreach (var h in _hubs)
             {
                 if (!HubCapable(h)) continue;
@@ -3167,6 +3168,29 @@ public sealed partial class ProgramSolution
             return groups;
         }
         string UnionReport = "";
+
+        /// <summary>A type is in one group, and each group's types and components carry its number: what the run time's
+        /// SccOf by type id assumes, and what UnionByType gives. Thrown on at compile time, so a hole of this kind (a type
+        /// numbered twice, its objects then in a group without their cycle: a leak at run time) cannot come back silently.</summary>
+        void CheckOneGroupPerType(List<(List<int> comps, List<int> types)> groups, GroupFacts facts, Dictionary<int, int> number)
+        {
+            var seen = new Dictionary<int, int>();
+            for (int g = 0; g < groups.Count; g++)
+            {
+                var (comps, types) = groups[g];
+                int gn = number[comps[0]];
+                foreach (int c in comps)
+                    if (number[c] != gn) throw new InvalidOperationException($"groups: component {c} numbered {number[c]}, its group is {gn}");
+                foreach (int t in types)
+                {
+                    if (seen.TryGetValue(t, out int other) && other != gn)
+                        throw new InvalidOperationException($"groups: type {StableKey.Of(_all[t])} in groups {other} and {gn}");
+                    seen[t] = gn;
+                    if (facts.SccByType[_all[t]] != gn)
+                        throw new InvalidOperationException($"groups: type {StableKey.Of(_all[t])} numbered {facts.SccByType[_all[t]]}, its group is {gn}");
+                }
+            }
+        }
 
         string Report(List<(List<int> comps, List<int> types)> capable, long graphMs, long scanMs, long sccMs)
         {
