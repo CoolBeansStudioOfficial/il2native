@@ -35,19 +35,21 @@ internal sealed class PreinitManager
     /// access is free of the initializer check).</summary>
     static readonly bool s_noRuntimePreinit = Environment.GetEnvironmentVariable("IL2WASM_NO_RUNTIME_PREINIT") == "1";
     public readonly Substitutions Substitutions;
-    readonly Func<TypeDesc, MethodDesc, MethodDesc?> _impl;
     readonly Dictionary<TypeDesc, TypeResult> _results = new();
     internal (int All, int Ok) ResultCounts => (_results.Count, _results.Values.Count(r => r.Ok));
     readonly Dictionary<string, PStr> _literals = new();
     readonly TypeDesc _stringType;
 
-    public PreinitManager(TypeSystemContext ctx, Substitutions subs, Func<TypeDesc, MethodDesc, MethodDesc?> impl)
+    public PreinitManager(TypeSystemContext ctx, Substitutions subs)
     {
-        Substitutions = subs; _impl = impl;
+        Substitutions = subs;
         _stringType = ctx.GetWellKnownType(WellKnownType.String);
     }
 
-    public MethodDesc? Implementation(TypeDesc exact, MethodDesc slot) => _impl(exact, slot);
+    /// <summary>The implementation of a slot on objects of an exact type: IlCompiler's static lookup over the type's own
+    /// context. (No delegate and no compiler: the manager lives on the context, ctx.PreinitState, and must hold nothing of a
+    /// round's compiler, SHIFT-5.md 2.9 C1.)</summary>
+    public MethodDesc? Implementation(TypeDesc exact, MethodDesc slot) => IlCompiler.ImplementationOn((Il2Wasm.IL.Types.IlContext)exact.Context, exact, slot);
 
     /// <summary>The string an ldstr makes: one object per text.</summary>
     public PStr Literal(string s)

@@ -30,7 +30,8 @@ public sealed partial class Importer
     internal static readonly bool BoxFoldBreak = Environment.GetEnvironmentVariable("IL2WASM_BOX_FOLD_BREAK") == "1";
 
     /// <summary>A box of this type is never null: a value type that is not a Nullable.</summary>
-    static bool BoxNeverNull(TypeDesc t) => t.IsValueType && (!t.IsNullable || BoxFoldBreak);
+    // (a universal value's box is null when it holds a Nullable without a value: Kinds.BoxMayBeNull)
+    static bool BoxNeverNull(TypeDesc t) => t.IsValueType && (!t.IsNullable || BoxFoldBreak) && t != t.Context.UniversalCanonType;
 
     /// <summary>The instruction at the offset is `box T` of a type whose box is never null (LinkBlocks: a branch on it
     /// goes one way).</summary>
