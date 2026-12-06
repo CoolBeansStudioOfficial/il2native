@@ -360,6 +360,43 @@ of a split D, and the SccOfObj branch in the arena runtime. When nothing is spli
 **Order.** This comes after hook E's per-D union is fixed (impl-5-wide, lead 02:46), because that union is what this
 replaces. If the self-compile's next A->B witness after hook E is not a split delegate, this section waits.
 
+### 2.9 What joins the sides after hook E: four classes, four pieces (20261206, lead's DECISION coord/shift-5 065840)
+
+Measured by impl-5-tags on the self-compile (work/shift-5 ea5a05e + work/shift-2-hooke-union 9d4cfde, round 1, about
+17,500 types; coord/shift-5 063705 and 065812). In the type sets, side A (17 types) reaches side B (285) only through
+Top keys: with every Top edge skipped there is no A->B chain, and B->A stays exact. The groups graph adds its own
+cones, so emptying the 13 frontier keys alone does not split it; peeling the groups' own A->B paths (IL2WASM_GROUPS_CUT,
+12 rounds) shows four classes:
+
+- **C1, a real cycle in our compiler.** Lower/Preinit/Emit.cs:27 stores in `ctx.PreinitState` a PreinitManager whose
+  delegate `(x, s) => ImplementationOn(ctx, x, s)` captures the IlCompiler (ImplementationOn is an instance method):
+  IlContext -> PreinitManager -> closure -> IlCompiler -> IlContext. No analysis may split it; the program holds it.
+  Fix: our own code changes (lead: allowed; the rules forbid special-casing libraries, not designing our compiler for
+  ownership). PreinitManager gets what it needs without capturing the IlCompiler (a static ImplementationOn over
+  context-held state), or the manager lives on the IlCompiler. Behaviour and module bytes unchanged.
+- **C2, ConditionalWeakTable values.** One closing hub, "dependent handles' values" of CWT<object,object>, whose values
+  are object's cone. Fix: per CWT instantiation and key type, the values' set from its insertion sites (Add,
+  AddOrUpdate, TryAdd, GetValue's factory), at the existing per-owner hub (Groups.cs ~2012); the cone stays when any
+  insertion site is not seen.
+- **C3, object-typed library slots that are Top** (Task.m_stateObject, m_continuationObject, Task<object>.m_result,
+  object[] elements, async state-machine fields, header slots' owned arrays): the tail; each peel round finds another.
+  A Top slot reads as its declared type's cone (TargetsNode -> ConeNode(declared)), and object's cone admits side B.
+  Fix to measure first: for a Top slot, the cone of the types actually stored into that field anywhere (a
+  field-insensitive stored-types set from the store sites). Sound only when every store into the field is seen: any
+  address store, unproven store, reflection write (ReflectWrites' scope), Unsafe/RawStores, or external caller keeps the
+  declared cone. If it closes the tail it is the piece; otherwise the exact sets (local keys' line) are.
+- **C4, Delegate::_target / _list,** Top by the type sets' rule. After C1-C3: measure TargetsNode reading hook E's
+  pseudo nodes for _target instead of the rule.
+
+Pieces, in order (each verified by the suites; on the self-compile once main's out-of-memory is fixed):
+
+| piece | class | files (owner) | tests | who |
+|---|---|---|---|---|
+| B5 `impl-5-tags` | C3 stored types, behind IL2WASM_STORED_TYPES, measured (peel rounds removed, Top slots kept exact vs fallen back and why) | Memory/TypeSets.cs (shift 5, queue) or Groups.cs TargetsNode (shift 2, lent) | c820-c829 | impl-5-tags |
+| B6 `impl-5-preinit` | C1 | Lower/Preinit/Emit.cs, Preinit's manager (shift 6's, lent by the lead) | none new: byte identity on every suite module and the self-compile's split check | backlog ITEM |
+| B7 `impl-5-cwt` | C2 | Memory/Groups.cs (shift 2's, lent) | c835-c839 | backlog ITEM |
+| B8 | C4 measurement | read-only | - | after B5-B7 |
+
 ## 3. Interfaces
 
 Shift 5 owns `Memory/TypeSets.cs`, `Memory/TypeSetsDump.cs` and new files. Two hooks go into shift 2's files and are
