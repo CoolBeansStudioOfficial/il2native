@@ -146,7 +146,16 @@ public sealed class Solver
         _constructed.Add(t);
         OnConstructed?.Invoke(t);
         foreach (var m in _host.TypeEdges(t)) Root(m);
+        // (a finalizer runs between FinalizerThread.Enter and Leave, and an exception that escapes it goes to Escaped:
+        // Lower/Finalizers.cs, generated code, which no IR edge shows)
+        if (!_finThreadRooted && Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(t) != null)
+        {
+            _finThreadRooted = true;
+            if (t.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "FinalizerThread"u8, throwIfNotFound: false) is MetadataType ft)
+                foreach (var m in ft.GetMethods()) if (m.GetName() is "Enter" or "Leave" or "Escaped") Root(m);
+        }
     }
+    bool _finThreadRooted;
 
     /// <summary>Each (constructed type, called slot) pair not yet resolved: its implementation reached. True when
     /// anything new was reached.</summary>
@@ -1315,6 +1324,8 @@ public sealed partial class ProgramSolution
     List<TypeDesc>? _carriers;
     readonly Dictionary<TypeDesc, int[]> _destroyTargets = new();
     int _onDestroy = -2, _onFinalize = -2;
+    /// <summary>FinalizerThread.Enter and Leave (-1 outside the solution), which every finalizer runs between (Lower/Finalizers.cs).</summary>
+    int[] _finThread = [];
     internal string DestroyReport => $"{_carriers?.Count} constructed types can run a finalizer at their destroy; weak marks {(_onDestroy == -2 ? "not reached" : _onDestroy < 0 || _onFinalize < 0 ? "reached, their hooks outside the solution (anything)" : "reached")}";
 
     /// <summary>What a release of a value of a static type can write (3.6): the Mods and release effects of the
@@ -1403,6 +1414,7 @@ public sealed partial class ProgramSolution
         var bits = Below(t);
         var set = new SortedSet<int>();
         for (int i = 0; i < _finIds!.Length; i++) if ((bits[i >> 6] & (1UL << (i & 63))) != 0) set.Add(_finIds[i]);
+        if (set.Count > 0) foreach (int j in _finThread) set.Add(j);
         if (_onDestroy != -2)
         {
             set.Add(_onDestroy);
@@ -1498,6 +1510,8 @@ public sealed partial class ProgramSolution
             _onDestroy = Methods.Items.FirstOrDefault(m => IsMarks(m, "OnDestroy")) is { } od ? MethodId(od) : -1;
             _onFinalize = Methods.Items.FirstOrDefault(m => IsMarks(m, "OnFinalize")) is { } of ? MethodId(of) : -1;
         }
+        if (Methods.Items.Any(m => m.OwningType is MetadataType ft && ft.GetName() == "FinalizerThread" && ft.GetNamespace() == "Il2Wasm.Runtime"))
+            _finThread = [.. new[] { "Enter", "Leave" }.Select(n => Methods.Items.FirstOrDefault(m => m.GetName() == n && m.OwningType is MetadataType ft && ft.GetName() == "FinalizerThread" && ft.GetNamespace() == "Il2Wasm.Runtime") is { } fm ? MethodId(fm) : -1)];
         EnsureIndex();
         var all = _all!;
         var own = new int[all.Length];
