@@ -23,7 +23,7 @@ each run.
 
 | | |
 |---|---|
-| Test suites (Linux, 4 cores, 2026-12-06) | 989 programs pass against .NET's own output, shipped and with runtime checks (four large ones compile in up to 6.5 GB and run alone); cycles 209/209; threads 409/409 |
+| Test suites (Linux, 4 cores, 2026-12-06) | 989 programs pass against .NET's own output, shipped and with runtime checks (four large ones compile in up to 6.5 GB and run alone); cycles 209/209; threads 418/418 |
 | .NET's own test programs ([NetWasm suite](tools/netwasm-suite.mjs)) | 445 of 470 stable cases pass |
 | Speed vs NativeAOT-LLVM's WebAssembly build (`tools/bench.mjs`, 2026-12-05) | geometric mean 1.02x the time; peak memory 16.0 MB vs 71.3 MB; size 500.5 KB vs 1328.4 KB plus 170 KB of JavaScript |
 | Frame times (`tools/frames.mjs`, same run) | worst frames 0.16x to 0.83x NativeAOT's: no spikes |
