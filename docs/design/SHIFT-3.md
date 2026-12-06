@@ -434,7 +434,8 @@ Follow-ups (backlog items, coord/backlog 02:32, unless noted):
   spin costs the worst frame at 3+ busy threads, and short spins cost the median.
 - **Clone tokens:** predict span and address turn-offs so round 1 needs no second solve (impl-3-tokens).
 - **IlCompiler.PlainField:** the immortal-literal rule for struct field counts (shift 6).
-- **Allocation classes in the threaded build:** measure first. An unsound experiment did not move pchurn1.
+- **Allocation classes in the threaded build:** closed, not worth it. The threaded allocation share equals the single build's
+  (pchurn 2.18% against 2.13% of busy time), and a per-thread hot table's ceiling is under 1% (impl-3-handoff, backlog 02:38).
 - **Borrows' thread proof:** use the container's tokens instead of the type-level KeyMayBeShared (shift 2). Measured:
   no pchurn1 gain; the value is precision elsewhere.
 - **pchurn1's remaining gap** (1.33x with every churn count plain): per born particle, the release of WParticle.Tag's
