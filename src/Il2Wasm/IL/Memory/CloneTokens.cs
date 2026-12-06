@@ -92,7 +92,24 @@ public sealed partial class ProgramSolution
     /// <summary>The fresh call sites in registration order (SiteTokens.RegisterTokens), for the clones' numbering.</summary>
     readonly List<(MethodDesc Caller, Node Call, MethodDesc Callee)> _freshCalls = [];
     /// <summary>The clones the audit turned off, kept across the solve's reruns (by caller and call node).</summary>
-    readonly HashSet<(MethodDesc, int)> _clonesOff = new();
+    /// <summary>The clones the audit turned off, by caller, callee and the call's place among the caller's calls of it: kept for
+    /// the compile's later rounds (one type system), which then need no second solve for them. A clone turned off is only less
+    /// precise, never unsound, and the rounds run in one order, so the bytes stay the same from build to build.</summary>
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, HashSet<(MethodDesc, MethodDesc, int)>> s_clonesOff = new();
+    HashSet<(MethodDesc, MethodDesc, int)> ClonesOff => s_clonesOff.GetValue(_all![0].Context, _ => new());
+
+    (MethodDesc, MethodDesc, int) OffKey(Clone c)
+    {
+        int k = 0;
+        if (HeldBody(c.Caller) is { } b)
+            foreach (var bl in b.Blocks)
+                foreach (var n in bl.Code)
+                {
+                    if (n == c.Call) return (c.Caller, c.Callee, k);
+                    if (n.Op == c.Call.Op && n.X == c.Call.X) k++;
+                }
+        return (c.Caller, c.Callee, -1 - c.Call.Id);
+    }
 
     bool ClonesOn => _tokMode && _clones.Count > 0;
 
@@ -139,7 +156,7 @@ public sealed partial class ProgramSolution
             // (roots are arrays of references: their elements are written only by element stores, the array model and addresses)
             if (!roots.All(r => TypeOfId(r) is ArrayType { ElementType.IsValueType: false })) continue;
             var c = new Clone { Caller = caller, Call = call, Callee = callee, Roots = roots };
-            if (_clonesOff.Contains((caller, call.Id))) { c.Off = true; c.Why = "turned off by the audit"; }
+            if (ClonesOff.Contains(OffKey(c))) { c.Off = true; c.Why = "turned off by the audit (this round or one before)"; }
             // (the chain, in a fixed order: the callee, then its links' callees depth first)
             var chain = new List<MethodDesc>();
             void Walk(MethodDesc f, int depth)
@@ -664,7 +681,7 @@ public sealed partial class ProgramSolution
         {
             if (c.Off) continue;
             c.Off = true; c.Why = why; any = true;
-            _clonesOff.Add((c.Caller, c.Call.Id));
+            ClonesOff.Add(OffKey(c));
             if (s_cloneTrace) Console.Error.WriteLine("clones: off: " + c.Callee + " in " + c.Caller + ": " + why);
         }
         return any;
