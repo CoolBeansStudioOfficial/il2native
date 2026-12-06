@@ -215,6 +215,8 @@ public sealed class Sccp
         {
             if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
             if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && s.Taken(b) is int i && b.Succs.Distinct().Count() > 1) f.BranchTo[b.ILStart] = b.Succs[i].ILStart;
+            // (the engine: a branch whose condition is Top runs neither way yet, ImportFacts.NoWay)
+            else if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && RoundFacts.Current != null && s.ValueOf(t.A[0]).State == Val.S.Top) f.BranchTo[b.ILStart] = ImportFacts.NoWay;
             foreach (var n in b.Code)
                 if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);

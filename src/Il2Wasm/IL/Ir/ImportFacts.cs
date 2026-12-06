@@ -10,6 +10,12 @@ namespace Il2Wasm.IL.Ir;
 public sealed class ImportFacts
 {
     public readonly Dictionary<int, int> BranchTo = new();
+    /// <summary>A BranchTo target meaning no way at all: the branch's condition is Top (the dataflow engine has no value for
+    /// it yet: an argument no call gave, a return not yet known), so neither arm can run yet; the block ends in a trap
+    /// (docs/design/SHIFT-6.md 2.2: a source reads Top as the optimistic end). Only the engine makes it: at its fixed point a
+    /// condition is Top only where the code before it never completes (a call that never returns, a load from no object),
+    /// so the trap is never reached.</summary>
+    public const int NoWay = -1;
     public readonly Dictionary<int, (VK Kind, long Value)> Calls = new();
     /// <summary>The calls whose value is a known object (by IL offset): a TypeDesc (that type's Type object, typeof) or a
     /// string (the literal); the call goes, its receiver being known not null and the call without effect.</summary>
