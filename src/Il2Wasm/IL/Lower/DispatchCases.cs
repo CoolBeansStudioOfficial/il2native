@@ -23,7 +23,7 @@ interface IDispatchCases
 /// frame. Bodies are compared as lowered (after the queue is drained, before the module's passes); a body still empty
 /// (an import, a function not lowered yet) is only ever its own class. IL2WASM_NO_SHARE_INSTANCES=1: by implementation
 /// only, as before piece D. Piece B adds the universal templates' adapter cases here.</summary>
-sealed class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, WasmFunction> fnOf) : IDispatchCases
+sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, WasmFunction> fnOf) : IDispatchCases
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
     static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2WASM_DISPATCH_CASES_STATS") == "1";
@@ -47,10 +47,20 @@ sealed class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, WasmFuncti
             }
             cases[k].ids.Add(idOf(type));
         }
+        // (the universal templates' adapters, after the merged classes: piece B's UniversalAdapters.Cases, each keyed by
+        // its template's id)
+        var universal = new List<(TypeDesc template, WasmFunction fn)>();
+        UniversalCases(slot, universal);
+        foreach (var (template, fn) in universal) cases.Add(([idOf(template)], fn, false));
         // (IL2WASM_DISPATCH_CASES_STATS=1: per stub with candidates, how many and how many cases)
         if (s_stats && candidates.Count > 0) Console.Error.WriteLine($"dispatch cases: {candidates.Count}\t{byFn.Count}\t{cases.Count}\t{slot}");
         return cases.Select(c => (c.ids.ToArray(), c.fn)).ToList();
     }
+
+    /// <summary>Piece B's hook (Lower/UniversalAdapters.cs implements it in its own part of this class, as
+    /// `foreach (var c in UniversalAdapters.Cases(slot)) into.Add(c);`): the adapter cases of a slot's universal
+    /// templates. Without that part, none (C#: a partial method with no implementation is not called).</summary>
+    static partial void UniversalCases(MethodDesc slot, List<(TypeDesc template, WasmFunction fn)> into);
 
     /// <summary>Two functions any call may take for one another.</summary>
     internal static bool Same(WasmFunction a, WasmFunction b)
