@@ -155,7 +155,10 @@ public sealed class ThreadEscape : IThreadFacts
             return r;
         }
         if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: by types");
-        return MayShare(NodeTypes(m, v), Declared(v.Type));
+        // (an immortal-instance class's objects are no reason to share-count, as their tokens are not: ImmortalInstanceToken)
+        var exact = NodeTypes(m, v);
+        if (exact != null && ImmortalInstances.ThreadsOn) exact = exact.Where(t => !_sol.IsImmortalInstanceType(t)).ToList();
+        return MayShare(exact, Declared(v.Type));
     }
     /// <summary>The exact types of a node for the type-level answer. An empty set (no token, no type) for a reference that code computes
     /// says the solve saw no value reach it: a method only reflection or a dispatch the solve cannot follow calls (t649: Ask&lt;T&gt;.Query on
@@ -185,9 +188,14 @@ public sealed class ThreadEscape : IThreadFacts
         declared = Declared(declared);
         foreach (int i in ids.Items)
             // (a literal's count word is -1 and the plain paths leave a word <= -1 alone: its plain count is a race-free no-op)
-            if (_sharedTokens!.Contains(i) && !(counts && ImmortalToken(i)) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
+            if (_sharedTokens!.Contains(i) && !(counts && (ImmortalToken(i) || ImmortalInstanceToken(i))) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
         return false;
     }
+
+    /// <summary>A token of an immortal-instance class (Memory/ImmortalInstances.cs: every instance's count is -1, as a literal's): its plain
+    /// count is a race-free no-op on any thread, so it is no reason to share-count. Its slots stay as they are (other threads write them).
+    /// IL2WASM_NO_IMMORTAL_THREADS=1: none.</summary>
+    bool ImmortalInstanceToken(int t) => ImmortalInstances.ThreadsOn && _sol.IsImmortalInstanceType(_sol.TokenType(t));
 
     static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_LITERALS") == "1";
     HashSet<int>? _immortal;
@@ -678,6 +686,9 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>The method has a plain count: its lowering took one of its values, frame variables or replaced slot values for no
     /// other thread's (with IlCompiler.KeepEscape; the threaded build).</summary>
     public bool PlainCountIn(MethodDesc m) => _plainCounts.ContainsKey(m);
+
+    /// <summary>For the tests: the class is an immortal-instance one, proven (Memory/ImmortalInstances.cs).</summary>
+    public bool ImmortalInstanceType(TypeDesc t) => _sol.IsImmortalInstanceType(t);
 
     // ---- the classes (SHIFT-3.md 2.1, 2.5)
 

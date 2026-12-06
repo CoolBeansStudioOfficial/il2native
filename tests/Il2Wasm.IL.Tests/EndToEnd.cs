@@ -349,6 +349,16 @@ static class EndToEnd
                         bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
                         c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
                     }
+                // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
+                // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2WASM_NO_IMMORTAL_COUNTS, _GROUPS and
+                // _THREADS =1) none is)
+                foreach (var iml in lines.Where(l => l.StartsWith("// immortal-instances: ")))
+                    foreach (var tn in iml[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        bool wantImm = Il2Wasm.IL.Memory.ImmortalInstances.AnyOn, said = t != null && info.Escape != null && info.Escape.ImmortalInstanceType(t);
+                        c.True($"{name}: {tn} is {(wantImm ? "" : "not ")}an immortal-instance class (the compiler says {(t == null ? "no such type" : said ? "it is" : "it is not")})", t != null && said == wantImm);
+                    }
                 // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
                 // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
                 // for one thread's; a method the module does not have fails the check; a build without threads has no plain counts)

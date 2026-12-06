@@ -38,6 +38,7 @@ namespace System
             }
             int bytes = (Il2Wasm.Runtime.TypeInfo.Flags(id) & 1) != 0 ? Il2Wasm.Runtime.TypeInfo.BoxOffset(id) + Il2Wasm.Runtime.TypeInfo.Size(id) : Il2Wasm.Runtime.TypeInfo.Size(id);
             int o = Il2Wasm.Runtime.Rt.AllocObject(bytes, id);
+            Il2Wasm.Runtime.TypeInfo.ImmortalIfMarked(o, id);
             // (threads: the fields are copied and counted with no store able to come in between)
             Il2Wasm.Runtime.Rt.BulkEnter();
             Il2Wasm.Runtime.Mem.Copy(o + 12, Il2Wasm.Runtime.Rt.AddressOf(this) + 12, bytes - 12);
