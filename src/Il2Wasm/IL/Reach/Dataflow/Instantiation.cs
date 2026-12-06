@@ -18,19 +18,7 @@ using Internal.TypeSystem;
 // loads (LoadedTypes) is the one lowering uses: CanonicalLookups calls the functions below, so the two cannot drift.
 namespace Il2Wasm.IL.Reach.Dataflow;
 
-/// <summary>The seam of shift 6's engine with shift 4's canonical forms (SHIFT-6.md 3.5, lead DECISIONs 2026-12-05). Declared here
-/// until shift 6's reflect piece declares it in Reach/Dataflow/Generics.cs (then this declaration goes).</summary>
-public interface IInstantiationSource
-{
-    /// <summary>The dependencies of a method that is shared code (a template's method, a shared struct's, a generic method over
-    /// __Canon): its lookups (NativeAOT's GenericLookupResult dependencies). Nothing for any other method.</summary>
-    void Dependencies(MethodDesc exactOrCanonical, IFactView facts, IDepSink sink);
-    /// <summary>Reflection marked an unfollowed MakeGenericType on the definition (null: the definition is unknown): the
-    /// templates that serve its made instances.</summary>
-    void OpenDefinition(TypeDesc? def, IFactView facts, IDepSink sink);
-    /// <summary>Reflection marked an unfollowed MakeGenericMethod on the method definition (null: unknown).</summary>
-    void OpenMethodDefinition(MethodDesc? def, IFactView facts, IDepSink sink);
-}
+// (IInstantiationSource, the seam with shift 6's engine, is declared by shift 6's reflect piece in Reach/Dataflow/Generics.cs.)
 
 /// <summary>The spec of a generic definition (its base and interfaces as expressions over its parameters: DynTypes' spec
 /// blob), a part the compiler writes for a definition that a template or a lookup's expression names.</summary>
