@@ -578,15 +578,14 @@ namespace System.Runtime.InteropServices
 
         /// <summary>Reads the native value at `ns` (of a member kind) into managed memory at `md`.</summary>
         [Il2Wasm.Runtime.RawStores("fields")]
-        static void ValueFromNative(int kind, int tid, int native, int msize, int charset, int ns, int md, bool widen = false)
+        static void ValueFromNative(int kind, int tid, int native, int msize, int charset, int ns, int md)
         {
             int size = Member(kind, tid, native, msize, 0, 0, 0, -1, charset).Size;
             switch (kind)
             {
                 case KBool: Il2Wasm.Runtime.Mem.StoreU8(md, Get(ns, size) != 0 ? 1 : 0); break;
                 // (a one-byte char decodes as UTF-8 does: a byte past ASCII is U+FFFD)
-                // (the elements of a ByValArray of ANSI chars are widened byte for byte, as the desktop runtime reads them)
-                case KChar: Il2Wasm.Runtime.Mem.StoreU16(md, size == 1 ? (widen || Get(ns, 1) < 0x80 ? Get(ns, 1) : 0xFFFD) : Get(ns, size)); break;
+                case KChar: Il2Wasm.Runtime.Mem.StoreU16(md, size == 1 ? (Get(ns, 1) < 0x80 ? Get(ns, 1) : 0xFFFD) : Get(ns, size)); break;
                 case KScalar: CopyBits(md, msize, ns, size); break;
                 case KStruct: FromNative(ns, Record(tid), md); break;
                 default: throw new ArgumentException(NoLayoutMessage);
@@ -661,6 +660,10 @@ namespace System.Runtime.InteropServices
                         int len = Il2Wasm.Runtime.Rt.ArrayLength(Il2Wasm.Runtime.Rt.Borrow<object>(arr));
                         if (len < count) throw new ArgumentException(ArrayLengthMessage);
                         int data = arr + 16;
+                        // (a ByValArray of one-byte chars: the chars encoded whole in the system's ANSI code page, UTF-8 on Unix, into its bytes;
+                        // chars that need more bytes than there are throw the encoder's ArgumentException (CoreCLR's FixedCharArrayAnsi
+                        // marshaler, WideCharToMultiByte; a lone surrogate is U+FFFD's bytes))
+                        if (W(f, 7) == KChar && esize == 1) { System.Text.Encoding.UTF8.GetBytes(new ReadOnlySpan<char>((char*)data, count), new Span<byte>((byte*)nd, count)); break; }
                         for (int k = 0; k < count; k++) ValueToNative(W(f, 7), W(f, 9), W(f, 8), msize, charset, data + k * msize, nd + k * esize);
                         break;
                     }
@@ -771,7 +774,11 @@ namespace System.Runtime.InteropServices
                         object arr = Il2Wasm.Runtime.Rt.Take<object>(Il2Wasm.Runtime.Rt.AllocArray(count, msize, tid));
                         Unsafe.AsRef<object?>((void*)md) = arr;
                         int data = Il2Wasm.Runtime.Rt.AddressOf(arr) + 16;
-                        for (int k = 0; k < count; k++) ValueFromNative(W(f, 7), W(f, 9), W(f, 8), msize, charset, ns + k * esize, data + k * msize, true);
+                        // (a ByValArray of one-byte chars: its bytes decoded whole in the system's ANSI code page, UTF-8 on Unix, embedded zeros
+                        // and all, into as many chars as there are bytes at most; the rest of the array zero (CoreCLR's
+                        // FixedCharArrayAnsi marshaler, MultiByteToWideChar: an invalid sequence is U+FFFD))
+                        if (W(f, 7) == KChar && esize == 1) { System.Text.Encoding.UTF8.GetChars(new ReadOnlySpan<byte>((byte*)ns, count), new Span<char>((char*)data, count)); break; }
+                        for (int k = 0; k < count; k++) ValueFromNative(W(f, 7), W(f, 9), W(f, 8), msize, charset, ns + k * esize, data + k * msize);
                         break;
                     }
                     case KInline:
