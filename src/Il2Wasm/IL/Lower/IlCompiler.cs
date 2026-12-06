@@ -664,6 +664,8 @@ public sealed partial class IlCompiler
             _functions[m] = f;
             return f;
         }
+        // (the dataflow engine: a marked instance method no receiver reaches cannot run: a trap, declaring nothing, Dependencies.cs)
+        if (_flow != null && NoReceiver(m)) return _functions[m] = NoReceiverTrap(m);
         // (CountObjects: the runtime's allocation and free of objects counted, il2wasm_live reads the count)
         if (CountObjects && m.OwningType is MetadataType { Name: var _ } rtt && rtt.GetName() == "Rt" && rtt.GetNamespace() == "Il2Wasm.Runtime"
             && m.GetName() is "AllocObject" or "FreeObject" or "FreeFixed" or "FreeObjectArena" && !_countWrapping)

@@ -85,6 +85,8 @@ public sealed partial class IlCompiler
     public int DataflowPrimaryMisses { get; private set; }
     /// <summary>A test's switch (761): no lowering needs are declared, so the check must find the requests.</summary>
     public bool DataflowNoNeeds;
+    /// <summary>After a Dataflow compile: the methods lowered as a trap because no receiver reaches them (NoReceiver).</summary>
+    public int DataflowTraps;
 
     /// <summary>The fixed point lowering is checked against (IL2WASM_DATAFLOW=1); null: the rounds.</summary>
     Result? _flow;
@@ -148,6 +150,7 @@ public sealed partial class IlCompiler
                 }
                 if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2wasm_live");
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Wasm.Runtime", "Rt", "MemStatsReport", "il2wasm_memstats");
+                if (DataflowCheck == "1" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
                 break;
             case RuntimeHelperNode { Helper: var h }:
                 // (the generated code calls it with arguments of its own)
@@ -187,6 +190,31 @@ public sealed partial class IlCompiler
             }
         }
     }
+
+    /// <summary>A marked instance method whose receiver is Top at the fixed point: no way in passes a value for `this`
+    /// (a call on null passes Null, a callvirt on null throws in its caller), so its body cannot run (DECISION 20261206-004830,
+    /// with core's half: MethodSource imports it only once `this` descends).</summary>
+    bool NoReceiver(MethodDesc m) => _flow != null && !m.Signature.IsStatic && _flow.IsMarked(new MethodNode(m))
+        && _flow.Value(new Cell('a', m, 0)).State == Val.S.Top;
+
+    /// <summary>The body of a method no receiver reaches: unreachable, and with IL2WASM_DATAFLOW_CHECK=1 a report first
+    /// (Environment.FailFast, declared at the root under the check), counted in DataflowTraps.</summary>
+    Il2Wasm.Wasm.WasmFunction NoReceiverTrap(MethodDesc m)
+    {
+        DataflowTraps++;
+        var f = Module.AddFunction(m.ToString()!, Sig(m));
+        var e = new Il2Wasm.Wasm.Emitter(f);
+        if (DataflowCheck == "1" && FailFastMethod() is { } ff)
+        {
+            e.I32Addr(StringLiteral("dataflow: method with no receiver entered: " + m));
+            e.Call(FunctionFor(ff));
+        }
+        e.Op(Il2Wasm.Wasm.Op.Unreachable);
+        return f;
+    }
+
+    MethodDesc? FailFastMethod() => _ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
+        ? env.GetMethods().FirstOrDefault(x => x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) : null;
 
     internal const string PlanGroups = "plan: groups", PlanKeepers = "plan: keepers";
     static readonly string[] s_arenaHelpers = ["ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement",
@@ -288,6 +316,7 @@ public sealed partial class IlCompiler
         CarryOver(x);
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;
+        x.DataflowCheck = DataflowCheck;
         x._flowEntry = entry;
         IDataflowHost h = x;
         var roots = h.Roots(entry).Distinct().ToList();
@@ -366,11 +395,11 @@ public sealed partial class IlCompiler
     {
         var all = c.FlowMisses;
         var misses = all.Where(m => m.Primary).ToList();
-        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count;
+        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowTraps = c.DataflowTraps;
         if (s_requireLog != null)
             lock (s_requireLogLock)
                 System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
-                    string.Join(" | ", misses.Select(m => m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Select(s => s.Replace('\t', ' ').Replace('\n', ' ')))]);
+                    string.Join(" | ", misses.Select(m => m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Select(s => s.Replace('\t', ' ').Replace('\n', ' '))) + $"\t{c.DataflowTraps}"]);
         if (all.Count == 0) return;
         var text = string.Join("\n", misses.Select(m => $"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}"));
         if (DataflowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts; docs/design/SHIFT-6.md 2.4):\n{text}");
