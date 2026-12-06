@@ -373,6 +373,10 @@ public sealed class Solver
 /// asks for none pays nothing. Facts for a method outside the solution (a late import) are the top: unknown.</summary>
 public sealed partial class ProgramSolution
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ): the objects of an exact type t made at run time are universal templates' (Holder&lt;__UniversalCanon&gt;
+    /// for IGet&lt;Pair&gt;), which no CanCastTo finds; they join t's cone. Without shift 4 there is no implementation: the cone is unchanged.</summary>
+    partial void UniversalConeHook(TypeDesc t, ref int[] cone);
+
     readonly IReachHost _host;
     /// <summary>Lowering expands a call of the method in place (an intrinsic: IReachHost.LoweredInline).</summary>
     public bool LoweredInline(MethodDesc m) => _host.LoweredInline(m);
@@ -1488,6 +1492,7 @@ public sealed partial class ProgramSolution
             // are the candidates, DispatchIndex; each is asked the cast itself)
             r = _coneIndex!.Candidates(_allList!, t, 0, _allList!.Count).Where(i => _all![i].CanCastTo(t)).ToArray();
         }
+        UniversalConeHook(t, ref r);
         return _cones.GetOrAdd(t, r);
     }
 
