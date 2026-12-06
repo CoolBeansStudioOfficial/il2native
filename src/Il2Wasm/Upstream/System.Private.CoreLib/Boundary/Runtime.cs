@@ -4386,22 +4386,13 @@ namespace Il2Wasm.Runtime
         /// group, they end up in one arena and the stored reference becomes an inside one, or an up-reference.
         /// Returns the value to store. `slot`: the slot's address, 0 for an array's element.
         /// </summary>
-        public static int ArenaLink(int val, int container, int slot) => ArenaLinkWith(val, container, slot, false);
-
-        /// <summary>ArenaLink of a store whose container the compiler proved in a group no other thread can reach (shift 2, arena 4b
-        /// step 4, Lower/LocalGroups.cs: every cycle-capable type the container can be is of a component Rt.GroupLocalType calls
-        /// local): the container's group is taken by no lock and the store has no region. What the link touches is of that group
-        /// alone (CanLink: a value of another group is linked to nothing; ArenaLinkJoined walks the group's own), whose members
-        /// are on LocalStripe, which every stripe question already treats as this thread's.</summary>
-        public static int ArenaLinkLocal(int val, int container, int slot) => ArenaLinkWith(val, container, slot, true);
-
-        static int ArenaLinkWith(int val, int container, int slot, bool local)
+        public static int ArenaLink(int val, int container, int slot)
         {
             OpStat(0);
             if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
             if (container == 0) return val;
-            // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs; a local one has none)
-            if (ThreadMode() && !local && t_regionC == container) RegionLock(container, val, true);
+            // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs)
+            if (ThreadMode() && t_regionC == container) RegionLock(container, val, true);
             // Nothing to link, and nothing of the container's to change: no lock. The value is null, or its own class
             // cannot be on a cycle with the container's (the site can store others that can: a list of nodes takes a
             // leaf), so the reference is a plain counted one whatever becomes of the two; and the slot is one whose
@@ -4436,8 +4427,97 @@ namespace Il2Wasm.Runtime
             if (t_backN != 0) AfterStore();
             int mk = -1;
             if (!ThreadMode()) RuntimeLock();
-            // (a local store: nothing to lock; the mark, so that what waited for this thread's locks still runs at the end)
-            else if (local) { mk = t_lkN; t_linkOver = 0; }
+            else if (t_regionC != container || t_regionMk < 0) mk = LinkLock(val, container);
+            // (what the slot's bits said of the value it held: for the ArenaUnlink that follows the store)
+            int i = Mem.LoadI32(container) < -1 ? SlotIndex(container, slot) : -1;
+            t_prevSlot = slot;
+            // (a plain container's field held a plain counted reference, a field past those a member keeps bits for too:
+            // told by the counts at the unlink, a container that joined an arena at this very store (its other slots
+            // linked as it joined, not this one) made the old value read as an inside one, and its outside count was
+            // never given back: test 132's wide objects, a field past the sixteenth set while the object was new. An
+            // array's elements are all linked as it joins, the old one too: by the counts is right for them)
+            t_prevBits = slot != 0 && (SlotIndex(container, slot) >= 0 || Mem.LoadI32(container) > 0) ? 0 : -1;
+            if (i >= 0) { t_prevBits = SlotBits(container, i); SetSlotBits(container, i, 0); }
+            // (a container that joins an arena here has its slots linked: not this one, whose value is on its way out)
+            int outer = s_storeSlot;
+            s_storeSlot = slot;
+            int r = val;
+            // (threads: a value LinkLock left out is linked to nothing, GroupLocks.cs)
+            if (ThreadMode() && t_linkOver != 0) { t_linkOver = 0; val = 0; }
+            if (val != 0)
+            {
+                // (the usual case: both are members of one arena already, which is not being destroyed or merged)
+                int ar = Mem.LoadI32(container) < -1 && Mem.LoadI32(val) < -1 ? PL(container, 16) : 0;
+                if (ar != 0 && ar == PL(val, 16) && Mem.LoadI64(ar + 12) == 0)
+                {
+                    OpStat(2);
+                    // (a node put into its parent's list: AddNode)
+                    if (slot != 0 || (Mem.LoadI32(val) != -3 && NodePathBreak() != 6) || !AddNode(val, container, ar)) LinkMembers(val, container, slot, ar, false);
+                }
+                // (a plain object over a linked reference of a member's own slot: a list's larger array over its array)
+                else if (t_prevBits == 1 && Mem.LoadI32(val) > 0 && ReplaceArray(val, container, slot)) { }
+                // (a plain object only the store's count refers to: a new object put into a member's list)
+                else if (can && Mem.LoadI32(val) == 1 && (JoinFresh(val, container, slot) || JoinPair(val, container, slot) || JoinOwned(val, container, slot, true))) { }
+                else { OpStat(3); ArenaLinkCore(val, container, slot); }
+            }
+            if (s_linkN != 0) ArenaLinkJoined();
+            s_storeSlot = outer;
+            if (s_killN != 0) DrainKills();
+            if (!ThreadMode()) RuntimeUnlock(); else if (mk >= 0) GroupUnlock(mk);
+            return r;
+        }
+
+        /// <summary>ArenaLink of a store whose container the compiler proved in a group no other thread can reach (shift 2, arena 4b
+        /// step 4, Lower/LocalGroups.cs: every cycle-capable type the container can be is of a component Rt.GroupLocalType calls
+        /// local): the container's group is taken by no lock and the store has no region. What the link touches is of that group
+        /// alone (CanLink: a value of another group is linked to nothing; ArenaLinkJoined walks the group's own), whose members
+        /// are on LocalStripe, which every stripe question already treats as this thread's.</summary>
+        public static int ArenaLinkLocal(int val, int container, int slot) => ArenaLinkWith(val, container, slot, true);
+
+        // ArenaLink's body, line for line, with the lines marked (local) added: tests GroupChecks (LocalGroupChecks.cs) hold the
+        // two in step. ArenaLink itself stays its own function, not a call into this one: the call cost the benchmarks 3%.
+        static int ArenaLinkWith(int val, int container, int slot, bool local)
+        {
+            OpStat(0);
+            if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
+            if (container == 0) return val;
+            // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs)
+            if (ThreadMode() && t_regionC == container) RegionLock(container, val, true);
+            // Nothing to link, and nothing of the container's to change: no lock. The value is null, or its own class
+            // cannot be on a cycle with the container's (the site can store others that can: a list of nodes takes a
+            // leaf), so the reference is a plain counted one whatever becomes of the two; and the slot is one whose
+            // bits say nothing now (an array's element, a slot past those an object keeps bits for, a plain object's,
+            // or a member's that holds no linked reference: `field = null` over null). (Under the lock, each such
+            // store of twenty-four parsing threads stopped the rest: of a million stores that took it, 991,000
+            // were a null into a member's field.)
+            // (threads: nor into a pinned container, which never joins: GroupLocks.cs, PinnedPlain)
+            if (ThreadMode() && val != 0 && PinnedPlain(container))
+            {
+                int ip = SlotIndex(container, slot);
+                t_prevSlot = slot; t_prevBits = slot != 0 && ip >= 0 ? 0 : -1;
+                return val;
+            }
+            bool can = val != 0 && CanLink(val, container);
+            if (!can)
+            {
+                int i0 = SlotIndex(container, slot), cw = Mem.LoadI32(container);
+                if (i0 < 0 || cw > 0) { OpStat(1); t_prevSlot = slot; t_prevBits = slot != 0 && i0 >= 0 ? 0 : -1; return val; }
+                if (cw < -1 && SlotBits(container, i0) == 0) { OpStat(1); t_prevSlot = slot; t_prevBits = 0; return val; }
+            }
+            // (a pinned object, which joins nothing, into a plain object, which has no bits to change: a counted
+            // reference, ArenaLinkCore's answer after the lock and its questions about the two, with what ArenaLink
+            // notes for the unlink that follows. The empty array every new list starts with, stored by List<T>'s
+            // constructor: once for each entity of the scene tree of tools/frames.mjs, 19,531 a build.)
+            if (can && !ThreadMode() && !NoPinnedSkip() && t_backN == 0 && Mem.LoadI32(container) > 0 && Mem.LoadI32(val) > 0 && Mem.LoadI32(val + 8) < 0)
+            {
+                OpStat(33);
+                t_prevSlot = slot; t_prevBits = slot != 0 ? 0 : -1;
+                return val;
+            }
+            if (t_backN != 0) AfterStore();
+            int mk = -1;
+            if (!ThreadMode()) RuntimeLock();
+            else if (local) { mk = t_lkN; t_linkOver = 0; } // (local) nothing to lock: the mark, so that what waited for this thread's locks runs at the end
             else if (t_regionC != container || t_regionMk < 0) mk = LinkLock(val, container);
             // (what the slot's bits said of the value it held: for the ArenaUnlink that follows the store)
             int i = Mem.LoadI32(container) < -1 ? SlotIndex(container, slot) : -1;
@@ -5509,8 +5589,111 @@ namespace Il2Wasm.Runtime
             if (t_backN != 0) AfterStore();
         }
 
-        static void ArenaUnlinkOld(int old, int container, int slot) => ArenaUnlinkWith(old, container, slot, false);
+        static void ArenaUnlinkOld(int old, int container, int slot)
+        {
+            // what the slot held, by its bits before the store (ArenaLink noted them); -1: not known, by the counts
+            int bits = -1;
+            if (slot != 0 && t_prevSlot == slot) { bits = t_prevBits; t_prevSlot = 0; }
+            if (old == 0) return;
+            OpStat(7);
+            if (bits == 0) { OpStat(8); Release(Borrow<object>(old)); return; }
+            // (never linked: a plain counted reference, see ArenaLink)
+            if (!CanLink(old, container)) { OpStat(8); Release(Borrow<object>(old)); return; }
+            if (ThreadMode() && PinnedPlain(container)) { Release(Borrow<object>(old)); return; }
+            int mk = -1;
+            if (!ThreadMode()) RuntimeLock();
+            else
+            {
+                // (the container's group: an old value of another is no inside reference, and is read nothing of)
+                if (t_regionC == container) RegionLock(container, old, false);
+                if (t_regionC != container || t_regionMk < 0) { mk = t_lkN; LockGroupOf(container, false); }
+            }
+            int co = Mem.LoadI32(old), cc = Mem.LoadI32(container);
+            if (bits == 2)
+            {
+                // (an up-reference: never counted)
+                OpStat(9);
+                if (co < -1 && cc < -1) { UpPath(container, old, -1); DrainKills(); }
+                if (!ThreadMode()) RuntimeUnlock(); else if (mk >= 0) GroupUnlock(mk);
+                return;
+            }
+            // an inside reference: both are members of one arena (they were linked when it was stored), the arena is
+            // not being destroyed (its members' inside references are cut first), and it was counted as one
+            bool inside;
+            // (threads: an old value of a group this thread does not hold is of another arena; nothing of it is read)
+            if (ThreadMode()) inside = co < -1 && cc < -1 && GroupHeld(old) && PL(old, 4) != 0;
+            else inside = co < -1 && cc < -1 && PL(old, 4) != 0;
+            if (inside)
+            {
+                int ar = PL(old, 16);
+                if (ar != PL(container, 16) || Mem.LoadI32(ar + 16) != 0) { ar = ArenaOf(old); inside = ar == ArenaOf(container); }
+                inside = inside && (Mem.LoadI32(ar + 12) & ArenaBusy) == 0;
+            }
+            if (inside)
+            {
+                OpStat(10);
+                int n = PL(old, 4) - 1;
+                PS(old, 4, n);
+                if (slot == 0 && PL(container, 28) > 0) PS(container, 28, PL(container, 28) - 1);
+                bool owned = PL(old, 20) == container && (PL(old, 24) & (Owned | MultMask)) == (Owned | MultOne);
+                bool ownerEdge = PL(old, 20) == container;
+                // (one destroyed here keeps its owner while it is: the up-references from it and from what it owns are
+                // taken off the u of the members above it as each goes, UpPath walking the owners. Let go first, they
+                // stayed on the container and its owners for good: a list's array that kept them refused its Handover
+                // when the list grew, and the items it still held stayed with it until the whole group went. In the
+                // scene tree of tools/frames.mjs, a subtree replaced under a node that later took more children: a
+                // third of the group.)
+                if (n != 0 || co != -2) OwnerLetGo(old, container);
+                // (a container replaced by another in the same slot, a list's array by a larger one: what it owned is
+                // the new one's from here on. Also when nothing is left that refers to the old one (n = 0, no item holds
+                // it): it is destroyed below, and without the handover each item it owned went to its waiting
+                // container, which can be below it: a node whose child refers back to it, owned by that child, the
+                // child by the node's own list, an ownership round no check at the drop could end, test 247)
+                if (owned && slot != 0) { Handover(old, Mem.LoadI32(slot), container); n = PL(old, 4); }
+                // (let go by its owner and by the code, kept by the holds of its own items alone: ShedHolds)
+                if (n > 0 && co == -2 && (PL(old, 24) & (Owned | Dying)) == 0) { ShedHolds(old); n = PL(old, 4); }
+                bool gone = false;
+                if (n == 0 && co == -2) ArenaDestroyFrom(old, 0);
+                else
+                {
+                    bool adopted = false;
+                    if (PL(old, 20) == 0) { Adopt(old); adopted = PL(old, 20) != 0; }
+                    if (!HoldSettled(old)) UpdateHold(old);
+                    // (left with what it owns alone, or under a top that a check failed for: the check at the drop)
+                    s_watch = container;
+                    if (s_failedTops != 0) OpStat(21);
+                    if (DropStats()) s_dsFromUnlink++;
+                    // (a top a check failed for is looked at again only where the look can succeed: when the number of
+                    // references from outside what it owns that were left reaches zero, NoteOutside; when it lost its
+                    // owner. Each look goes through all it owns: a sort over references to a large structure went
+                    // through it at each move)
+                    // (NoteOutside looks at the member's note before it walks to the top: most members have none. The
+                    // walk to the top here first, to see it was not far, was a million walks of six hops a parse)
+                    int back = s_failedTops != 0 && OutsideMarked(PLM(old)) ? NoteOutside(old, container, -1) : 0;
+                    bool died = back != 0 && Dropped(back);
+                    if (!died && back != old && (ownerEdge || (PLM(old) & 1) == 0) && DropCandidate(old)) died = Dropped(old);
+                    // (let go by its owner, it is now the property of another container that holds it, and that one
+                    // may be its own: an array it owns whose element refers back to it, `n.Raw[6] = n`, test 247.
+                    // The ownership has turned round, the array is the top, nothing's, with no reference from
+                    // outside, kept by what it owns alone: the check is the new top's. Without it the member
+                    // stayed until its group went. IL2WASM_NO_ADOPT_CHECK=1: not asked)
+                    if (!died && adopted && !NoAdoptCheck())
+                    {
+                        int t = Top(old);
+                        if (t != 0 && t != old && t != back && (PLM(t) & 1) == 0 && DropCandidate(t)) died = Dropped(t);
+                    }
+                    gone = died && s_watchHit != 0;
+                    s_watch = 0;
+                    if (!died && old != container && LeaveCandidate(old)) TryLeave(old);
+                }
+                if (s_killN != 0) DrainKills();
+                if (!gone && LeaveCandidate(container)) TryLeave(container);
+            }
+            if (!ThreadMode()) RuntimeUnlock(); else if (mk >= 0) GroupUnlock(mk);
+            if (!inside) Release(Borrow<object>(old));
+        }
 
+        // ArenaUnlinkOld's body, line for line, with the lines marked (local) added (LocalGroupChecks.cs).
         static void ArenaUnlinkWith(int old, int container, int slot, bool local)
         {
             // what the slot held, by its bits before the store (ArenaLink noted them); -1: not known, by the counts
@@ -5524,7 +5707,7 @@ namespace Il2Wasm.Runtime
             if (ThreadMode() && PinnedPlain(container)) { Release(Borrow<object>(old)); return; }
             int mk = -1;
             if (!ThreadMode()) RuntimeLock();
-            else if (local) mk = t_lkN;
+            else if (local) mk = t_lkN; // (local)
             else
             {
                 // (the container's group: an old value of another is no inside reference, and is read nothing of)
