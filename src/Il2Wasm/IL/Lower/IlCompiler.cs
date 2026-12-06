@@ -1246,8 +1246,6 @@ public sealed partial class IlCompiler
         var key = ((MetadataType)m.OwningType).GetName() + "." + m.GetName();
         fl.PushArgs(n);
         if (key.StartsWith("TypeInfo.") && TryTypeInfo(e, key[9..])) { fl.SetResult(n); return true; }
-        // (a Monitor call's lock elision, per site: Lower/MonitorElision.cs)
-        if (key == "Rt.LocalLock") { fl.FoldLocalLock(e, n); fl.SetResult(n); return true; }
         switch (key)
         {
             // (reflection's tables, empty for now: no assembly, resource, name or instance records are kept yet; a
