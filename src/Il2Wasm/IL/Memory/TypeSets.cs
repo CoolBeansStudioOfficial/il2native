@@ -108,6 +108,45 @@ public sealed partial class ProgramSolution
         return Filter(acc, e);
     }
 
+    static readonly bool s_noExactReads = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_READS") == "1";
+
+    /// <summary>B9a: an element read through a receiver whose set is known and holds only single-dimensional arrays of a
+    /// reference element type reads, for each such array type e[], what the elements of an array whose exact type is e[] can
+    /// be (ReadElemsExact): not the covariant join of the static key with the elements of every narrower array type, which
+    /// an object of exact type e[] never holds. Any other receiver set (unknown, empty, a non-array, a value-type element)
+    /// reads the key as before (ReadKey). IL2WASM_NO_EXACT_READS=1 (or IL2WASM_NO_EXACT_ELEMENTS=1): ReadKey.
+    /// Sound because ReadElemsExact keeps every key an exact e[]'s elements are written through:
+    /// - the wider views by the type system's own cast test (e.CanCastTo, ViewOfExactElements): array covariance over base
+    ///   classes and interfaces (string[] as IComparable[] or object[]) and variance in the element (IEnumerable&lt;string&gt;[]
+    ///   as IEnumerable&lt;object&gt;[]);
+    /// - stelem and stelem.ref through any such view (an Elem key of a type e casts to);
+    /// - ldelema then a store through the ref (ref locals, `ref a[i]`), Span&lt;T&gt;/Memory&lt;T&gt; and MemoryMarshal over the array,
+    ///   IList&lt;T&gt;.set_Item through SZArrayHelper and CopyTo: their stores are Slot or Elem keys of a type e casts to
+    ///   (a Slot key in either cast direction once work/shift-5-slot-views is in: ViewOfExactElements);
+    /// - Array.Copy, Array.SetValue: the array model writes the element key of each array type the target can be, or
+    ///   Elem(object) when its set is unknown (ModelSetBoxed, the copy model), both kept; Unsafe.As and other reinterpretations:
+    ///   ReinterpretAliases; raw stores: RawRefStore and the escaped keys make the read the key's (ReadElemsExact joins
+    ///   every alias that is not an Elem or Slot key).
+    /// Pseudo-type ids (hook E) are mapped by Real first: they are delegates, so such a set reads the key.</summary>
+    IdSet? ReadElemsOf(State st, MemKey k, IdSet? receivers, TypeDesc? staticType, MethodDesc reader)
+    {
+        if (s_noExactReads || s_noExactElements || Real(receivers) is not { } rs || rs.Count == 0) return ReadKey(st, k, staticType, reader);
+        var elems = new List<TypeDesc>(2);
+        foreach (int i in rs.Items)
+        {
+            if (TypeOfId(i) is not ArrayType { IsSzArray: true } a || a.ElementType.IsValueType || a.ElementType.IsPointer || a.ElementType.IsByRef || a.ElementType.IsFunctionPointer)
+                return ReadKey(st, k, staticType, reader);
+            if (!elems.Contains(a.ElementType)) elems.Add(a.ElementType);
+        }
+        IdSet? acc = IdSet.Empty;
+        foreach (var e in elems)
+        {
+            acc = Join(acc, ReadElemsExact(st, e, reader));
+            if (acc == null) break;
+        }
+        return staticType != null ? Filter(acc, staticType) : acc;
+    }
+
     public IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e) => ElementsHoldExactSet(e) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
 
     IdSet? ElementsHoldExactSet(TypeDesc e)
@@ -1816,7 +1855,7 @@ public sealed partial class ProgramSolution
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
             // (a record's field-writing thunk reads the value it stores from args[0]: SetValueInternal's value, Memory/ReflectWrites.cs)
             case Opc.LdElem when n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 1 && ConstOf(n.A[1]) == 0 && FieldThunkValue(m) is { } tv: return Filter(ReadVar(st, new Var(VarKind.Param, tv.Method, tv.Param, default), m), n.Type);
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return CloneRead(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } cer ? Filter(cer.Value, n.Type) : ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
+            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return CloneRead(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } cer ? Filter(cer.Value, n.Type) : ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadElemsOf(st, MemKey.Elem(at.ElementType), n.A[0].Kind == VK.Ref ? of(n.A[0]) : null, n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
             // (a string.FastAllocateString call in the token solve: its site's token)
             case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && IsTakeOfNewString(n): return Pool.Of(st0);
