@@ -595,7 +595,7 @@ public sealed partial class ProgramSolution
             acc = ReadVar(st, new Var(VarKind.Site, null, CloneWild, k), reader);
             foreach (int a in AliasesOf(st, kid)) { if (acc == null) break; acc = Join(acc, ReadVar(st, new Var(VarKind.Site, null, CloneWild, st.Vars[a].Key), reader)); }
         }
-        else acc = ReadKey(st, k, null, reader);
+        else acc = ReadElemsOf(st, k, rs, null, reader);
         var wildPart = acc;
         foreach (int t in rs.Items)
         {
