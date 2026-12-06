@@ -124,13 +124,18 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     O(lowerings x S); frames should measure it (lead 203958).
 11. **Closed by b7:** f579, f564 and f628 (b5's ci failed all three), C6's two holes in the path alias test; fixed by
     impl-2-assembly (work/shift-2-c6-fixes bac77230).
-12. **The self-compile runs out of memory since b5 (C6, merge 88f21791; fixed forward by impl-bisect, fast lane).** main's
+12. **The self-compile runs out of memory since b5 (C6, merge 88f21791; fixed forward by impl-bisect).** main's
     selfhost.yml fails at "il2wasm compiles itself" on b5 and on b6 (0ec14b84: exit 1 after 424 s, peak RSS 12,758 MB at
-    the 12,800 MiB cap), so it can't confirm item 10's fix yet. The cause (impl-bisect 210425): C6's compiler code adds
-    about 30 LINQ call sites, and the self-compile reaches 21,176 more methods (155,441 to 175,147), 17,464 of them
-    System.Linq instantiations; b4 already peaked at 12,349 MB. The fix (lead 210536): the sites rewritten as loops, and
-    no new LINQ in src/Il2Wasm/IL/Memory and IL/Ir (a grep check in the tests). The real cause, generic virtual overrides
-    instantiated for every iterator subclass, is backlog E6 `impl-6-gvm` in phase E.
+    the 12,800 MiB cap), so it can't confirm item 10's fix yet.
+    - First cause (impl-bisect 210425): C6's new analysis code called LINQ on new element types. The self-compile
+      reaches each Enumerable iterator's generic virtual overrides once per element type: 175,147 methods against b4's
+      155,441.
+    - The LINQ fix landed with work/no-linq-analysis: those sites are loops now (156,672 methods). LinqChecks (the
+      tests' "linq" group) holds the calls into Enumerable in all of src/Il2Wasm/IL at today's count until E6
+      `impl-6-gvm` lands (lead 212200).
+    - The self-compile still runs out of memory (impl-bisect 215440: 12,662 MB on the branch). The remaining 3.2 GB
+      over b4 is C6's analysis state kept into the second round. impl-bisect is measuring it.
+    - mix's timeout (item 10) is checked after it.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 

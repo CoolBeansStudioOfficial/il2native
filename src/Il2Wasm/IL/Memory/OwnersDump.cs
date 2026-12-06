@@ -1,6 +1,6 @@
 #nullable enable
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using Internal.TypeSystem;
 
 namespace Il2Wasm.IL.Memory;
@@ -12,11 +12,40 @@ namespace Il2Wasm.IL.Memory;
 public sealed partial class OwnerFacts
 {
     string KeyName(int k) => k < 0 ? "*" : k < _sol.Keys.Count ? _sol.Keys[k].ToString() : "#" + k;
-    internal string ProvString(Prov p) => p.IsDetached ? "detached" : string.Join(" ", (p.Unknown ? ["?"] : Array.Empty<string>())
-        .Concat(p.Keys.Items.ToArray().Select(KeyName).OrderBy(x => x, StringComparer.Ordinal))
-        .Concat(Enumerable.Range(0, 32).Where(i => (p.Args & (1u << i)) != 0).Select(i => "arg" + i)));
-    internal string PathString(AccessPath? p) => p == null ? "-" : (p.Root switch { PathRoot.Any => "*", PathRoot.Static => "static(" + KeyName(p.Index) + ")", _ => p.Root + "(" + p.Index + ")" })
-        + string.Concat(p.Steps.Select(s => (s.Elem ? "[" : ".") + KeyName(s.Key) + (s.Elem ? "]" : "")));
+    internal string ProvString(Prov p)
+    {
+        if (p.IsDetached) return "detached";
+        var parts = new List<string>();
+        if (p.Unknown) parts.Add("?");
+        parts.AddRange(KeyNames(p.Keys));
+        for (int i = 0; i < 32; i++) if ((p.Args & (1u << i)) != 0) parts.Add("arg" + i);
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>A key set's names, sorted ordinally.</summary>
+    List<string> KeyNames(IdSet keys)
+    {
+        var l = new List<string>();
+        foreach (int k in keys.Items) l.Add(KeyName(k));
+        l.Sort(StringComparer.Ordinal);
+        return l;
+    }
+
+    /// <summary>Slots as text, sorted ordinally.</summary>
+    List<string> SlotStrings(IReadOnlyList<SlotRef> slots)
+    {
+        var l = new List<string>(slots.Count);
+        foreach (var s in slots) l.Add(SlotString(s));
+        l.Sort(StringComparer.Ordinal);
+        return l;
+    }
+    internal string PathString(AccessPath? p)
+    {
+        if (p == null) return "-";
+        var sb = new System.Text.StringBuilder(p.Root switch { PathRoot.Any => "*", PathRoot.Static => "static(" + KeyName(p.Index) + ")", _ => p.Root + "(" + p.Index + ")" });
+        foreach (var s in p.Steps) sb.Append(s.Elem ? "[" : ".").Append(KeyName(s.Key)).Append(s.Elem ? "]" : "");
+        return sb.ToString();
+    }
     internal string SlotString(SlotRef s) => PathString(s.Container) + " : " + KeyName(s.Key);
 
     public string Dump(MethodDesc? m = null)
@@ -25,7 +54,9 @@ public sealed partial class OwnerFacts
         if (_top) return "owners: top" + (Off ? " (IL2WASM_NO_OWNERS=1)" : " (the type sets are not solved)");
         var sb = new System.Text.StringBuilder();
         if (m != null) { DumpMethod(sb, m); return sb.ToString(); }
-        sb.Append($"owners: {_sharedWhy.Length} keys, {_sharedWhy.Count(x => x != null)} Shared\n");
+        int shared = 0;
+        foreach (var w in _sharedWhy) if (w != null) shared++;
+        sb.Append($"owners: {_sharedWhy.Length} keys, {shared} Shared\n");
         foreach (int k in _sol.Keys.StableOrder())
         {
             if (k >= _sharedWhy.Length) continue;
@@ -41,12 +72,25 @@ public sealed partial class OwnerFacts
     {
         if (!_methods.TryGetValue(m, out var mo)) return;
         sb.Append(StableKey.Of(m)).Append('\n');
-        sb.Append("  params: ").Append(string.Join(" | ", mo.ParamProv.Select(ProvString))).Append('\n');
+        sb.Append("  params: ");
+        for (int i = 0; i < mo.ParamProv.Length; i++) { if (i > 0) sb.Append(" | "); sb.Append(ProvString(mo.ParamProv[i])); }
+        sb.Append('\n');
         sb.Append("  result: ").Append(ProvString(mo.ResultProv)).Append(" path ").Append(PathString(mo.ResultPath)).Append(mo.ResultIsolated ? " isolated" : "").Append('\n');
-        if (mo.StoredParams != 0) sb.Append("  stores params: ").Append(string.Join(" ", Enumerable.Range(0, Math.Min(32, mo.ParamKeys.Length)).Where(i => (mo.StoredParams & (1u << i)) != 0)
-            .Select(i => i + ((mo.StoresUnknown & (1u << i)) != 0 ? "?" : "") + "{" + string.Join(",", mo.ParamKeys[i].Items.ToArray().Select(KeyName).OrderBy(x => x, StringComparer.Ordinal)) + "}"))).Append('\n');
-        foreach (var w in mo.Writes.Select(SlotString).OrderBy(x => x, StringComparer.Ordinal)) sb.Append("  writes ").Append(w).Append('\n');
-        foreach (var t in mo.Takes.Select(SlotString).OrderBy(x => x, StringComparer.Ordinal)) sb.Append("  takes ").Append(t).Append('\n');
+        if (mo.StoredParams != 0)
+        {
+            sb.Append("  stores params: ");
+            bool first = true;
+            for (int i = 0; i < Math.Min(32, mo.ParamKeys.Length); i++)
+            {
+                if ((mo.StoredParams & (1u << i)) == 0) continue;
+                if (!first) sb.Append(' ');
+                first = false;
+                sb.Append(i).Append((mo.StoresUnknown & (1u << i)) != 0 ? "?" : "").Append('{').Append(string.Join(",", KeyNames(mo.ParamKeys[i]))).Append('}');
+            }
+            sb.Append('\n');
+        }
+        foreach (var w in SlotStrings(mo.Writes)) sb.Append("  writes ").Append(w).Append('\n');
+        foreach (var t in SlotStrings(mo.Takes)) sb.Append("  takes ").Append(t).Append('\n');
     }
 
     /// <summary>The tests' question (EndToEnd's "// owners: shared|unique Name" lines): whether the key a name gives is Unique.

@@ -209,8 +209,9 @@ public static class Moves
         var before = new List<Node>();
         // (objects already dereferenced on the way here, in program order: a field read of one cannot fail its null check)
         var deref = new HashSet<Node>();
-        foreach (var n in load.Block.Code.TakeWhile(x => x != load).Append(load))
-            if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.A.Length > 0) deref.Add(n.A[0]);
+        void Deref(Node n) { if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.A.Length > 0) deref.Add(n.A[0]); }
+        foreach (var n in load.Block.Code) { if (n == load) break; Deref(n); }
+        Deref(load);
         foreach (var n in After(load))
         {
             if (n == store)
@@ -410,7 +411,9 @@ public static class Moves
                 if (!Break && Window(l, s2, isInit) is { } why) { Trace(ctx, l, "no take: " + why); continue; }
                 if (!PlainStore(ctx, s2)) { Trace(ctx, l, "no take: the overwrite is a group or part store"); continue; }
                 // (a store of the loaded value in the window must be plain too)
-                if (After(l).TakeWhile(n => n != s2).Any(n => n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == l && !PlainStore(ctx, n))) { Trace(ctx, l, "no take: a group or part store of the value"); continue; }
+                bool partStore = false;
+                foreach (var n in After(l)) { if (n == s2) break; if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == l && !PlainStore(ctx, n)) { partStore = true; break; } }
+                if (partStore) { Trace(ctx, l, "no take: a group or part store of the value"); continue; }
                 Trace(ctx, l, $"take, overwrite #{s2.Id}");
                 // (one take per overwrite)
                 if (r.ContainsValue(s2)) continue;
