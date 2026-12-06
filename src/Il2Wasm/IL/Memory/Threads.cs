@@ -36,9 +36,6 @@ public interface IThreadFacts
     HandoffOp HandoffAt(MethodDesc m, Node site);
     /// <summary>The clearing store of a take (HandoffAt == Take), which lowering drops: the exchange leaves null.</summary>
     Node? TakeClear(MethodDesc m, Node take);
-    /// <summary>SHIFT-3.md 2.4.2: the value's objects are never a part, an arena member or of a group-local type (piece counts' fact,
-    /// through <see cref="ThreadEscape.CountWithoutLoopHook"/>).</summary>
-    bool CountWithoutLoop(MethodDesc m, Node v);
     /// <summary>SHIFT-3.md 2.4.1: the lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
     bool MonitorLocal(MethodDesc m, Node lockArg);
     /// <summary>The node's site tokens (null: Top), for monitor's rule.</summary>
@@ -713,8 +710,6 @@ public sealed class ThreadEscape : IThreadFacts
     HashSet<int>? _sendable;
     /// <summary>The handoff proof of this solve (null: none made).</summary>
     Handoff? _handoff;
-    /// <summary>Piece counts' fact for <see cref="CountWithoutLoop"/> (SHIFT-3.md 2.4.2), set by lowering; null: false.</summary>
-    public static Func<MethodDesc, Node, bool>? CountWithoutLoopHook;
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, ThreadClass> _fieldClass = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, bool), ThreadClass> _elemClass = new();
 
@@ -810,8 +805,6 @@ public sealed class ThreadEscape : IThreadFacts
     public static Func<MethodDesc, Node, (MethodDesc Callee, Node Src)?>? InlineOriginHook;
 
     (MethodDesc, Node) Origin(MethodDesc m, Node n) => InlineOriginHook?.Invoke(m, n) is var (c, src) ? (c, src) : (m, n);
-
-    public bool CountWithoutLoop(MethodDesc m, Node v) => CountWithoutLoopHook?.Invoke(m, v) ?? false;
 
     /// <summary>Lock elision's whole-program condition (SHIFT-3.md 2.4.1, Lower/MonitorElision.cs): the lock argument of the
     /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or

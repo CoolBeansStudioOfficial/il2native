@@ -195,8 +195,6 @@ public sealed partial class IlCompiler
     void CheckThreadsSeen()
     {
         if (Solution != null && Solution.Threaded && !ThreadBuild) throw new ThreadsSeen();
-        // (piece counts' fact for IThreadFacts.CountWithoutLoop, read by the solve's other users through Memory/Threads.cs)
-        if (ThreadBuild && Solution != null) Il2Wasm.IL.Memory.ThreadEscape.CountWithoutLoopHook = CountWithoutLoopAt;
     }
 
     /// <summary>A runtime method of Il2Wasm.Runtime by its type and name.</summary>
@@ -1142,9 +1140,9 @@ public sealed partial class IlCompiler
     internal WasmFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new FuncType([ValType.I32], [ValType.I32]));
     internal WasmFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new FuncType([ValType.I32], []));
 
-    /// <summary>IThreadFacts.CountWithoutLoop (SHIFT-3.md 2.4.2; Memory/Threads.cs asks through ThreadEscape.CountWithoutLoopHook,
-    /// set after each round's solve): the value's exact types when the type sets know them, else its static type's cone,
-    /// hold no cycle-capable, part or part-list type.</summary>
+    /// <summary>Piece counts' fact (SHIFT-3.md 2.4.2), which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
+    /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
+    /// them, else its static type's cone, hold no cycle-capable, part or part-list type.</summary>
     internal bool CountWithoutLoopAt(MethodDesc m, Il2Wasm.IL.Ir.Node v)
     {
         // (an empty set is no evidence, t649's lesson: a shared canonical method's values have none; then the static type's cone)
