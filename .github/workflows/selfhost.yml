@@ -1,7 +1,9 @@
 # Self-hosting (SPEC 10, 13; docs/SELFHOST-IL.md): il2wasm compiles itself to WebAssembly, and the self-hosted module
 # compiles the sample programs to the same bytes as the .NET build (tools/selfhost-il.mjs). A heavy job: about 8.5 GB
 # of the compiler's heap and several times the desk's 7 minutes on a 4-core runner. Runs on push to main (a newer push
-# cancels it) and by hand on a branch: gh workflow run selfhost.yml --ref work/<task>
+# cancels it) and by hand on a branch: gh workflow run selfhost.yml --ref work/<task> [-f env="IL2WASM_IL_THREADS_TRACE=1 ..."]
+# [-f heap=0x380000000] [-f compile_only=true]. The compile's full output is the artifact selfhost-compile (for traces,
+# phases and the "N of M constructed types shared" line, which need more memory than a cloud container has).
 name: selfhost
 
 on:
@@ -9,6 +11,17 @@ on:
     branches: [main]
     paths-ignore: ['docs/**', '**/*.md', 'tests/**']
   workflow_dispatch:
+    inputs:
+      env:
+        description: extra environment for the self-compile, space-separated KEY=VALUE
+        default: ''
+      heap:
+        description: DOTNET_GCHeapHardLimit for the self-compile (the runner has 16 GB)
+        default: '0x300000000'
+      compile_only:
+        description: stop after the self-compile (skip the samples)
+        type: boolean
+        default: false
 
 concurrency:
   group: selfhost-${{ github.ref }}
@@ -28,13 +41,22 @@ jobs:
       - name: il2wasm compiles itself
         shell: bash
         env:
-          DOTNET_GCHeapHardLimit: '0x300000000'
+          DOTNET_GCHeapHardLimit: ${{ inputs.heap || '0x300000000' }}
+          EXTRA: ${{ inputs.env }}
         run: |
+          for kv in $EXTRA; do export "$kv"; done
           start=$(date +%s)
+          set -o pipefail
           dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
-            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework
+            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework 2>&1 | tee "$RUNNER_TEMP/compile.txt"
           echo "built in $(( $(date +%s) - start )) s, $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selfhost-compile
+          path: ${{ runner.temp }}/compile.txt
       - name: The self-hosted compiler against the .NET build
+        if: ${{ !inputs.compile_only }}
         shell: bash
         run: |
           node tools/selfhost-il.mjs --il2wasm "$RUNNER_TEMP/il2wasm.self.wasm" --times \
