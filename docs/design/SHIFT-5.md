@@ -419,6 +419,7 @@ Pieces, in order (each verified by the suites; on the self-compile once main's o
 | B7 `impl-5-cwt` | C2 | Memory/Groups.cs (shift 2's, lent) | c835-c839 | backlog ITEM |
 | B8 | C4's design (design-lead-5 104152): delegate targets per creation site (hook E's pseudo nodes), and Delegate._target read through the same facts | Memory/Groups.cs delegate hubs (shift 2's, lent by line), TypeSets.cs (queue) | c84x | impl-5-tags |
 | B9 | C3's address stores, as one class: field and element addresses get keys that escape only when the address goes where the solve can't follow (local keys' rule, extended); the two unproven stores listed apart | Memory/TypeSets.cs (queue) | c85x | after B8's design |
+| B13 | Immortal-instance classes (design-lead-5 133338, lead 133417): a marker on the runtime's own classes whose every instance is made immortal (RuntimeType first). The compiler proves at compile time that each allocation flows into Immortal(...) before publication (else a build error naming the site); then it emits (a) no counts for the type, (b) no cycle capability through it, (c) no atomics for it. Found under t800's trap: RuntimeType?[] tables were cycle-capable and RuntimeType values counted, against Type.Il2Wasm.cs's stale comment (the old compiler's IsImmortalType) | Upstream Boundary/Type.Il2Wasm.cs (marker), Memory/ classification | t686 | impl-5-b7 |
 
 B7's original row (CWT values, C2) is renamed B7-cwt. **B7 "O(1) type switches"** (lead 102648, top priority) is split:
 - B7a, impl-5-b7: Groups.cs EmitGroupsLate's arena Dispatch chains;
@@ -427,6 +428,14 @@ B7's original row (CWT values, C2) is renamed B7-cwt. **B7 "O(1) type switches"*
 The shared helper is Lower/IdSwitch.cs (design-lead-5 103047). It uses a br_table on the final id when the chain is long and
 dense, and the chain otherwise. Every body leaves, with `unreachable` after it in table mode. Spans above 65,520 keep the
 chain.
+- The rule: a table when ranges ≥ 6 and (span ≤ 8 × ranges or ranges ≥ 256).
+- The second clause (design-lead-5 120752) exists for the stubs over every type, object.GetHashCode and object.Equals:
+  587/572 cases over about 1,320 ranges with span 12,251. They stayed chains under the density rule alone, at 10.3% of
+  hello's run after B7a + B7b.
+- A chain of 256+ ranges is linear on every call, and its code is already the size of a table over the whole id space.
+- The rule is a function of the case list only, so it is deterministic and blind to any profile. Test t684.
+- B7a + B7b measured (impl-5-b7 120720): hello 152.3 s → 93.2 s (21.8x → 13.3x NativeAOT-LLVM); the arena bucket
+  73.6 s → 21.5 s.
 
 **The map of the split** (impl-5-tags 103311, measured on work/shift-5 0064e552 + B5a, self-compile round 1):
 - **Baseline:** largest component 11,585 of 11,730 capable types.
@@ -453,7 +462,19 @@ saturated by CustomAttributeTypedArgument._value, a C3 shape. B5a does not chang
     "exact-array element reads".
   - 4 are values the runtime makes from a type id: Rt.Borrow<object>(int) in InternalBox, Rt.Take<Array>(int) in
     InternalCreate. They are piece B11, "values made from a type id", typed from the RuntimeType values that can reach
-    the call (the TypeRoots shape), designed after B8 and B9a.
+    the call (the TypeRoots shape), designed after B8 and B9a. Draft: design-lead-5 120512.
+    - InternalBox's reference branch is only reached for reference types: Box returns early for them. Written as Box
+      writes it (Unsafe.As over the ref), it is typed by the ref's keys. If that frees its slots, it lands as B11a, test t685.
+    - The value branch makes boxes of value types with no reference fields. InternalCreate makes szarrays from the ArrayOf
+      table. Both are bounded sets, ruled once their sizes are measured against the cap.
+
+**B12, borrows across calls, is parked** (impl-5-b12 115625, baseline impl-5-b7 122932, self-compile of 0064e552 with
+IL2WASM_BORROW_STATS=1):
+- 244,034 counted loads, 122,313 borrowed (50.1%), 87,050 flipped.
+- Thread is the first reason of 85,568 of the flips (98.3%); RootDies 1,030; the rest under 300 each.
+- So the rule B12 needs exists (Borrows' proof 1 over CallEffects). What blocks it is proof 2 on a saturated thread line.
+- B12 adds no borrow code until the thread line moves (B9a, B11) and shift 3's token proof reaches work/shift-5 through
+  main (b3). c870/c871 hold the shape (backing fields read across calls, without and with a thread).
 
 **Where the self-hosted time goes** (impl-5-proof3 102613, the CPU profiles of hello):
 - memory management is 82% of the self-hosted run, against 30% (the GC) under NativeAOT-LLVM;
