@@ -163,7 +163,11 @@ A value descends Top → null → Typed T → Bottom, or Top → exact T → Typ
 gives `NonNull` or Bottom, never another typed T, so the hole only gains code (no helper, then `FormatHole.Of<T>`) until it
 is given up, and once given up it stays given up. The format string, the hole shapes, alignments and item formats are
 the IL's, not facts. The lowering as a whole holds while every hole's guard holds, so it is monotone too. When it is given
-up, `Concat8` and the `FormatHole.Of<T>` instances are the replacement's loss. A lowering that read no fact (string, null
+up, `Concat8` and the `FormatHole.Of<T>` instances are the replacement's loss. The lowered value can be more precise
+than the call's own result (all-constant pieces fold to a literal), so a contribution computed from it, such as the
+argument of a `Concat` in the first body, may rise when the lowering is given up. The check accepts that as a value rise
+downstream of a lost replacement (SHIFT-6.md 2.2; design-lead-6's DECISION 01:22): a cell is the meet of every
+contribution, so it never rises, and no dependency is lost. A lowering that read no fact (string, null
 and IL-boxed arguments only) never changes and reports nothing. The rounds read only settled facts and keep their
 behaviour: a hole whose value is null alone is not lowered there.
 
