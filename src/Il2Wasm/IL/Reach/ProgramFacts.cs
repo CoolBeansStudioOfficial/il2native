@@ -371,7 +371,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// rule the type flow names it by, which makes it a type the program can ask for): that type's Type object, as the runtime's
     /// lookup (TypeInfo.GetTypeByName) would give it; the call has no other effect when it finds the type, so it goes, and with it
     /// the runtime's parser when no other call needs it. Not for a name ignoring case (two types may differ only in case: the
-    /// runtime's table picks), nor for a by-ref or pointer type (no type object of its own here) or a generic instance (whose reflection data only the runtime's call makes), nor a name it finds nothing for
+    /// runtime's table picks), nor for a by-ref or pointer type (no type object of its own here), an array that is not a vector or a generic instance (whose reflection data only the runtime's call makes), nor a name it finds nothing for
     /// (null or a TypeLoadException: the runtime's call).</summary>
     static Val? GetTypeOfConstantName(MethodDesc m, Val[] args)
     {
@@ -388,6 +388,9 @@ public sealed class ProgramFacts : ISccpOracle
         // whose type object has no reflection data of its own here (its name, its arguments); the runtime's call makes it whole)
         static bool ContainsByRefOrPointer(TypeDesc t)
         {
+            // (an array that is not a vector too: its Type object is the one the runtime's array tables give (TypeInfo.MdArrays, a made array's),
+            // which a type the code only names is not: Type.GetType("Pear[,]") must be typeof(Pear).MakeArrayType(2))
+            if (t is Internal.TypeSystem.ArrayType { IsSzArray: false }) return true;
             if (t is Internal.TypeSystem.ParameterizedType p) return p.IsByRef || p.IsPointer || ContainsByRefOrPointer(p.ParameterType);
             return t.HasInstantiation;
         }

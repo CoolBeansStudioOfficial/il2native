@@ -180,6 +180,13 @@ public sealed partial class IlCompiler
         return false;
     }
 
+    static bool SameLocals(List<ValType> a, List<ValType> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
     /// <summary>The free of an object of type x by its destroy function.</summary>
     WasmFunction FreeFor(TypeDesc x) => _groups is { Any: true } g && g.SccOf(x) != 0 ? ArenaRt("FreeObjectArena") : Rt.Free;
 
@@ -226,11 +233,25 @@ public sealed partial class IlCompiler
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
             // (one case a type, by its final id: a br_table over the cycle-capable types, IdSwitch.cs, the chain of tests for
-            // a few; an id with no case goes on to the default, 0 for is_slot)
-            EmitIdSwitch(e, tid, per.Select(p => ((IReadOnlyCollection<int>)new[] { final(p.Key) }, (Action)(() =>
+            // a few; an id with no case goes on to the default, 0 for is_slot. The rank-generic templates whose functions came out the same
+            // (CanonicalArrays.cs) are one case, the one function called for all their ids)
+            var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>(per.Count);
+            var generic = new List<(WasmFunction fn, List<int> ids)>();
+            foreach (var (x, f) in per)
             {
-                e.Get(0); if (withOffset) e.Get(1); e.Call(p.Value); e.Op(WOp.Return);
-            }))).ToList(), fn.Name);
+                if (RankGeneric(x))
+                {
+                    bool joined = false;
+                    foreach (var (g, ids) in generic) if (SameBody(g.Body, f.Body) && SameLocals(g.Locals, f.Locals)) { ids.Add(final(x)); joined = true; break; }
+                    if (joined) continue;
+                    var gids = new List<int> { final(x) };
+                    generic.Add((f, gids));
+                    cases.Add((gids, () => { e.Get(0); if (withOffset) e.Get(1); e.Call(f); e.Op(WOp.Return); }));
+                    continue;
+                }
+                cases.Add((new[] { final(x) }, () => { e.Get(0); if (withOffset) e.Get(1); e.Call(f); e.Op(WOp.Return); }));
+            }
+            EmitIdSwitch(e, tid, cases, fn.Name);
             if (withOffset) e.I32(0);
         }
         Dispatch(_clearDisp, clear);
@@ -461,7 +482,7 @@ public sealed partial class IlCompiler
         if (UniversalArena(3, e, x, Groups)) return;
         if (x is ArrayType at)
         {
-            e.Get(0); e.Load(WOp.I32Load, 12); e.I32(Kinds.SizeOf(at.ElementType)); e.Op(WOp.I32Mul); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add);
+            e.Get(0); e.Load(WOp.I32Load, 12); e.I32(Kinds.SizeOf(at.ElementType)); e.Op(WOp.I32Mul); EmitDataOffset(e, at); e.Op(WOp.I32Add);
         }
         else e.I32(x.IsValueType ? IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(x)) : IlContext.InstanceSize((DefType)x));
     }
@@ -484,7 +505,7 @@ public sealed partial class IlCompiler
         {
             if (Kinds.Of(at.ElementType) == VK.Ref || Kinds.Counted(at.ElementType))
             {
-                e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false));
+                e.Get(0); EmitDataOffset(e, at); e.Op(WOp.I32Add); e.Get(0); e.Load(WOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false));
             }
             return;
         }
@@ -523,7 +544,7 @@ public sealed partial class IlCompiler
             if (!Kinds.Counted(et)) return;
             int es = Kinds.Of(et) == VK.Ref ? 4 : ((DefType)et).InstanceFieldSize.AsInt;
             int p = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
-            e.Get(0); e.I32(ArrayDataOffset(arr)); e.Op(WOp.I32Add); e.Set(p);
+            e.Get(0); EmitDataOffset(e, arr); e.Op(WOp.I32Add); e.Set(p);
             e.Get(p); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
             var exit = e.Block(); var top = e.Loop();
             e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(exit);
@@ -568,7 +589,7 @@ public sealed partial class IlCompiler
         {
             if (!g.IsInsideElements(x)) { EmitVisitDependents(e, x, g); return; }
             int i = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
-            e.Get(0); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Add); e.Set(i);
+            e.Get(0); EmitDataOffset(e, at); e.Op(WOp.I32Add); e.Set(i);
             int es = Kinds.Of(at.ElementType) == VK.Ref ? 4 : ((DefType)at.ElementType).InstanceFieldSize.AsInt;
             var leaves = Kinds.Of(at.ElementType) == VK.Ref ? [0] : ReferenceLeaves(at.ElementType).Select(l => l.Off).ToList();
             e.Get(i); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Set(end);
@@ -603,13 +624,13 @@ public sealed partial class IlCompiler
         if (x is ArrayType at)
         {
             if (!g.IsInsideElements(x)) { e.I32(0); return; }
-            e.Get(1); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32GeU);
+            e.Get(1); EmitDataOffset(e, at); e.Op(WOp.I32GeU);
             if (Kinds.Of(at.ElementType) != VK.Ref)
             {
                 // (the offset within its element is one of the struct's references)
                 int es = ((DefType)at.ElementType).InstanceFieldSize.AsInt, r = e.AddLocal(ValType.I32);
                 var leaves = ReferenceLeaves(at.ElementType);
-                e.Get(1); e.I32(ArrayDataOffset(at)); e.Op(WOp.I32Sub); e.I32(es); e.Op(WOp.I32RemU); e.Set(r);
+                e.Get(1); EmitDataOffset(e, at); e.Op(WOp.I32Sub); e.I32(es); e.Op(WOp.I32RemU); e.Set(r);
                 for (int k = 0; k < leaves.Count; k++) { e.Get(r); e.I32(leaves[k].Off); e.Op(WOp.I32Eq); if (k > 0) e.Op(WOp.I32Or); }
                 if (leaves.Count == 0) e.I32(0);
                 e.Op(WOp.I32And);
