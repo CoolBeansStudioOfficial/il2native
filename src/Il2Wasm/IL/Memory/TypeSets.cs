@@ -563,6 +563,10 @@ public sealed partial class ProgramSolution
             case Opc.Call when n.X is MethodDesc cm:
             {
                 if (RefSlotApi(cm) != null && k == 0) return true;
+                // (an address given to a delegate's Invoke: Invoke has no body, so no AddrParam carries the address on to the
+                // stores through it. Its targets are external methods, whose stores through a ref parameter go to Slot(T).
+                // The address escapes, so its field's readers see those stores)
+                if (cm.OwningType.IsDelegate && Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(cm)) return false;
                 if (!IsIntrinsic(m, cm)) return true;
                 if (cm.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && cm.GetName() is "As" or "AsRef" or "AreSame" or "IsNullRef") return true;
                 return IntrinsicSignatures.WritesThroughFirstRef(cm) && k == 0;
