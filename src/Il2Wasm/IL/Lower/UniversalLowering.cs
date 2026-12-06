@@ -658,7 +658,7 @@ sealed partial class FunctionLowering
     /// IL2WASM_NO_UNIVERSAL_ARRAYS is set; an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
     string? UniversalRefusal(TypeDesc u)
     {
-        bool made = !s_noUnivArrays;
+        bool made = !IlCompiler.s_noUnivArrays;
         bool Made(TypeDesc? e) => made && e == u;
         bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType) && !(at.IsSzArray && Made(at.ElementType));
         foreach (var b in _body.Blocks)
