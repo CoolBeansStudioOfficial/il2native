@@ -130,9 +130,10 @@ public sealed partial class IlCompiler
                     Internal.IL.ILOpcode.ldc_i4_m1 => -1,
                     Internal.IL.ILOpcode.ldc_i4_s => (sbyte)rd.ReadILByte(),
                     Internal.IL.ILOpcode.ldc_i4 => (int)rd.ReadILUInt32(),
-                    _ => int.MinValue,
+                    _ => 0,
                 };
-                if (c != int.MinValue) { lastConst = c; continue; }
+                // (int.MinValue itself, "no constant" here, is no rank either)
+                if (op is >= Internal.IL.ILOpcode.ldc_i4_m1 and <= Internal.IL.ILOpcode.ldc_i4) { lastConst = c; continue; }
                 if (op == Internal.IL.ILOpcode.newarr)
                 {
                     // (lengths as `new int[] { a, b, c }`: its size, when constant)
