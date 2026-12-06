@@ -81,6 +81,7 @@ public sealed partial class IlCompiler
     }
 
     WasmFunction? _destroyDone;
+    static readonly bool s_noDestroyCases = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_CASES") == "1";
     static readonly bool s_noDestroySwitch = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_SWITCH") == "1";
 
     /// <summary>A destruction that releases nothing and runs no finalizer (the weak handles' OnDestroy aside, as the
@@ -112,16 +113,23 @@ public sealed partial class IlCompiler
         var others = cases.Where(c => !c.leaf).ToList();
         void Table(List<(int id, bool leaf, Action body)> cs, Label? rest)
         {
+            // (one case per class of identical bodies, its ids all branching there: the exact instances of one generic
+            // type over reference arguments release and free alike, List<A> as List<B>; SameCases)
+            var bodies = new List<Action>(cs.Count);
+            foreach (var c in cs) bodies.Add(c.body);
+            var classOf = SameCases(e, bodies, out int classes);
+            var first = new int[classes];
+            for (int k = cs.Count - 1; k >= 0; k--) first[classOf[k]] = k;
             var dflt = e.Block();
-            var labels = new Label[cs.Count];
-            for (int k = cs.Count - 1; k >= 0; k--) labels[k] = e.Block();
+            var labels = new Label[classes];
+            for (int k = classes - 1; k >= 0; k--) labels[k] = e.Block();
             // (as far as the highest id with somewhere to go: a higher one takes the default)
             var targets = new Label[Math.Min(idCount, cs.Concat(rest != null ? others : []).Select(c => c.id).DefaultIfEmpty(-1).Max() + 1)];
             for (int k = 0; k < targets.Length; k++) targets[k] = dflt;
             if (rest != null) foreach (var c in others) targets[c.id] = rest;
-            for (int k = 0; k < cs.Count; k++) targets[cs[k].id] = labels[k];
+            for (int k = 0; k < cs.Count; k++) targets[cs[k].id] = labels[classOf[k]];
             e.Get(tid); e.BrTable(targets, dflt);
-            foreach (var (_, _, body) in cs) { e.End(); body(); }
+            for (int c = 0; c < classes; c++) { e.End(); cs[first[c]].body(); }
             e.End();
         }
         // (the leaves, and a type with no case: no depth count)
@@ -131,6 +139,52 @@ public sealed partial class IlCompiler
         e.End();
         EmitDestroyPrologue(e);
         Table(others, null);
+    }
+
+    /// <summary>The class of each case body (numbered in order of first appearance): bodies that emit the same
+    /// instructions are one class. Each body is emitted once to be compared, then taken back out (with the locals it
+    /// added); what it asks of the compiler on the way (the functions it calls) it asks again when emitted for real.
+    /// IL2WASM_NO_SHARE_INSTANCES=1 or IL2WASM_NO_DESTROY_CASES=1: a class per case, as before.</summary>
+    static int[] SameCases(Emitter e, List<Action> bodies, out int classes)
+    {
+        var cls = new int[bodies.Count];
+        if (s_noShareInstances || s_noDestroyCases) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
+        var fn = e.Fn;
+        var seen = new Dictionary<long, List<(int cls, Instr[] body, ValType[] locals)>>();
+        classes = 0;
+        for (int k = 0; k < bodies.Count; k++)
+        {
+            int at = fn.Body.Count, locals = fn.Locals.Count;
+            bodies[k]();
+            var body = fn.Body.GetRange(at, fn.Body.Count - at).ToArray();
+            var loc = fn.Locals.GetRange(locals, fn.Locals.Count - locals).ToArray();
+            fn.Body.RemoveRange(at, fn.Body.Count - at);
+            fn.Locals.RemoveRange(locals, fn.Locals.Count - locals);
+            long h = body.Length;
+            foreach (var ins in body) h = h * 31 + (int)ins.Op * 7 + ins.Imm;
+            if (!seen.TryGetValue(h, out var l)) seen[h] = l = [];
+            int found = -1;
+            foreach (var (c, b, lc) in l) if (SameBody(b, body) && lc.AsSpan().SequenceEqual(loc)) { found = c; break; }
+            if (found < 0) { found = classes++; l.Add((found, body, loc)); }
+            cls[k] = found;
+        }
+        return cls;
+    }
+
+    /// <summary>Two bodies of the same instructions (the same constants, callees, branches, positions and inlined
+    /// frames). Also DispatchCases'.</summary>
+    internal static bool SameBody(IReadOnlyList<Instr> a, IReadOnlyList<Instr> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i]; var y = b[i];
+            if (x.Op != y.Op || x.Imm != y.Imm || x.Imm2 != y.Imm2 || x.Pos != y.Pos || x.Inl != y.Inl) return false;
+            if (ReferenceEquals(x.Ref, y.Ref)) continue;
+            if (x.Ref is int[] xa && y.Ref is int[] ya) { if (!xa.AsSpan().SequenceEqual(ya)) return false; continue; }
+            if (x.Ref == null || !x.Ref.Equals(y.Ref)) return false;
+        }
+        return true;
     }
 
     /// <summary>A case of rt.destroy is done: the epilogue, and return.</summary>
