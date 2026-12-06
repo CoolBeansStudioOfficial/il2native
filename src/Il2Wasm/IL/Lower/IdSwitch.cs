@@ -17,10 +17,13 @@ namespace Il2Wasm.IL.Lower;
 // The meaning is the chain's by construction: the first case that lists an id owns it, as the chain's first match
 // does; an id no case owns, and any id outside the table, falls through past the switch to what follows, as past the
 // chain. A short chain stays a chain (a table must not cost small programs), and so does a sparse one (the table's
-// size is its span). IL2WASM_NO_ID_SWITCH=1: always the chain.
+// size is its span). IL2WASM_NO_ID_SWITCH=1: always the chain; IL2WASM_ID_SWITCH_ALWAYS=1: the table wherever it fits.
 public sealed partial class IlCompiler
 {
     static readonly bool s_noIdSwitch = Environment.GetEnvironmentVariable("IL2WASM_NO_ID_SWITCH") == "1";
+    /// <summary>IL2WASM_ID_SWITCH_ALWAYS=1: the table for every switch the size limit allows (a check that the small
+    /// programs' switches mean the same as tables; not a default).</summary>
+    static readonly bool s_idSwitchAlways = Environment.GetEnvironmentVariable("IL2WASM_ID_SWITCH_ALWAYS") == "1";
 
     /// <summary>A table is used from this many id ranges in all (fewer: the chain, at most this many compares).</summary>
     const int IdSwitchMinRanges = 6;
@@ -33,12 +36,15 @@ public sealed partial class IlCompiler
 
     /// <summary>The same as <c>foreach case: if (tid is one of Ids) Body();</c>, then on to what follows. Each Body leaves
     /// (a return or a trap) and never falls through, as the chains' bodies already do.</summary>
-    internal static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null)
+    internal static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null);
+
+    /// <summary>force: true, the table wherever it fits; false, the chain; null, by the rule (IdSwitchProbe's modes).</summary>
+    static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what, bool? force)
     {
         // the first case that lists an id owns it
         var owner = new Dictionary<int, int>();
         for (int k = 0; k < cases.Count; k++) foreach (var id in cases[k].Ids) owner.TryAdd(id, k);
-        bool table = !s_noIdSwitch && owner.Count > 0 && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span);
+        bool table = owner.Count > 0 && (force ?? !s_noIdSwitch) && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span, force == true);
         if (s_idSwitchTrace)
         {
             IdSwitchRanges(cases, out ranges); span = owner.Count == 0 ? 0 : (long)owner.Keys.Max() - owner.Keys.Min() + 1;
@@ -67,11 +73,12 @@ public sealed partial class IlCompiler
 
     /// <summary>Whether a table pays: enough ranges of consecutive ids for the chain to be long, and a span not much
     /// larger than they are.</summary>
-    static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges, out long span)
+    static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges, out long span, bool always = false)
     {
         IdSwitchRanges(cases, out ranges);
         span = (long)owned.Max() - owned.Min() + 1;
-        return ranges >= IdSwitchMinRanges && span <= (long)IdSwitchSpanPerRange * ranges && span <= IdSwitchMaxTargets;
+        if (span > IdSwitchMaxTargets) return false;
+        return always || s_idSwitchAlways || ranges >= IdSwitchMinRanges && span <= (long)IdSwitchSpanPerRange * ranges;
     }
 
     /// <summary>The chain's tests: the ranges of consecutive ids EmitIdTest compares, over every case.</summary>
@@ -87,19 +94,19 @@ public sealed partial class IlCompiler
 
     /// <summary>For the suite's check (IdSwitchChecks): a module of one exported function (id) -> case number, or -1
     /// past the switch, per named list of cases; whether each took the table.</summary>
-    public static byte[] IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases)> switches, out bool[] tables)
+    public static byte[] IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases, bool? Force)> switches, out bool[] tables)
     {
         var m = new WasmModule();
         tables = new bool[switches.Count];
         for (int s = 0; s < switches.Count; s++)
         {
-            var (name, cs) = switches[s];
+            var (name, cs, force) = switches[s];
             var f = m.AddFunction(name, new FuncType([ValType.I32], [ValType.I32]));
             f.Exports.Add(name);
             var e = new Emitter(f);
             var list = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
             for (int k = 0; k < cs.Length; k++) { int kk = k; list.Add((cs[k], () => { e.I32(kk); e.Op(WOp.Return); })); }
-            EmitIdSwitch(e, 0, list);
+            EmitIdSwitch(e, 0, list, null, force);
             e.I32(-1);
             tables[s] = f.Body.Any(i => i.Op == WOp.BrTable);
         }

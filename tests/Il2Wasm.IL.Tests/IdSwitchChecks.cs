@@ -14,10 +14,16 @@ static class IdSwitchChecks
         c.Section("id switch: a br_table on the type id, the chain's meaning");
         int[][] longCases = [[3, 4, 5], [5, 6, 7, 8, 9, 10, 11, 12], [14, 16, 18, 20], [2], [22, 4], [24, 14], [30, 31]];
         int[][] shortCases = [[3, 4], [4, 9]];
-        var bytes = IlCompiler.IdSwitchProbe([("long", longCases), ("short", shortCases)], out var tables);
-        bool tableLong = tables[0], tableShort = tables[1];
-        c.True("a long chain becomes a br_table", tableLong);
-        c.True("a short one stays the chain", !tableShort);
+        // (the rule's choice, and each form forced: every one must give the chain's answers)
+        (string Name, int[][] Cases, bool? Force)[] sw = [("long", longCases, null), ("short", shortCases, null),
+            ("long_chain", longCases, false), ("long_table", longCases, true), ("short_table", shortCases, true)];
+        var bytes = IlCompiler.IdSwitchProbe(sw, out var tables);
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_ID_SWITCH") != "1" && Environment.GetEnvironmentVariable("IL2WASM_ID_SWITCH_ALWAYS") != "1")
+        {
+            c.True("by the rule, a long chain becomes a br_table", tables[0]);
+            c.True("by the rule, a short one stays the chain", !tables[1]);
+        }
+        c.True("forced, the chain is a chain and the tables are tables", !tables[2] && tables[3] && tables[4]);
         var file = Path.Combine(Build.Dir, "idswitch.wasm");
         Directory.CreateDirectory(Build.Dir);
         File.WriteAllBytes(file, bytes);
@@ -25,21 +31,20 @@ static class IdSwitchChecks
             const fs = require('fs');
             const mem = new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: true });
             const instance = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1])), { env: { memory: mem } });
-            const out = [];
-            for (const f of ['long', 'short']) { const r = []; for (let i = 0; i <= 40; i++) r.push(instance.exports[f](i)); out.push(r.join(',')); }
-            out.push(instance.exports.long(-1), instance.exports.long(0x7fffffff));
-            console.log(out.join('\n'));
+            for (const f of process.argv.slice(2)) {
+              const r = []; for (let i = 0; i <= 40; i++) r.push(instance.exports[f](i));
+              console.log(f + ' ' + r.join(',') + ' ' + instance.exports[f](-1) + ' ' + instance.exports[f](0x7fffffff));
+            }
             """;
-        var psi = new ProcessStartInfo("node", ["-e", js, file]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("node", ["-e", js, file, .. sw.Select(x => x.Name)]) { RedirectStandardOutput = true, RedirectStandardError = true };
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEnd(); var stderr = p.StandardError.ReadToEnd();
         p.WaitForExit();
         var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        if (p.ExitCode != 0 || lines.Length < 4) { c.True("the module runs: " + stderr.Trim(), false); return; }
-        c.Eq("every id 0-40 takes the chain's first match (overlaps: 5 -> case 0, 4 -> case 0, 14 -> case 2)", lines[0], Expected(longCases));
-        c.Eq("the short switch, the same", lines[1], Expected(shortCases));
-        c.Eq("an id below every case (-1, unsigned past the table) falls through", lines[2], "-1");
-        c.Eq("an id far above the table falls through", lines[3], "-1");
+        if (p.ExitCode != 0 || lines.Length != sw.Length) { c.True("the module runs: " + stderr.Trim(), false); return; }
+        for (int k = 0; k < sw.Length; k++)
+            c.Eq($"{sw[k].Name}: ids 0-40 take the chain's first match (overlaps: 4 and 5 -> case 0, 14 -> case 2), -1 and 2^31-1 fall through",
+                lines[k], $"{sw[k].Name} {Expected(sw[k].Cases)} -1 -1");
     }
 
     /// <summary>The chain's answer: the first case that lists the id.</summary>
