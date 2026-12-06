@@ -160,7 +160,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         {
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
-            Unknown(c, sink);
+            // (a helper the first import's propagation saw called has its arguments met there (ArgMeets): the first body has
+            // fewer facts, so those arguments are the same or weaker, which is sound; one only the final import has (format
+            // lowering under facts) has none: unknown. Refines DECISION 23:44 item 2, approved 00:13.)
+            if (!s.Direct.Contains(c)) Unknown(c, sink);
         }
         foreach (var c in s.Calls)
         {
@@ -183,6 +186,15 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (the facts: what ProgramFacts.Merge records, as contributions to the cells)
         foreach (var (c, args) in s.ArgMeets)
             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
+        // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
+        // ProgramFacts.Merge's native facts, on in the engine)
+        if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
+            foreach (var (c, args) in s.ArgMeets)
+                if (ProgramFacts.Opaque(c) && native(c) is { } nt && !ProgramFacts.Opaque(nt) && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
+                {
+                    sink.Static(new MethodNode(nt), "native server of " + c);
+                    for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', nt, i), args[i]);
+                }
         foreach (var (f, v, address) in s.FieldStores) sink.Contribute(new Cell('f', f), address ? Val.Bottom : v);
         foreach (var f in s.StaticsWritten)
         {

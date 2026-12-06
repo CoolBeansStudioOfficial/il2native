@@ -231,7 +231,8 @@ public sealed class RoundFacts
             if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o))) return Val.Exact(o);
             return Val.NonNull;
         }
-        if (NoConstantArgs || RuntimeOwned(m)) return Val.Bottom;
+        // (a native server's arguments are the P/Invoke calls' (MethodSource contributes them), as ProgramFacts.Close's rule with native facts)
+        if (NoConstantArgs || RuntimeOwned(m) && !(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Wasm.Runtime.Natives" && !ProgramFacts.NoNativeFactsAtAll)) return Val.Bottom;
         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
         return v.Arg(m, i);
     }
