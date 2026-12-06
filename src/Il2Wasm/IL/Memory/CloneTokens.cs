@@ -185,6 +185,7 @@ public sealed partial class ProgramSolution
         // (the empty arrays: a NewArr of constant length 0 has no element to read)
         foreach (var ((m, id), tok) in _tokSite)
             if (HeldBody(m) is { } b && NodeById(b, id) is { Op: Opc.NewArr } na && na.A.Length > 0 && na.A[0].Op == Opc.Const && na.A[0].I == 0) _emptyArrayTokens.Add(tok);
+        PredictOffs();
         if (s_cloneTrace) Console.Error.WriteLine($"clones: {_clones.Count} clones of {_freshCalls.Count} fresh calls, {_clones.Sum(c => c.Sigma.Count)} member tokens, {_shapes.Count(kv => kv.Value != null)} shapes");
         return true;
     }
@@ -621,6 +622,87 @@ public sealed partial class ProgramSolution
         foreach (int a in AliasesOf(st, kid)) { if (acc == null) break; acc = Join(acc, Get(new Var(VarKind.Site, null, CloneWild, st.Vars[a].Key))); }
         set = acc;
         return true;
+    }
+
+    // ---- the prediction (before the solve)
+
+    /// <summary>The clones the audit would surely turn off, found from the bodies before the first solve, so the solve need not
+    /// run twice for them: the caller hands the root, by a direct flow (locals, phis, Unsafe.As, the parameters of direct calls
+    /// the solve sees into), to one of the audit's rules over roots: an element's or field's address, a conversion, an intrinsic
+    /// giving an address or a native int, the array model. Each such flow puts the root's token in the operand in any solve,
+    /// so the audit would fire there; what the prediction misses, the audit still finds.</summary>
+    void PredictOffs()
+    {
+        var memo = new Dictionary<(MethodDesc, int), bool>();
+        foreach (var c in _clones)
+        {
+            if (c.Off || HeldBody(c.Caller) is not { } body) continue;
+            if (FlowsToAddress(c.Caller, body, c.Call, 0, memo) is { } why)
+            {
+                c.Off = true; c.Why = "predicted: " + why;
+                ClonesOff.Add(OffKey(c));
+                if (s_cloneTrace) Console.Error.WriteLine("clones: off before the solve: " + c.Callee + " in " + c.Caller + ": " + why);
+            }
+        }
+    }
+
+    /// <summary>Where the value reaches one of the audit's rules over roots by a direct flow in m, or null.</summary>
+    string? FlowsToAddress(MethodDesc m, Body body, Node v, int depth, Dictionary<(MethodDesc, int), bool> memo)
+    {
+        if (IsArrayResize(m)) return null;
+        var users = UsersOf(m, body);
+        var seen = new HashSet<Node>();
+        var work = new Stack<Node>();
+        work.Push(v);
+        while (work.Count > 0)
+        {
+            var x = work.Pop();
+            if (!seen.Add(x) || !users.TryGetValue(x, out var us)) continue;
+            foreach (var u in us)
+            {
+                switch (u.Op)
+                {
+                    case Opc.LdElemA or Opc.LdFldA when u.A[0] == x: return u.Op + " " + u.X + " in " + m;
+                    case Opc.Conv when u.A[0] == x && x.Kind == VK.Ref: return "Conv in " + m;
+                    case Opc.Phi: work.Push(u); break;
+                    case Opc.VarSt when u.A.Length > 0 && u.A[^1] == x:
+                        foreach (var b in body.Blocks) foreach (var ld in b.Code) if (ld.Op == Opc.VarLd && ld.I == u.I) work.Push(ld);
+                        break;
+                    case Opc.Call or Opc.NewObj when u.X is MethodDesc cm:
+                    {
+                        if (u.Op == Opc.Call && ArraysApi(cm) is "get" or "set" && u.A[0] == x && !InCopySlow(m)) return "the array model at " + cm + " in " + m;
+                        if (u.Op == Opc.Call && ArrayCopyOperands(m, cm, u) is { } ops && (ops.Src == x || ops.Dst == x)) return "Array.Copy at " + cm + " in " + m;
+                        if (u.Op == Opc.Call && IsIntrinsic(m, cm))
+                        {
+                            if (cm.GetName() == "As" && cm.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && u.A.Length == 1) { work.Push(u); break; }
+                            if (u.Type is ByRefType or PointerType || u.Kind is not (VK.Ref or VK.Void) && u.Type is { IsPrimitive: true } pt && pt.Category is TypeFlags.IntPtr or TypeFlags.UIntPtr) return "the intrinsic " + cm + " in " + m;
+                            break;
+                        }
+                        if (u.Op == Opc.Call && (CallKind)u.Sub != CallKind.Direct) break;
+                        var target = u.Op == Opc.NewObj ? _host.ConstructorTarget(cm) : cm;
+                        int skip = u.Op == Opc.NewObj && target == cm ? 1 : 0;
+                        if (depth >= ShapeDepth || !Covers(target) || HeldBody(target) is not { } tb) break;
+                        for (int i = 0; i < u.A.Length; i++)
+                        {
+                            if (u.A[i] != x) continue;
+                            int p = i + skip;
+                            if (!memo.TryGetValue((target, p), out bool hit))
+                            {
+                                memo[(target, p)] = false; // (a recursion through this parameter: no flow found yet)
+                                hit = false;
+                                foreach (var b in tb.Blocks)
+                                    foreach (var a in b.Code)
+                                        if (!hit && a.Op == Opc.Arg && (int)a.I == p && FlowsToAddress(target, tb, a, depth + 1, memo) != null) hit = true;
+                                memo[(target, p)] = hit;
+                            }
+                            if (hit) return "the parameter " + p + " of " + target + ", from " + m;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     // ---- the audit (after the solve)
