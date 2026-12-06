@@ -18,6 +18,12 @@ namespace Il2Wasm.IL.Lower;
 /// site is elided only when every token of its argument is Local and every Monitor site whose argument holds one of
 /// those tokens holds only Local tokens (a whole-program condition over the sites, not a per-site one).
 ///
+/// Finalizers (SPEC 4.4): a finalizer runs inline on the thread whose release freed its object, so it shares that thread's
+/// local table, while the shared table records it as the finalizer thread (FinalizerThread.MonitorOwner). The local table
+/// keeps no owner: a finalizer would re-enter a local lock the code it interrupted holds, where .NET's finalizer thread
+/// would block. So no site inside a finalizer, or inside what one may call, is elided, unless the local table records the
+/// MonitorOwner identity per entry.
+///
 /// Until piece handoff lands (IThreadFacts.MonitorLocal and the per-token classes) this answers false everywhere, and
 /// the elided path is unreachable code that the importer keeps but nothing runs.
 /// IL2WASM_EXPERIMENT_MONITOR_LOCAL=1 (a measurement and the elided path's test, unsound in general): every site of the
