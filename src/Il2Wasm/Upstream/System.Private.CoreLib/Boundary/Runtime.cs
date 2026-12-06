@@ -1671,10 +1671,9 @@ namespace Il2Wasm.Runtime
                 {
                     int pg = e & ~7;
                     if (pg != a) { a += Granule; continue; }
-                    int fl = Mem.LoadI32(pg + 20), c = fl >> 1, size = c << 2;
-                    int used = k == 1 ? Mem.LoadI32(pg + 16) : Mem.LoadI32(pg + 16) >> 1;
-                    if (size == 0 || (k == 1 && used == -1) || (uint)c >= Classes) { a += PageSize; continue; }
-                    int bump = k == 1 ? 0 : Mem.LoadI32(pg + 12), last = bump != 0 ? bump : pg + PageSize;
+                    int size = MsPageBlockSize(pg, k);
+                    if (size == 0) { a += PageSize; continue; }
+                    int last = MsPageEnd(pg, k);
                     for (int b = pg + PageHead; b + size <= last; b += size) MsEachObject(mode, name, level, b, size);
                     a += PageSize;
                 }
@@ -1817,10 +1816,46 @@ namespace Il2Wasm.Runtime
             RuntimeUnlock();
         }
 
+        /// <summary>The size of the blocks of a page (map kind 1 or 4), or 0 when the page holds none: one on the empty list that
+        /// MsWalk told (its count of blocks in use set to -1), or one whose header is no size class. A page on the empty list keeps
+        /// what its memory held before, header too, until it is taken (a page of a chunk never used is cut from a freed run, a
+        /// large array's bytes, say), so its size word may be any number. The one rule for the report's walk (MsEach) and its
+        /// mark pass (MsBlockOf, MsBlockSize), which follows any word that looks like an address.</summary>
+        static int MsPageBlockSize(int pg, int k)
+        {
+            int c = Mem.LoadI32(pg + 20) >> 1;
+            int used = k == 1 ? Mem.LoadI32(pg + 16) : Mem.LoadI32(pg + 16) >> 1;
+            if (c == 0 || (k == 1 && used == -1) || (uint)c >= Classes) return 0;
+            return c << 2;
+        }
+
+        /// <summary>Where a page's blocks end: a thread's own page ([12], kind 4) is cut in order, so none is at or above its next
+        /// block (without threads [12] is no block: what PageAlloc saw in use when it passed the page over).</summary>
+        static int MsPageEnd(int pg, int k)
+        {
+            int bump = k == 1 ? 0 : Mem.LoadI32(pg + 12);
+            return bump != 0 ? bump : pg + PageSize;
+        }
+
+        /// <summary>The block a word the mark pass follows points into, or 0. BlockOf trusts its address to be in a block; the pass
+        /// reads every word (a number, a word left in freed memory), so here a page that holds no blocks, or the part of one past
+        /// its last block, gives none, and a block is never read past its page.</summary>
+        static int MsBlockOf(int v)
+        {
+            if ((uint)v >= (uint)s_top || (uint)v < (uint)s_runLo) return 0;
+            int e = MapGet(v), k = e & 7;
+            if (k == 2) return e & ~7;
+            if (k != 1 && k != 4) return 0;
+            int pg = e & ~7, size = MsPageBlockSize(pg, k), off = v - pg - PageHead;
+            if (size == 0 || off < 0) return 0;
+            int b = pg + PageHead + off / size * size;
+            return b + size <= MsPageEnd(pg, k) ? b : 0;
+        }
+
         static int MsBlockSize(int b)
         {
             int e = MapGet(b), k = e & 7;
-            if (k == 1 || k == 4) return (Mem.LoadI32((e & ~7) + 20) >> 1) << 2;
+            if (k == 1 || k == 4) return MsPageBlockSize(e & ~7, k);
             if (k == 2) { int n = 0; while ((uint)(b + (n << GShift)) < (uint)s_top && MapGet(b + (n << GShift)) == e) n++; return n << GShift; }
             return 0;
         }
@@ -1828,7 +1863,7 @@ namespace Il2Wasm.Runtime
         static void MsMark(int v)
         {
             if ((uint)v >= (uint)s_top || (uint)v < (uint)s_runLo) return;
-            int b = BlockOf(v);
+            int b = MsBlockOf(v);
             if (b == 0 || b == s_rbm - 8 || b == s_rstack - 8) return;
             int bit = (b - s_runLo) >> 2;
             int at = s_rbm + ((bit >> 5) << 2), w = Mem.LoadI32(at), mask = 1 << (bit & 31);
