@@ -24,16 +24,19 @@ static class ReflectChecks
 {
     sealed record Reached(Result R, IlContext Ctx);
 
-    /// <summary>A FrameworkPrograms program reached by the engine (with the reflect piece's sources), the check logging.</summary>
+    /// <summary>A FrameworkPrograms program reached by the engine (with the reflect piece's sources), the check logging. Compiled under
+    /// its own assembly name (name + "_reflect"): the fw group compiles the program under its name in this process's directory, and
+    /// this group keeps its assembly loaded.</summary>
     static Reached Reach(string fw, string name, string? asName = null)
     {
+        asName ??= name + "_reflect";
         var src = File.ReadAllText(Build.Here("FrameworkPrograms/" + name + ".cs"));
         var refs = Directory.GetFiles(fw, "*.dll");
-        var dll = Build.Compile(asName ?? name, [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        var dll = Build.Compile(asName, [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
-        var entry = ctx.Load(asName ?? name).EntryPoint!;
+        var entry = ctx.Load(asName).EntryPoint!;
         var comp = new IlCompiler(ctx);
         if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
         var h = (IDataflowHost)comp;
@@ -121,7 +124,7 @@ static class ReflectChecks
         {
             var x = Reach(fw, "f797_make_generic_type_flow", "f797_again");
             var sw = new StringWriter(); x.R.WriteGraph(sw);
-            c.True("799 the same program gives the same graph twice", sw.ToString().Replace("[f797_again]", "[f797_make_generic_type_flow]") == graph1);
+            c.True("799 the same program gives the same graph twice", sw.ToString().Replace("[f797_again]", "[f797_make_generic_type_flow_reflect]") == graph1);
         }
     }
 }
