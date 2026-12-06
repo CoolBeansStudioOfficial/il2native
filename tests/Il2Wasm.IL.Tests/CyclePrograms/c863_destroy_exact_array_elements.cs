@@ -14,7 +14,7 @@ sealed class Box { public Item Item = new Item("first"); public Names? Names; }
 static class Program
 {
     // (an object[] holding a finalizable object: a reference array's elements, which a string[]'s must not join)
-    static object[] s_others = new object[4];
+    static object[]? s_others = new object[4];
 
     static int Use(Box b, int n)
     {
@@ -25,7 +25,7 @@ static class Program
 
     static void Main()
     {
-        for (int i = 0; i < 4; i++) s_others[i] = i % 2 == 0 ? new Fin(i) : "s" + i;
+        for (int i = 0; i < 4; i++) s_others![i] = i % 2 == 0 ? new Fin(i) : "s" + i;
         var b = new Box();
         long sum = 0;
         for (int i = 1; i < 40; i++)
@@ -35,6 +35,11 @@ static class Program
         }
         Console.WriteLine(sum);
         Console.WriteLine(b.Item.Label);
-        Console.WriteLine(((Fin)s_others[2]).Id);
+        Console.WriteLine(((Fin)s_others![2]).Id);
+        // (the Fins go now, so none is left at the end)
+        s_others = null;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Console.WriteLine(Fin.Ran);
     }
 }

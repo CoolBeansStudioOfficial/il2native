@@ -92,7 +92,10 @@ public sealed partial class ProgramSolution
     /// ArrayTypeMismatchException), but a store through its data does not: Unsafe.Add(ref
     /// MemoryMarshal.GetArrayDataReference(view), i) = u writes Elem(U), and the e[] then holds a U that is no e (c865). Any
     /// other wider view is one a covariant store writes, which stelem checks: kept to e. A store through an element's own
-    /// reference (Unsafe.As&lt;E, U&gt;(ref a[i]) = u) writes Elem(e) itself, which no read filters (c866).
+    /// reference (Unsafe.As&lt;E, U&gt;(ref a[i]) = u) writes Elem(e) itself, which no read filters (c866). Raw data read as a
+    /// reference (Unsafe.As&lt;byte, U&gt;(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference((Array)a), n)) = u, c867)
+    /// writes Slot(U) through an address the solve cannot place: once the program reads a primitive's or a pointer's memory
+    /// as a U, a Slot(U) view is not kept to e either.
     /// IL2WASM_NO_ARRAY_VIEWS=1: no view is (every view kept to e, as before).</summary>
     bool ReinterpretedView(TypeDesc e, MemKey k)
     {
@@ -101,7 +104,16 @@ public sealed partial class ProgramSolution
         if (views.Count == 0) return false;
         var ea = e.Context.GetArrayType(e);
         foreach (var (from, view) in views)
-            if (view == u && (ea.CanCastTo(from) || from.CanCastTo(ea))) return true;
+        {
+            // (a canonical view or source, from shared generic code such as SharedArrayPool's Unsafe.As<T[]>(o) summarized
+            // once for its __Canon form, stands for every instantiation the code runs for: it matches any U, and any e[])
+            bool canonView = view.IsCanonicalSubtype(CanonicalFormKind.Any), canonFrom = from.IsCanonicalSubtype(CanonicalFormKind.Any);
+            if (view != u && !canonView) continue;
+            if (canonFrom) return true;
+            // (raw data read as a U reference: any array's element can be under it, through a Slot)
+            if (from.IsPrimitive || from.IsPointer) { if (k.Kind == KeyKind.Slot) return true; continue; }
+            if (ea.CanCastTo(from) || from.CanCastTo(ea)) return true;
+        }
         return false;
     }
     static readonly bool s_noArrayViews = Environment.GetEnvironmentVariable("IL2WASM_NO_ARRAY_VIEWS") == "1";
@@ -116,6 +128,9 @@ public sealed partial class ProgramSolution
             if (Summary(m) is { } su)
                 foreach (var (from, to) in su.AliasedPairs)
                 {
+                    // (raw data, a primitive's or a pointer's, read as a reference: As<byte, U>(ref b); not a struct of references,
+                    // InlineArray2<object>, whose references are its own storage, never an array's)
+                    if ((from.IsPrimitive || from.IsPointer) && !to.IsValueType && !to.IsPointer && !to.IsByRef) { if (seen.Add((from, to))) list.Add((from, to)); continue; }
                     if (to is not ArrayType { IsSzArray: true } at || at.ElementType.IsValueType || at.ElementType.IsPointer || at.ElementType.IsByRef) continue;
                     // (an array of the same type is no view)
                     if (from == to) continue;
