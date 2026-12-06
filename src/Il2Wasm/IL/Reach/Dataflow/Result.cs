@@ -33,6 +33,8 @@ public sealed class Result : IFactView
 
     /// <summary>The nodes the check found not monotone (IL2WASM_DATAFLOW_CHECK=log), in the order found.</summary>
     public IReadOnlyList<string> NotMonotone => _e.ViolationsOf;
+    /// <summary>The value or type contributions the check accepted rising downstream of a lost replacement (SHIFT-6.md 2.2).</summary>
+    public int ValueRises => _e.ValueRises;
 
     /// <summary>A node's id (its first-mark order), or -1.</summary>
     public int IdOf(DepNode n) => _e.IdOf(n);

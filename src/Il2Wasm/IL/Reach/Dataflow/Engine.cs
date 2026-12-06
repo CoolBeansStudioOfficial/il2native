@@ -102,6 +102,9 @@ public sealed class Engine
     // the queue: node ids to process; a node is in it at most once
     readonly SortedSet<int> _queue = new();
     public int Processed, Redone, Batches, Resumes, Cutoffs, Violations;
+    /// <summary>The value or type contributions that rose downstream of a lost replacement, accepted (DECISION shift-6-core
+    /// 01:22, SHIFT-6.md 2.2 "value rises"): counted, and listed under CheckLog.</summary>
+    public int ValueRises;
     /// <summary>The nodes the check found not monotone (CheckLog), each once, in the order found.</summary>
     public readonly List<string> ViolationsOf = [];
     readonly HashSet<int> _violators = [];
@@ -282,6 +285,10 @@ public sealed class Engine
             }
         }
         _depsOf[id] = deps;
+        // (a value rise downstream of a lost replacement: in a processing that lost a replacement after a changed read, a
+        // value or type contribution may rise; a cell is the meet of all its contributions, so it cannot. Never a lost
+        // dependency. DECISION shift-6-core 01:22.)
+        bool lostReplacement = replacedBefore != null && replacedBefore.Any(d => !deps.Contains(d)) && ReadChanged(id);
         if (!_contribOf!.TryGetValue(id, out var prev)) _contribOf[id] = prev = new();
         foreach (var (c, v) in contribs)
         {
@@ -293,6 +300,12 @@ public sealed class Engine
                 // (and a callee's argument cells when one of its calls folded (ruling C: the node read its return, not Top): the
                 // meet of the calls that are left can be narrower. To rule on, shift-6-core 01:2x; f178.)
                 if (!weaker && c.Kind == 'a' && (c.Key is Internal.TypeSystem.MethodDesc fm ? Folded(id, new MethodNode(fm)) : c.Key is string fk && Folded(id, new KeyNode(fk)))) { prev[c] = v; continue; }
+                if (!weaker && lostReplacement)
+                {
+                    ValueRises++;
+                    if (_o.CheckLog && _o.CheckPrint) Console.Error.WriteLine($"dataflow check: {n}: value rise downstream of a lost replacement: {c} went from {pv} to {v}");
+                    prev[c] = v; continue;
+                }
                 if (!weaker) { Violation(id, $"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)"); continue; }
             }
             prev[c] = v;

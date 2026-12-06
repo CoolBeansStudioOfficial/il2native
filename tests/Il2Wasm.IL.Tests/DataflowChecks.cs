@@ -183,6 +183,14 @@ static class DataflowChecks
             var f07Rel = System.IO.Path.Combine("tests", "Il2Wasm.IL.Tests", "FrameworkPrograms", "f07_boxed_structs.cs");
             var f07 = System.IO.File.ReadAllText(System.IO.File.Exists(f07Rel) ? f07Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f07Rel));
             var r755e = OnFramework("df755e", f07);
+            // (759: a value rise downstream of a lost replacement. f750's format hole holds a boxed int at first, so the format
+            // lowering takes string.Format to Concat8, whose "" reaches the Concat after it; once a Point is stored the lowering
+            // is given up and Format, its return still Top, comes back. The check accepts the rise and counts it: no node not
+            // monotone. The program's output against .NET is f750 in the end-to-end group.)
+            var f750Rel = System.IO.Path.Combine("tests", "Il2Wasm.IL.Tests", "FrameworkPrograms", "f750_format_hole_falls.cs");
+            var r759v = OnFramework("df759v", System.IO.File.ReadAllText(System.IO.File.Exists(f750Rel) ? f750Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f750Rel)));
+            c.True("759 a value rise downstream of a lost replacement is accepted and counted, not a node not monotone",
+                r759v.ValueRises > 0 && r759v.NotMonotone.Count == 0);
             var set = r755e.NodesOf<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Set" && n.Method.OwningType.ToString()!.Contains("ManualResetEventSlim") && n.Method.Signature.Length == 1);
             c.True("755 a marked instance method no way in passes a receiver to is not imported, and what it would call is not marked",
                 set != null && r755e.NoReceiver(set.Method) && !r755e.NodesOf<MethodNode>().Any(n => n.Method.GetName() == "TryEnterSlow"));
