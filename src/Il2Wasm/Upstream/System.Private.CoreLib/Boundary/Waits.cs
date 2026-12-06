@@ -61,16 +61,15 @@ namespace Il2Wasm.Runtime
         /// do a little work (a queue's producer and consumer) then costs no sleep and no wake, which are system calls.</summary>
         public const int SpinLooks = 40000;
 
-        /// <summary>Waits until the word (a waiter's own, 0 at first) is not 0, at most ns nanoseconds (-1: no limit): it
-        /// looks a while, then marks the word asleep (2) and sleeps, so the hand-over wakes it only then (Hand). True when
-        /// handed (1, or 3: Monitor's exit made this thread the owner, which it does only to a waiter still looking),
-        /// false when the time is up (the word may say 2 then: anything but 1 or 3 is not handed).</summary>
+        /// <summary>Waits until the word (a waiter's own, 0 at first) is 1, at most ns nanoseconds (-1: no limit): it looks
+        /// a while, then marks the word asleep (2) and sleeps, so the hand-over wakes it only then (Hand). True when
+        /// handed, false when the time is up (the word may say 2 then: anything but 1 is not handed).</summary>
         public static bool AwaitHand(ref int word, long ns, bool safePoint)
         {
             for (int i = 0; i < SpinLooks; i++)
-                if (Atomic.Load32(ref word) != 0) return true;
+                if (Atomic.Load32(ref word) == 1) return true;
             int was = Atomic.CompareExchange32(ref word, 0, 2);
-            if (was != 0) return true;
+            if (was == 1) return true;
             return Park(ref word, 2, ns, safePoint);
         }
 
