@@ -2,9 +2,9 @@
 
 SPEC 1: anything il2wasm compiles is faster than the same program under NativeAOT, measured against NativeAOT-LLVM's
 WebAssembly build in the same engine, with no frame spikes. The owner's current bar (2026-11-30): about 5% slower
-than NativeAOT on average is acceptable; frame spikes are not. The current figures are in docs/STATUS.md (bench time
-geometric mean 1.01x, peak memory 16.0 MB against 71.3 MB, size 500.8 KB against 1328.4 KB; worst frames 5 to 10
-times better than NativeAOT's). This file keeps how speed is measured and the findings that explain the design.
+than NativeAOT on average is acceptable; frame spikes are not. The current figures are in docs/STATUS.md ("State on
+main"). This file keeps how speed is measured and the findings that explain the design. Source paths below are under
+`src/Il2Wasm/IL/`, except Runtime.cs (`src/Il2Wasm/Upstream/System.Private.CoreLib/Boundary/Runtime.cs`).
 
 ## How it is measured
 
@@ -14,8 +14,8 @@ Always against NativeAOT-LLVM's WebAssembly build, in the same engine (Node, V8)
   linked_list). Builds both sides, runs both, prints time, peak memory and size. Time is the best of five repetitions
   in a process, taken as the best over the runs (default 3).
 - `tools/frames.mjs`: game-like frame loops in `tools/frames` (churn, collections, strings, tree, bigdrop). 1,000
-  warm-up frames, 6,000 timed, the lowest of 3 runs per statistic (median, p99, p99.9, worst, mean, peak memory),
-  `--js-young 32` so the harness's own scavenge is out of the timed part. It exits 1 when a scene's worst frame or
+  warm-up frames, 6,000 timed, the lowest of 3 runs per statistic (median, p99, p99.9, worst, mean, peak memory);
+  `--js-young 32` keeps the harness's own scavenge out of the timed part. It exits 1 when a scene's worst frame or
   p99.9 is above NativeAOT's. `tools/frames-threads.mjs` does the same for threads.
 - il2wasm's side is built by the IL front end (`tools/il-build.mjs`, against a framework from
   `tools/build-corelib.mjs`). NativeAOT's side needs the Emscripten SDK (`EMSDK`); `--aot-dir` reuses a build made
