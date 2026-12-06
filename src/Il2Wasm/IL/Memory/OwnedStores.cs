@@ -114,6 +114,12 @@ public sealed partial class ProgramSolution
             {
                 if (s_noOwnedStores || Groups.NoChainProofs || s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
                 if (s.N.Op is not (Opc.StFld or Opc.StElem)) return OwnedBy.None;
+                // (the ownership facts' cases shape the encoded module only: its round alone solves them, as Moves' takes are
+                // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program
+                // solve, about 6% of a compile when run every round, is made once). An earlier round's None counts the store
+                // (conservative), and no round facts read OwnedBy: the rounds and their facts are the same with the owners in
+                // every round, and so is the module (hello, bench, threads; coord/shift-2-core)
+                if (!G.S.FinalRound) return OwnedBy.None;
                 if (s_ownedStoresBreak) return OwnedBy.Root;
                 var o = G.Owners;
                 if (o.IsTop) return OwnedBy.None;
@@ -177,8 +183,18 @@ public sealed partial class ProgramSolution
                     }
                     case PathRoot.Arg:
                     {
+                        // (callers pass it detached, and it is still in no heap slot at the store: a value made from it
+                        // before the store, `_keys = new KeyCollection(this)`, holds it, so it is below v)
                         var pp = o.Method(M).ParamProv;
                         if (pc.Index < 0 || pc.Index >= pp.Length || !pp[pc.Index].IsDetached || o.MayAlias(rootPath, pv, bf)) return false;
+                        if (B.Args.FirstOrDefault(a => a != null && a.I == pc.Index) is not { } argNode || !bf.DetachedAt(argNode, st)) return false;
+                        // (ParamProv says the object is in no heap slot, not that the other parameters are other objects: a
+                        // caller may pass it twice, `Link(a, a)`, and a store of the other parameter into v's structure
+                        // puts the root below v. Every other reference parameter that may be the same object is still
+                        // detached at the store too)
+                        foreach (var other in B.Args)
+                            if (other != null && other != argNode && other.Kind == VK.Ref && MayBeSameObject(argNode.Type, other.Type) && !bf.DetachedAt(other, st))
+                                return false;
                         break;
                     }
                     default: return false;
@@ -194,6 +210,12 @@ public sealed partial class ProgramSolution
                 if (pc.Steps.Length >= pv.Steps.Length || !OwningSteps(pc, o) || !OwningSteps(pv, o)) return false;
                 return Window(st, [c, v]);
             }
+
+            /// <summary>Two references of these static types may name one object (either casts to the other, or one is
+            /// object, an interface, a generic parameter, __UniversalCanon or unknown).</summary>
+            static bool MayBeSameObject(TypeDesc? a, TypeDesc? b) =>
+                a == null || b == null || a.IsObject || b.IsObject || a.IsInterface || b.IsInterface || a.IsGenericParameter || b.IsGenericParameter
+                || a == a.Context.UniversalCanonType || b == b.Context.UniversalCanonType || a.CanCastTo(b) || b.CanCastTo(a);
 
             static bool OwningSteps(AccessPath p, OwnerFacts o)
             {

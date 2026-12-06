@@ -53,6 +53,10 @@ public static class Groups
     public static readonly bool NoConstruction = NoChainProofs || Flag("IL2WASM_NO_CONSTRUCTION_EDGES");
     public static readonly bool NoOwnedArrays = Flag("IL2WASM_NO_OWNED_ARRAYS");
     public static readonly bool NoTypeSetHubs = Flag("IL2WASM_NO_TYPESET_HUBS");
+    /// <summary>Shift 2, site hubs per holder (GroupFacts.FieldHubs): IL2WASM_NO_SITE_HOLDERS=1 off, IL2WASM_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
+    public static readonly bool NoSiteHolders = Flag("IL2WASM_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2WASM_SITE_HOLDERS_BREAK");
+    /// <summary>Shift 2, setter sites (GroupFacts.SetterStores): IL2WASM_NO_SETTER_SITES=1 off, IL2WASM_SETTER_SITES_BREAK=1 the negative twin.</summary>
+    public static readonly bool NoSetterSites = Flag("IL2WASM_NO_SETTER_SITES"), SetterSitesBreak = Flag("IL2WASM_SETTER_SITES_BREAK");
     public static readonly bool NoPersistent = Flag("IL2WASM_NO_PERSISTENT");
     /// <summary>IL2WASM_NO_PARTS=1: no part pair (parent pointers are counted and close their cycles as any store).</summary>
     public static readonly bool NoParts = NoChainProofs || Flag("IL2WASM_NO_PARTS");
@@ -199,6 +203,10 @@ public sealed class GroupFacts
 
 public sealed partial class ProgramSolution
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47): the struct's references are known at run time only (a universal value), so it may hold any
+    /// reference. Without shift 4 there is no implementation: never set.</summary>
+    static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
+
     /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
     public GroupFacts? GroupFacts { get; private set; }
     static readonly bool s_simpleGroups = Environment.GetEnvironmentVariable("IL2WASM_SIMPLE_GROUPS") == "1";
@@ -235,18 +243,22 @@ public sealed partial class ProgramSolution
         return sb.ToString();
     }
 
-    List<int>? _writtenThroughSlots;
+    List<int>? _writtenThroughSlots, _unplacedWrittenThroughSlots;
 
     /// <summary>A store of a reference through an address may have written the key (TypeSets' WrittenThrough: the key
-    /// itself, or a Slot or Elem key it may alias), or a raw store of a reference made every slot unknown.</summary>
-    bool KeyWrittenThrough(MemKey k)
+    /// itself, or a Slot or Elem key it may alias), or a raw store of a reference made every slot unknown. unplaced: only the
+    /// stores address sites do not place (UnplacedWrittenThrough), for a hub closing (a placed store is closed or linked at
+    /// the callers' hubs); otherwise every store, for a reader that must see every write (DelegateFieldTargets).</summary>
+    bool KeyWrittenThrough(MemKey k, bool unplaced = false)
     {
         if (_ts is not { } st) return true;
         if (st.RawRefStore) return true;
         int id = VarId(st, new Var(VarKind.Key, null, 0, k));
-        if (st.WrittenThrough.Contains(id)) return true;
-        _writtenThroughSlots ??= st.WrittenThrough.Where(w => st.Vars[w].Key.Kind is KeyKind.Slot or KeyKind.Elem).OrderBy(w => w).ToList();
-        foreach (int w in _writtenThroughSlots) if (w != id && KeysMayAlias(st, id, w)) return true;
+        var set = unplaced ? st.UnplacedWrittenThrough : st.WrittenThrough;
+        if (set.Contains(id)) return true;
+        ref var slots = ref unplaced ? ref _unplacedWrittenThroughSlots : ref _writtenThroughSlots;
+        slots ??= set.Where(w => st.Vars[w].Key.Kind is KeyKind.Slot or KeyKind.Elem).OrderBy(w => w).ToList();
+        foreach (int w in slots) if (w != id && KeysMayAlias(st, id, w)) return true;
         return false;
     }
 
@@ -439,6 +451,8 @@ public sealed partial class ProgramSolution
             if (_structNodes.TryGetValue(st, out int n)) return n;
             n = NewNode();
             _structNodes[st] = n;
+            // (shift 4 piece B's hook: a universal value, its type known at run time only, may hold any reference)
+            { bool any = false; UniversalStructNodeHook(st, ref any); if (any) { Edge(n, ConeNode(st.Context.GetWellKnownType(WellKnownType.Object))); return n; } }
             foreach (var f in InstanceFields(st))
             {
                 if (!Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
@@ -480,8 +494,9 @@ public sealed partial class ProgramSolution
             for (int i = 0; i < N; i++)
             {
                 var t = _all[i];
-                // (an immortal root is never garbage: no cycle through it is one, Immortals.cs)
-                if (S.IsImmortalType(t)) continue;
+                // (an immortal root is never garbage: no cycle through it is one, Immortals.cs; nor is an instance of an immortal-instance
+                // class, ImmortalInstances.cs: IL2WASM_NO_IMMORTAL_GROUPS=1 keeps those in the graph)
+                if (S.IsImmortalType(t) || ImmortalInstances.GroupsOn && S.IsImmortalInstanceType(t)) continue;
                 if (t is ArrayType at)
                 {
                     var e = at.ElementType;
@@ -703,6 +718,10 @@ public sealed partial class ProgramSolution
             public bool ValueFresh;
             /// <summary>The container (the object whose field is stored) was fresh at the store.</summary>
             public bool BaseFresh;
+            /// <summary>(shift 2, setter sites) Delegated: a plain setter's own parameter store, which its calls prove and close
+            /// (it closes nothing itself, and is lowered as an unproven store). Call: such a call, standing for the store the
+            /// callee makes with this call's receiver and argument (it has no store kind: its node is the call).</summary>
+            public bool Delegated, Call;
         }
 
         readonly List<Site> _sites = [];
@@ -731,11 +750,64 @@ public sealed partial class ProgramSolution
         /// <summary>The per-delegate-type hubs of Delegate._target and _list: a store into the field is a store into the hub of each delegate
         /// type the container can be (the whole list when its static type says none).</summary>
         readonly Dictionary<FieldDesc, List<Hub>> _delegateFieldHubs = new();
-        Hub[] FieldHubs(FieldDesc f, TypeDesc? container)
+        Hub[] FieldHubs(FieldDesc f, TypeDesc? container, MethodDesc? m = null, Node? receiver = null)
         {
             if (FieldHub(f) is { } h) return [h];
             if (!_delegateFieldHubs.TryGetValue(f, out var l)) return [];
-            return container is MetadataType { IsObject: false } c && !(c.GetNamespace() == "System" && c.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
+            Hub[] r = container is MetadataType { IsObject: false } c && !(c.GetNamespace() == "System" && c.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
+            // (shift 2, site hubs per holder: each of these hubs is one exact holder type's (a delegate type's target or list, a
+            // split field's holder), and a store writes only the hubs of the exact types its receiver can be. The solve's set
+            // of the receiver names them where the static type names every subclass: a setter on a base class stored for one
+            // subclass no longer closes the other's hub, and no longer makes the site a store of the other's group. An unknown
+            // or empty set (not solved, Top, or a body the solve did not reach) keeps the static answer.
+            // IL2WASM_NO_SITE_HOLDERS=1: the static answer. IL2WASM_SITE_HOLDERS_BREAK=1: the hubs of the holders the receiver
+            // cannot be instead, the negative tests' missed closing)
+            if (Groups.NoSiteHolders || m == null || receiver == null || r.Length < 2 || S.ExactTypes(m, receiver) is not { } exact) return r;
+            var ex = exact.ToHashSet();
+            if (ex.Count == 0) return r;
+            var narrowed = r.Where(x => x.DelegateType == null || ex.Contains(x.DelegateType) != Groups.SiteHoldersBreak).ToArray();
+            if (narrowed.Length < r.Length) System.Threading.Interlocked.Increment(ref _siteHolderNarrowed);
+            return narrowed;
+        }
+        int _siteHolderNarrowed, _setterCallSites, _setters;
+        readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, (FieldDesc F, int P)[]?> _setterStores = new();
+
+        /// <summary>(shift 2, setter sites) A plain setter's parameter stores into split fields (TypeSets' ParamStores, which the type
+        /// sets already apply at the calls), when the groups may prove them at the calls instead of in the body: the method is no
+        /// virtual one (its calls are direct calls and newobj, which the scan sees), nothing outside the IR calls it, and its body
+        /// does nothing but those stores: `this` and the parameters are used by them alone, besides a constructor's call of
+        /// object's. Then the state at each call is the state at the store, so a call's proof is the store's. Null otherwise.
+        /// IL2WASM_NO_SETTER_SITES=1: none.</summary>
+        internal (FieldDesc F, int P)[]? SetterStores(MethodDesc m) => _setterStores.GetOrAdd(m, ComputeSetterStores);
+
+        (FieldDesc F, int P)[]? ComputeSetterStores(MethodDesc m)
+        {
+            if (Groups.NoSetterSites || m.Signature.IsStatic || m.IsVirtual || m.OwningType.IsValueType || !S.ParamStoresAtCalls(m) || S.HeldBody(m) is not { } body) return null;
+            var stores = S.ParamStoresOf(m);
+            if (stores.Length == 0) return null;
+            foreach (var b in body.Blocks)
+            {
+                if (b.Phis.Count > 0) return null;
+                foreach (var n in b.Code)
+                {
+                    switch (n.Op)
+                    {
+                        case Opc.Arg: continue;
+                        case Opc.Ret when n.A.Length == 0: continue;
+                        case Opc.Br when n.A.Length == 0: continue;
+                        case Opc.StFld when n.X is FieldDesc f && n.A.Length == 2 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[1].Op == Opc.Arg && n.A[1].I > 0
+                            && stores.Contains((f, (int)n.A[1].I)): continue;
+                        case Opc.Call when m.IsConstructor && n.X is MethodDesc oc && oc.IsConstructor && oc.OwningType.IsObject && n.A.Length == 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0: continue;
+                        default:
+                            if (Groups.Trace == "3") Console.Error.WriteLine($"groups: setter sites: {StableKey.Of(m)} is no plain setter: {n.Op}");
+                            return null;
+                    }
+                }
+            }
+            // (each parameter stored once: a second store of it would make the first call proof the state after the first store)
+            if (stores.Select(x => x.P).Distinct().Count() != stores.Length) return null;
+            System.Threading.Interlocked.Increment(ref _setters);
+            return stores;
         }
 
         /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a
@@ -746,30 +818,48 @@ public sealed partial class ProgramSolution
             public static readonly Origin None = new(Unknown, [], null);
         }
 
-        Origin OriginOf(Node a, int depth = 0)
+        /// <summary>The origin of an address in method <paramref name="m"/>: the kind is ProgramSolution.ClassifyAddress's, the
+        /// switch the type sets' address sites read too (one answer); a placed parameter (Memory/AddressSites.cs) takes its
+        /// callers' heap slots, with no base (each call has its own).</summary>
+        Origin OriginOf(Node a, MethodDesc? m = null)
         {
-            if (depth > 8) return Origin.None;
-            switch (a.Op)
+            var (kind, at) = ProgramSolution.ClassifyAddress(a, out bool moved);
+            switch (kind)
             {
-                case Opc.LocA: return new Origin(Origin.Frame, [], null);
-                case Opc.LdFldA when a.X is FieldDesc f && !f.IsStatic && a.A.Length > 0:
-                    if (a.A[0].Kind == VK.Ref) return new Origin(Origin.Heap, FieldHubs(f, a.A[0].Type), a.A[0]);
-                    // (a field of a struct the address points at: the same slot as the struct's)
-                    return OriginOf(a.A[0], depth + 1);
-                case Opc.LdSFldA: return new Origin(Origin.Frame, [], null); // (a static: a root, not an object's slot)
-                case Opc.LdElemA when a.A.Length > 0: return new Origin(Origin.Heap, ElemHubsOf(a.A[0].Type), a.A[0]);
-                case Opc.Unbox when a.A.Length > 0 && a.X is TypeDesc ut: return new Origin(Origin.Heap, _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [], a.A[0]);
-                case Opc.Call when a.X is MethodDesc cm:
-                    if (IsArrayDataReference(cm) is { } && a.A.Length == 1) return new Origin(Origin.Heap, ElemHubsOf(a.A[0].Type), a.A[0]);
-                    if (cm.OwningType is MetadataType ut2 && ut2.GetName() == "Unsafe" && ut2.GetNamespace() == "System.Runtime.CompilerServices" && a.A.Length > 0 && IsRef(a.A[0]))
-                    {
-                        if (cm.GetName() is "As" or "AsRef" && a.A.Length == 1) return OriginOf(a.A[0], depth + 1);
-                        // (moved along an array's elements: the same array's)
-                        if (cm.GetName() is "Add" or "Subtract" or "AddByteOffset" or "SubtractByteOffset" && OriginOf(a.A[0], depth + 1) is { Kind: Origin.Heap } o && o.Hubs.All(h => h.Kind == HubKind.Elem))
-                            return o with { Base = null };
-                    }
-                    return Origin.None;
-                case Opc.CastClass or Opc.IsInst when a.A.Length > 0: return OriginOf(a.A[0], depth + 1);
+                case AddrKind.Frame: return new Origin(Origin.Frame, [], null);
+                case AddrKind.Heap: return moved ? HeapOrigin(at!) with { Base = null } : HeapOrigin(at!);
+                case AddrKind.Param when m != null && S.AddressSiteOf(m, (int)at!.I) is { Placed: true } site:
+                {
+                    if (site.Heap.Count == 0) return new Origin(Origin.Frame, [], null);
+                    var hubs = new List<Hub>();
+                    foreach (var (_, ha) in site.Heap) foreach (var h in HeapOrigin(ha).Hubs) if (!hubs.Contains(h)) hubs.Add(h);
+                    return new Origin(Origin.Heap, [.. hubs], null);
+                }
+                default: return Origin.None;
+            }
+        }
+
+        /// <summary>(trace) A store through a parameter's address: placed on a frame, on its callers' heap slots, or why not.</summary>
+        void CountAddressSite(MethodDesc m, Node addr)
+        {
+            if (ProgramSolution.ClassifyAddress(addr) is not { Kind: AddrKind.Param, At: { } at }) return;
+            var site = S.AddressSiteOf(m, (int)at.I);
+            string k = site.Placed ? (site.Heap.Count == 0 ? "placed on frames" : "placed on heap slots") : site.Why.Split(':')[0];
+            lock (_addrSiteCounts) _addrSiteCounts[k] = _addrSiteCounts.GetValueOrDefault(k) + 1;
+        }
+
+        readonly Dictionary<string, int> _addrSiteCounts = new();
+        int _addrRefSlotBodies;
+
+        /// <summary>A heap address's hubs (the node ClassifyAddress names), and the object it is in when one node names it.</summary>
+        Origin HeapOrigin(Node at)
+        {
+            switch (at.Op)
+            {
+                case Opc.LdFldA when at.X is FieldDesc f: return new Origin(Origin.Heap, FieldHubs(f, at.A[0].Type), at.A[0]);
+                case Opc.LdElemA: return new Origin(Origin.Heap, ElemHubsOf(at.A[0].Type), at.A[0]);
+                case Opc.Unbox when at.X is TypeDesc ut: return new Origin(Origin.Heap, _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [], at.A[0]);
+                case Opc.Call: return new Origin(Origin.Heap, ElemHubsOf(at.A[0].Type), at.A[0]);
                 default: return Origin.None;
             }
         }
@@ -783,7 +873,7 @@ public sealed partial class ProgramSolution
             foreach (var f in InstanceFields(st))
             {
                 if (!Il2Wasm.IL.Ir.Kinds.Counted(f.FieldType)) continue;
-                if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? LeafWrittenThrough(f.FieldType, depth + 1) : S.KeyWrittenThrough(FKey(f))) return true;
+                if (Il2Wasm.IL.Ir.Kinds.IsStruct(f.FieldType) ? LeafWrittenThrough(f.FieldType, depth + 1) : S.KeyWrittenThrough(FKey(f), unplaced: true)) return true;
             }
             return false;
         }
@@ -794,8 +884,9 @@ public sealed partial class ProgramSolution
             _reflectionSets = S.ReflectionSetsFields;
             if (_reflectionSets)
                 foreach (var h in _fieldHubs.Values) if (S.ReflectionSettable(h.Field!)) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
-            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!)) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
-            foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType))) Close(h, "a store through an address");
+            // (the stores address sites do not place: a placed one is closed or linked at the store, through its callers' hubs)
+            foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!), unplaced: true) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
+            foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType), unplaced: true)) Close(h, "a store through an address");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
             foreach (var m in S.Methods.Items)
@@ -1194,7 +1285,7 @@ public sealed partial class ProgramSolution
                         switch (n.Op)
                         {
                             case Opc.StFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && Counted(f.FieldType):
-                                if (n.A[0].Kind == VK.Ref) Add(n, Shape.Direct, G.FieldHubs(f, n.A[0].Type), n.A[0], n.A[1], f.FieldType);
+                                if (n.A[0].Kind == VK.Ref) { var fs = Add(n, Shape.Direct, G.FieldHubs(f, n.A[0].Type, M, n.A[0]), n.A[0], n.A[1], f.FieldType); fs.Delegated = G.SetterStores(M) is { } own && SetterStore(n) is { } ps && own.Contains(ps); }
                                 else Through(n, n.A[0], n.A[1], f.FieldType, f.OwningType);
                                 break;
                             case Opc.StElem when n.A.Length > 2 && n.X is TypeDesc et && Counted(et):
@@ -1215,6 +1306,10 @@ public sealed partial class ProgramSolution
                                 break;
                             case Opc.Call when n.X is MethodDesc cm:
                                 Call(n, cm);
+                                if (n.Sub == (byte)CallKind.Direct) SetterCall(n, cm, isNew: false);
+                                break;
+                            case Opc.NewObj when n.X is MethodDesc nc:
+                                SetterCall(n, nc, isNew: true);
                                 break;
                         }
                         // (an address of a heap slot that goes where a store through it cannot be placed)
@@ -1225,6 +1320,27 @@ public sealed partial class ProgramSolution
                 Prove();
                 if (!Groups.NoOwnedArrays) OwnedArrays();
             }
+
+            /// <summary>(shift 2, setter sites) A direct call or newobj of a plain setter: a site for each of its parameter stores, with
+            /// this call's receiver (newobj: the new object) and argument, and the hubs of the holders the receiver can be.</summary>
+            void SetterCall(Node n, MethodDesc target, bool isNew)
+            {
+                if (G.SetterStores(target) is not { } stores) return;
+                var recv = isNew ? n : n.A.Length > 0 ? n.A[0] : null;
+                if (recv == null || recv.Kind != VK.Ref) return;
+                foreach (var (f, p) in stores)
+                {
+                    int ai = isNew ? p - 1 : p;
+                    if (ai < 0 || ai >= n.A.Length || n.A[ai].Kind != VK.Ref) continue;
+                    var s = Add(n, Shape.Direct, G.FieldHubs(f, isNew ? target.OwningType : recv.Type, M, recv), recv, n.A[ai], f.FieldType);
+                    s.Call = true;
+                    System.Threading.Interlocked.Increment(ref G._setterCallSites);
+                }
+            }
+
+            static (FieldDesc F, int P)? SetterStore(Node n) =>
+                n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
+                && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0 ? (f, (int)n.A[1].I) : null;
 
             Dictionary<(Node, Node), (bool Fresh, bool Empty)>? _atSite;
 
@@ -1306,6 +1422,9 @@ public sealed partial class ProgramSolution
                         case Opc.Cmp: continue;
                         case Opc.LdFldA when j == 0: if (Escapes(u, depth + 1)) return true; continue;
                         case Opc.CastClass or Opc.IsInst: if (Escapes(u, depth + 1)) return true; continue;
+                        // (address sites: passed to a placed parameter, whose stores are placed on this address's hubs)
+                        case Opc.Call when u.Sub == (byte)CallKind.Direct && u.X is MethodDesc pc && G.S.AddressSiteOf(pc, j).Placed: continue;
+                        case Opc.NewObj when u.X is MethodDesc nc && nc.OwningType.IsValueType && G.S.AddressSiteOf(nc, j + 1).Placed: continue;
                     }
                     return true;
                 }
@@ -1315,7 +1434,11 @@ public sealed partial class ProgramSolution
             /// <summary>A store through an address: of a reference, of a struct, or a clear (value null).</summary>
             void Through(Node n, Node addr, Node? value, TypeDesc vt, TypeDesc? structType)
             {
-                var o = G.OriginOf(addr);
+                // (R1, address sites: a reference-slot writer's own store through its parameter is each call's store, which
+                // the callers place, Call below; IL2WASM_NO_ADDRESS_SITES=1: counted here too, as before)
+                if (!ProgramSolution.NoAddressSites && ProgramSolution.IsRefSlotWriter(M) && ProgramSolution.ClassifyAddress(addr).Kind == AddrKind.Param) { System.Threading.Interlocked.Increment(ref G._addrRefSlotBodies); return; }
+                if (Groups.Trace != null) G.CountAddressSite(M, addr);
+                var o = G.OriginOf(addr, M);
                 if (o.Kind == Origin.Frame) return;
                 if (o.Kind == Origin.Heap) { Add(n, Shape.Address, o.Hubs, o.Base, value, vt); return; }
                 // (a store nothing places: the type sets record a reference's (KeyWrittenThrough); a struct's, here)
@@ -1348,7 +1471,7 @@ public sealed partial class ProgramSolution
                 if (memmove && n.A.Length > 0 && IsRef(n.A[0]))
                 {
                     var t = cm.Instantiation[0];
-                    var o = G.OriginOf(n.A[0]);
+                    var o = G.OriginOf(n.A[0], M);
                     if (o.Kind == Origin.Frame) return;
                     var s = Add(n, Shape.Move, o.Kind == Origin.Heap ? o.Hubs : [], o.Kind == Origin.Heap ? o.Base : null, null, t, unknown: o.Kind != Origin.Heap);
                     if (o.Kind != Origin.Heap && Il2Wasm.IL.Ir.Kinds.IsStruct(t)) { G._wildStructStores++; G._wildStructTypes.Add(t); }
@@ -1398,6 +1521,13 @@ public sealed partial class ProgramSolution
                     s.Owned = OwnedBy.None;
                     if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
                     if (s.Unknown) continue;
+                    // (shift 2's setter sites: a plain setter constructor's store into the object its newobj makes, before anything else
+                    // can see that object (the body does nothing else but object's constructor): the construction's own store, an Owned
+                    // store by construction)
+                    if (s.Call && s.N.Op == Opc.NewObj && bo == s.N && !Groups.NoFresh) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
+                    // (IL2WASM_SETTER_SITES_BREAK=1: every setter call taken as proven, so a setter's cycles close nothing: the negative tests'
+                    // leak)
+                    if (s.Call && Groups.SetterSitesBreak) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
                     // (the Owned store's detached cases, Memory/OwnedStores.cs: the container, then an isolated value)
                     if (OwnedDetached(s, bo, v, self, atSite) is var by and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by; continue; }
                     if (v == null) continue;
@@ -1485,7 +1615,8 @@ public sealed partial class ProgramSolution
                 Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
-                Opc.Box => true,
+                // (shift 4 piece B: a box of __UniversalCanon may be the argument's own object, not a fresh one)
+                Opc.Box => !(n.X is TypeDesc bt && bt == bt.Context.UniversalCanonType),
                 _ => false,
             };
 
@@ -1937,6 +2068,7 @@ public sealed partial class ProgramSolution
             if (Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_FIELD_TARGETS") == "1") return null;
             EnsureDelegateFieldIndex();
             if (!_delegateFieldStores!.TryGetValue(f, out var stores) || stores.Count == 0) return null;
+            // (every store through an address, placed ones too: the targets are known only when every write is an indexed store)
             if (S.KeyWrittenThrough(FKey(f)) || S.ReflectionSettable(f)) return null;
             IdSet acc = IdSet.Empty;
             foreach (var (m, v) in stores)
@@ -2297,6 +2429,8 @@ public sealed partial class ProgramSolution
             bool anyMove = false;
             foreach (var s in _sites)
             {
+                // (a plain setter's own store: its calls are its stores here, shift 2's setter sites)
+                if (s.Delegated) continue;
                 foreach (var h in s.Hubs) { h.Stores++; if (s.Reason != StoreReason.Fallback) h.Proven++; }
                 if (s.Reason != StoreReason.Fallback) continue;
                 foreach (var h in s.Hubs) Close(h, "an unproven store in " + StableKey.Of(s.M));
@@ -2722,7 +2856,7 @@ public sealed partial class ProgramSolution
                 {
                     if (s.Reason == StoreReason.Null) continue;
                     if (s.Shape != Shape.Direct || s.Base == null || s.Value == null) { ok = false; break; }
-                    var pair = _sites.FirstOrDefault(t => t.M == s.M && t.Hubs.Length == 1 && t.Hubs[0] != u && parts.ContainsKey(t.Hubs[0]) && !upSet.Contains(t.Hubs[0])
+                    var pair = _sites.FirstOrDefault(t => !t.Call && t.M == s.M && t.Hubs.Length == 1 && t.Hubs[0] != u && parts.ContainsKey(t.Hubs[0]) && !upSet.Contains(t.Hubs[0])
                         && t.Base == s.Value && t.Value == s.Base && t.N.Block == s.N.Block
                         && NoCallBetween(s.N, t.N) && uContainers.IsSubsetOf(parts[t.Hubs[0]]) && uTargets.IsSubsetOf(containersOf[t.Hubs[0]]));
                     if (pair == null) { ok = false; break; }
@@ -2805,6 +2939,8 @@ public sealed partial class ProgramSolution
             // the kinds (5.3)
             foreach (var s in _sites)
             {
+                if (s.Call) continue;
+                if (s.Delegated) s.Reason = StoreReason.Fallback;
                 bool capable = s.Unknown ? UnknownCapable(s, facts) : s.Hubs.Any(HubCapable);
                 // (IL2WASM_SITE_GROUPS=1: a store whose container and value are objects of sites that are not on one cycle of the allocation sites' graph
                 // closes none: a counted reference, whatever their types' group)
@@ -3305,8 +3441,29 @@ public sealed partial class ProgramSolution
             sb.Append(UpReport);
             sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates ({_unsealed} unsealed: their arrays were on a capable component)\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
+            sb.Append($"groups: address sites: stores through parameters: {string.Join(", ", _addrSiteCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + " " + kv.Value))}; reference-slot writers' own stores left to their calls: {_addrRefSlotBodies}{(ProgramSolution.NoAddressSites ? " (off)" : ProgramSolution.AddressSitesBreak ? " (break: every origin a frame)" : "")}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
+            // (shift 2: what the unproven stores on capable components store, by the value's source; the stores through addresses
+            // nothing places, by the address's source; the methods with the most of either)
+            static string Src(Node? x) => x == null ? "none" : x.Op switch
+            {
+                Opc.Arg => x.I == 0 ? "this" : "argument",
+                Opc.Call or Opc.CallI => "call result",
+                Opc.NewObj => "newobj", Opc.LdFld => "field read", Opc.LdSFld => "static read",
+                Opc.LdElem => "element read", Opc.LdInd or Opc.LdObj => "read through an address", Opc.Phi => "phi",
+                Opc.CastClass or Opc.IsInst => "cast", Opc.LdFldA => "field address", Opc.LdElemA => "element address",
+                _ => x.Op.ToString(),
+            };
+            var unp = _sites.Where(s => s.Reason == StoreReason.Fallback && !s.Delegated && !s.Unknown && s.Hubs.Any(HubCapable)).ToList();
+            sb.Append($"groups: unproven stores on capable hubs: {unp.Count}; by value: {string.Join(", ", unp.GroupBy(s => Src(s.Value)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}"))}; " +
+                $"by container: {string.Join(", ", unp.GroupBy(s => Src(s.Base)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            sb.Append($"groups: unproven stores on capable hubs, top methods: {string.Join(", ", unp.GroupBy(s => StableKey.Of(s.M)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            var unk = _sites.Where(s => s.Unknown && s.Shape == Shape.Address).ToList();
+            static string AddrSrc(Node n) => n.A.Length == 0 ? "none" : n.A[0].Op is Opc.Call or Opc.CallI && n.A[0].X is MethodDesc am ? "ref return of " + StableKey.Of(am) : Src(n.A[0]);
+            sb.Append($"groups: stores through addresses nothing places: {unk.Count}; by address: {string.Join(", ", unk.GroupBy(s => AddrSrc(s.N)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}; " +
+                $"top methods: {string.Join(", ", unk.GroupBy(s => StableKey.Of(s.M)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(15).Select(g => $"{g.Key} {g.Count()}"))}\n");
+            sb.Append($"groups: site hubs per holder: {_siteHolderNarrowed} store sites narrowed to their receivers' holders; setter sites: {_setters} plain setters proven at {_setterCallSites} calls\n");
             if (Groups.Trace is "2" or "3")
                 foreach (var (comps, types) in capable)
                 {
@@ -3333,7 +3490,7 @@ public sealed partial class ProgramSolution
 
         public void Dump(string file)
         {
-            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}{(s.Owned != OwnedBy.None ? ":" + s.Owned : "")}").OrderBy(l => l, StringComparer.Ordinal);
+            var lines = _sites.Select(s => $"{StableKey.Of(s.M)} v{s.N.Id} {s.N.Op} {s.Kind} {s.Reason}{(s.Owned != OwnedBy.None ? ":" + s.Owned : "")}{(s.Reason == StoreReason.Fallback ? $" value={s.Value?.Op.ToString() ?? "none"} base={s.Base?.Op.ToString() ?? "none"}{(s.Unknown ? " unknown" : "")}" : "")}").OrderBy(l => l, StringComparer.Ordinal);
             var sb = new StringBuilder("# groups\n");
             foreach (var h in _hubs.OrderBy(h => h.Name, StringComparer.Ordinal)) sb.Append($"hub {h.Name} closing={h.Closing} capable={HubCapable(h)} escaped={h.AddressEscaped} {h.Why}\n");
             foreach (var l in lines) sb.Append(l).Append('\n');

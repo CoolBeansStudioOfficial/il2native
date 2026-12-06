@@ -174,8 +174,13 @@ public sealed partial class ProgramSolution
         public bool RawRefStore;
         /// <summary>The key variables a store of a reference through an address wrote (WriteThrough: a key the address
         /// names, or the Slot or Elem key of its type when the address is not known): Groups.cs reads them, a key so written
-        /// has stores no direct field or element store shows.</summary>
+        /// has stores no direct field or element store shows. Its readers that need every store seen read this one
+        /// (Groups.DelegateFieldTargets: "every write to the field is a store I indexed").</summary>
         public readonly HashSet<int> WrittenThrough = [];
+        /// <summary>WrittenThrough without the stores through a parameter address sites place (shift 2): those are their
+        /// callers' stores, which Groups closes or links at the store through the callers' hubs. Its readers are the hub
+        /// closings (Groups.ScanBodies' "a store through an address", LeafWrittenThrough).</summary>
+        public readonly HashSet<int> UnplacedWrittenThrough = [];
     }
 
     State? _ts;
@@ -933,6 +938,13 @@ public sealed partial class ProgramSolution
         return _paramStores[m] = [.. l];
     }
 
+    /// <summary>(shift 2, Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
+    /// cannot call it (no ldftn, no runtime entry, no finalizer), so every call is one the IR shows.</summary>
+    internal bool ParamStoresAtCalls(MethodDesc m) => !s_noHolderKeys && !_tokMode && _externalParams != null && !_externalParams.Contains(m);
+
+    /// <summary>(shift 2) <see cref="ParamStores"/> for Groups.cs.</summary>
+    internal (FieldDesc F, int P)[] ParamStoresOf(MethodDesc m) => ParamStores(m);
+
     /// <summary>`StFld f [Arg 0, Arg p]` of a reference parameter p &gt; 0 into an instance field: (f, p); else null.</summary>
     static (FieldDesc F, int P)? IsParamStore(Node n) =>
         n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
@@ -1291,13 +1303,24 @@ public sealed partial class ProgramSolution
         return addr.Type is ByRefType br ? ReadKey(st, MemKey.Slot(br.ParameterType), staticType, m) : null;
     }
 
+    /// <summary>A store of a reference through an address wrote key variable id (placed: through a parameter address sites
+    /// place, whose stores the callers' hubs take).</summary>
+    static void AddWrittenThrough(State st, int id, bool placed)
+    {
+        st.WrittenThrough.Add(id);
+        if (!placed) st.UnplacedWrittenThrough.Add(id);
+    }
+
     /// <summary>A store through a reference.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void WriteThrough(MethodDesc m, Node addr, Node value, State st, Dictionary<int, IdSet?> addrs, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
     {
         if (value.Kind != VK.Ref) return;
         if (AddrOf(m, addr, st, addrs) is { } keys)
         {
-            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); st.WrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k]))); }
+            // (shift 2, address sites: a store through a placed parameter is its callers' store, which Groups closes or links
+            // at the store through their hubs; its keys are written as always, and written through, but not unplaced)
+            bool placed = ClassifyAddress(addr) is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
+            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); AddWrittenThrough(st, VarId(st, new Var(VarKind.Key, null, 0, Keys[k])), placed); }
             return;
         }
         // (a method's [RawStores] contract, the trust boundary: "frame", a caller's frame variable whose address it was
@@ -1307,7 +1330,7 @@ public sealed partial class ProgramSolution
         if (into == "frame" && !s_noLocalKeys) { Write(st, new Var(VarKind.Key, null, 0, Keys[FrameKey]), of(value), enqueue); return; }
         if (into is "frame" or "modeled") return;
         if (s_slotsTrace && addr.Type is ByRefType sb && of(value) == null) Console.Error.WriteLine($"typesets: unknown into {(into == "elements" ? "Elem" : "Slot")} {sb.ParameterType} from {m} (address {addr.Op} {addr.X})");
-        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); st.WrittenThrough.Add(VarId(st, wk)); }
+        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); AddWrittenThrough(st, VarId(st, wk), false); }
         // (a raw pointer: RawRefStore made every slot unknown)
     }
 
@@ -1960,7 +1983,7 @@ public sealed partial class ProgramSolution
         {
             var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
             Write(st, k, Filter(v, e), enqueue);
-            st.WrittenThrough.Add(VarId(st, k));
+            AddWrittenThrough(st, VarId(st, k), false);
         }
         if (Real(arrays) is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
         foreach (int i in set.Items)
@@ -1991,7 +2014,7 @@ public sealed partial class ProgramSolution
         {
             var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
             Write(st, k, Filter(v, e), enqueue);
-            st.WrittenThrough.Add(VarId(st, k));
+            AddWrittenThrough(st, VarId(st, k), false);
         }
         if (Real(from) is not { } src || Real(to) is not { } dst) { Put(obj, null); return; }
         foreach (int j in dst.Items)

@@ -142,7 +142,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
     static readonly string? s_expLocalIn = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_LOCAL_IN") is { Length: > 0 } x ? x : null;
-    public bool MayShareNode(MethodDesc m, Node v)
+    public bool MayShareNode(MethodDesc m, Node v, bool valueCount = false)
     {
         if (!_sol.Threaded || s_nothing) return false;
         if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
@@ -150,12 +150,16 @@ public sealed class ThreadEscape : IThreadFacts
         if (v.Op == Opc.LdNull) return false;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids && !ids.IsEmpty)
         {
-            bool r = AnyShared(ids, v.Type, counts: true);
+            bool r = AnyShared(ids, v.Type, counts: true, instances: valueCount);
             if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: {(r ? "shared" : "local")} by tokens " + string.Join(", ", ids.Items.ToArray().Select(TokName)));
             return r;
         }
         if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: by types");
-        return MayShare(NodeTypes(m, v), Declared(v.Type));
+        // (an immortal-instance class's objects are no reason to share-count the value, as their tokens are not; asked as a container they
+        // are: ImmortalInstanceToken)
+        var exact = NodeTypes(m, v);
+        if (valueCount && exact != null && ImmortalInstances.ThreadsOn) exact = exact.Where(t => !_sol.IsImmortalInstanceType(t)).ToList();
+        return MayShare(exact, Declared(v.Type));
     }
     /// <summary>The exact types of a node for the type-level answer. An empty set (no token, no type) for a reference that code computes
     /// says the solve saw no value reach it: a method only reflection or a dispatch the solve cannot follow calls (t649: Ask&lt;T&gt;.Query on
@@ -180,14 +184,21 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>Some token of the set may be reached by two threads (of those the declared type admits). With counts (MayShareNode: the
     /// count choice, and Place for a reference container), a literal string's token is skipped: <see cref="ImmortalToken"/>.</summary>
-    bool AnyShared(IdSet ids, TypeDesc? declared, bool counts = false)
+    bool AnyShared(IdSet ids, TypeDesc? declared, bool counts = false, bool instances = true)
     {
         declared = Declared(declared);
         foreach (int i in ids.Items)
             // (a literal's count word is -1 and the plain paths leave a word <= -1 alone: its plain count is a race-free no-op)
-            if (_sharedTokens!.Contains(i) && !(counts && ImmortalToken(i)) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
+            if (_sharedTokens!.Contains(i) && !(counts && (ImmortalToken(i) || instances && ImmortalInstanceToken(i))) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
         return false;
     }
+
+    /// <summary>A token of an immortal-instance class (Memory/ImmortalInstances.cs: every instance's count is -1, as a literal's): its plain
+    /// count is a race-free no-op on any thread, so it is no reason to share-count. Only where the question is the count of the value itself:
+    /// unlike a string, the object has reference slots other threads write (RuntimeType's caches), so where it is asked as a container
+    /// (lowering's Place: the locked load and store of its fields, an address of one) it is what its tokens say. IL2WASM_NO_IMMORTAL_THREADS=1:
+    /// none.</summary>
+    bool ImmortalInstanceToken(int t) => ImmortalInstances.ThreadsOn && _sol.IsImmortalInstanceType(_sol.TokenType(t));
 
     static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_LITERALS") == "1";
     HashSet<int>? _immortal;
@@ -678,6 +689,22 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>The method has a plain count: its lowering took one of its values, frame variables or replaced slot values for no
     /// other thread's (with IlCompiler.KeepEscape; the threaded build).</summary>
     public bool PlainCountIn(MethodDesc m) => _plainCounts.ContainsKey(m);
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _immortalCounts = new();
+    /// <summary>Lowering emitted a count of a value whose exact types are all immortal-instance classes, for the tests
+    /// (IlCompiler.KeepEscape, "// no-immortal-counts:"): with IL2WASM_NO_IMMORTAL_COUNTS unset there must be none (Memory/ImmortalInstances.cs).</summary>
+    internal void NoteImmortalCount(MethodDesc m) => _immortalCounts.TryAdd(m, true);
+    public bool ImmortalCountIn(MethodDesc m) => _immortalCounts.ContainsKey(m);
+
+    // (for the tests: each field whose slot lowering read, stored or took the address of, and whether any of those was the plain path)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _fieldSlots = new();
+    internal void NoteFieldSlot(FieldDesc f, bool shared) => _fieldSlots.AddOrUpdate(f.GetTypicalFieldDefinition(), !shared, (_, plain) => plain || !shared);
+    /// <summary>For the tests: lowering reached the field's slot (a load, a store, an address), and every time on the shared path (locked
+    /// loads and stores, atomic operations). Null: never reached.</summary>
+    public bool? FieldSlotShared(FieldDesc f) => _fieldSlots.TryGetValue(f.GetTypicalFieldDefinition(), out var plain) ? !plain : null;
+
+    /// <summary>For the tests: the class is an immortal-instance one, proven (Memory/ImmortalInstances.cs).</summary>
+    public bool ImmortalInstanceType(TypeDesc t) => _sol.IsImmortalInstanceType(t);
 
     // ---- the classes (SHIFT-3.md 2.1, 2.5)
 
