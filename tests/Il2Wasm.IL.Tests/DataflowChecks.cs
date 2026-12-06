@@ -357,6 +357,51 @@ static class DataflowChecks
         var r11 = e11.Run();
         c.True("759 the check accepts losing a fact-guarded replacement once a cell the node read changed", r11.IsMarked(K("H")) && !r11.IsLive(K("H")) && r11.IsLive(K("C")) && e11.Violations == 0);
         c.True("759 every source that handles a node runs for it", r11.IsLive(K("FromExtra")));
+        // (the same with two questions of one cell: only the second answer changes, and that is a changed read: the reads of
+        // a cell are compared in order, not the first alone. DECISION shift-6-core 01:16.)
+        var asked = new Cell('c', "S");
+        var twice = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Add(asked, "A"); s.Static(K("Guarded"), "call"); s.Static(K("Adder"), "call"); break;
+                case "Adder": s.Add(asked, "B"); break;
+                case "Guarded":
+                    bool hasA = f.Ask(asked, x => Coarse.Contains(x, "A"));
+                    bool hasB = f.Ask(asked, x => Coarse.Contains(x, "B"));
+                    if (hasA && !hasB) s.Replacement(K("H"), "idiom");
+                    else s.Static(K("C"), "call");
+                    break;
+            }
+            return true;
+        });
+        var e12 = new Engine([twice], Checked);
+        e12.Root(K("Main"), "entry");
+        string? err12 = null;
+        Result? r12 = null;
+        try { r12 = e12.Run(); } catch (DataflowCheckException x) { err12 = x.Message; }
+        c.True("759 a changed answer to a second question of one cell is a changed read", err12 == null && r12 != null && r12.IsMarked(K("H")) && !r12.IsLive(K("H")) && r12.IsLive(K("C")));
+        // (one of two calls folded on the callee's known return: the meet of the calls left can be narrower, and the check
+        // accepts it, as it accepts losing the call (ruling C); a contribution that narrows with no such read it does not.)
+        var twoSites = new Fn((k, f, s) =>
+        {
+            switch (k)
+            {
+                case "Main": s.Static(K("Two"), "call"); break;
+                case "Two":
+                    s.Static(K("F"), "call");
+                    if (f.Value(Ret("F")).State == Val.S.Top) s.Contribute(Arg("F"), Val.Of(1));
+                    s.Contribute(Arg("F"), Val.Of(2));
+                    break;
+                case "F": s.Contribute(Ret("F"), Val.Of(7)); break;
+            }
+            return true;
+        });
+        var e13 = new Engine([twoSites], Checked);
+        e13.Root(K("Main"), "entry");
+        string? err13 = null;
+        try { e13.Run(); } catch (DataflowCheckException x) { err13 = x.Message; }
+        c.True("759 the check accepts a callee's argument meet that narrows when one of its calls folded", err13 == null);
         var narrow = new Fn((k, f, s) =>
         {
             if (k == "Main") { s.Static(K("N"), "call"); s.Static(K("M"), "call"); }

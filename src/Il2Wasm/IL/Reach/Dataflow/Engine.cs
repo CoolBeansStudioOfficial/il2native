@@ -290,6 +290,9 @@ public sealed class Engine
                 bool weaker = v is Val vv ? Val.Meet((Val)pv, vv).Equals(vv) : ((TypeSet)pv).Meet((TypeSet)v).Equals((TypeSet)v);
                 // (a replacement's argument cells may become different once a read answer changed, as the replacement may go)
                 if (!weaker && c.Kind == 'a' && c.Key is Internal.TypeSystem.MethodDesc am && (replacedBefore?.Contains(new MethodNode(am)) == true || replaced?.Contains(new MethodNode(am)) == true) && ReadChanged(id)) { prev[c] = v; continue; }
+                // (and a callee's argument cells when one of its calls folded (ruling C: the node read its return, not Top): the
+                // meet of the calls that are left can be narrower. To rule on, shift-6-core 01:2x; f178.)
+                if (!weaker && c.Kind == 'a' && (c.Key is Internal.TypeSystem.MethodDesc fm ? Folded(id, new MethodNode(fm)) : c.Key is string fk && Folded(id, new KeyNode(fk)))) { prev[c] = v; continue; }
                 if (!weaker) { Violation(id, $"{n}: processed again under weaker facts, its contribution to {c} went from {pv} to {v} (a source must be monotone)"); continue; }
             }
             prev[c] = v;
@@ -314,10 +317,23 @@ public sealed class Engine
     bool ReadChanged(int id)
     {
         if (!_prevReadsOf.TryGetValue(id, out var before) || !_readsOf.TryGetValue(id, out var now)) return false;
-        var was = new Dictionary<(Cell, ReadKind), Read>();
-        foreach (var r in before) was.TryAdd((r.Cell, r.Kind), r);
-        foreach (var r in now)
-            if (was.TryGetValue((r.Cell, r.Kind), out var p) && (r.Kind == ReadKind.Set ? p.Count != r.Count : !Equals(p.Answer, r.Answer))) return true;
+        // (per cell and kind, the reads in order: the i-th before against the i-th now, a read that appeared or went counts
+        // as a change; a second Ask of one cell is another question. impl-6-idioms 01:15.)
+        static Dictionary<(Cell, ReadKind), List<Read>> ByKey(IEnumerable<Read> reads)
+        {
+            var d = new Dictionary<(Cell, ReadKind), List<Read>>();
+            foreach (var r in reads) { if (!d.TryGetValue((r.Cell, r.Kind), out var l)) d[(r.Cell, r.Kind)] = l = []; l.Add(r); }
+            return d;
+        }
+        var was = ByKey(before);
+        var are = ByKey(now);
+        if (was.Count != are.Count) return true;
+        foreach (var (k, l) in are)
+        {
+            if (!was.TryGetValue(k, out var p) || p.Count != l.Count) return true;
+            for (int i = 0; i < l.Count; i++)
+                if (k.Item2 == ReadKind.Set ? p[i].Count != l[i].Count : !Equals(p[i].Answer, l[i].Answer)) return true;
+        }
         return false;
     }
 

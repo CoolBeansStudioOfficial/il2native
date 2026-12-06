@@ -114,44 +114,58 @@ public sealed class MethodSource : IDependencySource, ISummarySource
 
     /// <summary>Which of the final body's calls (MethodSummary.Calls) lie in a block its constant propagation found executable:
     /// the first import's, when the final body is the first (no facts to import it again with), else the final body solved
-    /// under the facts as they stand. A call whose node lies only in blocks found not executable is out; one no node names
-    /// (Generics.New's constructor) stays. Meets: each executable direct call's and constructor call's argument values under
+    /// under the facts as they stand. A call no node of an executable block names is out, whether its nodes lie in blocks found
+    /// not executable or the final body has none (an earlier import put it there); Generics.New's constructor, which no node
+    /// names, is added where its Generics.New call is. Meets: each executable direct call's and constructor call's argument values under
     /// that propagation, in node order (what MethodSummary.ArgMeets records of the first body, here of the final one:
     /// a call's arguments come from the body the call is in, SHIFT-6.md 2.4).</summary>
     /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
-    /// Constructs: the same for the types a newobj, newarr or box makes.
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
+    /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
+    /// read, written or addressed (StaticsRead, StaticsWritten).
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
     {
         var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
-        HashSet<MethodDesc> yes = [], no = [], slotYes = [], slotNo = [];
-        HashSet<TypeDesc> madeYes = [], madeNo = [];
+        var owner = body.Method.OwningType;
+        HashSet<MethodDesc> calls = [], slots = [];
+        HashSet<TypeDesc> made = [], inits = [];
+        HashSet<FieldDesc> statics = [];
         var meets = new List<(MethodDesc, Val[])>();
+        // (what MethodSummary.Edges records, block by block, kept only for the executable blocks: declared means "the final
+        // body makes it in executable code", and absent counts as unexecutable. DECISION shift-6-core 01:01.)
         foreach (var b in body.Blocks)
         {
-            bool runs = exec.Contains(b);
-            var into = runs ? yes : no;
+            if (!exec.Contains(b)) continue;
             foreach (var n in b.Code)
             {
-                var made = runs ? madeYes : madeNo;
                 switch (n.Op)
                 {
-                    case Opc.NewObj when n.X is MethodDesc nm: made.Add(nm.OwningType); break;
+                    case Opc.NewObj when n.X is MethodDesc nm:
+                        made.Add(nm.OwningType);
+                        if (nm.OwningType is MetadataType { IsBeforeFieldInit: false } ct && !ct.IsString) inits.Add(ct);
+                        break;
                     case Opc.NewArr when n.Type is ArrayType at: made.Add(at); break;
                     case Opc.Box when n.X is TypeDesc bt: made.Add(bt.IsNullable ? bt.Instantiation[0] : bt); break;
+                    case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
+                        statics.Add(sf);
+                        if (sf.OwningType != owner) inits.Add(sf.OwningType);
+                        break;
                 }
-                if (n.X is MethodDesc md)
+                if (n.X is not MethodDesc md) continue;
+                calls.Add(md);
+                if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) calls.Add(_host.ConstructorTarget(md));
+                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn) slots.Add(md);
+                if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct)
                 {
-                    into.Add(md);
-                    if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) into.Add(_host.ConstructorTarget(md));
-                    if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn) (runs ? slotYes : slotNo).Add(md);
-                    if (!runs) continue;
-                    if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct) meets.Add((md, n.A.Select((_, i) => sccp.Operand(n, i)).ToArray()));
-                    else if (n.Op == Opc.NewObj) meets.Add((md, [Val.NonNull, .. n.A.Select((_, i) => sccp.Operand(n, i))]));
+                    // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)
+                    if (MethodSummary.NewByName(md, n) is { } byName) { calls.Add(byName); made.Add(byName.OwningType); }
+                    if (!md.IsStaticConstructor && (md.Signature.IsStatic || md.IsConstructor || md.OwningType.IsValueType) && md.OwningType is MetadataType { IsBeforeFieldInit: false } it) inits.Add(it);
+                    meets.Add((md, n.A.Select((_, i) => sccp.Operand(n, i)).ToArray()));
                 }
+                else if (n.Op == Opc.NewObj) meets.Add((md, [Val.NonNull, .. n.A.Select((_, i) => sccp.Operand(n, i))]));
             }
         }
-        return (c => yes.Contains(c) || !no.Contains(c), meets, x => slotYes.Contains(x) || !slotNo.Contains(x), t => madeYes.Contains(t) || !madeNo.Contains(t));
+        return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
     }
 
     /// <summary>An instance method no way in has passed a receiver to yet: its `this` cell is Top.</summary>
@@ -177,9 +191,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
         Func<MethodDesc, bool>? executable = null, executableSlot = null;
-        Func<TypeDesc, bool>? executableMade = null;
+        Func<TypeDesc, bool>? executableMade = null, executableInit = null;
+        Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
-        if (u.Body != null) (executable, meets, executableSlot, executableMade) = ExecutableCalls(u.Body, first);
+        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first);
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>(meets.Select(x => x.Callee));
         u.Body = null;
@@ -190,7 +205,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var declared = new HashSet<MethodDesc>();
         foreach (var c in introduced.OrderBy(x => s.Calls.IndexOf(x) is var i and >= 0 ? i : int.MaxValue).ThenBy(x => x.ToString(), StringComparer.Ordinal))
         {
-            // (a helper in a block the final body's propagation found not executable is not declared, like any call: 00:54)
+            // (a helper is declared only if the final body calls it in a block its propagation found executable: not one in an
+            // unexecutable block (00:54), nor one the final body lacks, because an import that a later one replaced, for
+            // example a block pruned by NoWay, put it in place. impl-6-idioms 01:00.)
             if (executable != null && !executable(c)) continue;
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
@@ -212,9 +229,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             else sink.Replacement(new MethodNode(c), "call the facts introduced");
             if (!met.Contains(c)) Unknown(c, sink);
         }
-        foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
-        foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
-        foreach (var f in s.StaticsWritten) sink.Static(new InitNode(f.OwningType), "static written");
+        foreach (var t in s.Initializes) if (executableInit == null || executableInit(t)) sink.Static(new InitNode(t), "static use");
+        foreach (var f in s.StaticsRead) if (executableStatic == null || executableStatic(f)) sink.Static(new InitNode(f.OwningType), "static read");
+        foreach (var f in s.StaticsWritten) if (executableStatic == null || executableStatic(f)) sink.Static(new InitNode(f.OwningType), "static written");
         foreach (var t in s.Constructs) if (executableMade == null || executableMade(t)) sink.Static(new ConstructedNode(t), "new");
         foreach (var slot in s.Slots)
             if (executableSlot == null || executableSlot(slot))
