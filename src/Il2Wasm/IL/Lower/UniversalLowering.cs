@@ -404,9 +404,69 @@ public sealed partial class IlCompiler
         return true;
     }
 
+    // ---- Generics.IsNullable, IsEnum and Implements over a universal T (UniversalGenericsHook)
+    readonly Dictionary<TypeDesc, Blob> _univImplements = [];
+    WasmFunction? _univIdAnswer;
+
+    partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done)
+    {
+        var t = m.Instantiation[0];
+        if (key == "Generics.Implements")
+        {
+            // (the generic definition is a constant; the answer is T's exact id's, from the table FillUnivInfo writes for this definition)
+            e.Op(WOp.Drop);
+            var gi = GenericDefinition(n.A[0]);
+            if (!_univImplements.TryGetValue(gi, out var table)) _univImplements[gi] = table = DataBlob(new byte[4], 4);
+            e.I32Addr(table); fl.PushUniversalDescriptor(t); e.Load(WOp.I32Load, 12); e.Call(UnivIdAnswerFn);
+            done = true;
+            return;
+        }
+        fl.PushUniversalDescriptor(t); e.Load(WOp.I32Load, 8);
+        e.I32(key == "Generics.IsNullable" ? 4 : 8); e.Op(WOp.I32And);
+        e.I32(0); e.Op(WOp.I32Ne);
+        done = true;
+    }
+
+    /// <summary>rt.univ_id_answer(table, id): the answer the table [n, (id, answer) * n] gives an id; an id it lacks (a value type no universal
+    /// template was seen to run over) throws PlatformNotSupportedException (DynTypes.Unsupported).</summary>
+    WasmFunction UnivIdAnswerFn
+    {
+        get
+        {
+            if (_univIdAnswer is { } have) return have;
+            var f = _univIdAnswer = Module.AddFunction("rt.univ_id_answer", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+            var e = new Emitter(f);
+            int i = e.AddLocal(ValType.I32), at = e.AddLocal(ValType.I32);
+            var done = e.Block(); var top = e.Loop();
+            e.Get(i); e.Get(0); e.Load(WOp.I32Load, 0); e.Op(WOp.I32GeU); e.BrIf(done);
+            e.Get(0); e.Get(i); e.I32(3); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Set(at);
+            e.Get(at); e.Load(WOp.I32Load, 4); e.Get(1); e.Op(WOp.I32Eq);
+            e.If(); e.Get(at); e.Load(WOp.I32Load, 8); e.Op(WOp.Return); e.End();
+            e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i);
+            e.Br(top);
+            e.End(); e.End();
+            e.I32Addr(StringLiteral("Generics.Implements over a value type without a universal descriptor"));
+            e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            e.Op(WOp.Unreachable);
+            return f;
+        }
+    }
+
+    void FillUnivImplements(Func<TypeDesc, int> final)
+    {
+        var vts = _univValueTypes.Where(_typeIds.ContainsKey).OrderBy(final).ToList();
+        foreach (var (gi, table) in _univImplements)
+        {
+            var w = new List<int> { vts.Count };
+            foreach (var vt in vts) { w.Add(final(vt)); w.Add(vt.CanCastTo(((MetadataType)gi).MakeInstantiatedType(vt)) ? 1 : 0); }
+            table.Bytes = [.. w.SelectMany(BitConverter.GetBytes)];
+        }
+    }
+
     /// <summary>The blob, when the ids are final (EmitTypeTables, after FillCanonInfo).</summary>
     internal void FillUnivInfo(Func<TypeDesc, int> final)
     {
+        FillUnivImplements(final);
         if (_univInfo == null) return;
         if (s_traceUniv) Console.Error.WriteLine($"universal: {_univTemplates.Count} templates, {_univValueTypes.Count} value types, {UniversalAdapterCount} adapters");
         var w = new List<int>();
@@ -483,15 +543,7 @@ public sealed partial class IlCompiler
         blob.Relocs = relocs;
     }
 
-    // ---- shift 6's IlCompiler.cs hooks (coord/shift-6 20261206-013531, confirmed 01:38): B's implementations. Their defining declarations
-    // stand here until impl-6-needs' commit on work/shift-6-needs merges; delete these six lines then.
-    partial void UniversalInfoHook(Emitter e, ref bool done);
-    partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes);
-    partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done);
-    partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done);
-    partial void FillUnivInfoHook(Func<TypeDesc, int> final);
-    partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any);
-
+    // ---- shift 6's IlCompiler.cs hooks (declared in IlCompiler.cs, from work/shift-6-needs 4dacf4f6): B's implementations
     partial void UniversalInfoHook(Emitter e, ref bool done) { e.I32Addr(UnivInfoTable); done = true; }
     partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes) => yes |= IlContext.IsUniversalTemplate(t);
     partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done) => done |= TryUniversalDestroy(e, x);
@@ -508,18 +560,7 @@ sealed partial class FunctionLowering
     // `this`'s exact type, or the context global for a static method) and keeps it, its size and its storage size in locals. Each universal
     // value's frame slot holds the address of its storage, made at entry below the fixed frame (UniversalFrame), so a catch that puts the
     // stack pointer back to the frame base keeps it. Piece A's dictionaries replace the entry lookup by a slot load.
-    // ---- the hooks' defining declarations, until shift 1's FunctionLowering.cs and shift 3's FunctionLowering.Threads.cs carry them
-    // (coord/shift-4-univ 23:18 items 5 and 6; impl-1-parallel and impl-3-counts b0da651 land them): delete this block when they merge.
-    // Without those files' calls the implementations below are never reached.
-    partial void LowerUniversal(Node n, ref bool done);
-    partial void UniversalType(TypeDesc t, ref bool universal);
-    partial void UniversalSize(TypeDesc t, ref bool done);
-    partial void UniversalCounts(TypeDesc t, bool retain, ref bool done);
-    partial void UniversalSlot(int at, TypeDesc t);
-    partial void UniversalFrame();
-    partial void UniversalLocked(TypeDesc t, int kind, ref bool done);
-    partial void UniversalStore(int dst, Node v, TypeDesc t, bool moved, Node site, ref bool done);
-    // ---- end of the block
+    // (the hooks are declared in FunctionLowering.cs and FunctionLowering.Threads.cs, where they are called)
 
     readonly List<int> _univSlots = [];
     int _univDesc = -1, _univSize = -1;
@@ -535,6 +576,8 @@ sealed partial class FunctionLowering
     partial void UniversalSlot(int at, TypeDesc t) => _univSlots.Add(at);
 
     /// <summary>The descriptor of a universal type of this method on the stack (piece B's first slice: the template's one universal argument).</summary>
+    internal void PushUniversalDescriptor(TypeDesc t) => PushUnivDesc(t);
+
     void PushUnivDesc(TypeDesc t)
     {
         // (a method UniversalTrap made unreachable past its entry: the rest compiles over a null descriptor)
