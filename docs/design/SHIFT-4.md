@@ -369,7 +369,7 @@ when each listed commit is on main or merged together in `work/integrate`.
 | T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
 | B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
 | B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
-| DispatchCasesHook declaration and call in the dispatch writer (3.1 item 3, amended 2026-12-06) | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead; asked of design-lead-6 2026-12-06 with the hunk |
+| DispatchCasesHook declaration and call in the dispatch writer (3.1 item 3, amended 2026-12-06) | Lower/IlCompiler.cs (shift 6) | B, D | work/shift-6-needs 8cf51d3535 (byte-identical without shift 4); D's implementation goes in the meeting commit |
 | SetFamilyHook declaration and calls | Lower/IlCompiler.cs (shift 6) | D | work/shift-6 edb789c6; D's implementation line goes in the meeting commit |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
 | B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | work/shift-1-parallel c526b932 |
