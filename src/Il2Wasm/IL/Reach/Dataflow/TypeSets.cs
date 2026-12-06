@@ -82,7 +82,7 @@ public static class DispatchFacts
 
     /// <summary>A value as a parameter of this declared type holds it: a canonical form, or a type over one, filters as
     /// object (design-lead-6 DECISION 00:20/00:22: never exact, never narrower); a known object becomes "not null".</summary>
-    internal static Val Declared(Val v, TypeDesc declared)
+    public static Val Declared(Val v, TypeDesc declared)
     {
         if (v.Type == null || !IsCanonical(declared)) return v;
         return v.State == Val.S.Bottom ? Val.Bottom : Val.NonNull;

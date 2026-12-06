@@ -234,10 +234,14 @@ public sealed class Sccp
                 if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.ILOffset >= 0 && n.X is TypeDesc ct && CastProven(s.Operand(n, 0), ct))
                 {
                     f.Casts.Add(n.ILOffset);
+                    CastObserver?.Invoke(body.Method, n.ILOffset, true);
                     if (Trace) Console.Error.WriteLine($"values: cast proved in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {ct}");
                 }
-                else if (n.Op is Opc.CastClass or Opc.IsInst && engine && Trace && n.X is TypeDesc kt)
-                    Console.Error.WriteLine($"values: cast kept in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {kt}");
+                else if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.X is TypeDesc kt && (Trace || CastObserver != null))
+                {
+                    CastObserver?.Invoke(body.Method, n.ILOffset, false);
+                    if (Trace) Console.Error.WriteLine($"values: cast kept in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {kt}");
+                }
                 // (the engine: the value behind the receiver of a primitive's method; ReceiverValue)
                 else if (sites && n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc pm && IsPrimitiveMethod(pm) && n.A.Length > 0)
                     f.Receivers.Add((pm, s.Pointee(n.A[0])));
@@ -272,6 +276,8 @@ public sealed class Sccp
     }
 
     /// <summary>IL2WASM_VALUES_TRACE=1: what the engine's facts prove (casts, dispatch arguments), on stderr.</summary>
+    /// <summary>Tests (ValuesDataflowChecks): each engine solve's verdict on a castclass/isinst, (method, IL offset, proved).</summary>
+    public static Action<MethodDesc, int, bool>? CastObserver;
     internal static readonly bool Trace = Environment.GetEnvironmentVariable("IL2WASM_VALUES_TRACE") == "1";
     /// <summary>IL2WASM_NO_CAST_FACTS=1: the engine proves no cast.</summary>
     static readonly bool s_noCastFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_FACTS") == "1";
@@ -280,7 +286,7 @@ public sealed class Sccp
     /// that converts to t (an exact type, or null-or-that-type); or Top, read as the optimistic end (no value has reached
     /// the cast yet: as values arrive the fact can only fail, which brings the test back, more code, never less).
     /// Not across shared generic code (a canonical type stands for many).</summary>
-    internal static bool CastProven(Val v, TypeDesc t)
+    public static bool CastProven(Val v, TypeDesc t)
     {
         if (v.State == Val.S.Top || v.Equals(Val.Null)) return true;
         if (v.Type is not { } vt || v.State is not (Val.S.NonNull or Val.S.Typed) || v.Obj != null) return false;
@@ -317,30 +323,50 @@ public sealed class Sccp
         if (addr.Op != Opc.LocA || addr.I < 0 || addr.I >= _body.Vars.Count) return Val.Bottom;
         int slot = (int)addr.I;
         var v = _body.Vars[slot];
-        if (v.Kind is not (VK.I32 or VK.I64)) return Val.Bottom;
-        foreach (var b in _body.Blocks)
-            foreach (var x in b.Phis.Concat(b.Code))
-            {
-                if (x.Op != Opc.LocA || x.I != slot) continue;
-                // (every use of the address: the receiver of a primitive's method, nothing else)
-                if (!_uses.TryGetValue(x, out var us)) continue;
-                foreach (var u in us)
-                    if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x && !u.A.Skip(1).Contains(x))) return Val.Bottom;
-            }
+        if (!AddressOnlyToPrimitives(slot)) return Val.Bottom;
         // (an argument's own storage starts as the argument; a local as zero; then every store that can run)
-        // (a store in the entry block before any use of the address, such as the copy of an address-taken argument into its
-        // frame slot, Importer: the zero start is never seen)
-        bool storedFirst = false;
-        foreach (var x in _body.Blocks[0].Code)
-        {
-            if (x.Op == Opc.LocA && x.I == slot) break;
-            if (x.Op == Opc.VarSt && x.I == slot) { storedFirst = true; break; }
-        }
-        var val = v.ArgIndex >= 0 ? _oracle.Arg(_body, v.ArgIndex) : storedFirst ? Val.Top : Val.Of(0);
+        // (the copy of an address-taken argument into its frame slot, Importer, is such a first store)
+        var val = v.ArgIndex >= 0 ? _oracle.Arg(_body, v.ArgIndex) : StoredFirst(slot, Opc.LocA) ? Val.Top : Val.Of(0);
         if (_varStores.TryGetValue(slot, out var sts))
             foreach (var st in sts)
                 if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) val = Val.Meet(val, Operand(st, 0));
         return val;
+    }
+
+    /// <summary>Whether an integer variable's address goes only to primitives' methods as their receiver (readonly: they never
+    /// write through it), so that nothing writes the variable but its own stores.</summary>
+    bool AddressOnlyToPrimitives(int slot)
+    {
+        if (_body.Vars[slot].Kind is not (VK.I32 or VK.I64)) return false;
+        foreach (var b in _body.Blocks)
+            foreach (var x in b.Phis.Concat(b.Code))
+            {
+                if (x.Op != Opc.LocA || x.I != slot || !_uses.TryGetValue(x, out var us)) continue;
+                foreach (var u in us)
+                    if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x && !u.A.Skip(1).Contains(x))) return false;
+            }
+        return true;
+    }
+
+    /// <summary>Whether a variable is stored in the entry block before any use of it there (a load, or its address: use), so
+    /// that its zero start is never seen: every path from the entry passes the store first. (The engine only: the rounds keep
+    /// their zero start, so the default build is unchanged.)</summary>
+    bool StoredFirst(int slot, Opc use)
+    {
+        if (_body.Blocks.Count == 0) return false;
+        // (the entry's straight line: each block the only successor of the one before, and that one its only predecessor)
+        var b = _body.Blocks[0];
+        for (var seen = new HashSet<Block>(); seen.Add(b); b = b.Succs[0])
+        {
+            if (b.Phis.Count > 0) return false;
+            foreach (var x in b.Code)
+            {
+                if ((x.Op == use || x.Op is Opc.LocA or Opc.VarLd) && x.I == slot) return false;
+                if (x.Op == Opc.VarSt && x.I == slot) return true;
+            }
+            if (b.Succs.Count != 1 || b.Succs[0].Preds.Count != 1) return false;
+        }
+        return false;
     }
 
     void Run()
@@ -490,11 +516,13 @@ public sealed class Sccp
     {
         if (_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
         var var = _body.Vars[slot];
-        if (var.InFrame || var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
+        if (var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
+        // (a variable in the frame: its address taken. The engine follows one whose address only primitives' methods read)
+        if (var.InFrame && !(RoundFacts.Current != null && !Dataflow.DispatchFacts.Off && AddressOnlyToPrimitives(slot))) return Val.Bottom;
         // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start
         // with; a local starts as zero)
         bool isArg = _varStores.TryGetValue(slot, out var first) && first.Any(st => st.A.Length > 0 && st.A[0].Op == Opc.Arg && _blockOf[st] == _body.Blocks[0]);
-        var v = isArg ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
+        var v = isArg || RoundFacts.Current != null && StoredFirst(slot, Opc.VarLd) ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
         if (_varStores.TryGetValue(slot, out var sts))
             foreach (var st in sts)
                 if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));
