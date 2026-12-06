@@ -1853,8 +1853,39 @@ namespace Il2Wasm.Runtime
             if (s_rShown < 300) { s_rShown++; MsText("memstats unreachable type "); MsText(tn); MsText(" count "); MsNum(Mem.LoadI32(o)); MsEnd(); }
         }
 
+        /// <summary>The threads noted and still running (their blocks not yet on the finished list, nor reused by a later thread).</summary>
+        static int MsRunning()
+        {
+            // (no runtime lock: a parked worker may hold it; the finished list only grows, and the count is read again until it holds)
+            int n = 0;
+            for (int i = 0; i < s_msThrN; i++)
+            {
+                int tls = ~Mem.LoadI32(s_msThr + i * 12 + 4);
+                bool again = false;
+                for (int j = i + 1; j < s_msThrN; j++) if (~Mem.LoadI32(s_msThr + j * 12 + 4) == tls) again = true;
+                if (!again && !Threads.TlsFinished(tls)) n++;
+            }
+            return n;
+        }
+
+        /// <summary>Stops the workers for the walk: each parks at its next safe point (every wait passes one), and the walk starts
+        /// once every thread still running is parked. A worker that ran meanwhile would move references under the walk: an idle
+        /// pool worker making its blocker node stores it in its thread statics after the walk read them, and the node showed as
+        /// unreachable (t023, t035). A thread ending is waited for until its blocks are on the finished list. False when some
+        /// thread did not park in two seconds (one running code with no wait): the walk then runs beside it, as before.</summary>
+        static bool MsParkWorkers()
+        {
+            Threads.ParkAll();
+            long end = Engine.MonotonicNs() + 2000000000L;
+            while (Threads.ParkedCount() < MsRunning())
+                if (Engine.MonotonicNs() > end) { MsText("memstats park: "); MsNum(MsRunning() - Threads.ParkedCount()); MsText(" threads did not park"); MsEnd(); return false; }
+            return true;
+        }
+
         static void MsReach()
         {
+            // (the workers stand still while the walk reads their memory)
+            if (Threads.Spawned) MsParkWorkers();
             int lo = s_runLo, top = s_top;
             int words = (((top - lo) >> 2) >> 5) + 2;
             s_rbm = Alloc(words * 4); Mem.Fill(s_rbm, 0, words * 4);
@@ -1889,6 +1920,7 @@ namespace Il2Wasm.Runtime
             // (a thread still running at the end, a thread pool's idle workers above all, holds objects on its stack and in its thread statics, which
             // are no root here: what only they reach shows as not reachable)
             MsText("; threads still running "); MsNum(Threads.LiveCount()); MsEnd();
+            if (Threads.Spawned) Threads.ResumeAll();
         }
 
         static void MsRefs(string name)
