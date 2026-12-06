@@ -237,6 +237,7 @@ namespace System.Runtime.CompilerServices
             int size = Il2Wasm.Runtime.TypeInfo.Size(id);
             int total = RuntimeType.FromId(id).IsValueType ? Il2Wasm.Runtime.TypeInfo.BoxOffset(id) + size : Math.Max(size, 12);
             int a = Il2Wasm.Runtime.Rt.AllocObject(total, id);
+            Il2Wasm.Runtime.TypeInfo.ImmortalIfMarked(a, id);
             new Span<byte>((void*)(a + 12), total - 12).Clear();
             return Il2Wasm.Runtime.Rt.Take<object>(a);
         }

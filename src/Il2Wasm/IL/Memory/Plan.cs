@@ -72,6 +72,8 @@ public static class Plan
         Strip(ctx.Body);
         long t0 = s_slow > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var plan = new Planner(ctx).Run();
+        // (the counts of values that can only be immortal instances: Memory/ImmortalInstances.cs, IL2WASM_NO_IMMORTAL_COUNTS=1 keeps them)
+        ImmortalInstances.ElideCounts(ctx, plan);
         if (s_slow > 0 && System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds is var ms && ms >= s_slow)
             Console.Error.WriteLine($"plan: {ms:F0} ms for {ctx.Method} ({ctx.Body.Blocks.Count} blocks, {ctx.Body.ValueCount} values)");
         System.Threading.Interlocked.Increment(ref Plans);

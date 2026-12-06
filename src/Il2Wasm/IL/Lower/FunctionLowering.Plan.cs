@@ -122,7 +122,7 @@ sealed partial class FunctionLowering
             var a = n.A[i];
             if (a.Kind != VK.Ref) { if (a.Kind == VK.Struct && Conv(n, i) != ArgConv.Lend) throw new PlanVerifyException($"{_body.Method}: a struct argument of the intrinsic {m} is not lent"); continue; }
             if (ArgMoves(n, i)) Clear(a);
-            else if (Conv(n, i) == ArgConv.KeepAlive) { Rc(n, RcCategory.OwnedConvention); Get(a); E.Call(RetainFn(a)); E.Op(WOp.Drop); }
+            else if (Conv(n, i) == ArgConv.KeepAlive && !CountElided(a)) { Rc(n, RcCategory.OwnedConvention); Get(a); E.Call(RetainFn(a)); E.Op(WOp.Drop); }
         }
         return true;
     }
