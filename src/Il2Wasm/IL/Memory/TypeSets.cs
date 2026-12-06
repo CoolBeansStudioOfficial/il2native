@@ -212,10 +212,11 @@ public sealed partial class ProgramSolution
 
     // The delegates (MEMORY-IR 5.5, tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
     // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
-    // creation the sites do not show (an ldvirtftn, a newobj of a pointer that is no ldftn), or any delegate made by reflection
+    // creation the sites do not show (a newobj of a pointer that is no ldftn or ldvirtftn), or any delegate made by reflection
     // (CreateDelegate, a function pointer's delegate, the object-array thunks), is unknown: its Invoke's result is Top, as before.
     // IL2WASM_NO_DELEGATE_MODEL=1: no model.
     static readonly bool s_noDelegateModel = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_MODEL") == "1";
+    static readonly bool s_noDelegateVirt = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_VIRT") == "1";
     readonly Dictionary<TypeDesc, List<MethodDesc>> _dlgMethods = new();
     readonly HashSet<TypeDesc> _dlgUnknown = new();
     bool _dlgDynamic;
@@ -342,6 +343,15 @@ public sealed partial class ProgramSolution
                         {
                             if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
                             if (!dl.Contains(dmeth)) dl.Add(dmeth);
+                        }
+                        // (a virtual method's delegate, newobj D(x, ldvirtftn m): it runs m's implementation on x's exact type, which
+                        // Targets(m) holds, since it is m's implementations over every constructed type of m's owner's cone and x is one
+                        // of those. So D's methods take all of them, as the ldvirtftn's external roots below do. IL2WASM_NO_DELEGATE_VIRT=1:
+                        // the type is unknown, as before)
+                        else if (!s_noDelegateVirt && dctor.Signature.Length == 2 && n.A.Length == 2 && n.A[1].Op == Opc.LdVirtFtn && n.A[1].X is MethodDesc dvm)
+                        {
+                            if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
+                            foreach (var dt in Targets(dvm)) if (!dl.Contains(dt)) dl.Add(dt);
                         }
                         else _dlgUnknown.Add(dtype);
                     }
@@ -2049,18 +2059,32 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>A virtual call's targets over its receiver's set (the static type's when the set is unknown).</summary>
-    IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of)
+    /// <summary>A slot's targets over the receiver's set (`of` gives it). `tokenSets`: `of` gives the token solve's sets,
+    /// read after it (CloneTokens' audit): their ids past the constructed types are site tokens, not hook E's
+    /// pseudo-types (the two number from the same base), so they are not mapped by Real; TypeOfId reads a token.</summary>
+    IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of, bool tokenSets = false)
     {
-        var rs = receiver != null && receiver.Kind == VK.Ref ? Real(of(receiver)) : null;
+        var rs = receiver != null && receiver.Kind == VK.Ref ? (tokenSets ? of(receiver) : Real(of(receiver))) : null;
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
-        if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
+        // (a set read as the type solve's holds constructed types only once Real has mapped its pseudo-types: an id past
+        // them is a site token read in the wrong mode, the c553 class)
+        if (!tokenSets && !_tokMode && set.Count > 0 && set.Items[^1] >= _all!.Length)
+            throw new InvalidOperationException($"type sets: TargetsOver of {slot} read a set with id {set.Items[^1]} past the {_all.Length} constructed types outside the token solve");
+        if (_targetsOver.TryGetValue((slot, set, tokenSets), out var known)) return known;
         var r = new HashSet<MethodDesc>();
         foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
-        return _targetsOver[(slot, set)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
+        // (sorted by stable key, as before; the keys of distinct methods differ)
+        var keyed = new List<(string K, MethodDesc M)>(r.Count);
+        foreach (var x in r) keyed.Add((StableKey.Of(x), x));
+        keyed.Sort((a, b) => string.CompareOrdinal(a.K, b.K));
+        var sorted = new MethodDesc[keyed.Count];
+        for (int i = 0; i < sorted.Length; i++) sorted[i] = keyed[i].M;
+        return _targetsOver[(slot, set, tokenSets)] = sorted;
     }
 
-    // (a slot's targets over a receiver set: the same for every call that asks)
-    readonly Dictionary<(MethodDesc, IdSet), MethodDesc[]> _targetsOver = new();
+    // (a slot's targets over a receiver set: the same for every call that asks; keyed by the mode the set is read in, since
+    // ids past the constructed types are site tokens in the token solve's sets)
+    readonly Dictionary<(MethodDesc, IdSet, bool), MethodDesc[]> _targetsOver = new();
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Sinks(MethodDesc m, Node n, State st, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {

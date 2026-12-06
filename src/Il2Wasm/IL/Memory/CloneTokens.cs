@@ -812,7 +812,7 @@ public sealed partial class ProgramSolution
                             if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && !IsIntrinsic(m, cm))
                             {
                                 // (each target the receiver's set gives: one the solve does not see into, or a parameter whose set is unknown)
-                                foreach (var vt in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, x => TryTokensOfNode(m, x.Id, out var xs) ? xs : null))
+                                foreach (var vt in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, x => TryTokensOfNode(m, x.Id, out var xs) ? xs : null, tokenSets: true))
                                 {
                                     if (!Covers(vt) || HeldBody(vt) == null) { why = "a virtual call the solve does not see into"; break; }
                                     for (int i = 0; i < n.A.Length && why == null; i++)
