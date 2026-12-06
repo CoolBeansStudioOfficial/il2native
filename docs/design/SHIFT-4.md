@@ -200,6 +200,13 @@ The adapter count is bounded by (slots reached × universal templates implementi
   the DynTypes lock, the entry removed by the universal array's destroy). Internal only, never observable; only
   universal SZ arrays pay it. (Rejected: an exact `E[]` per value type with a Type object: size grows with every Type
   object, and run-time-made structs still need a universal array.)
+- **Made arrays without canonical code (ruled 2026-12-05):** the made-type machinery (DynTypes records, Entry tables,
+  `rt.exact_tid` in `Rt.TypeId`) is also on when the flow cannot follow the element of a reached array creator
+  (`Array.CreateInstance*`, `MakeArrayType*`): `MadeTypesActive = CanonActive || that fact`. Canonical templates are
+  still made only by the OpenDefs rule; the machinery adds no byte to hello or bench. (Ruled 2026-12-05: piece C's
+  .NET-behaviour fixes in code hello and bench already reach, array assignability, GetLowerBound/GetLength/Rank
+  errors, the exact name in InvalidCast, the Array.Copy bounds check, are accepted ungated: hello +788 B, bench about
+  +2.2 KB on piece C's measurement. Known wrong behaviour is not kept to save bytes.)
 - **Rank above one.** `Array.CreateInstance(t, a, b)`, `MakeArrayType(2)` and `new T[n, m]` in shared code make an
   md-array record (definition `ArrayDef`, element id, rank) with the program's md-array layout (bounds and lengths
   after the header) and the exact id after the elements. Element access in shared code: `rt.md_addr(arr, i, j, ...,
@@ -308,6 +315,9 @@ piece B adds `bool TryLowerUniversal(Node n)` in its own `Lower/UniversalLowerin
 in another shift's file is written by that file's owner); asked in `shift-1`'s thread. Until it lands, B tests through
 a local, uncommitted line and never pushes a change to `FunctionLowering.cs`.
 
+Spec-language tags (one registry; new tags are allocated here): 0 type parameter, 1 constant id, 2 instance, 3 SZ
+array, 4 unused (reserved), 5 method parameter, **6 md-array `[rank, expression]`** (piece C, ruled 2026-12-05).
+
 Spec blob (`CanonInfo`): gains, per canonical owner, its dictionary layout (slot kind, spec expression, extra), so
 `DynDict.Of` builds made instances' dictionaries from the same expressions the compiler used.
 
@@ -333,14 +343,34 @@ byte-identical with the switches on and off (hello, bench), except D's merges, w
 | Piece | Thread / branch | Owns (no file in two pieces) | Depends on | Tests |
 |---|---|---|---|---|
 | **A. dict**: generic dictionaries | `shift-4-dict`, `work/shift-4-dict` | new `Lower/Dictionaries.cs`, new `Boundary/DynDict.cs`, `Lower/CanonicalLookups.cs`, `Lower/CanonicalSpecs.cs`, new `Reach/Dataflow/Instantiation.cs` (the `IInstantiationSource` of 3.1; until shift 6's engine lands, the dependencies stay where the rounds ask for them today) | none | f650–f657: every lookup kind of f177–f189 through dictionaries, made and program instances, per thread; checked mode; a speed check of a shared method called in a loop (old vs new) |
-| **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Kinds.cs` | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
-| **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Runtime/System/Array.Mono.cs`, `Boundary/Arrays.cs`, `Lower/MdArrays.cs`, `Lower/Runtime2.cs` (C writes hooks others need there, e.g. B's), new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
+| **B. univ**: universal canonical code | `shift-4-univ`, `work/shift-4-univ` | new `Lower/UniversalLowering.cs`, new `Lower/UniversalAdapters.cs`, new `Boundary/DynLayout.cs`, `Types/IlContext.cs`, `Lower/OpenGenerics.cs`, `Boundary/DynTypes.cs` (Intern, MakeGeneric, the value-type throws), `Lower/ReflectionThunk.cs`, `Lower/DelegateThunks.cs`, `Ir/Kinds.cs`, `Lower/Activation.cs`, `Memory/IntrinsicSignatures.cs`, and in `Lower/MemberRecords.cs` (shared by line with shift 5's checked-build assert) only the template tests of RecordedSignature, RecordedFieldType and OpenOf | A's interfaces (section 3); can start on the descriptor and layout runtime at once | f660–f674: probes p1 (struct, int, Nullable, enum, a struct with references in a cycle group, generic struct over a value), `EqualityComparer<T>.Default.GetType()` and `Comparer<T>` over a made value type, boxing and unboxing errors, statics of universal instances, thread statics, delegates and function pointers to universal methods, `Dictionary<,>` made over `(string, Point)`; c660–c662 (cycles through universal fields), t660–t662 (threads) |
+| **C. arrays**: any element, any rank | `shift-4-arrays`, `work/shift-4-arrays` | new `Boundary/DynArrays.cs`, the array section moved out of `Boundary/DynTypes.cs` (B owns the rest of the file; C deletes the moved lines in its first commit, B rebases), `RuntimeType.Mono.cs` array creation, `Runtime/System/Array.Mono.cs`, `Boundary/Arrays.cs`, `Lower/MdArrays.cs`, `Lower/Runtime2.cs`, `Lower/Assemblies.cs`, `Boundary/TypeInfo.cs`, and in the shared `Boundary/Runtime.cs` only the type name in `Rt.InvalidCast` (C writes hooks others need there, e.g. B's), new `Lower/CanonicalArrays.cs` | A for the `ArrayOf`/`MdArrayOf` slots; B's `DescOf` for made value types (C uses compile-time descriptors until B lands) | f675–f684: probe p2, `Array.CreateInstance` of struct, rank 2 and 3, lower bounds, `new T[n,m]` in shared code, `Array.Copy`/`Clone`/`GetValue` on made arrays, covariance errors, `IList<T>` on made SZ arrays of values; c675 (a made array of structs holding a cycle) |
 | **D. share**: exact instances share code | `shift-4-share`, `work/shift-4-share` | `Wasm/ShareConstants.cs`, `Wasm/WasmModule.cs` (the sharing call site), `Lower/DestroyDepth.cs`, new `Lower/DispatchCases.cs` (the `IDispatchCases` hook of section 3.1, called from shift 6's dispatch writer in `Lower/IlCompiler.cs`, which shift 4 does not edit), new `tools/generic-dups.mjs`; phase 2: new `Lower/InstanceSharing.cs` | none for phase 1; A for phase 2 | f685–f694: p3 and variants print the same; trace frames of shared instances name the exact instance (`Environment.StackTrace`, exception `StackTrace`) as .NET does; size table in this file for p3, bench, hello, the DI tests and the self-build; bench-ab and frames-ab against main |
 
 The design lead keeps 695–699 for integration tests across pieces.
 
 Every piece: full suites (default, `cycles`, `threads`, shipped and checked) against main's result in the same
 container; `bench-ab` and `frames-ab` before and after; the determinism check (`tools/determinism.sh`) for D.
+
+## 5.1 Hooks in other shifts' files (tracked for READY TO MERGE)
+
+Shift 4's pieces work with these lines locally; each is written by its file's owner. Shift 4 is ready to merge only
+when each listed commit is on main or merged together in `work/integrate`.
+
+| Hook | File (owner) | For | Commit |
+|---|---|---|---|
+| SetFamily in FunctionFor, VariantFor | Lower/IlCompiler.cs (shift 6) | D | asked 2026-12-05 |
+| T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
+| B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
+| B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
+| IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
+| MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
+| B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | work/shift-1-parallel c526b932 |
+| B item 6 (UniversalLocked; the IsUniversal guard lives in B's implementation) | Lower/FunctionLowering.Threads.cs (shift 3) | B | work/shift-3-counts b0da651 |
+| B item 11 (no frame object for universal) | Memory/Plan.cs (shift 2; its owner delegated this one line to B, own commit on work/shift-4-univ) | B | B writes it |
+| B item 9 (SizeOfAny 0 for a universal value) | Lower/Runtime2.cs (piece C) | B | work/shift-4-arrays a2bfbe1b |
+| B item 8 (template tests in RecordedSignature, RecordedFieldType, OpenOf) | Lower/MemberRecords.cs (shift 4 after shift 5 reflect's MERGED; lead DECISION: disjoint hunks, no merge of work/shift-5) | B | after shift 5's MERGED |
+| shift 6 prototype 6a32af3 | Reach/Dataflow/* (shift 6) | A | merged into work/shift-4-dict |
 
 ## 6. Risks
 
