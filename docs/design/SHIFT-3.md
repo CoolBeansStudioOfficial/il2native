@@ -458,3 +458,25 @@ Follow-ups (backlog items, coord/backlog 02:32, unless noted):
 - **pchurn1's remaining gap** (1.33x with every churn count plain): per born particle, the release of WParticle.Tag's
   old value and the destroy's Tag release are atomic only because of immortal literals. They are fixed by the
   `counts: true` callers in piece counts. The rest is the allocation call.
+
+### Landed, and what stays open (2026-12-06)
+
+Shift 3 is on main with batch b3 (main a766bf3f; work/shift-3 e57b58e9). The integrator's runs, 4 shards, both modes:
+threads 409/409, cycles 209/209, default 987/2 (f448 and f451, OutOfMemory under the 3 GB shard cap; they pass alone at
+8 GB). Open items, each with an owner:
+- **t800, thread escape missed lowering-made calls** (main open item 10; owner impl-5-b7, main's fast lane; review
+  design-lead-3, coord shift-3 134949):
+  - Lowering turns typeof, Object.GetType, the synchronized wrapper's GetTypeFromHandle and the canonical lookups into
+    calls of Type.FromId, which no summary records.
+  - So ThreadEscape never made RuntimeType.Make a worker's method. The type tables were counted with plain counts, and
+    a lost increment after Make's unlock freed the table under s_byId.
+  - The fix puts lowering-made calls into Solve's existing calledBy/anywhere table.
+  - Follow-up: a Summary field for lowering-made calls that every walker reads (threads, reach, effects), so the next
+    callee of this class isn't missed. The fix's audit lists those callees.
+- **t680, the C3 determinism defect** (t622's merged-group count varied 6-8 between runs): owned by shift 5's C3
+  fixer (SHIFT-5.md 2.9). t622 now counts only what is the same on every run (live-uncounted).
+- **B13, immortal-instance classes** (shift 5, impl-5-b7): RuntimeType values are counted and cycle-capable in the IL
+  pipeline, against Type.Il2Wasm.cs's comment (it cites the old compiler's rule). Not t800's cause, but the same
+  family.
+- **Borrows.cs** belongs to shift 2 from b3's landing (lead, coord shift-2-core 131534). Proof 2 (the token proof)
+  is shift 3's design, so hunks that touch it go to design-lead-3 first.
