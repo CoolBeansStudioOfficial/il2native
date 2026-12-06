@@ -25,7 +25,7 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 
 | Check | Result |
 |---|---|
-| Integrator's container run (Linux, 4 cores; 2026-12-06, work/integrate ff580a3a) | default 906 passed, checked 907; cycles 144/144 both modes; threads 215/215 shipped, 214 checked. The failures: f144 (Unix ANSI marshalling, fails on main too; nw-corpus has the fix), f131 once under load (.NET's own output: a 30 ms timer against a 5 ms wait), t035 checked (the exit heap check's LifoBlockerNode flake, open item 6). |
+| Integrator's container run (Linux, 4 cores; 2026-12-06, run i5 on work/integrate e8ad8bc) | default 931 passed, 1 failed, shipped and checked alike; cycles 183/183 both modes; threads 215/215 shipped, 214 of 215 checked. The failures: f144 (Unix ANSI marshalling, fails on main too) and t536 checked (the exit heap check with workers still running, open item 6: 6 of 20 loaded runs fail on main bfd497f, 1 of 20 here; shift 3's 87a94ea and ddc0f23 close it). f670 passes with Emscripten 3.1.56 installed. |
 | IL tests, default and checked (`Il2Wasm.IL.Tests`, all) | 650 passed, 2 failed at 89bf75f2; both fixed since (f218 needed the oracle's Microsoft.CSharp; the f199 leak was fixed in finish-frontend-4). CI runs both modes on every push to main. |
 | IL tests `cycles` | 88 passed, 0 failed |
 | IL tests `threads` | 132 passed, 1 failed. The failure was t023_concurrent, a false report from the heap check, fixed in finish-frontend-3. |
@@ -42,6 +42,7 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 
 | Date | What | Verified |
 |---|---|---|
+| 2026-12-06 | work/integrate i5: the LINQ-in-a-loop fix (a call on a span local's address writes it only when it can; f586, f918), CoreCLR's Unix ANSI marshalling and field marshalling errors (f722-f724), hook E (work/shift-2-acyclic: owned depth and back fields, c900-c902; delegate pseudo-types still off), the renames c581-c583 to c900-c902 and f587 to f918, docs/GETTING-STARTED.md, CI for the web stack (web.yml, tools/web-checks.mjs), the README rewritten for users (links GETTING-STARTED; the self-hosted compiler 22-25x slower than NativeAOT-LLVM's wasm build of it, 3-4x the memory). | the run in "State on main"; tools/web-checks.mjs all passed; bench-ab against main bfd497f (5 rounds, best): geometric mean about 0.97x, no benchmark slower beyond round noise (list_sort 41.55 vs 41.13 ms); frames-ab interleaved main/i5 twice: medians and p99.9 equal or lower (tree p99.9 2.24/2.26 vs 2.40/2.48 ms), no new spike; bench module -708 B, frames -10 B |
 | 2026-12-06 | work/integrate: brotli (Brotli over libbrotli as a side module; needs Emscripten at framework build, else Brotli stays PlatformNotSupported), heapcheck-flake, finalizer-identity (SPEC 4.4: finalizer thread 1, main 2), port-a/b/c/d (231 of 233 old conformance programs), nw-gcroots, ci.yml (no CI on work/** pushes), the host writing output whole; and work/uaf-spans (spans and refs into a collection's storage keep the old storage; replaceable chains reloaded by callers; the keeper ring per thread), which replaces a7092221's returned-address keepers (those cost dictionary 1.8x and word_count 2x in bench-ab). Test fixes: f660 and t482 printed what .NET does not fix across OSes (thread ids; Math.Cbrt's last bit). | the run in "State on main"; bench-ab and frames-ab against main within main's own round-to-round noise |
 
 ## Open
@@ -73,7 +74,8 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    pass) but not gone: under load (4 test processes on 4 cores) t035 checked reports a `LowLevelLifoSemaphore+LifoBlockerNode`
    unreachable in about 1 run of 6, on main before the merge as after it (t598 once too). Not yet diagnosed further.
 7. **The page's event loop, what is left** (host/README.md, "A page's main thread"):
-   - `tools/host-imports-check.mjs` and `tools/page-check.mjs` are not in CI (page-check needs Chromium and Playwright).
+   - The web checks run in CI's `web.yml` (tools/web-checks.mjs) from its merge on; its first run on a Windows runner is
+     the first run of these checks off Linux.
    - Pre-existing on main, Node's loop inside waits (a one-thread build where the main thread may block): a wait nested in a
      wait the loop runs (a continuation that waits, run from the wait of `HandleAsyncEntryPoint`) ends the outer wait with
      `ThreadInterruptedException` (both use the thread's one `WaitSubsystem.ThreadWaitInfo`). The page mode does not nest waits.
@@ -124,6 +126,7 @@ Other checks. The header of each tool says how to run it.
 | `tools/determinism.sh` | The module hashes. Run it twice on each machine and compare. |
 | `tools/watch-run.mjs` | Runs a command under a memory and time cap. gate-il.sh uses it. |
 | `tools/net-test-server.mjs`, `tools/web-net-check.mjs` | The local HTTP and WebSocket server of the network tests (the IL test runner starts it for f240 to f243), and the browser host's network in a headless Chromium: modules' output against the Node host's (a one-thread module on the page's own thread against `--no-block`), and the page-thread imports. |
+| `tools/web-checks.mjs` | The web stack's checks in one run: host-imports-check, page-check, web-bindings-check, web-bindings-page-check, and web-net-check on f240 (threaded and with one thread) and f241. Needs Playwright's Chromium. About 6 minutes. |
 | `tools/retired-check.mjs` | Fails if the retired compiler comes back. CI runs it first. |
 
 Every suite runs on GitHub; the desk runs single programs only.
@@ -131,6 +134,8 @@ Every suite runs on GitHub; the desk runs single programs only.
   (`IL2WASM_SHARD=i/n`, 6 shards in shipped and checked mode), and cycles and threads in their own jobs. ~15 min.
   The account runs ~20 jobs at once (GitHub Free), so a work/** push runs nothing: agents run the suites in their cloud
   containers and run `gh workflow run ci.yml --ref <branch>` once, before a merge. Documentation-only pushes run nothing.
+- `web.yml` (the same triggers as ci.yml): `tools/web-checks.mjs` on one Windows runner, with Playwright's Chromium.
+  A branch that changes only the web side can run it alone once it is on main (`gh workflow run web.yml --ref <branch>`).
 - `netwasm.yml` (run by hand, `-f filter=<regex> -f modes=checked,shipped`): the NetWasm suite on 16 runners with the
   win-x86, win-x64 and linux-x64 oracles; the summary job lists every failure.
 - `bench.yml` (push to main, or by hand on a branch): `bench.mjs`, `frames.mjs` and `frames-threads.mjs` against
