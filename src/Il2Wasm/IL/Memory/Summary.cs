@@ -63,6 +63,9 @@ public interface IReachHost
     MethodDesc? Resolve(TypeDesc exact, MethodDesc slot);
     /// <summary>The types' owner definitions, shared by the compilation's rounds (DispatchIndex).</summary>
     Il2Wasm.IL.Lower.DispatchIndex.Defs DispatchDefs { get; }
+    /// <summary>This round's module is the one encoded (IlCompiler.FinalRound, PlanContext.FinalRound): the passes that only
+    /// shape the encoded module run in it alone.</summary>
+    bool FinalRound => true;
 }
 
 /// <summary>A method's local transfer summary (section 2.8, the local part; section 3.2's transfer functions): built

@@ -114,6 +114,10 @@ public sealed partial class ProgramSolution
             {
                 if (s_noOwnedStores || Groups.NoChainProofs || s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
                 if (s.N.Op is not (Opc.StFld or Opc.StElem)) return OwnedBy.None;
+                // (the ownership facts' cases shape the encoded module only: its round alone solves them, as Moves' takes are
+                // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program
+                // solve, about 6% of a compile when run every round, is made once)
+                if (!G.S.FinalRound) return OwnedBy.None;
                 if (s_ownedStoresBreak) return OwnedBy.Root;
                 var o = G.Owners;
                 if (o.IsTop) return OwnedBy.None;

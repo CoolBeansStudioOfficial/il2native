@@ -286,7 +286,7 @@ public sealed class Solver
 
     public ProgramSolution Solve()
     {
-        var sol = new ProgramSolution(_host) { Entry = Entry };
+        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound || Pipeline.NoFinalRoundGate };
         // (row a: Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Wasm.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
@@ -947,6 +947,11 @@ public sealed partial class ProgramSolution
     /// reached in some round, or this is round 0); false: ObjectMarks' [ReleasesDependents] methods release none.</summary>
     public bool DependentsReleased { get; internal set; } = true;
 
+    /// <summary>This round's module is the one encoded (IReachHost.FinalRound; every round with
+    /// IL2WASM_NO_FINAL_ROUND_GATE=1). The solve's passes that only shape the encoded module run in it alone: OwnedStores'
+    /// cases that read the ownership facts, as Moves' takes do in the plan.</summary>
+    public bool FinalRound { get; init; } = true;
+
     /// <summary>The released types of every method are set (Solver.Solve sets them before the groups); the facts,
     /// whose release effects are made from them once, cannot be solved before.</summary>
     internal bool ReleasedSet { get; set; }
@@ -1019,8 +1024,13 @@ public sealed partial class ProgramSolution
         // which lowering fills, Signatures.Compute)
         EnsureIndex();
         if (_val == null) PrepareDestroys();
-        var of = OwnerFacts.Of(this);
-        if (OwnerFacts.KeepLast) OwnerFacts.Last = of;
+        // (the owners' solve, serial, here so that lowering in parallel only reads: in the encoded round, the only one whose
+        // consumers ask for it (OwnedStores' cases, Moves' takes); an earlier round that asks solves on first use, under its lock)
+        if (FinalRound || OwnerFacts.KeepLast)
+        {
+            var of = OwnerFacts.Of(this);
+            if (OwnerFacts.KeepLast) OwnerFacts.Last = of;
+        }
         // (ThreadEscape.Freeze(), shift 3's, comes here once it lands: design-lead-3's DECISION, impl-3-handoff)
     }
 
