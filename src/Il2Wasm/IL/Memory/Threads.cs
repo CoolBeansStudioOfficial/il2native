@@ -138,7 +138,7 @@ public sealed class ThreadEscape : IThreadFacts
         if (v.Op == Opc.LdNull) return false;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids && !ids.IsEmpty)
         {
-            bool r = AnyShared(ids, v.Type);
+            bool r = AnyShared(ids, v.Type, counts: true);
             if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: {(r ? "shared" : "local")} by tokens " + string.Join(", ", ids.Items.ToArray().Select(TokName)));
             return r;
         }
@@ -166,11 +166,28 @@ public sealed class ThreadEscape : IThreadFacts
     /// objects are of any instance's type, which casts to no canonical form (t649: a C5 under Ask&lt;__Canon&gt;.Query's `o is T`).</summary>
     static TypeDesc? Declared(TypeDesc? t) => t != null && t.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) ? null : t;
 
-    bool AnyShared(IdSet ids, TypeDesc? declared)
+    /// <summary>Some token of the set may be reached by two threads (of those the declared type admits). With counts (MayShareNode: the
+    /// count choice, and Place for a reference container), a literal string's token is skipped: <see cref="ImmortalToken"/>.</summary>
+    bool AnyShared(IdSet ids, TypeDesc? declared, bool counts = false)
     {
         declared = Declared(declared);
-        foreach (int i in ids.Items) if (_sharedTokens!.Contains(i) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
+        foreach (int i in ids.Items)
+            // (a literal's count word is -1 and the plain paths leave a word <= -1 alone: its plain count is a race-free no-op)
+            if (_sharedTokens!.Contains(i) && !(counts && ImmortalToken(i)) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
         return false;
+    }
+
+    static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_LITERALS") == "1";
+    HashSet<int>? _immortal;
+
+    /// <summary>A string literal's token (SiteTokens' literal tokens: one per literal text, made only by ldstr, so no built string
+    /// holds it): the object is immortal (count -1, which EmitRetainPlain and ReleasePlain leave alone), so a plain count of it is
+    /// exact on any thread, and a string has no reference slot a place could write. IL2WASM_NO_IMMORTAL_LITERALS=1: none.</summary>
+    bool ImmortalToken(int t)
+    {
+        if (s_noImmortalLiterals) return false;
+        var set = LazyInitializer.EnsureInitialized(ref _immortal, () => new HashSet<int>(_sol.LiteralTokenIds()));
+        return set.Contains(t);
     }
 
     /// <summary>What a field (or static) holds, of declared type t, may be reached by two threads.</summary>
@@ -1033,6 +1050,9 @@ public sealed class ThreadEscape : IThreadFacts
 
 public sealed partial class ProgramSolution
 {
+    /// <summary>The literal strings' tokens (ThreadEscape.ImmortalToken).</summary>
+    internal IEnumerable<int> LiteralTokenIds() => _literalTokens.Values;
+
     Lazy<ThreadEscape>? _threadEscape;
     /// <summary>Thread escape by type (Memory/Threads.cs), made once, frozen (ThreadEscape.Freeze: everything a query reads computed
     /// at once), on first use under the lazy's lock: parallel lowering builds it once. Shift 2's ProgramSolution.Freeze() asks for it
