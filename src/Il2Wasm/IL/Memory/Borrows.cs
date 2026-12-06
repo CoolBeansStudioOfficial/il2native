@@ -60,6 +60,9 @@ public static class Borrows
     internal static readonly bool NoStatic = Env("IL2WASM_NO_STATIC_BORROWS");
     internal static readonly bool NoVar = Env("IL2WASM_NO_VAR_BORROWS");
     internal static readonly bool NoThreadBorrows = Env("IL2WASM_NO_THREAD_BORROWS");
+    /// <summary>IL2WASM_NO_TOKEN_BORROWS=1: proof 2 asks only the type-level KeyMayBeShared, not the containers' tokens
+    /// (Analyzer.ContainersLocal).</summary>
+    internal static readonly bool NoTokenBorrows = Env("IL2WASM_NO_TOKEN_BORROWS");
     /// <summary>IL2WASM_NO_STRUCT_FIELD_BORROWS=1: a reference read out of a field of a struct variable whose address is
     /// taken (a List's enumerator's _current) is counted, as before.</summary>
     internal static readonly bool NoStructField = Env("IL2WASM_NO_STRUCT_FIELD_BORROWS");
@@ -222,8 +225,41 @@ sealed class Analyzer
     {
         var esc = _ctx.Solution.ThreadEscape;
         if (g.Path.Root == RootKind.Static && esc.KeyMayBeShared(_ctx.Solution.Keys[g.Path.Index])) return true;
+        if (!Borrows.NoTokenBorrows && ContainersLocal(g, esc)) return false;
         foreach (var k in keys) if (k.Kind != KeyKind.Var && esc.KeyMayBeShared(k)) return true;
         return false;
+    }
+
+    /// <summary>Every slot the path reads is in an object only this thread reaches: each member is a load (a field or an element,
+    /// or their address forms), and every container down its chain to the root has a token set that is not empty and whose
+    /// tokens are all Local (IThreadFacts.TokensOf / OfToken, Memory/Threads.cs). A Local token's objects are reached by one thread
+    /// for the whole run, so no other thread writes their slots, and each step key of the path is a slot of its container's
+    /// objects. No: a container without a set (unknown, a node the token solve did not keep, an inlined copy), an empty set, a
+    /// member that is no load (a phi, a merged group's value), a Sendable token (this first cut: no handoff op is checked
+    /// against the borrow's interval), a group whose keys the chains do not show (Loop, Strict, a struct variable's field), a
+    /// static root (KeyMayBeShared answers it), and shared canonical code (its node sets are not shown to cover every
+    /// instantiation it runs for).</summary>
+    bool ContainersLocal(Group g, IThreadFacts esc)
+    {
+        if (g.Loop || g.Strict || g.FieldVar >= 0 || g.Path.Root == RootKind.Static || g.Members.Count == 0) return false;
+        var m = _body.Method;
+        if (m.IsSharedByGenericInstantiations || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        foreach (var member in g.Members)
+        {
+            var n = member;
+            bool any = false;
+            for (int depth = 0; n.Op is Opc.LdFld or Opc.LdElem or Opc.LdFldA or Opc.LdElemA && n.A.Length > 0; depth++)
+            {
+                if (depth > 16) return false;
+                var c = n.A[0];
+                if (c.Kind != VK.Ref || esc.TokensOf(m, c) is not { IsEmpty: false } ids) return false;
+                foreach (int t in ids.Items) if (esc.OfToken(t) != ThreadClass.Local) return false;
+                any = true;
+                n = c;
+            }
+            if (!any) return false;
+        }
+        return true;
     }
     readonly Body _body;
     readonly Ownership.Info? _info;
