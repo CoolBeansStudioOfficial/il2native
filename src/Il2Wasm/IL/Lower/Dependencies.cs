@@ -147,6 +147,7 @@ public sealed partial class IlCompiler
                 {
                     Helper(sink, "Il2Wasm.Runtime", "Rt", "ReportUnhandled", "main export");
                     if (!_flowEntry.Signature.ReturnType.IsWellKnownType(WellKnownType.Int32)) Helper(sink, "System", "Environment", "get_ExitCode", "main export");
+                    if (_flowEntry.Signature.Length == 1) Helper(sink, "Il2Wasm.Runtime", "CommandLine", "MainArgs", "main export's args");
                 }
                 if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2wasm_live");
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Wasm.Runtime", "Rt", "MemStatsReport", "il2wasm_memstats");

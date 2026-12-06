@@ -132,7 +132,7 @@ public sealed partial class IlCompiler
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
         var r = t.GetMethods().FirstOrDefault(m => m.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         // (the generated code calls it with arguments of its own)
-        Facts.MarkIndirect(r);
+        CoreIndirect(r);
         return r;
     }
 
@@ -140,8 +140,29 @@ public sealed partial class IlCompiler
     {
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
-        if (r != null) Facts.MarkIndirect(r);
+        if (r != null) CoreIndirect(r);
         return r;
+    }
+
+    /// <summary>A core method the generated code may call with arguments of its own: reached other than by a seen call. In the
+    /// rounds a write (ProgramFacts.MarkIndirect). Lowering from the fixed point (IL2WASM_DATAFLOW) writes nothing: the lookup is
+    /// pure (many are only asked whether the method is reached), and FunctionFor checks it when the generated code calls it
+    /// (CoreCalled; design-lead-6, coord/shift-1-parallel 20261206-024633).</summary>
+    void CoreIndirect(MethodDesc r)
+    {
+        if (_flow == null) Facts.MarkIndirect(r);
+        else _coreAsked.Add(r);
+    }
+    readonly HashSet<MethodDesc> _coreAsked = [];
+    readonly HashSet<MethodDesc> _coreChecked = [];
+
+    /// <summary>Lowering from the fixed point: a core method the generated code calls (looked up by CoreMethod or TryCoreMethod,
+    /// called from no seen call) must be settled as needs declares a runtime helper, every argument and 'u' Bottom; else a miss.</summary>
+    void CoreCalled(MethodDesc m)
+    {
+        if (!_coreAsked.Contains(m) || _compiling != null && Facts.IsDirectCallee(_compiling, m) || !_coreChecked.Add(m)) return;
+        if (_flow!.Value(new Il2Wasm.IL.Reach.Dataflow.Cell('u', m)).State != Il2Wasm.IL.Reach.Val.S.Bottom)
+            Require(new Il2Wasm.IL.Reach.Dataflow.RuntimeHelperNode(m), "core method called with the generated code's arguments");
     }
 
     // ------------------------------------------------------------------ the whole program
@@ -669,6 +690,7 @@ public sealed partial class IlCompiler
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (_flow != null) CoreCalled(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
         if (_functions.TryGetValue(m, out var f)) return f;
         Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "function");
@@ -760,6 +782,7 @@ public sealed partial class IlCompiler
         if (Il2Wasm.IL.Memory.Pipeline.Verify && Solution != null && Solution.Covers(m) && !Il2Wasm.IL.Memory.Signatures.VariantsOf(Solution, m).Contains(v))
             throw new Il2Wasm.IL.Memory.PlanVerifyException($"{m}: the variant {v.Suffix} is not one Signatures.VariantsOf makes");
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (_flow != null) CoreCalled(m);
         f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
         SetFrame(f, m);
         SetFamilyHook(f, m, v.Suffix);
