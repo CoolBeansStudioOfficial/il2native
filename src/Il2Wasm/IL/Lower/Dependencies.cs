@@ -104,7 +104,7 @@ public sealed partial class IlCompiler
         // (a dispatch's implementation is primary only when its slot is used and its type constructed in the fixed point: else the
         // slot's use or the type's construction is the miss before it)
         bool primary = _dispatchWhy.slot != null
-            ? _flow.IsMarked(new SlotUseNode(_dispatchWhy.slot)) && _flow.IsMarked(new ConstructedNode(_dispatchWhy.type))
+            ? _flow.IsMarked(_dispatchWhy.slot.HasInstantiation && !_dispatchWhy.slot.IsGenericMethodDefinition ? new GvmUseNode(_dispatchWhy.slot.GetMethodDefinition(), _dispatchWhy.slot.Instantiation) : new SlotUseNode(_dispatchWhy.slot)) && _flow.IsMarked(new ConstructedNode(_dispatchWhy.type))
             : _compiling == null || _flow.IsMarked(new MethodNode(_compiling));
         FlowMisses.Add((n, _compiling, _compiling != null ? what : what + " " + Asker(), primary));
     }
@@ -223,7 +223,7 @@ public sealed partial class IlCompiler
     internal const string PlanGroups = "plan: groups", PlanKeepers = "plan: keepers";
     static readonly string[] s_arenaHelpers = ["ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement",
         "ArenaArrayCopy", "ArenaArrayClear", "ArenaLink", "ArenaUnlink", "ArenaLinkAt", "ArenaUnlinkAt", "ArenaPin", "ArenaPinElements", "ArenaLinkFresh",
-        "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent"];
+        "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent", "ArenaRetainSlow", "ArenaReleaseSlow", "LinkSite"];
 
     /// <summary>The plan's helper families the solve picked (docs/design/SHIFT-6.md 2.5): roots of the engine after the solve.</summary>
     IEnumerable<DepNode> PlanKeys()
@@ -234,6 +234,8 @@ public sealed partial class IlCompiler
 
     /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
     MethodDesc? _flowEntry;
+    /// <summary>This compiler is the dataflow engine's host (its imports are the engine's): LoweredInline's narrower rule.</summary>
+    bool _flowHost;
 
     static void Unknown(MethodDesc m, IDepSink sink)
     {
@@ -322,6 +324,7 @@ public sealed partial class IlCompiler
         x.DataflowNoNeeds = DataflowNoNeeds;
         x.DataflowCheck = DataflowCheck;
         x._flowEntry = entry;
+        x._flowHost = true;
         IDataflowHost h = x;
         var roots = h.Roots(entry).Distinct().ToList();
         if (ImportCache.On) x.Facts.Cache ??= Facts.Cache ?? new ImportCache();
@@ -383,6 +386,14 @@ public sealed partial class IlCompiler
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
                 if (trace) Report($"lowered after {resume} resumes, {c._functions.Count} functions");
+                // (IL2WASM_DATAFLOW_READS=text: each node whose name contains text, its arguments' cells and its last reads, as MethodSource.Probe)
+                if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_READS") is { Length: > 0 } rt)
+                    foreach (var n in r.Nodes)
+                        if (n.ToString()!.Contains(rt, StringComparison.Ordinal))
+                        {
+                            var args = n is MethodNode { Method: var mm } ? string.Join(", ", Enumerable.Range(0, mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1)).Select(i => r.Value(new Cell('a', mm, i)).ToString())) : "";
+                            Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
+                        }
                 if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g) { using var w = new System.IO.StreamWriter(g); r.WriteGraph(w); }
                 return bytes;
             }

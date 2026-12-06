@@ -948,7 +948,8 @@ public sealed partial class IlCompiler
     internal WasmFunction DispatchFor(MethodDesc slot)
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
-        Require(new Il2Wasm.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
+        // (an instantiated generic virtual slot is the engine's GvmUseNode, as MethodSource declares it)
+        Require(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Wasm.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Wasm.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
         // override of the method's definition on the receiver's type, instantiated as called: NativeAOT's resolution)
         f = Module.AddFunction("dispatch " + slot, Sig(slot));
