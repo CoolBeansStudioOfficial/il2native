@@ -22,7 +22,7 @@ static class BorrowChecks
             public Node Next; public object Val; public readonly object Ro;
             public Node(object r) { Ro = r; }
         }
-        public static class B
+        public static unsafe class B
         {
             static object s_o;
             static int s_n;
@@ -52,8 +52,26 @@ static class BorrowChecks
             public static object RootDies() { var v = Make().Val; Use(v); return v; }
             public static object RootLives() { var m = Make(); var v = m.Val; Use(v); Use(m); return m; }
             public static object Cast(Node n) { var v = (string)n.Val; Use(v); return v; }
+            // (raw stores into the body's stackalloc buffer and into an array's elements, between a borrowed load and its use: SHIFT-2 wiring (1))
+            public static int Stack(Node n, int x)
+            {
+                var v = n.Val; char* p = stackalloc char[16]; int i = 16;
+                do { p[--i] = (char)('0' + x % 10); x /= 10; } while (x != 0);
+                Use(v); return i + p[15];
+            }
+            public static int StackBytes(Node n, int x) { var v = n.Val; byte* p = stackalloc byte[16]; System.Runtime.CompilerServices.Unsafe.InitBlock(p, 0, 16); p[3] = (byte)x; Use(v); return p[3]; }
+            public static int FreshArray(Node n, int x) { var v = n.Val; var a = new char[16]; fixed (char* p = a) { p[0] = (char)x; p[1] = 'b'; } Use(v); return a[0]; }
+            public static int RawParam(Node n, char* q) { var v = n.Val; q[0] = 'a'; Use(v); return q[0]; }
+            // (block writes through typed raw pointers: char* places as the char-width keys; byte* and void* are the generic pointers and stay Wild)
+            static void Fill(char* d) { System.Runtime.CompilerServices.Unsafe.InitBlock(d, 0, 8); }
+            static void FillBytes(byte* d) { System.Runtime.CompilerServices.Unsafe.InitBlock(d, 0, 8); }
+            public static object TypedCopy(Node n, char* d, char* s) { var v = n.Val; System.Runtime.CompilerServices.Unsafe.CopyBlock(d, s, 8); Use(v); return v; }
+            public static object ByteCopy(Node n, byte* d, byte* s) { var v = n.Val; System.Runtime.CompilerServices.Unsafe.CopyBlock(d, s, 8); Use(v); return v; }
+            public static object VoidCopy(Node n, void* d, void* s) { var v = n.Val; System.Runtime.CompilerServices.Unsafe.CopyBlock(d, s, 8); Use(v); return v; }
+            public static object TypedViaCallee(Node n, char* d) { var v = n.Val; Fill(d); Use(v); return v; }
+            public static object BytesViaCallee(Node n, byte* d) { var v = n.Val; FillBytes(d); Use(v); return v; }
         }
-        public class Program
+        public unsafe class Program
         {
             public static void Main()
             {
@@ -61,6 +79,9 @@ static class BorrowChecks
                 B.Field(n); B.AcrossCall(n); B.AcrossStore(n, "w"); B.Nested(n); B.TooLong(n); B.Loop(n); B.LoopFromField(n); B.LoopWrite(n);
                 B.ReadOnly(n, act); B.Wild(n, act); B.Static(); B.StaticStore("x"); B.SelfStore(n, n); B.ReinterpretInBody("y"); B.ReinterpretViaCall("z"); B.Elem(a); B.ElemCovariant(a, new string[2], "s");
                 B.RootDies(); B.RootLives(); B.Cast(n);
+                char ch = 'c'; B.Stack(n, 123); B.StackBytes(n, 4); B.FreshArray(n, 5); B.RawParam(n, &ch);
+                char* cs = stackalloc char[8]; byte* bs = stackalloc byte[16];
+                B.TypedCopy(n, cs, cs + 4); B.ByteCopy(n, bs, bs + 8); B.VoidCopy(n, bs, bs + 8); B.TypedViaCallee(n, cs); B.BytesViaCallee(n, bs);
             }
         }
         """;
@@ -129,6 +150,19 @@ static class BorrowChecks
             else c.True("a field of a call's result that dies at once: borrowed, the root kept alive to its last use", AllBorrowed("RootDies"));
             c.True("a field of a value live over the borrow: borrowed", AllBorrowed("RootLives"));
             c.True("a cast of a borrowed field: borrowed with it", AllBorrowed("Cast"));
+            // (SHIFT-2 wiring (1): a raw store places by MethodSummary.RawTargetOf; IL2WASM_NO_RAW_FRAME_WRITES=1: each is Wild and flips)
+            bool frame = !MethodSummary.NoRawFrameWrites;
+            c.True("raw stores into a stackalloc buffer while a field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("Stack") : AnyFlipped("Stack"));
+            c.True("Unsafe.InitBlock of a stackalloc buffer while a field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("StackBytes") : AnyFlipped("StackBytes"));
+            c.True("raw stores through `fixed` over a char[] while an object field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("FreshArray") : AnyFlipped("FreshArray"));
+            c.True("a raw store through a pointer parameter while a field is borrowed: flips", AnyFlipped("RawParam"));
+            // (the typed raw block rule, MethodSummary.TypedBlockKeys; IL2WASM_NO_TYPED_RAW_BLOCKS=1: Wild, flips)
+            bool typed = !MethodSummary.NoTypedRawBlocks;
+            c.True("Unsafe.CopyBlock through char* parameters while an object field is borrowed: " + (typed ? "borrowed" : "flips (switched off)"), typed ? AllBorrowed("TypedCopy") : AnyFlipped("TypedCopy"));
+            c.True("a callee's InitBlock through its char* parameter: " + (typed ? "borrowed" : "flips (switched off)"), typed ? AllBorrowed("TypedViaCallee") : AnyFlipped("TypedViaCallee"));
+            c.True("Unsafe.CopyBlock through byte* (a generic pointer): flips", AnyFlipped("ByteCopy"));
+            c.True("Unsafe.CopyBlock through void*: flips", AnyFlipped("VoidCopy"));
+            c.True("a callee's InitBlock through its byte* parameter: flips", AnyFlipped("BytesViaCallee"));
         }
     }
 }

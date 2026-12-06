@@ -378,6 +378,9 @@ overwrite is on every path before any read of the slot, and the slot is not read
   the encoded round alone (`PlanContext.FinalRound`). An earlier round proves fewer stores, the conservative side; a
   consumer that asks in one still gets the solve, on first use. `IL2WASM_NO_FINAL_ROUND_GATE=1`: every round, as
   before (the solve then costs +9.9% compile time on threads against +0.7% with the gate).
+- Placed raw writes (part 2's wiring, 5.9): `IL2WASM_NO_RAW_FRAME_WRITES=1` (a raw store into the method's stackalloc
+  buffer or an array's elements is Wild again), `IL2WASM_NO_TYPED_RAW_BLOCKS=1` (a block copy or fill through a typed
+  raw pointer is Wild again).
 
 ### 3.4 Budget
 
@@ -611,6 +614,30 @@ frozen values).
   f598 and one more.
 - **merged (02:45):** work/shift-2-univ 4a32b42f (shift 4 piece B's partial hooks: Lower/Groups.cs arena functions,
   StructNode, LeafTargets, ConeOf), 72ec7d04.
+
+### 5.9 Part 2's wiring: placed raw writes (lead DECISION coord/shift-2-core 132433, APPROVED 133811)
+
+Piece 2's alias test (`OwnerFacts.Conflicts`) saves no borrow on bench while a callee's Writes hold the Wild entry, and
+most of the Wild entries come from raw writes. Two rules place them, each with its consumers in Summary (what callers
+see) and in Borrows (the body's own stores and intrinsic calls):
+
+1. Proven addresses (`MethodSummary.RawTargetOf`). A LocAlloc is the method's frame: a store there writes no key. An
+   array element's address (`fixed (char* p = a)`, T with no references) writes Elem(T), whether or not the array is
+   fresh. Integer offsets (numbers only, no converted pointer or reference) and phis keep the place; a null pointer
+   joins nothing. A write past a stackalloc buffer is undefined behaviour in C#, so the frame placement is sound.
+2. Typed raw blocks (`MethodSummary.TypedBlockKeys`). This extends the raw primitive store rule from stind to the
+   block intrinsics (Unsafe.CopyBlock/InitBlock/Copy, SpanHelpers.Memmove/memset, cpblk/initblk), with the same
+   assumption: the code's pointer type says the memory is T. T is the declared element type at the pointer's source (a
+   T* parameter, local or field). Byte, sbyte, bool, void and native ints never qualify, being the generic pointers.
+   The keys are every primitive of T's width, as slots and as elements. The runtime's own Il2Wasm.* code is excluded.
+
+Mem.* int-address writes (MemberwiseClone's copy into its fresh object) are not placed: Mem.Copy's destination needs
+its own address set.
+
+**Later piece: parameter-relative effects.** A callee that writes through a pointer parameter (`Digits(char* p)` given
+a stackalloc buffer, `int.TryFormat(span)` down to UInt32ToDecChars) stays Wild under rule 1, because the callee alone
+cannot prove where the parameter points. The fix records such writes relative to the parameter, and the caller
+substitutes `RawTargetOf(argument)`. It is not in part 2.
 
 ## 6. Risks
 

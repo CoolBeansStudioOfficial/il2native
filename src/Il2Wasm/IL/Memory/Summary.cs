@@ -332,13 +332,25 @@ public sealed class MethodSummary
                                 else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
                                 if (n.A.Length > 0 && !Borrows.NoProvenance) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
                             }
-                            else if (IntrinsicSignatures.IsRawBlockWrite(m))
+                            else if (IntrinsicSignatures.IsRawBlockWrite(m) || IntrinsicSignatures.IsBlockWrite(m))
                             {
                                 // (a block move or fill of memory that holds no reference (Buffer.Memmove<char>: `Unsafe.As<char, byte>(ref destination)`):
                                 // it writes what the ref names and no reference, so the summary says that, not every key)
-                                if (n.A.Length > 0 && !Borrows.NoProvenance && !Borrows.NoRawBlock && WritesNoReferences(n.A[0]))
+                                if (IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && !Borrows.NoProvenance && !Borrows.NoRawBlock && WritesNoReferences(n.A[0]))
                                 {
                                     foreach (var pk in WrittenKeys(n.A[0])) Stores.Add(pk);
+                                    if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
+                                }
+                                // (a block copy or fill into the method's stackalloc buffer or an array's elements: RawTargetOf)
+                                else if (n.A.Length > 0 && RawTargetOf(n.A[0]) is { Proven: true } bw)
+                                {
+                                    if (bw.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bw.Element!));
+                                    if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
+                                }
+                                // (through a typed raw pointer, T* with T a primitive wider than a byte: TypedBlockKeys)
+                                else if (n.A.Length > 0 && TypedBlockKeys(n.A[0], body.Method) is { } tk)
+                                {
+                                    foreach (var k in tk) Stores.Add(k);
                                     if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
                                 }
                                 else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
@@ -414,6 +426,8 @@ public sealed class MethodSummary
                         AddressStore(body, n.A[0], n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type);
                         break;
                     case Opc.CpBlk: case Opc.InitBlk:
+                        if (n.A.Length > 0 && RawTargetOf(n.A[0]) is { Proven: true } bk) { if (bk.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bk.Element!)); break; }
+                        if (n.A.Length > 0 && TypedBlockKeys(n.A[0], body.Method) is { } bkeys) { foreach (var k in bkeys) Stores.Add(k); break; }
                         WildStores = true;
                         break;
                     case Opc.Throw: case Opc.Rethrow:
@@ -525,6 +539,8 @@ public sealed class MethodSummary
             case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType at: Stores.Add(MemKey.Elem(at.ElementType)); return;
             case Opc.LocA: return; // (the method's own frame variable)
         }
+        // (a raw pointer into the method's stackalloc buffer, or into an array's elements: RawTargetOf)
+        if (addr.Kind == VK.Ptr && RawTargetOf(addr) is { Proven: true } rt) { if (rt.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(rt.Element!)); return; }
         if (addr.Type is ByRefType br) { Stores.Add(MemKey.Slot(br.ParameterType)); return; }
         if (stored != null && addr.Kind == VK.Ptr && addr.Type is not PointerType && addr.Type?.IsPointer != true && addr.Op is Opc.Arg) { Stores.Add(MemKey.Slot(stored)); return; }
         // (a raw store of a primitive value, a char written into a string being made: it writes memory of that type and
@@ -548,6 +564,138 @@ public sealed class MethodSummary
         TypeFlags.Int32 or TypeFlags.UInt32 or TypeFlags.Single => [WellKnownType.Int32, WellKnownType.UInt32, WellKnownType.Single],
         _ => [WellKnownType.Int64, WellKnownType.UInt64, WellKnownType.Double],
     };
+
+    /// <summary>IL2WASM_NO_RAW_FRAME_WRITES=1: a raw store into the method's own stackalloc buffer or into an array's elements
+    /// through a pointer is a store through an unknown address, as before (SHIFT-2 wiring (1)).</summary>
+    public static readonly bool NoRawFrameWrites = Environment.GetEnvironmentVariable("IL2WASM_NO_RAW_FRAME_WRITES") == "1";
+
+    internal enum RawPlace : byte { Pending, Null, Frame, Elements, Unknown }
+
+    /// <summary>Where a raw pointer is proven to point (SHIFT-2 wiring (1)).
+    /// <list type="bullet">
+    /// <item>Frame: into the method's own stackalloc buffer (LocAlloc). No caller and no other method can hold that memory,
+    /// and it holds no reference, so a store there writes no key.</item>
+    /// <item>Elements: into the elements of an array of a type with no references (<c>fixed (char* p = a)</c>, a conversion of an
+    /// element's address). The key is the array's Elem(T), whether or not the array is fresh.</item>
+    /// </list>
+    /// An integer offset may be added (p[i], p + 2). It is proven from numbers alone: no conversion of a pointer or of a
+    /// reference. The assumption is an address computed from a buffer stays in that buffer, as for the raw primitive stores.
+    /// A phi joins its inputs; a null pointer joins nothing (a store through it traps). Anything else is Unknown: a parameter,
+    /// a loaded pointer, a number made into a pointer.</summary>
+    internal readonly record struct RawTarget(RawPlace Place, TypeDesc? Element)
+    {
+        public bool Proven => Place is RawPlace.Frame or RawPlace.Elements;
+    }
+
+    internal static RawTarget RawTargetOf(Node addr)
+    {
+        if (NoRawFrameWrites) return new(RawPlace.Unknown, null);
+        var r = Raw(addr, [], 0);
+        return r.Proven ? r : new(RawPlace.Unknown, null);
+    }
+
+    static RawTarget Raw(Node a, HashSet<Node> open, int depth)
+    {
+        RawTarget unknown = new(RawPlace.Unknown, null);
+        if (depth > 16) return unknown;
+        switch (a.Op)
+        {
+            case Opc.LocAlloc: return new(RawPlace.Frame, null);
+            case Opc.LdElemA when a.A.Length > 0 && a.A[0].Type is ArrayType at && !Kinds.Counted(at.ElementType): return new(RawPlace.Elements, at.ElementType);
+            case Opc.Const when a.I == 0 && a.Kind is VK.I32 or VK.I64 or VK.Ptr: return new(RawPlace.Null, null);
+            case Opc.LdNull: return new(RawPlace.Null, null);
+            case Opc.Conv when (VK)a.Sub == VK.Ptr && a.A.Length == 1 && !a.Ovf: return Raw(a.A[0], open, depth + 1);
+            case Opc.Bin when (BinOp)a.Sub is BinOp.Add or BinOp.Sub && a.A.Length == 2 && !a.Ovf:
+            {
+                // (base plus an offset; only the left operand of a subtraction is the base)
+                var l = Raw(a.A[0], open, depth + 1);
+                if (l.Place is RawPlace.Pending or RawPlace.Frame or RawPlace.Elements && Offset(a.A[1], [], depth + 1)) return l;
+                if ((BinOp)a.Sub == BinOp.Add)
+                {
+                    var r = Raw(a.A[1], open, depth + 1);
+                    if (r.Place is RawPlace.Pending or RawPlace.Frame or RawPlace.Elements && Offset(a.A[0], [], depth + 1)) return r;
+                }
+                return unknown;
+            }
+            case Opc.Phi:
+            {
+                // (a loop's pointer: the phi is assumed to be the join of its other inputs, and checked against them)
+                if (!open.Add(a)) return new(RawPlace.Pending, null);
+                var j = new RawTarget(RawPlace.Pending, null);
+                foreach (var x in a.A)
+                {
+                    var t = Raw(x, open, depth + 1);
+                    if (t.Place is RawPlace.Pending or RawPlace.Null) continue;
+                    if (t.Place == RawPlace.Unknown) return unknown;
+                    if (j.Place == RawPlace.Pending) j = t;
+                    else if (j.Place != t.Place || j.Element != t.Element) return unknown;
+                }
+                return j;
+            }
+        }
+        return unknown;
+    }
+
+    /// <summary>IL2WASM_NO_TYPED_RAW_BLOCKS=1: a block copy or fill through a typed raw pointer is a store through an unknown address, as before.</summary>
+    public static readonly bool NoTypedRawBlocks = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPED_RAW_BLOCKS") == "1";
+
+    /// <summary>The keys a block copy or fill through a typed raw pointer writes (SHIFT-2 wiring (1), the lead's 133811). This is the
+    /// raw primitive store rule (AddressStore) extended from stind to the block intrinsics, with the same assumption: the code's
+    /// own pointer type says the memory is T. T is the declared element type at the pointer's source: a T* parameter, local or
+    /// field, followed through conversions to a pointer, integer offsets and phis. It is never the type after a cast; IL erases
+    /// pointer casts, so WriteTwoDigits' `ref *(byte*)ptr` is its char* parameter. T is a primitive that is not a byte, sbyte,
+    /// bool or native int: those are the generic pointers (Buffer.Memmove, CopyBlock over anything). The writes are every
+    /// primitive of T's width, as slots and as elements. Not in the runtime's own Il2Wasm.* code, which may write an object's
+    /// address as a number. Null: not such a pointer.</summary>
+    internal static List<MemKey>? TypedBlockKeys(Node addr, MethodDesc method)
+    {
+        if (NoTypedRawBlocks || method.OwningType is MetadataType ot && ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Wasm", StringComparison.Ordinal)) return null;
+        TypeDesc? t = null;
+        if (!TypedSource(addr, [], 0, ref t) || t == null) return null;
+        var keys = new List<MemKey>();
+        foreach (var w in SameWidth(t)) { var pt = t.Context.GetWellKnownType(w); keys.Add(MemKey.Slot(pt)); keys.Add(MemKey.Elem(pt)); }
+        return keys;
+    }
+
+    /// <summary>Joins the declared element type of the pointer's sources into <paramref name="t"/>; false: a source that is not a
+    /// typed pointer, or two that disagree. A phi met again on its own loop joins nothing.</summary>
+    static bool TypedSource(Node a, HashSet<Node> open, int depth, ref TypeDesc? t)
+    {
+        if (depth > 16) return false;
+        switch (a.Op)
+        {
+            case Opc.Arg: case Opc.VarLd: case Opc.LdFld: case Opc.LdSFld:
+                // (a list, not IsPrimitive: void is a primitive of the type system)
+                if (a.Type is not PointerType { ParameterType: var e } || e.Category is not (TypeFlags.Char or TypeFlags.Int16 or TypeFlags.UInt16
+                    or TypeFlags.Int32 or TypeFlags.UInt32 or TypeFlags.Int64 or TypeFlags.UInt64 or TypeFlags.Single or TypeFlags.Double)) return false;
+                if (t != null && t != e) return false;
+                t = e;
+                return true;
+            case Opc.Conv when (VK)a.Sub == VK.Ptr && a.A.Length == 1 && !a.Ovf: return TypedSource(a.A[0], open, depth + 1, ref t);
+            case Opc.Bin when (BinOp)a.Sub is BinOp.Add or BinOp.Sub && a.A.Length == 2 && !a.Ovf:
+                if (Offset(a.A[1], [], depth + 1)) return TypedSource(a.A[0], open, depth + 1, ref t);
+                return (BinOp)a.Sub == BinOp.Add && Offset(a.A[0], [], depth + 1) && TypedSource(a.A[1], open, depth + 1, ref t);
+            case Opc.Phi:
+                if (!open.Add(a)) return true;
+                foreach (var x in a.A) if (!TypedSource(x, open, depth + 1, ref t)) return false;
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>A number that is no address: made from constants, numbers read and arithmetic, with no conversion of a pointer or a reference.</summary>
+    static bool Offset(Node x, HashSet<Node> open, int depth)
+    {
+        if (depth > 16) return false;
+        switch (x.Op)
+        {
+            case Opc.Const: case Opc.SizeOf: return true;
+            case Opc.Conv: return x.A.Length == 1 && x.A[0].Kind is VK.I32 or VK.I64 && Offset(x.A[0], open, depth + 1);
+            case Opc.Bin: case Opc.Un: return x.A.All(o => Offset(o, open, depth + 1));
+            case Opc.Phi: return !open.Add(x) || x.A.All(o => Offset(o, open, depth + 1));
+        }
+        return x.Kind is VK.I32 or VK.I64;
+    }
 
     internal static readonly bool s_noRawPrimitive = Environment.GetEnvironmentVariable("IL2WASM_NO_RAW_PRIMITIVE_STORES") == "1";
 }

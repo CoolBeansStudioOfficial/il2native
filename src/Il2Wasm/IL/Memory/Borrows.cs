@@ -832,7 +832,7 @@ sealed class Analyzer
     /// <summary>The node's own effect on the group's keys; true when it breaks the group (and the group failed).</summary>
     bool Effect(Group g, Node n, HashSet<Node> members, AliasSet alias, int varSlot)
     {
-        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null; Node? container = null;
+        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null, typed = null; Node? container = null;
         if (g.FieldVar >= 0 && (n.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld) && n.A.Any(a => a.Op == Opc.LocA && (int)a.I == g.FieldVar))
         {
             Fail(g, Borrows.Stat.FlipVarWrite, new BorrowEvidence(KeySet.Empty, false, false));
@@ -869,6 +869,10 @@ sealed class Analyzer
                         if (aat.IsSzArray && addr.A[0].Kind == VK.Ref) container = addr.A[0];
                         break;
                     case Opc.LocA: stored = MemKey.Var((int)addr.I); break;
+                    // (a raw pointer into the body's stackalloc buffer (no key) or into an array's elements: MethodSummary.RawTargetOf)
+                    case var _ when addr.Kind == VK.Ptr && MethodSummary.RawTargetOf(addr) is { Proven: true } rt:
+                        if (rt.Place == MethodSummary.RawPlace.Elements) stored = MemKey.Elem(rt.Element!);
+                        break;
                     default:
                         if (addr.Type is ByRefType br) stored = MemKey.Slot(br.ParameterType);
                         else if (t != null && addr.Kind == VK.Ptr && addr.Type is not PointerType && addr.Type?.IsPointer != true && addr.Op is Opc.Arg) stored = MemKey.Slot(t);
@@ -878,7 +882,11 @@ sealed class Analyzer
                 break;
             }
             case Opc.VarSt: stored = MemKey.Var((int)n.I); value = n.A.ElementAtOrDefault(0); oldType = _body.Vars[(int)n.I].Type; break;
-            case Opc.CpBlk: case Opc.InitBlk: wild = true; break;
+            case Opc.CpBlk: case Opc.InitBlk:
+                if (n.A.Length > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt) { if (bt.Place == MethodSummary.RawPlace.Elements) stored = MemKey.Elem(bt.Element!); }
+                else if (n.A.Length > 0 && MethodSummary.TypedBlockKeys(n.A[0], _body.Method) is { } tk) typed = tk;
+                else wild = true;
+                break;
             case Opc.Call when members.Contains(n) && IsCast(n): break; // (Unsafe.As of the group's own value: a forward)
             case Opc.Call: case Opc.NewObj: case Opc.CallI:
             {
@@ -901,6 +909,10 @@ sealed class Analyzer
         if (Borrows.BreakSpec) return false;
         if (wild && (alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
         // (a store through a ref a reinterpreting call made writes the location of the original ref too: Summary.Provenance)
+        // (a block write through a typed raw pointer: MethodSummary.TypedBlockKeys)
+        if (typed != null)
+            foreach (var tk in typed)
+                if (alias.Hits(tk)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(tk)), false), false, false)); return true; }
         if (extra != null && !Borrows.NoProvenance)
             foreach (var ek in extra)
                 if (ek.Kind != KeyKind.Var && alias.Hits(ek)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ek)), false), false, false)); return true; }
@@ -1026,6 +1038,12 @@ sealed class Analyzer
             // (a block move of memory that holds no reference: what its ref names, and no reference)
             if (!Borrows.NoProvenance && !Borrows.NoRawBlock && IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
                 return (new KeySet(_ctx.Solution.Pool.Of(MethodSummary.WrittenKeys(n.A[0]).Select(pk => _pb.Id(pk)).Distinct().ToList()), false), true);
+            // (a block copy or fill into the body's stackalloc buffer (nothing) or an array's elements: MethodSummary.RawTargetOf)
+            if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.A.Length > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt)
+                return (bt.Place == MethodSummary.RawPlace.Elements ? new KeySet(_ctx.Solution.Pool.Of(_pb.Id(MemKey.Elem(bt.Element!))), false) : KeySet.Empty, true);
+            // (through a typed raw pointer: MethodSummary.TypedBlockKeys)
+            if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.A.Length > 0 && MethodSummary.TypedBlockKeys(n.A[0], _ctx.Method) is { } tk)
+                return (new KeySet(_ctx.Solution.Pool.Of(tk.Select(k => _pb.Id(k)).Distinct().ToList()), false), true);
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
         bool full = Borrows.NoReturnMods || Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
