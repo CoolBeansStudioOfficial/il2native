@@ -1,4 +1,3 @@
-// PENDING: a member's replaced array whose cells refer back to the member stays until the group goes (6 cells left per case; .NET 0)
 // Ported from tests/Conformance/249_replaced_arrays_whose_cells_refer_back.cs (the old suite): the same program, entered at a plain Main.
 // An array of a member that lives on is replaced by another; its cells, which refer back to the member, go with
 // it, as under .NET (they stayed until the member's group went). Arrays of one, two and three dimensions, jagged

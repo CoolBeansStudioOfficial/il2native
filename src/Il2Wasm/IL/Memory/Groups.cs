@@ -3074,7 +3074,8 @@ public sealed class GroupFactsAdapter : IGroupFacts
         AnyArray = _cycleTypes.Any(t => t is ArrayType);
     }
 
-    static bool IsMemberType(TypeDesc t) => t is ArrayType at ? at.IsSzArray && Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)
+    // (a multi-dimensional array is a member as a vector is: its Set accessor links, Lower/MdArrays.cs)
+    static bool IsMemberType(TypeDesc t) => t is ArrayType at ? Il2Wasm.IL.Ir.Kinds.Counted(at.ElementType)
         : t is DefType { IsValueType: true } && !t.IsNullable && Il2Wasm.IL.Ir.Kinds.Counted(t) ? !SimpleGroups.s_noBoxSlots
         : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
 

@@ -3390,6 +3390,10 @@ namespace Il2Wasm.Runtime
 
         /// <summary>A member without an owner whose reference a container still holds counted: that container owns it
         /// from now on (unless the member is above it).</summary>
+        /// <summary>IL2WASM_NO_HELD_ADOPT=1 (at compile time): Adopt makes a member that code refers to the property of
+        /// its waiting container too.</summary>
+        [Intrinsic] static extern bool NoHeldAdopt();
+
         static void Adopt(int v)
         {
             int p = PLW(v);
@@ -3397,6 +3401,12 @@ namespace Il2Wasm.Runtime
             if (p == 0 || (p & 1) != 0 || (PL(v, 24) & Dying) != 0) return;
             PSW(v, 0);
             if (Mem.LoadI32(p) >= -1 || (PL(p, 24) & Dying) != 0) return;
+            // (a member that code still refers to stays a top, as FinRevive leaves one: made the property of the
+            // container, which can be below it, a structure's root in a static was owned by a child that referred to
+            // it, then by the next child at the first one's destruction, and the check at the drop of that child's
+            // garbage failed by the root that code holds, test 247. It is checked as a top when code lets it go,
+            // ArenaRelease)
+            if (Mem.LoadI32(v) < -2 && !NoHeldAdopt()) return;
             // (as the first container to hold it would have: the ownership turns round where the member owns
             // what is above the container, a parent it referred to before it was in the parent's list)
             TakeOwnership(v, p);
@@ -4023,6 +4033,10 @@ namespace Il2Wasm.Runtime
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static bool DropCandidate(int x) => Mem.LoadI32(x) == -2 && Mem.LoadI32(x - 4) != 0 && (Mem.LoadI32(x - 24) & (Owned | Dying)) == 0;
 
+        /// <summary>A member the trial of Dropped takes in when its set refers to it (ArenaVisit, mode 13): a top no code
+        /// refers to, neither owned nor dying.</summary>
+        static bool TakeInTop(int w) => !NoTakeIn() && Mem.LoadI32(w) == -2 && (PL(w, 24) & (Owned | Dying)) == 0;
+
         /// <summary>A member left without a reference from outside: when it has no owner and no other container
         /// holds it, the check. True when it was destroyed, with all it owns.</summary>
         static bool Dropped(int x)
@@ -4035,7 +4049,10 @@ namespace Il2Wasm.Runtime
             // (unless that container is one the member itself owns: `n.Raw[6] = n`, the array waits to own the member
             // that owns it, and its reference is one the trial takes off; a member that holds its old owner is not
             // adopted, so nothing else looks: test 247 with a root that is a member)
-            if (PLW(x) != 0 && !Under(PLW(x), x)) return false;
+            // (unless that container is a top the trial can take in, one that nothing owns and no code refers to: two
+            // members cut from a container that lives on, each referring to the other, are each the other's waiting
+            // container, `old[i, j] = null` over a pair of cells that refer to each other, test 249; the counts decide)
+            if (PLW(x) != 0 && !Under(PLW(x), x) && !TakeInTop(PLW(x))) return false;
             int ar = ArenaOf(x);
             if (Mem.LoadI64(ar + 12) != 0) { if (ArenaReport()) { s_repRefused++; s_repRefusedFlags |= Mem.LoadI32(ar + 12); } return false; }
             if (DropStats() && s_dsCalls == 0) ChkSay("DROPSTATS first check");
@@ -5387,8 +5404,11 @@ namespace Il2Wasm.Runtime
                 // third of the group.)
                 if (n != 0 || co != -2) OwnerLetGo(old, container);
                 // (a container replaced by another in the same slot, a list's array by a larger one: what it owned is
-                // the new one's from here on)
-                if (owned && n > 0 && slot != 0) { Handover(old, Mem.LoadI32(slot), container); n = PL(old, 4); }
+                // the new one's from here on. Also when nothing is left that refers to the old one (n = 0, no item holds
+                // it): it is destroyed below, and without the handover each item it owned went to its waiting
+                // container, which can be below it: a node whose child refers back to it, owned by that child, the
+                // child by the node's own list, an ownership round no check at the drop could end, test 247)
+                if (owned && slot != 0) { Handover(old, Mem.LoadI32(slot), container); n = PL(old, 4); }
                 // (let go by its owner and by the code, kept by the holds of its own items alone: ShedHolds)
                 if (n > 0 && co == -2 && (PL(old, 24) & (Owned | Dying)) == 0) { ShedHolds(old); n = PL(old, 4); }
                 bool gone = false;
@@ -6990,10 +7010,11 @@ namespace Il2Wasm.Runtime
         }
 
         /// <summary>Array.Copy into an array whose elements can close a cycle: element by element, as stores.</summary>
-        public static void ArenaArrayCopy(int src, int si, int dst, int di, int length)
+        public static void ArenaArrayCopy(int src, int si, int dst, int di, int length, int dataOffset)
         {
-            // (each element's link and unlink take the runtime lock)
-            int s = src + 16 + si * 4, d = dst + 16 + di * 4;
+            // (each element's link and unlink take the runtime lock; `dataOffset`: element 0's, the same in both arrays,
+            // which are of one rank)
+            int s = src + dataOffset + si * 4, d = dst + dataOffset + di * 4;
             int by = di - si;
             if (src == dst && by != 0 && length > 0 && (by < 0 ? -by : by) < length)
             {
@@ -7034,9 +7055,9 @@ namespace Il2Wasm.Runtime
         }
 
         /// <summary>Array.Clear on an array whose elements can close a cycle.</summary>
-        public static void ArenaArrayClear(int arr, int index, int length)
+        public static void ArenaArrayClear(int arr, int index, int length, int dataOffset)
         {
-            int d = arr + 16 + index * 4;
+            int d = arr + dataOffset + index * 4;
             for (int i = 0; i < length; i++)
             {
                 int old = Mem.LoadI32(d + i * 4);

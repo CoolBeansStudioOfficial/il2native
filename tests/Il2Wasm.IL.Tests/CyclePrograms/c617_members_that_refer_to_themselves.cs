@@ -1,4 +1,3 @@
-// PENDING: a member referring to itself or to a member above it through an array element or a field past the sixteenth word stays until its group goes (all cut: nodes 15 left; .NET 1)
 // Ported from tests/Conformance/247_members_that_refer_to_themselves.cs (the old suite): the same program, entered at a plain Main.
 // A member of a living group that refers back to itself, or to a member above it, through an array's element or
 // through a field past the sixteenth word, goes when it is let go, as under .NET (it stayed until its whole group
