@@ -2026,9 +2026,12 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>A virtual call's targets over its receiver's set (the static type's when the set is unknown).</summary>
-    IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of)
+    /// <summary>A slot's targets over the receiver's set (`of` gives it). `tokenSets`: `of` gives the token solve's sets,
+    /// read after it (CloneTokens' audit): their ids past the constructed types are site tokens, not hook E's
+    /// pseudo-types (the two number from the same base), so they are not mapped by Real; TypeOfId reads a token.</summary>
+    IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of, bool tokenSets = false)
     {
-        var rs = receiver != null && receiver.Kind == VK.Ref ? Real(of(receiver)) : null;
+        var rs = receiver != null && receiver.Kind == VK.Ref ? (tokenSets ? of(receiver) : Real(of(receiver))) : null;
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
         if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
         var r = new HashSet<MethodDesc>();
