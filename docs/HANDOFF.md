@@ -42,8 +42,7 @@ Queued behind that, each verified on its own branch:
   needs it too.
 - host/run.mjs's memory-flag patch, posted as text in coord backlog 024936 (never committed).
 
-Branches already contained in main (safe to delete): work/uaf-spans, work/web-bindings, work/web-eventloop,
-work/web-http. After step 2 also: work/shift-2-acyclic, work/getting-started, work/web-ci.
+Cleanup 2026-12-06: the branches already in main (uaf-spans, web-bindings, web-eventloop, web-http) are deleted, and the desk's local worktrees and local-only branches are gone (every local commit was on origin first; work/speed-dispatch's diverged local WIP 8f68d299 is saved as work/speed-dispatch-local-wip). After step 2, work/shift-2-acyclic, work/getting-started and work/web-ci can be deleted too.
 
 ## 2. Shift 1: compile caching and parallelism (work/shift-1 a1f04b6b)
 
@@ -187,4 +186,4 @@ Unclaimed backlog items: FindBases nw-* rule (shift 2), PlainField immortal lite
 
 nw-libraries, speed-churn, selfhost-perf, nw-corpus, proof4, docs-polish, nw-suts, frames-firstchance, size-code,
 boundary-cost, size-hello, groups-arrays, linux-ci, nw-extract, speed-tree, speed-dispatch, rc-elision,
-dynamic-reflection, proof5, speed-threads. Several are in work/integrate-next (section 1, step 4); check before deleting.
+dynamic-reflection, proof5, speed-threads, speed-dispatch-local-wip. Several are in work/integrate-next (section 1, step 4); check before deleting.
