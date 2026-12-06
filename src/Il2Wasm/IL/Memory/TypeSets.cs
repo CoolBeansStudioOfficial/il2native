@@ -103,7 +103,7 @@ public sealed partial class ProgramSolution
             if (acc == null) break;
             if (!ViewOfExactElements(e, own, st.Vars[a].Key)) continue;
             acc = Join(acc, st.Sets[a]);
-            if (s_topRoots && acc == null) _readTops.Add(VarCause(st, a));
+            if (s_topRoots && acc == null) _readTops.Add(st.Sets[a] == null ? VarCause(st, a) : ReadCapCause(st, id, a, reader));
         }
         return Filter(acc, e);
     }
@@ -190,6 +190,9 @@ public sealed partial class ProgramSolution
     readonly List<Cause> _readTops = new();
     int _causeIds;
     Cause NewCause(string kind, string desc, List<Cause>? from = null) => new() { Kind = kind, Desc = desc, From = from is { Count: > 0 } ? from : null, Id = _causeIds++ };
+    // (a read whose join with a known alias went over the cap: the read's own root, not the alias's)
+    readonly Dictionary<(int, int), Cause> _readCaps = new();
+    Cause ReadCapCause(State st, int id, int alias, MethodDesc reader) => _readCaps.TryGetValue((id, alias), out var c) ? c : _readCaps[(id, alias)] = NewCause("read-cap", $"{st.Vars[id]} read with its alias {st.Vars[alias]} over the cap in {reader}");
     Cause VarCause(State st, int id) => _varTop.TryGetValue(id, out var c) ? c : _varTop[id] = NewCause("unknown", st.Vars[id].ToString());
     List<Cause> OperandCauses(Node? n)
     {
@@ -507,6 +510,21 @@ public sealed partial class ProgramSolution
             var rc = rootCause.GetValueOrDefault(rid);
             Console.Error.WriteLine($"toproots: #{rank} {vars} vars (cumulative covered by union not computed; sum {cum}) [{rc?.Kind}] {rc?.Desc}");
         }
+        // (IL2WASM_TYPESETS_WHYTOP with TOPROOTS: the cause tree of each unknown variable whose name holds it)
+        if (s_whyTop != null)
+            foreach (var (id, c) in _varTop)
+            {
+                if (!st.Vars[id].ToString().Contains(s_whyTop)) continue;
+                var shown = new HashSet<Cause>(); int lines = 0;
+                void Show(Cause x, int depth)
+                {
+                    if (lines++ > 400) return;
+                    bool again = !shown.Add(x);
+                    Console.Error.WriteLine($"whychain: {new string(' ', 2 * Math.Min(depth, 40))}[{x.Kind}] {(x.Desc.Length > 300 ? x.Desc[..300] : x.Desc)}{(again ? " (again)" : "")}");
+                    if (!again && x.From != null) foreach (var f in x.From) Show(f, depth + 1);
+                }
+                Show(c, 0);
+            }
         // (how many unknown variables the top n roots reach together)
         foreach (int n in new[] { 1, 5, 10, 20, 50 })
         {
@@ -695,7 +713,7 @@ public sealed partial class ProgramSolution
         {
             if (acc == null) break;
             acc = Join(acc, st.Sets[s]);
-            if (s_topRoots && acc == null) _readTops.Add(VarCause(st, s));
+            if (s_topRoots && acc == null) _readTops.Add(st.Sets[s] == null ? VarCause(st, s) : ReadCapCause(st, id, s, reader));
         }
         return Filter(acc, staticType);
     }
@@ -1268,6 +1286,8 @@ public sealed partial class ProgramSolution
                     {
                         var from = new List<Cause>(_readTops);
                         foreach (var a in n.A) if (a.Kind == VK.Ref && _nodeTop.TryGetValue((m, a.Id), out var ac)) from.Add(ac);
+                        // (a variable's read: the values stored to it are its causes too)
+                        if (n.Op == Opc.VarLd && ms.SlotStores.TryGetValue((int)n.I, out var sts)) foreach (var x in sts) if (_nodeTop.TryGetValue((m, x.Id), out var sc)) from.Add(sc);
                         _nodeTop[(m, n.Id)] = NewCause(from.Count > 0 ? "node-propagation" : _capped ? "node-cap" : "node", m + ": " + n.Op + " " + n.X + (n.Type != null ? " : " + n.Type : ""), from);
                     }
                     else _nodeTop.Remove((m, n.Id));
