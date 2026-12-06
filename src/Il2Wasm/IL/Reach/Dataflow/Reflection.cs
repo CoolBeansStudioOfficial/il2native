@@ -505,6 +505,15 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         if (Enumerable.Range(0, m.Instantiation.Length).Any(i => m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
         if (!m.IsAbstract) sink.Static(new MethodNode(m), why);
         if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) sink.Static(new SlotUseNode(m), why);
+        // (Invoke and CreateDelegate dispatch a virtual method: every implementation of its slot gets arguments no recorded call
+        // holds, so the slot's dispatch facts are unknown: Cell('v', slot) Bottom, values' DispatchFacts.Unknown; design-lead-6
+        // DECISION 2026-12-06 00:28)
+        if (m.IsVirtual)
+        {
+            sink.Contribute(new Cell('v', m), Val.Bottom);
+            if (!m.OwningType.IsInterface && MetadataVirtualMethodAlgorithm.FindSlotDefiningMethodForVirtualMethod(m) is { } def && def != m)
+                sink.Contribute(new Cell('v', def), Val.Bottom);
+        }
         if (m.Signature.IsStatic || m.IsConstructor) sink.Static(new InitNode(m.OwningType), why);
         int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
