@@ -1,0 +1,56 @@
+// live: 0
+// Address sites (shift 2, Memory/AddressSites.cs): a ref parameter passed down a chain of calls (Outer -> Mid -> Put, none
+// inlined) is placed at the chain's top callers: on a local (a frame) and on a class's field, where the stored node refers back
+// to its holder (a cycle). The chain's depth is 3; Deep4 adds a fourth level above it, which the rule does not follow: those
+// stores stay unplaced, and the program stays correct. IL2WASM_ADDRESS_SITES_BREAK=1: the field's cycles leak.
+using System;
+using System.Runtime.CompilerServices;
+
+class Tracked
+{
+    public static int Live;
+    public Tracked() { Live++; }
+    ~Tracked() { Live--; }
+}
+
+sealed class Node : Tracked { public Holder Owner; public int Id; }
+sealed class Holder : Tracked { public Node Head; public int Id; }
+
+static class P
+{
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Put(ref Node slot, Node v) { slot = v; }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Mid(ref Node slot, Node v) { Put(ref slot, v); }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Outer(ref Node slot, Node v) { Mid(ref slot, v); }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Deep4(ref Node slot, Node v) { Outer(ref slot, v); }
+
+    static int Local(int i)
+    {
+        Node n = null;
+        Outer(ref n, new Node { Id = i });
+        return n.Id;
+    }
+
+    static int Field(int i)
+    {
+        var h = new Holder { Id = i };
+        Outer(ref h.Head, new Node { Id = i + 1, Owner = h });
+        return h.Head.Owner.Id + h.Head.Id;
+    }
+
+    static int Deep(int i)
+    {
+        var h = new Holder { Id = i };
+        Deep4(ref h.Head, new Node { Id = i + 2, Owner = h });
+        return h.Head.Id;
+    }
+
+    static void Main()
+    {
+        int total = 0;
+        for (int i = 0; i < 6; i++) total += Local(i) + Field(i) + Deep(i);
+        Console.WriteLine(total);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Console.WriteLine("live: " + Tracked.Live);
+    }
+}
