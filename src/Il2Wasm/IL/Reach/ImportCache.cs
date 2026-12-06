@@ -116,13 +116,16 @@ public sealed class ImportCache
     /// <summary>The kept import, when the facts answer every read it made as before.</summary>
     internal (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary)? Hit(MethodDesc m, RoundFacts facts)
     {
-        Entry? e;
-        lock (_lock) { _verifyPending.Remove(m); _entries.TryGetValue(m, out e); }
-        if (e != null && Same(e.Reads, facts)) { Interlocked.Increment(ref Hits); return (e.Facts, e.Summary); }
-        // (the live view of the worklist answers some reads with what is known so far, not replayable later: no persisted tier.
-        // Only a method the round before imported: everything a fresh import of it would load or make, this compile has
-        // already, so taking a stored import in its place changes nothing else in the compile)
-        if (!facts.Optimistic && facts.ReachedMethods.Contains(m) && Persisted(m) is { } st && st.Hit(m, facts, this) is { } hit)
+        Entry? e; int round;
+        lock (_lock)
+        {
+            _verifyPending.Remove(m); _entries.TryGetValue(m, out e);
+            if (!_rounds.TryGetValue(facts, out round)) _rounds[facts] = round = Math.Min(_rounds.Count + 1, RoundSlots - 1);
+        }
+        if (e != null && Same(e.Reads, facts)) { Interlocked.Increment(ref Hits); Interlocked.Increment(ref _byRound[round, 0]); return (e.Facts, e.Summary); }
+        // (the recorded reads decide, in any round: an answer the facts give differently is a miss; a stored entry naming a
+        // module this compile has not loaded does not decode (SymbolCodec.LoadsModules off), a miss, so it loads nothing)
+        if (Persisted(m) is { } st && st.Hit(m, facts, this) is { } hit)
         {
             if (st.Verify)
             {
@@ -130,19 +133,39 @@ public sealed class ImportCache
                 Interlocked.Increment(ref Misses);
                 return null;
             }
-            Interlocked.Increment(ref StoreHits); Interlocked.Increment(ref Hits);
+            Interlocked.Increment(ref StoreHits); Interlocked.Increment(ref Hits); Interlocked.Increment(ref _byRound[round, 1]);
             lock (_lock) _entries[m] = new Entry(hit.Reads, hit.Facts, hit.Summary);
             return (hit.Facts, hit.Summary);
         }
-        Interlocked.Increment(ref Misses);
+        Interlocked.Increment(ref Misses); Interlocked.Increment(ref _byRound[round, 2]);
         return null;
     }
 
-    static bool Same(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts)
+    static bool Same(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts) => FirstStale(reads, facts) == '\0';
+
+    /// <summary>The kind of the first read the facts answer differently ('\0': none).</summary>
+    static char FirstStale(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts)
     {
         foreach (var (kind, key, index, answer) in reads)
-            if (!ImportCodec.AnswerMatches(answer, facts.Answer(kind, key, index))) return false;
-        return true;
+            if (!ImportCodec.AnswerMatches(answer, facts.Answer(kind, key, index))) return kind;
+        return '\0';
+    }
+
+    // (IL2WASM_CACHE_STATS: the compile's rounds in the order they first ask (round 1 is the first that does: round 0 imports
+    // with no facts before it and asks nothing), each with its in-compile hits, store hits and misses; the stored entries
+    // found stale, by the kind of their first differing read)
+    const int RoundSlots = 10;
+    readonly Dictionary<RoundFacts, int> _rounds = new(ReferenceEqualityComparer.Instance);
+    readonly int[,] _byRound = new int[RoundSlots, 3];
+    internal readonly int[] StaleByKind = new int[128];
+
+    string RoundStats()
+    {
+        var parts = new List<string>();
+        for (int r = 1; r < RoundSlots; r++)
+            if (_byRound[r, 0] + _byRound[r, 1] + _byRound[r, 2] > 0) parts.Add($"round {r}: {_byRound[r, 0]}+{_byRound[r, 1]} store/{_byRound[r, 2]} missed");
+        var stale = string.Join(" ", Enumerable.Range(0, 128).Where(k => StaleByKind[k] > 0).Select(k => $"{(char)k}={StaleByKind[k]}"));
+        return $"import cache by round (in-compile+store hits/misses): {string.Join(", ", parts)}; stale by first differing read: {(stale.Length == 0 ? "none" : stale)}";
     }
 
     /// <summary>IL2WASM_CACHE=verify: the stored entry that answered the reads of the import running now, to compare with
@@ -179,6 +202,7 @@ public sealed class ImportCache
         lock (_lock) { p = _persisted; _persisted = null; _persistedTried = true; }
         if (p == null) return;
         if (p.Stats) Console.Error.WriteLine($"import cache: {Hits} hits ({StoreHits} from the store, {StoreVerified} verified), {Misses} misses, {StoreStale} stored entries stale, {StorePuts} written, {StoreUnsupported} not cacheable");
+        if (p.Stats) Console.Error.WriteLine(RoundStats());
         p.Dispose();
     }
 
@@ -359,7 +383,7 @@ public sealed class ImportCache
                 List<(char, object, int, string)>? reads;
                 lock (_lock) reads = DecodeReads(v) ? v.Reads : null;
                 if (reads == null || v.Bad) continue;
-                if (!Same(reads, facts)) { Interlocked.Increment(ref owner.StoreStale); continue; }
+                if (FirstStale(reads, facts) is var k and not '\0') { Interlocked.Increment(ref owner.StoreStale); Interlocked.Increment(ref owner.StaleByKind[k & 127]); continue; }
                 (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary) result;
                 lock (_lock)
                 {
