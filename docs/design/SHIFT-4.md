@@ -377,6 +377,8 @@ when each listed commit is on main or merged together in `work/integrate`.
 | B item 11 (no frame object for universal) | Memory/Plan.cs (shift 2; its owner delegated this one line to B, own commit on work/shift-4-univ) | B | B writes it |
 | B item 9 (SizeOfAny 0 for a universal value) | Lower/Runtime2.cs (piece C) | B | work/shift-4-arrays a2bfbe1b |
 | B item 8 (template tests in RecordedSignature, RecordedFieldType, OpenOf) | Lower/MemberRecords.cs (shift 4 after shift 5 reflect's MERGED; lead DECISION: disjoint hunks, no merge of work/shift-5) | B | unblocked: shift 5 reflect MERGED (work/shift-5 872db6a); B's own commit on work/shift-4-univ |
+| B: UniversalStore partial in StoreStruct (universal stores in cycle-group builds) | Lower/FunctionLowering.cs (shift 1) | B | asked of design-lead-1 2026-12-06 01:33 |
+| B: universal arena clear/visit/is_slot, struct node, leaf targets, cone (c660-c662); design lead recommends partial methods, cone hook only if the ConeOf fix does not cover it | Lower/Groups.cs, Memory/Groups.cs, Memory/StoreKinds.cs, Memory/Solver.cs (shift 2) | B | asked of design-lead-2 2026-12-06 01:32 |
 | shift 6 prototype 6a32af3 | Reach/Dataflow/* (shift 6) | A | merged into work/shift-4-dict |
 | IInstantiationSource declared by shift 6 (same three members, same namespace); shift 4 deletes its own declaration (Instantiation.cs, the interface block only) in the commit that meets work/shift-6, whichever lands second | Reach/Dataflow/Generics.cs (shift 6); Reach/Dataflow/Instantiation.cs (shift 4, A) | A | work/shift-6-reflect f851d26b |
 
