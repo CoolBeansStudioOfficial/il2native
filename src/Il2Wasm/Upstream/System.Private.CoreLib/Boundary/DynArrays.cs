@@ -357,38 +357,70 @@ namespace Il2Wasm.Runtime
         /// <summary>rt.array_counted's case for __UniversalCanon[]: whether the elements hold references.</summary>
         public static int UnivCounted(int arr) => (DynLayout.Flags(UnivElemDesc(arr)) & (DynLayout.FRef | DynLayout.FHasRefs)) != 0 ? 1 : 0;
 
-        /// <summary>rt.array_copy's case for a destination of __UniversalCanon[] (src, si, dst, di, n): the source's elements counted, then the
-        /// destination's old ones released, then the bytes moved (overlapping ranges are fine: each object is counted before it is released).</summary>
+        /// <summary>rt.array_copy's case for a destination of __UniversalCanon[] (src, si, dst, di, n). Elements with references: element by
+        /// element, each a linked store of a struct (AssignOne), in the order that keeps overlapping ranges right; the elements are slots a cycle
+        /// can close through (the element hub is closed, Memory/Groups.cs), so each reference is linked as Array.Copy of a program array of such
+        /// structs does (rt.move_structs, MEMORY-IR 5.3). Others: the bytes moved.</summary>
         public static void UnivCopy(int src, int si, int dst, int di, int n)
         {
             int desc = UnivElemDesc(dst), size = DynLayout.Size(desc);
             int from = src + 16 + si * size, to = dst + 16 + di * size;
             if (from == to || n <= 0) return;
-            if ((DynLayout.Flags(desc) & (DynLayout.FRef | DynLayout.FHasRefs)) != 0)
-            {
-                for (int i = 0; i < n; i++) DynLayout.RetainAt(from + i * size, desc);
-                for (int i = 0; i < n; i++) ReleaseKeep(to + i * size, desc, size);
-            }
-            Mem.Copy(to, from, n * size);
+            if ((DynLayout.Flags(desc) & (DynLayout.FRef | DynLayout.FHasRefs)) == 0) { Mem.Copy(to, from, n * size); return; }
+            if ((uint)to <= (uint)from) for (int i = 0; i < n; i++) AssignOne(desc, size, to + i * size, from + i * size);
+            else for (int i = n - 1; i >= 0; i--) AssignOne(desc, size, to + i * size, from + i * size);
         }
 
-        /// <summary>The references of a value released, its bytes kept (the copy over it follows, and the value may be a source of the move).</summary>
-        static void ReleaseKeep(int addr, int desc, int size)
-        {
-            int n = Mem.LoadI32(desc + DynLayout.ORefCount);
-            for (int i = 0; i < n; i++)
-            {
-                int r = Mem.LoadI32(addr + Mem.LoadI32(desc + DynLayout.ORefs + 4 * i));
-                if (r != 0) Rt.Release(Rt.Borrow<object>(r));
-            }
-        }
-
-        /// <summary>rt.array_clear's case for __UniversalCanon[] (arr, index, n): each element's references released, then the zeros.</summary>
+        /// <summary>rt.array_clear's case for __UniversalCanon[] (arr, index, n): each element's references let go as linked stores of null
+        /// (ClearOne), then the zeros.</summary>
         public static void UnivClear(int arr, int index, int n)
         {
             int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), at = arr + 16 + index * size;
-            for (int i = 0; i < n; i++) DynLayout.ReleaseAt(at + i * size, desc);
+            if ((DynLayout.Flags(desc) & (DynLayout.FRef | DynLayout.FHasRefs)) != 0) for (int i = 0; i < n; i++) ClearOne(desc, at + i * size);
             Mem.Fill(at, 0, n * size);
+        }
+
+        /// <summary>rt.array_assign of a universal array (Array.SetValue's store of a struct, Il2WasmArrays.AssignElement): the element at
+        /// `addr` takes the bytes at `src` as one linked store (AssignOne). 0, nothing done, for elements without references.</summary>
+        public static int UnivAssign(int arr, int addr, int src)
+        {
+            int desc = UnivElemDesc(arr);
+            if ((DynLayout.Flags(desc) & (DynLayout.FRef | DynLayout.FHasRefs)) == 0) return 0;
+            AssignOne(desc, DynLayout.Size(desc), addr, src);
+            return 1;
+        }
+
+        /// <summary>A struct of the descriptor stored over the one at `to` from `from`: each reference counted, linked as the store it is and
+        /// the old one unlinked (Rt.LinkAt, Rt.UnlinkAt, as Lower/Groups.cs CopyAssignFn), then the other bytes.</summary>
+        static void AssignOne(int desc, int size, int to, int from)
+        {
+            int refs = Mem.LoadI32(desc + DynLayout.ORefCount);
+            for (int k = 0; k < refs; k++)
+            {
+                int off = Mem.LoadI32(desc + DynLayout.ORefs + 4 * k);
+                int v = Mem.LoadI32(from + off);
+                if (v != 0) Rt.Retain(Rt.Borrow<object>(v));
+                v = Rt.LinkAt(v, to + off);
+                int old = Mem.LoadI32(to + off);
+                Mem.StoreI32(to + off, v);
+                Rt.UnlinkAt(old, to + off);
+            }
+            // (the other bytes; the references are the same words by now)
+            Mem.Copy(to, from, size);
+        }
+
+        /// <summary>The references of the struct at `at` let go as linked stores of null (as CopyAssignFn's clear, ClearLinkedFn).</summary>
+        static void ClearOne(int desc, int at)
+        {
+            int refs = Mem.LoadI32(desc + DynLayout.ORefCount);
+            for (int k = 0; k < refs; k++)
+            {
+                int off = Mem.LoadI32(desc + DynLayout.ORefs + 4 * k);
+                int v = Rt.LinkAt(0, at + off);
+                int old = Mem.LoadI32(at + off);
+                Mem.StoreI32(at + off, v);
+                Rt.UnlinkAt(old, at + off);
+            }
         }
 
         /// <summary>retain_contents' case for __UniversalCanon[] (a clone copies the elements whole).</summary>

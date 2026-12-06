@@ -46,7 +46,7 @@ public sealed partial class IlCompiler
         _univArrayType = _ctx.UniversalCanonType.MakeArrayType();
         TypeId(_ctx.UniversalCanonType); Reflectable(_ctx.UniversalCanonType);
         _ = UnivInfoTable;
-        foreach (var n in (string[])["UnivExactId", "UnivElemSize", "UnivCounted", "UnivCopy", "UnivClear", "UnivRetainContents", "UnivDestroy", "UnivArenaClear", "UnivArenaVisit", "UnivArenaIsSlot", "UnivNoteImpl", "UnivTypeElemSizeImpl"])
+        foreach (var n in (string[])["UnivExactId", "UnivElemSize", "UnivCounted", "UnivCopy", "UnivClear", "UnivRetainContents", "UnivDestroy", "UnivArenaClear", "UnivArenaVisit", "UnivArenaIsSlot", "UnivAssign", "UnivNoteImpl", "UnivTypeElemSizeImpl"])
             FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", n));
     }
 
@@ -148,6 +148,7 @@ public sealed partial class IlCompiler
             case "counted": e.Get(0); e.Call(DynArraysFn("UnivCounted")); break;
             case "copy": for (int k = 0; k < 5; k++) e.Get(k); e.Call(DynArraysFn("UnivCopy")); break;
             case "clear": for (int k = 0; k < 3; k++) e.Get(k); e.Call(DynArraysFn("UnivClear")); break;
+            case "assign": for (int k = 0; k < 3; k++) e.Get(k); e.Call(DynArraysFn("UnivAssign")); break;
             default: throw new InvalidOperationException("rt.array_" + kind + ": no case for the universal array");
         }
         e.Op(WOp.Return);
