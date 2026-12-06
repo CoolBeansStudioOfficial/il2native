@@ -138,7 +138,7 @@ public sealed class ThreadEscape : IThreadFacts
         if (v.Op == Opc.LdNull) return false;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids && !ids.IsEmpty)
         {
-            bool r = AnyShared(ids, v.Type);
+            bool r = AnyShared(ids, v.Type, counts: true);
             if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: {(r ? "shared" : "local")} by tokens " + string.Join(", ", ids.Items.ToArray().Select(TokName)));
             return r;
         }
@@ -166,28 +166,49 @@ public sealed class ThreadEscape : IThreadFacts
     /// objects are of any instance's type, which casts to no canonical form (t649: a C5 under Ask&lt;__Canon&gt;.Query's `o is T`).</summary>
     static TypeDesc? Declared(TypeDesc? t) => t != null && t.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) ? null : t;
 
-    bool AnyShared(IdSet ids, TypeDesc? declared)
+    /// <summary>Some token of the set may be reached by two threads (of those the declared type admits). With counts (MayShareNode: the
+    /// count choice, and Place for a reference container), a literal string's token is skipped: <see cref="ImmortalToken"/>.</summary>
+    bool AnyShared(IdSet ids, TypeDesc? declared, bool counts = false)
     {
         declared = Declared(declared);
-        foreach (int i in ids.Items) if (_sharedTokens!.Contains(i) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
+        foreach (int i in ids.Items)
+            // (a literal's count word is -1 and the plain paths leave a word <= -1 alone: its plain count is a race-free no-op)
+            if (_sharedTokens!.Contains(i) && !(counts && ImmortalToken(i)) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
         return false;
     }
 
+    static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_LITERALS") == "1";
+    HashSet<int>? _immortal;
+
+    /// <summary>A string literal's token (SiteTokens' literal tokens: one per literal text, made only by ldstr, so no built string
+    /// holds it): the object is immortal (count -1, which EmitRetainPlain and ReleasePlain leave alone), so a plain count of it is
+    /// exact on any thread, and a string has no reference slot a place could write. IL2WASM_NO_IMMORTAL_LITERALS=1: none.</summary>
+    bool ImmortalToken(int t)
+    {
+        if (s_noImmortalLiterals) return false;
+        var set = LazyInitializer.EnsureInitialized(ref _immortal, () => new HashSet<int>(_sol.LiteralTokenIds()));
+        return set.Contains(t);
+    }
+
     /// <summary>What a field (or static) holds, of declared type t, may be reached by two threads.</summary>
-    public bool MayShareField(FieldDesc f, TypeDesc t)
+    /// <summary>What the field holds, declared type t, may be shared. counts: for the count of a held value only (the old value's
+    /// release), where an immortal literal is skipped (<see cref="ImmortalToken"/>); the slot, lock, place and region decisions ask
+    /// without it, since other threads still write the slot.</summary>
+    public bool MayShareField(FieldDesc f, TypeDesc t, bool counts = false)
     {
         if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
-        if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t);
+        if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t, counts);
         return MayShare(_sol.FieldHolds(f), t);
     }
 
     /// <summary>What the elements of arrays of an element type hold (exact: those of an array of exactly that type), declared type t, may be shared.</summary>
-    public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t)
+    /// <summary>(counts: as <see cref="MayShareField"/>'s.)</summary>
+    public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t, bool counts = false)
     {
         if (!_sol.Threaded || s_nothing) return false;
         if (All) return true;
-        if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t);
+        if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t, counts);
         return MayShare(exact ? _sol.ElementsHoldExact(elementType) : _sol.ElementsHold(elementType), t);
     }
 
@@ -728,9 +749,84 @@ public sealed class ThreadEscape : IThreadFacts
 
     public bool CountWithoutLoop(MethodDesc m, Node v) => CountWithoutLoopHook?.Invoke(m, v) ?? false;
 
-    /// <summary>False until piece monitor's rule (SHIFT-3.md 2.5) decides it from <see cref="TokensOf"/> and <see cref="OfToken"/>:
-    /// OfNode == Local alone is unsound for elision.</summary>
-    public bool MonitorLocal(MethodDesc m, Node lockArg) => false;
+    /// <summary>Lock elision's whole-program condition (SHIFT-3.md 2.4.1, Lower/MonitorElision.cs): the lock argument of the
+    /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or
+    /// not a call is inlined) has a token set, and every token of it is monitor-local (<see cref="MonitorLocalTokens"/>).
+    /// IL2WASM_NO_MONITOR_LOCAL=1: false everywhere.</summary>
+    public bool MonitorLocal(MethodDesc m, Node lockArg)
+    {
+        if (!_sol.Threaded || s_nothing || All || s_noMonitorLocal) return false;
+        var ml = MonitorLocalTokens();
+        if (ml == null) return false;
+        var (om, on) = Origin(m, lockArg);
+        if (!_sol.TryTokensOfNode(om, on.Id, out var set) || set is not { IsEmpty: false } ids) return false;
+        foreach (int t in ids.Items) if (!ml.Contains(t)) return false;
+        return true;
+    }
+
+    static readonly bool s_noMonitorLocal = Environment.GetEnvironmentVariable("IL2WASM_NO_MONITOR_LOCAL") == "1";
+    static readonly bool s_monitorWhy = Environment.GetEnvironmentVariable("IL2WASM_MONITOR_LOCAL_WHY") == "1";
+    readonly object _monitorGate = new();
+    HashSet<int>? _monitorLocal;
+    bool _monitorDone;
+
+    /// <summary>The monitor-local tokens: Local tokens such that every Rt.LocalLock site (in every body the solution holds, before
+    /// inlining) whose argument may hold the token has a token set of only Local tokens. A site with no set (its argument any object)
+    /// or a body the solve could not read (taken by lowering, or not importable) makes the set empty: the sites are a whole-program
+    /// list, and an object the two tables could both hold would lose its lock (an Exit at a shared site of a lock entered at a local
+    /// one throws). Null when there is none.</summary>
+    HashSet<int>? MonitorLocalTokens()
+    {
+        lock (_monitorGate)
+        {
+            if (_monitorDone) return _monitorLocal;
+            _monitorDone = true;
+            var sites = new List<(MethodDesc M, IdSet Set)>();
+            foreach (var m in _sol.Methods.Items)
+            {
+                Body? body;
+                try { body = _sol.HeldBody(m) ?? _sol.BodyOf(m); } catch { body = null; }
+                if (body == null)
+                {
+                    if (_sol.Summary(m) is { } su && (su.Calls.Count > 0 || su.FieldStores.Count > 0 || su.StaticsWritten.Count > 0 || su.Intrinsics.Count > 0))
+                    { if (s_monitorWhy) Console.Error.WriteLine("monitor-local: none, " + m + " unread"); return _monitorLocal = null; }
+                    continue;
+                }
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (!IsLocalLock(n)) continue;
+                        if (!_sol.TryTokensOfNode(m, n.A[0].Id, out var set) || set is not { IsEmpty: false } ids)
+                        { if (s_monitorWhy) Console.Error.WriteLine("monitor-local: none, a site with no set in " + m); return _monitorLocal = null; }
+                        sites.Add((m, ids));
+                    }
+            }
+            var ml = new HashSet<int>();
+            foreach (var (_, ids) in sites) foreach (int t in ids.Items) if (TokenClass(t) == ThreadClass.Local) ml.Add(t);
+            foreach (var (sm, ids) in sites)
+            {
+                int shared = -1;
+                foreach (int t in ids.Items) if (TokenClass(t) != ThreadClass.Local) { shared = t; break; }
+                if (shared < 0) continue;
+                foreach (int t in ids.Items)
+                    if (ml.Remove(t) && s_monitorWhy) Console.Error.WriteLine("monitor-local: not " + TokName(t) + ", locked in " + sm + " with " + TokName(shared));
+            }
+            if (s_monitorWhy) foreach (int t in ml) Console.Error.WriteLine("monitor-local: " + TokName(t));
+            return _monitorLocal = ml.Count == 0 ? null : ml;
+        }
+    }
+
+    /// <summary>For the tests: whether some allocation site of the program's class (by definition) makes a monitor-local token.</summary>
+    public bool MonitorLocalReport(TypeDesc def)
+    {
+        if (!_sol.Threaded || s_nothing || All || s_noMonitorLocal || MonitorLocalTokens() is not { } ml) return false;
+        var (_, ids) = _sol.SiteTokensOfDefinition(def);
+        foreach (int t in ids) if (ml.Contains(t)) return true;
+        return false;
+    }
+
+    static bool IsLocalLock(Node n) => n.Op == Opc.Call && n.A.Length == 1 && n.X is MethodDesc c && c.GetName() == "LocalLock"
+        && c.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Wasm.Runtime";
 
     public IdSet? TokensOf(MethodDesc m, Node v) => _sol.TryTokensOfNode(m, v.Id, out var set) ? set : null;
 
@@ -759,6 +855,7 @@ public sealed class ThreadEscape : IThreadFacts
                 foreach (var f in s.StaticsWritten) EmptyArrayStatic(f);
             }
         _handoff?.Freeze();
+        MonitorLocalTokens();
     }
 
     /// <summary>For the tests: the class of the program's class by its tokens (the join over its site tokens; Local when it has none
@@ -957,6 +1054,9 @@ public sealed class ThreadEscape : IThreadFacts
 
 public sealed partial class ProgramSolution
 {
+    /// <summary>The literal strings' tokens (ThreadEscape.ImmortalToken).</summary>
+    internal IEnumerable<int> LiteralTokenIds() => _literalTokens.Values;
+
     Lazy<ThreadEscape>? _threadEscape;
     /// <summary>Thread escape by type (Memory/Threads.cs), made once, frozen (ThreadEscape.Freeze: everything a query reads computed
     /// at once), on first use under the lazy's lock: parallel lowering builds it once. Shift 2's ProgramSolution.Freeze() asks for it

@@ -281,6 +281,18 @@ static class EndToEnd
                         c.True($"{name}: {tn} is {wantClass} (the analysis says {said})", said == wantClass);
                     }
                 }
+                // ("// monitor-local: no Box, Gate" (or yes): whether a lock on an object of the class may take the thread's own table
+                // (IThreadFacts.MonitorLocal's whole-program condition, Lower/MonitorElision.cs); "no" pins the soundness side)
+                foreach (var ml in lines.Where(l => l.StartsWith("// monitor-local: ")))
+                {
+                    var words = ml[18..].Split(' ', 2);
+                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                        bool said = t != null && info.Escape != null && info.Escape.MonitorLocalReport(t);
+                        c.True($"{name}: a lock on {tn} is {(words[0] == "yes" ? "" : "not ")}elided (the analysis says {(said ? "yes" : "no")})", t != null && info.Escape != null && said == (words[0] == "yes"));
+                    }
+                }
                 // ("// groups: local Node" / "// groups: shared Node": the arenas of the class's cycle component are made of objects no two
                 // threads reach (Rt.GroupLocalType, no group lock for them), or not; IL2WASM_NO_LOCAL_GROUPS=1: shared)
                 foreach (var gl in lines.Where(l => l.StartsWith("// groups: ")))
