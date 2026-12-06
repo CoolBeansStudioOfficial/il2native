@@ -301,9 +301,16 @@ Asked of shift 6 (in the lead thread, 2026-12-05), three additions:
    `MakeGenericMethod` (null: the definition itself is unknown). Shift 4 answers with the template ConstructedNodes
    (`__Canon` and `__UniversalCanon`), the rule of IL-FRONTEND section 4, which today sits in `OpenGenerics.cs`.
 3. A dispatch-case hook in shift 6's dispatch writer:
-   `interface IDispatchCases { IReadOnlyList<(int[] typeIds, WasmFunction fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates); }`,
+   `interface IDispatchCases { IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates); }`,
    implemented by shift 4 in `Lower/DispatchCases.cs`: it merges candidates whose implementation shares one body
-   (piece D) and adds universal templates' adapter cases (piece B). Default: one case per candidate, as today.
+   (piece D) and adds universal templates' adapter cases (piece B). `typeIds` are final ids (the writer's `Final`);
+   `box`: the implementation is a value type's, so the writer passes the box's value (`this + ObjectHeader`), as today.
+   Default: one case per implementation, as today. Shift 6 reaches it the way it reaches `SetFamilyHook`, by a partial
+   method declared in `IlCompiler.cs` (2026-12-06 amendment: shift 6's branch compiles without shift 4's files):
+   `partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);`
+   the writer builds `candidates` (the list it groups today, templates' non-generic-method cases included), calls the
+   hook, and uses `cases` when it is set, else its own grouping. Shift 4 implements the hook in `DispatchCases.cs` in
+   the commit where the branches meet (a partial method's implementation needs its declaration).
 
 **Hooks in files other shifts own.** `Lower/FunctionLowering*.cs` belongs to shift 1's `parallel` piece and
 `Ir/Importer.cs` to shift 6's `idioms` piece. Shift 4 adds no importer change (a universal value is recognised in
@@ -359,11 +366,11 @@ when each listed commit is on main or merged together in `work/integrate`.
 
 | Hook | File (owner) | For | Commit |
 |---|---|---|---|
-| SetFamily in FunctionFor, VariantFor | Lower/IlCompiler.cs (shift 6) | D | asked 2026-12-05 |
 | T[*] name in TypeName | Lower/IlCompiler.cs (shift 6) | C | asked |
 | B items 1, 4 (RdIndexOf; DynLayout.Info, type test, TryUniversalDestroy, TryUniversalRetainFields, FillUnivInfo) | Ir/Importer.cs, Lower/IlCompiler.cs (shift 6) | B, C | asked |
 | B: RequestUniversalCases in ResolveDispatch (adapter cases themselves go through IDispatchCases) | Lower/IlCompiler.cs (shift 6) | B | asked |
-| IDispatchCases call in the dispatch writer | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead |
+| DispatchCasesHook declaration and call in the dispatch writer (3.1 item 3, amended 2026-12-06) | Lower/IlCompiler.cs (shift 6) | B, D | accepted by lead; asked of design-lead-6 2026-12-06 with the hunk |
+| SetFamilyHook declaration and calls | Lower/IlCompiler.cs (shift 6) | D | work/shift-6 edb789c6; D's implementation line goes in the meeting commit |
 | MdNew partial | Lower/FunctionLowering.cs (shift 1) | C | work/shift-1-parallel b817e3b |
 | B item 5 (universal sizes, slots, frame) | Lower/FunctionLowering.cs (shift 1) | B | work/shift-1-parallel c526b932 |
 | B item 6 (UniversalLocked; the IsUniversal guard lives in B's implementation) | Lower/FunctionLowering.Threads.cs (shift 3) | B | work/shift-3-counts b0da651 |
