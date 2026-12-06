@@ -228,9 +228,7 @@ public sealed partial class IlCompiler
     }
 }
 
-// (FunctionLowering.NewObj's MdNew hook is shift 1's, on work/shift-1-parallel b817e3b: until it is merged here the body is compiled only with
-// MD_NEW_HOOK, and `new T[n, m]` in shared code keeps the exact constructor of __Canon[,])
-#if MD_NEW_HOOK
+// (FunctionLowering.NewObj's MdNew hook is shift 1's, b817e3b)
 sealed partial class FunctionLowering
 {
     /// <summary>FunctionLowering.NewObj's md-array hook: in shared code (the array type depends on a type argument: a lookup gives its exact id) the
@@ -243,4 +241,3 @@ sealed partial class FunctionLowering
         done = true;
     }
 }
-#endif
