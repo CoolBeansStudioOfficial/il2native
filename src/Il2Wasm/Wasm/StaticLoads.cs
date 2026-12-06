@@ -53,6 +53,7 @@ static class StaticLoads
             var (l, e) = loops[li];
             Dictionary<object, int>? local = null;
             HashSet<object>? refused = null;
+            List<Instr>? pre = null;
             for (int i = l + 1; i < e; i++)
             {
                 if (!ReadAt(b, i, e) || !stable.TryGetValue(b[i].Ref!, out var flag)) continue;
@@ -62,8 +63,13 @@ static class StaticLoads
                 bool ok = true;
                 if (flag != null) for (int k = l + 1; k < e && ok; k++) if (ReferenceEquals(b[k].Ref, flag)) ok = false;
                 if (!ok) { (refused ??= new(ReferenceEqualityComparer.Instance)).Add(slot); continue; }
-                (local ??= new(ReferenceEqualityComparer.Instance))[slot] = firstLocal + f.Locals.Count;
+                int hl = firstLocal + f.Locals.Count;
+                (local ??= new(ReferenceEqualityComparer.Instance))[slot] = hl;
                 f.Locals.Add(ValType.I32);
+                pre ??= new();
+                pre.Add(new Instr { Op = Op.I32Const, Ref = b[i].Ref, Pos = -1 });
+                pre.Add(new Instr { Op = Op.I32Load, Imm = 0, Imm2 = 2, Pos = -1 });
+                pre.Add(new Instr { Op = Op.LocalSet, Imm = hl, Pos = -1 });
             }
             if (local == null) continue;
             var o = new List<Instr>(n + 3 * local.Count);
@@ -71,12 +77,7 @@ static class StaticLoads
             int at = l;
             while (at > 0 && b[at - 1].Op == Op.Block && b[at - 1].Ref == null) at--;
             for (int i = 0; i < at; i++) o.Add(b[i]);
-            foreach (var (slot, h) in local)
-            {
-                o.Add(new Instr { Op = Op.I32Const, Ref = slot, Pos = -1 });
-                o.Add(new Instr { Op = Op.I32Load, Imm = 0, Imm2 = 2, Pos = -1 });
-                o.Add(new Instr { Op = Op.LocalSet, Imm = h, Pos = -1 });
-            }
+            o.AddRange(pre!);
             for (int i = at; i < n; i++)
             {
                 if (i > l && i < e && ReadAt(b, i, e) && local.TryGetValue(b[i].Ref!, out int h))
