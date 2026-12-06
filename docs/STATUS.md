@@ -136,6 +136,8 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     - The self-compile still runs out of memory (impl-bisect 215440: 12,662 MB on the branch). The remaining 3.2 GB
       over b4 is C6's analysis state kept into the second round. impl-bisect is measuring it.
     - mix's timeout (item 10) is checked after it.
+    - f501's compile now peaks at 7,986 MB of its 8 GB limit (b7, up from 5.7-7.1 GB): the limit stays, so it is about to
+      fail. It is the round-1 memory fix's second measure (lead 215645): likely the same retained analysis state.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 

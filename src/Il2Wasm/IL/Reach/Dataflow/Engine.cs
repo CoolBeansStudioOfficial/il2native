@@ -212,6 +212,10 @@ public sealed class Result : IFactView
     public IReadOnlyCollection<object> Set(Cell c) => _e.SetOf(c);
     /// <summary>The marked nodes, in id order.</summary>
     public IEnumerable<DepNode> Nodes => _e.MarkedNodes;
-    public IEnumerable<T> NodesOf<T>() where T : DepNode => _e.MarkedNodes.OfType<T>();
+    public IEnumerable<T> NodesOf<T>() where T : DepNode
+    {
+        // a loop, not OfType: no LINQ in src/Il2Wasm/IL (LinqChecks, lead 212200); as lazy as OfType, in the same order
+        foreach (var n in _e.MarkedNodes) if (n is T t) yield return t;
+    }
     public void WriteGraph(TextWriter w) => _e.WriteGraph(w);
 }
