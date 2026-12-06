@@ -1409,15 +1409,17 @@ public sealed partial class Importer
 
         /// <summary>A branch the engine's constant propagation left undecided (ImportFacts.NoWay): neither way yet, the block ends
         /// in a trap. At the fixed point a condition is Top only behind code that never completes, so the trap is never reached;
-        /// under IL2WASM_DATAFLOW_CHECK=1 it reports itself first (Environment.FailFast with the method and the IL offset), so a
-        /// contribution a source failed to make shows by name in the dataflow-mode suites (design-lead-6's safeguard,
-        /// shift-6-idioms DECISION 00:03). The report is the rule's replacement: the import loses it once the branch is decided.</summary>
+        /// under IL2WASM_DATAFLOW_CHECK=1 it reports itself first (Environment.FailFast with the method), so a contribution a
+        /// source failed to make shows by name in the dataflow-mode suites (design-lead-6's safeguard, shift-6-idioms DECISION
+        /// 00:03). The report is the rule's replacement: the import loses it once the branch is decided. One message per method,
+        /// not per branch: the message is the call's argument, a contribution, and a literal that changed as the method's
+        /// branches are decided one by one would not be monotone (it would go from one literal to another).</summary>
         void NoWay()
         {
             if (s_noWayReport && Ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
                 && env.GetMethods().FirstOrDefault(x => x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) is { } ff)
             {
-                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} at IL_{_at:x4}"));
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} (IL2WASM_IL_DUMP shows its blocks)"));
                 Call(ff, false);
                 Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(ff);
             }
