@@ -45,8 +45,12 @@ public static class DispatchFacts
 
     /// <summary>A method's dispatches, as contributions (MethodSource.Method calls it with the import's facts): each
     /// recorded call's arguments into the slot's cells; Unknown for a slot this body also dispatches otherwise (a
-    /// ldvirtftn, or more calls of it than were recorded).</summary>
-    public static void Contribute(MethodSummary s, ImportFacts? f, IDepSink sink)
+    /// ldvirtftn, or more calls of it than were recorded). A primitive's receiver comes only from this processing's final
+    /// body: each recorded receiver is contributed, and a call with none recorded is unknown only if the final body makes it
+    /// in code that runs (executable: MethodSource.ExecutableCalls; null, no final body, so every call counts). A call
+    /// in a block that does not run yet contributes nothing, so its later receiver never rises from Bottom
+    /// (design-lead-6, shift-6 025437; test 779).</summary>
+    public static void Contribute(MethodSummary s, ImportFacts? f, IDepSink sink, Func<MethodDesc, bool>? executable = null)
     {
         var recorded = new Dictionary<MethodDesc, int>();
         if (!Off && f != null)
@@ -63,8 +67,8 @@ public static class DispatchFacts
             sink.Contribute(new Cell('a', pm, -1), v);
             if (Sccp.Trace) Console.Error.WriteLine($"values: {pm} receiver in {s.Method}: {v}");
         }
-        // (a primitive's method this body calls with no receiver recorded, or takes the address of: unknown)
-        foreach (var c in s.Calls) if (!withReceiver.Contains(c)) UnknownReceiver(c, sink);
+        // (a primitive's method this body calls in code that runs with no receiver recorded, or takes the address of: unknown)
+        foreach (var c in s.Calls) if (!withReceiver.Contains(c) && (executable == null || executable(c))) UnknownReceiver(c, sink);
         foreach (var c in s.FunctionPointers) UnknownReceiver(c, sink);
         var calls = new Dictionary<MethodDesc, int>();
         foreach (var (slot, _, node) in s.SlotCalls)

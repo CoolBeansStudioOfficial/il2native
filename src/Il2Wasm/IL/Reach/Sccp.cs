@@ -543,9 +543,33 @@ public sealed class Sccp
     static bool Is32(VK k) => k is VK.I32 or VK.Ptr;
     static long Narrow(long v, VK k) => Is32(k) ? (int)v : v;
 
+    /// <summary>IL2WASM_NO_ABSORBING_FOLDS=1: no absorbing element folds an unknown operand (Bin: x and 0, x or all ones, x
+    /// times 0).</summary>
+    static readonly bool s_noAbsorbingFolds = Environment.GetEnvironmentVariable("IL2WASM_NO_ABSORBING_FOLDS") == "1";
+    /// <summary>IL2WASM_NO_MASK_FOLD=1: an and of a non-negative range with a mask above it is only bounded (BinRange), not 0.</summary>
+    static readonly bool s_noMaskFold = Environment.GetEnvironmentVariable("IL2WASM_NO_MASK_FOLD") == "1";
+
+    /// <summary>The operation's absorbing element as one operand gives the result whatever the other one is: x and 0 is 0, x
+    /// or all ones is all ones, x times 0 is 0 (not the checked form). Roslyn compiles `Switch() &amp;&amp; local` with a
+    /// compile-time switch to a bitwise and (impl-6-needs shift-6 023852). Null: no such operand.</summary>
+    static Val? Absorbed(Node n, Val a, Val b)
+    {
+        if (s_noAbsorbingFolds || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr) || n.Ovf) return null;
+        bool w32 = Is32(n.Kind);
+        bool Is(Val v, long k) => v.IsConst && (w32 ? (int)v.V == (int)k : v.V == k);
+        switch ((BinOp)n.Sub)
+        {
+            case BinOp.And when Is(a, 0) || Is(b, 0): return Val.Of(0);
+            case BinOp.Or when Is(a, -1) || Is(b, -1): return Val.Of(-1);
+            case BinOp.Mul when Is(a, 0) || Is(b, 0): return Val.Of(0);
+            default: return null;
+        }
+    }
+
     static Val Bin(Node n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
+        if (!(a.IsConst && b.IsConst) && Absorbed(n, a, b) is { } absorbed) return absorbed;
         if (n.Kind is VK.I32 or VK.I64 or VK.Ptr && !(a.IsConst && b.IsConst) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
             return BinRange(n, al, ah, bl, bh);
         if (!a.IsConst || !b.IsConst || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
@@ -606,12 +630,23 @@ public sealed class Sccp
         {
             case BinOp.Add: lo = (Int128)al + bl; hi = (Int128)ah + bh; break;
             case BinOp.Sub: lo = (Int128)al - bh; hi = (Int128)ah - bl; break;
+            // (a non-negative range below the mask's lowest set bit: none of its values has a bit of the mask, so 0;
+            // design-lead-6 shift-6 023812. Unsigned, so a sign-bit mask counts as the highest bit.)
+            case BinOp.And when !n.Ovf && !s_noMaskFold && bl == bh && al >= 0 && BelowMask(ah, bl, w32): return Val.Of(0);
+            case BinOp.And when !n.Ovf && !s_noMaskFold && al == ah && bl >= 0 && BelowMask(bh, al, w32): return Val.Of(0);
             case BinOp.And when !n.Ovf && bl == bh && bl >= 0: lo = 0; hi = al >= 0 ? Math.Min(ah, bl) : bl; break;
             case BinOp.And when !n.Ovf && al == ah && al >= 0: lo = 0; hi = bl >= 0 ? Math.Min(bh, al) : al; break;
             default: return Val.Bottom;
         }
         if (lo < min || hi > max) return Val.Bottom;
         return Val.Between((long)lo, (long)hi);
+    }
+
+    /// <summary>Whether every value from 0 to hi lies below the mask's lowest set bit (false for a mask of 0).</summary>
+    static bool BelowMask(long hi, long mask, bool w32)
+    {
+        ulong m = w32 ? (uint)mask : (ulong)mask;
+        return m != 0 && (ulong)hi < (m & (~m + 1));
     }
 
     /// <summary>A comparison of two integer ranges: decided when it holds for every pair of their values or for none

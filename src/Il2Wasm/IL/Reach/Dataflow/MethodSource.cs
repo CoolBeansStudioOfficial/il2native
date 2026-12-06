@@ -255,7 +255,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         foreach (var (c, args) in meets)
             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
         // (each dispatch's arguments, for the slot's implementations: DispatchFacts, values')
-        DispatchFacts.Contribute(s, u.Facts, sink);
+        DispatchFacts.Contribute(s, u.Facts, sink, executable);
         // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
         // ProgramFacts.Merge's native facts, on in the engine)
         if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
