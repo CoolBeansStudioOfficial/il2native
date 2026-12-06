@@ -185,17 +185,18 @@ internal sealed class WasmModule
     /// scopes and stay alike for ShareConstants (IL2WASM_NO_SHARE_INSTANCES=1: a scope per function, as before).</summary>
     public readonly List<(int parent, WasmFunction fn, int pos)> InlineScopes = [default];
     readonly Dictionary<(int, object, int), int> _inlineScopeIds = [];
-    readonly Dictionary<string, WasmFunction> _scopeHolders = [];
+    readonly Dictionary<(string, bool), WasmFunction> _scopeHolders = [];
     static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
     public int InlineScope(int parent, WasmFunction fn, int pos)
     {
-        object key = s_scopePerFunction ? fn : fn.FrameName ?? fn.Name;
+        // (a frame name and whether it is the program's: one method name in the program and in a library, two holders)
+        object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
         if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
         if (!s_scopePerFunction)
         {
-            var name = (string)key;
-            if (!_scopeHolders.TryGetValue(name, out var holder))
-                _scopeHolders[name] = holder = new WasmFunction("inline frame " + name, new FuncType([], [])) { FrameName = name, ProgramCode = fn.ProgramCode };
+            var hk = ((string, bool))key;
+            if (!_scopeHolders.TryGetValue(hk, out var holder))
+                _scopeHolders[hk] = holder = new WasmFunction("inline frame " + hk.Item1, new FuncType([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
             fn = holder;
         }
         InlineScopes.Add((parent, fn, pos));

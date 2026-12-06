@@ -9,10 +9,11 @@ namespace Il2Wasm.IL.Lower;
 
 /// <summary>The cases of a dispatch stub (docs/design/SHIFT-4.md 3.1, item 3): shift 6's dispatch writer asks for them
 /// with the slot and its candidates (each constructed type that implements the slot, and its implementation), and
-/// writes one type test and one call per case.</summary>
+/// writes one type test and one call per case. box: the implementation is a value type's, so the writer passes the
+/// box's value (this + ObjectHeader), as it does today.</summary>
 interface IDispatchCases
 {
-    IReadOnlyList<(int[] typeIds, WasmFunction fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates);
+    IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates);
 }
 
 /// <summary>Shift 4's cases (piece D, phase 1): one case per class of identical implementations. Candidates whose
@@ -32,14 +33,14 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Wa
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
     static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2WASM_DISPATCH_CASES_STATS") == "1";
 
-    public IReadOnlyList<(int[] typeIds, WasmFunction fn)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates)
+    public IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates)
     {
         var cases = new List<(List<int> ids, WasmFunction fn, bool valueThis)>();
         var byFn = new Dictionary<WasmFunction, int>();
         foreach (var (type, impl) in candidates)
         {
             var fn = fnOf(impl);
-            bool valueThis = impl.OwningType.IsValueType; // (the writer passes a box's value: cases must agree)
+            bool valueThis = impl.OwningType.IsValueType; // (box: the writer passes a box's value; cases must agree)
             if (!byFn.TryGetValue(fn, out int k))
             {
                 k = -1;
@@ -58,7 +59,7 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Wa
         foreach (var (template, fn) in universal) cases.Add(([idOf(template)], fn, false));
         // (IL2WASM_DISPATCH_CASES_STATS=1: per stub with candidates, how many and how many cases)
         if (s_stats && candidates.Count > 0) Console.Error.WriteLine($"dispatch cases: {candidates.Count}\t{byFn.Count}\t{cases.Count}\t{slot}");
-        return cases.Select(c => (c.ids.ToArray(), c.fn)).ToList();
+        return cases.Select(c => (c.ids.ToArray(), c.fn, c.valueThis)).ToList();
     }
 
     /// <summary>Piece B's hook (it implements it in its own part of this class, as
