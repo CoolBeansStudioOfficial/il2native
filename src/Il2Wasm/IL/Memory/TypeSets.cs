@@ -2043,14 +2043,19 @@ public sealed partial class ProgramSolution
     {
         var rs = receiver != null && receiver.Kind == VK.Ref ? (tokenSets ? of(receiver) : Real(of(receiver))) : null;
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
-        if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
+        // (a set read as the type solve's holds constructed types only once Real has mapped its pseudo-types: an id past
+        // them is a site token read in the wrong mode, the c553 class)
+        if (!tokenSets && !_tokMode && set.Count > 0 && set.Items[^1] >= _all!.Length)
+            throw new InvalidOperationException($"type sets: TargetsOver of {slot} read a set with id {set.Items[^1]} past the {_all.Length} constructed types outside the token solve");
+        if (_targetsOver.TryGetValue((slot, set, tokenSets), out var known)) return known;
         var r = new HashSet<MethodDesc>();
         foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
-        return _targetsOver[(slot, set)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
+        return _targetsOver[(slot, set, tokenSets)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
     }
 
-    // (a slot's targets over a receiver set: the same for every call that asks)
-    readonly Dictionary<(MethodDesc, IdSet), MethodDesc[]> _targetsOver = new();
+    // (a slot's targets over a receiver set: the same for every call that asks; keyed by the mode the set is read in, since
+    // ids past the constructed types are site tokens in the token solve's sets)
+    readonly Dictionary<(MethodDesc, IdSet, bool), MethodDesc[]> _targetsOver = new();
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Sinks(MethodDesc m, Node n, State st, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {

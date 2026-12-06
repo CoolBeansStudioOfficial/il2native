@@ -615,12 +615,13 @@ public sealed partial class ProgramSolution
         /// _target and _list do not hold, and the field takes the shared hub.</summary>
         bool DelegateFieldUnplaced(FieldDesc f) => S.KeyWrittenThrough(FKey(f)) || S.ReflectionSettable(f);
 
-        /// <summary>The exact types of Delegate.WithList's receiver, checked from the reached bodies, not assumed: every store
-        /// into the list field is a plain stfld in WithList, no body takes the field's address, and WithList is called only
-        /// directly (never through an ldftn or ldvirtftn, nor a virtual call), so its solved `this` set holds every receiver.
-        /// Empty when no body stores the field. Null (unknown: the list hubs as before) when any of that fails or the set is
-        /// Top; the site that fails is traced under IL2WASM_GROUPS_TRACE. A store added to the runtime later turns the fact
-        /// off by itself.</summary>
+        /// <summary>The exact types of the delegates whose list field is set, checked from the reached bodies, not assumed:
+        /// every store into the list field is a plain stfld in Delegate.WithList, no body takes the field's address, and
+        /// WithList is called only directly (never through an ldftn or ldvirtftn, nor a virtual call). The types are those
+        /// of each such stfld's object operand, as solved (today WithList stores into a clone of `this`; the fact does not
+        /// lean on that). Empty when no body stores the field. Null (unknown: the list hubs as before) when any of that
+        /// fails, or a store's object set is unknown, or empty though the store is reached; the site that fails is traced
+        /// under IL2WASM_GROUPS_TRACE. A store added to the runtime later turns the fact off by itself.</summary>
         HashSet<TypeDesc>? ListReceivers(FieldDesc list)
         {
             if (_listReceiversDone) return _listReceivers;
@@ -631,7 +632,7 @@ public sealed partial class ProgramSolution
                 if (Groups.Trace != null) Console.Error.WriteLine($"groups: delegate lists as before: {what} in {m}");
                 return null;
             }
-            var withLists = new List<MethodDesc>();
+            var stores = new List<(MethodDesc M, Node N)>();
             foreach (var m in S.Methods.Items)
             {
                 if (S.HeldBody(m) is not { } body) continue;
@@ -640,7 +641,7 @@ public sealed partial class ProgramSolution
                     {
                         if (n.Op is Opc.StFld or Opc.LdFldA && n.X is FieldDesc nf && nf == list)
                         {
-                            if (n.Op == Opc.StFld && IsWithList(m)) { if (!withLists.Contains(m)) withLists.Add(m); continue; }
+                            if (n.Op == Opc.StFld && IsWithList(m) && n.A.Length > 0) { stores.Add((m, n)); continue; }
                             return Unknown(m, n.Op + " " + n.X);
                         }
                         if (n.Op is Opc.LdFtn or Opc.LdVirtFtn && n.X is MethodDesc fm && IsWithList(fm)) return Unknown(m, n.Op + " " + n.X);
@@ -648,14 +649,25 @@ public sealed partial class ProgramSolution
                     }
             }
             var r = new HashSet<TypeDesc>();
-            foreach (var wl in withLists)
+            foreach (var (wl, st) in stores)
             {
-                var self = S.HeldBody(wl)?.Args.FirstOrDefault(a => a.I == 0);
-                if (self == null || S.ExactTypes(wl, self) is not { } ex) return Unknown(wl, "its receiver's set unknown");
-                foreach (var x in ex) r.Add(x);
+                if ((S.ExactTypes(wl, st.A[0]) ?? MadeFromTypeId(wl, st.A[0])) is not { } ex) return Unknown(wl, "the list store's object set unknown");
+                int seen = 0;
+                foreach (var x in ex) { r.Add(x); seen++; }
+                if (seen == 0) return Unknown(wl, "the list store's object set empty though the store is reached");
             }
-            if (Groups.Trace != null) Console.Error.WriteLine($"groups: delegate lists: WithList's receivers {r.Count} ({string.Join(", ", r.Select(x => StableKey.Of(x)).Order(StringComparer.Ordinal).Take(8))})");
+            if (Groups.Trace != null) Console.Error.WriteLine($"groups: delegate lists: the list stores' objects {r.Count} ({string.Join(", ", r.Select(x => StableKey.Of(x)).Order(StringComparer.Ordinal).Take(8))})");
             return _listReceivers = r;
+        }
+
+        /// <summary>An object made from a type id, `Rt.Take&lt;T&gt;(Rt.AllocObject(size, Rt.TypeId(x)))` (WithList's clone): an
+        /// object of x's exact type, so x's solved exact types. Null for any other shape, or when x's set is unknown. (The
+        /// solve itself does not type a value made from a type id yet: B11.)</summary>
+        IEnumerable<TypeDesc>? MadeFromTypeId(MethodDesc m, Node obj)
+        {
+            static bool RtCall(Node n, string name, int args) => n.Op == Opc.Call && n.X is MethodDesc c && c.GetName() == name && c.OwningType is MetadataType { } o && o.GetName() == "Rt" && n.A.Length == args;
+            if (!RtCall(obj, "Take", 1) || !RtCall(obj.A[0], "AllocObject", 2) || !RtCall(obj.A[0].A[1], "TypeId", 1)) return null;
+            return S.ExactTypes(m, obj.A[0].A[1].A[0]);
         }
 
         int ListArrayIndex(TypeDesc d)
