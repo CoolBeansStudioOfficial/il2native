@@ -37,8 +37,10 @@ namespace System
 
         private RuntimeType(int id) => _impl = new RuntimeTypeHandle((IntPtr)id);
 
-        // a type's object lives as long as the program (the table keeps it): its count is made immortal, so the
-        // compiler counts no RuntimeType value (Compiler/Types.cs: IsImmortalType) and no retain or release changes it
+        // a type's object lives as long as the program (the table keeps it): its count is made immortal, so no retain or
+        // release changes it. (The compiler still counts RuntimeType values like any others: Memory/Immortals.cs's immortal
+        // types are the entry method's one-off objects, not these. The tables are counted too, by every thread that makes a
+        // type object: Type.FromId is a worker's root, Memory/LoweringCalls.cs)
         static RuntimeType Immortal(RuntimeType t) { Mem.StoreI32(Rt.AddressOf(t), -1); return t; }
 
         internal int TypeId => (int)_impl.Value;

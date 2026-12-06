@@ -14,11 +14,15 @@ using Microsoft.CodeAnalysis.Text;
 static class ExtraLibs
 {
     /// <summary>Libraries built from source. Each needs Upstream/&lt;Library&gt;/manifest.txt (CoreLibManifest lists them in Libraries.All).</summary>
-    public static readonly string[] Libraries = ["System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient", "System.Net.NetworkInformation", "System.Net.Mail"];
+    public static readonly string[] Libraries = ["System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient", "System.Net.NetworkInformation", "System.Net.Mail", "System.IO.Compression.Brotli", "System.Net.Http", "System.Net.WebSockets.Client", "System.Linq.Expressions"];
 
-    public static void Run(string outDir)
+    /// <summary>Builds every library but those in <paramref name="skip"/>, which keep the pack's own assembly (Layout copied it) and lose a pdb an
+    /// earlier build left.</summary>
+    public static void Run(string outDir, string[] skip)
     {
-        foreach (var lib in Libraries) Build1(outDir, lib);
+        foreach (var lib in Libraries)
+            if (skip.Contains(lib)) File.Delete(Path.Combine(outDir, lib + ".pdb"));
+            else Build1(outDir, lib);
     }
 
     /// <summary>The library's upstream files, read in one pass after they are fetched into the cache. The cache is shared with other builds, which change its sparse
@@ -31,7 +35,7 @@ static class ExtraLibs
             try
             {
                 var all = new Dictionary<string, string>(files.Count);
-                foreach (var f in files) all[f] = File.ReadAllText(Path.Combine(root, f));
+                foreach (var f in files) all[f] = Src.Read(Path.Combine(root, f));
                 return all;
             }
             catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException && attempt < 20)
@@ -46,7 +50,7 @@ static class ExtraLibs
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var dir = Path.Combine(Build.UpstreamDir, lib);
-        var manifest = File.ReadAllText(Path.Combine(dir, "manifest.txt"));
+        var manifest = Src.Read(Path.Combine(dir, "manifest.txt"));
         var lines = manifest.Split('\n').Select(l => l.Trim(' ', '\r')).ToList();
         var defines = lines.Where(l => l.StartsWith("define ")).Select(l => l[7..]).ToArray();
         var files = lines.Where(l => l.StartsWith("file ")).Select(l => l[5..]).ToList();
@@ -71,11 +75,12 @@ static class ExtraLibs
         }).ToList();
         // il2wasm's own files of the library (Boundary/) and its generated resource strings (Generated/SR.g.cs, but not the platform-not-supported
         // and unavailable-interop stubs, which stand in for what the build has)
-        foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        // (in the order of their names with '/': a Windows path's '\\' sorts after the letters, '/' before them)
+        foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories).OrderBy(f => Path.GetRelativePath(dir, f).Replace('\\', '/'), StringComparer.Ordinal))
         {
             var name = Path.GetFileName(f);
             if (name is "PlatformNotSupported.g.cs") continue;
-            trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(File.ReadAllText(f), Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2wasm/upstream/" + lib + "/" + Path.GetRelativePath(dir, f).Replace('\\', '/')));
+            trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(Src.Read(f), Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2wasm/upstream/" + lib + "/" + Path.GetRelativePath(dir, f).Replace('\\', '/')));
         }
 
         // the pack's own assembly: the identity the other stock libraries reference

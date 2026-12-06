@@ -8,7 +8,7 @@
 // compared. The modules run with the host's file system rooted at the drive (IL2WASM_FS_ROOT), so a path is given to
 // them without the drive, as host/fs.mjs sees it, and are told they have one processor (IL2WASM_PROCESSORS=1: the
 // self-hosted compilers have no threads yet, and the back end's passes then run in order).
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -33,10 +33,13 @@ for (const f of [nativeIl, nativeCsc]) if (!existsSync(f)) { console.error(`self
 // (the reference assemblies a C# program compiles against: the newest reference pack of the .NET install)
 const dn = process.env.DOTNET_ROOT ?? (win ? 'C:/Program Files/dotnet' : '/usr/share/dotnet');
 const refPack = join(dn, 'packs', 'Microsoft.NETCore.App.Ref');
-const refDir = join(refPack, readdirSync(refPack).filter((v) => existsSync(join(refPack, v, 'ref', 'net11.0'))).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1), 'ref', 'net11.0');
+const refSrc = join(refPack, readdirSync(refPack).filter((v) => existsSync(join(refPack, v, 'ref', 'net11.0'))).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1), 'ref', 'net11.0');
 // (a path as the module sees it: the drive's root is "/")
 const fsRoot = win ? resolve('/').slice(0, 3) : '/';
 const vpath = (p) => (win ? '/' + p.slice(3).replaceAll('\\', '/') : p);
+// (the module sees one drive; a .NET install on another drive, as on GitHub's runners, is copied next to the output)
+const refDir = win && refSrc.slice(0, 3).toLowerCase() !== fsRoot.toLowerCase() ? join(out, 'ref') : refSrc;
+if (refDir !== refSrc) cpSync(refSrc, refDir, { recursive: true });
 const run = (what, cmd, argv, env = {}) => {
   const t = performance.now();
   const r = spawnSync(cmd, argv, { encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 1 << 28 });

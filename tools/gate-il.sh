@@ -1,9 +1,9 @@
 #!/bin/bash
 # The IL tests in all four modes (default, naive, verify, checked) and the cycles filter, for a branch's gate.
-# Run in a checkout, one heavy job at a time; each mode runs under tools/watch-run.mjs (8 GB, 90 minutes). Logs: tests/out/gate-<mode>.txt.
+# Run in a checkout, one heavy job at a time; each mode runs under tools/watch-run.mjs (8 GB on Windows, 90 minutes). Logs: tests/out/gate-<mode>.txt.
 # usage: bash tools/gate-il.sh [filter]    ("" = all)
 cd "$(dirname "$0")/.."
-export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$(pwd -W)/artifacts/framework"
+export DOTNET_GCHeapHardLimit=0x200000000 IL2WASM_FRAMEWORK="$(pwd -W 2>/dev/null || pwd)/artifacts/framework"
 dotnet build -c Release tests/Il2Wasm.IL.Tests -v q -nologo 2>&1 | grep -E " error |Warn.*0|Elapsed"
 node tools/build-corelib.mjs 2>&1 | tail -3
 F=$1

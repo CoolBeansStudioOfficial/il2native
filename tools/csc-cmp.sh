@@ -2,7 +2,7 @@
 # Roslyn as WebAssembly against the .NET build on each file (the DLL named alike, in two directories): the DLLs may differ
 # only in the bytes derived from a hash (the PE timestamp, the MVID, the PDB id and checksum) when the PDB differs, and the
 # PDB records the runtime's version string (CoreLib's informational version), the framework's here.
-# usage: bash tools/csc-cmp.sh a.cs b.cs ...
+# usage: bash tools/csc-cmp.sh a.cs b.cs ...   (Git Bash on Windows: cygpath)
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 DN=${DOTNET_ROOT:-/c/Program Files/dotnet}

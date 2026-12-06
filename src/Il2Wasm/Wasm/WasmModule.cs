@@ -13,6 +13,10 @@ internal sealed class WasmModule
     public string MemoryModule = "env", MemoryName = "memory";
     public int MemoryMinPages = 256, MemoryMaxPages = 16384;
     public bool MemoryShared = true;
+    /// <summary>When set, the function table is exported under this name and has no greatest size: a host that embeds the
+    /// module calls the program's function pointers through it and puts its own functions in it (an engine's callback
+    /// table handed to the program as function pointers).</summary>
+    public string? TableExport;
     /// <summary>The program can start threads (another thread may drop a reference this one reads).</summary>
     public bool UsesThreads = true;
     /// <summary>False: no count fast paths (RcFastPaths): a checked build's counts check for a poisoned object, a watched address's count is logged, in rt.retain and rt.release.</summary>
@@ -533,7 +537,9 @@ internal sealed class WasmModule
             foreach (var f in imports) { s.Name(f.ImportModule!); s.Name(f.ImportName!); s.Byte(0x00); s.U32(TypeOf(f.Type)); }
         });
         Section(w, 3, s => { s.U32(defined.Count); foreach (var f in defined) s.U32(TypeOf(f.Type)); });
-        if (Table.Count > 0)
+        if (TableExport != null)
+            Section(w, 4, s => { s.U32(1); s.Byte(0x70); s.Byte(0x00); s.U32(Table.Count); });
+        else if (Table.Count > 0)
             Section(w, 4, s => { s.U32(1); s.Byte(0x70); s.Byte(0x01); s.U32(Table.Count); s.U32(Table.Count); });
         if (Tags.Count > 0)
             Section(w, 13, s => { s.U32(Tags.Count); foreach (var t in Tags) { s.Byte(0); s.U32(TypeOf(t.Type)); } });
@@ -557,6 +563,8 @@ internal sealed class WasmModule
         var exports = new List<(string name, byte kind, int idx)>();
         foreach (var f in defined.Concat(imports)) foreach (var e in f.Exports) exports.Add((e, 0, f.Index));
         foreach (var g in globals) if (g.Export != null) exports.Add((g.Export, 3, g.Index));
+        foreach (var t in Tags) if (t.Export != null) exports.Add((t.Export, 4, t.Index));
+        if (TableExport != null) exports.Add((TableExport, 1, 0));
         exports.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
         Section(w, 7, s => { s.U32(exports.Count); foreach (var e in exports) { s.Name(e.name); s.Byte(e.kind); s.U32(e.idx); } });
         if (Table.Count > 0)

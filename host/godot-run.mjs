@@ -1,17 +1,19 @@
 // Runs a module built from a Godot script on the stub engine (host/godot.mjs) and writes its engine-call log.
 // usage: node host/godot-run.mjs module.wasm extension_api.json res://Script.cs NativeClass [log.txt]
 import { readFileSync, writeFileSync, writeSync } from 'node:fs';
-import { il2wasmImports, threadImports } from './engine.mjs';
+import { il2wasmImports, threadImports, UnhandledExitCode } from './engine.mjs';
 import { startIo } from './http.mjs';
 import { GodotStub } from './godot.mjs';
+import { memoryLimits } from './web/il2wasm-web.mjs';
 
 const [file, api, scriptPath, nodeClass, logFile] = process.argv.slice(2);
-const module = new WebAssembly.Module(readFileSync(file));
-const memory = new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: true });
+const bytes = readFileSync(file);
+const module = new WebAssembly.Module(bytes);
+const memory = new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: memoryLimits(bytes).shared }); // (shared or not, as the module declares)
 const lines = [];
 const out = {
   write: (s) => writeSync(1, s),
-  error: (type, message, stack) => { process.stderr.write(`Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n`); process.exitCode = 3; },
+  error: (type, message, stack) => { process.stderr.write(`Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n`); process.exitCode = UnhandledExitCode; },
 };
 const engine = new GodotStub(module, api, { log: (l) => lines.push(l), write: out.write });
 const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, () => {}) }, godot: engine.imports() };

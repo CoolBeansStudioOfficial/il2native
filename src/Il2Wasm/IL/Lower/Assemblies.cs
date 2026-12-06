@@ -73,8 +73,11 @@ public sealed partial class IlCompiler
     /// counted by RetainContents, its plan and its type tables are made).</summary>
     bool RequestBoxedElements()
     {
-        if (!_boxesElements) return false;
         bool any = false;
+        // (the value types a DynamicMethod's IL names: the interpreter boxes them)
+        foreach (var t in Facts.EmitTypes.ToList())
+            if (t is MetadataType { IsValueType: true, IsByRefLike: false } && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !_boxedValues.Contains(t)) { Boxed(t); Reflectable(t); any = true; }
+        if (!_boxesElements) return any;
         foreach (var t in _constructedOrder.ToList())
             if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
             {
@@ -106,7 +109,7 @@ public sealed partial class IlCompiler
                 Constructed(da);
                 any = true;
             }
-        IEnumerable<TypeDesc> elements = Facts.ArrayElementTypes.Concat(attributeArrays);
+        IEnumerable<TypeDesc> elements = Facts.ArrayElementTypes.Concat(Facts.EmitTypes).Concat(attributeArrays);
         // (an array made of a Type that comes from elsewhere (Facts.ArrayElementUnknown): code can use it only as an object or through the
         // generic collection interfaces of its element type, so each T an instance of those names has its array: the array Microsoft.Extensions.
         // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
@@ -179,7 +182,7 @@ public sealed partial class IlCompiler
         foreach (var t in _types.ToList())
         {
             if (!IsReflectable(t) || _typeAttributesDone.Contains(t)
-                || (t.IsGenericDefinition ? attributeType == null || !IsSubclassOf(t, attributeType) : t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
+                || !t.IsGenericDefinition && t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             // (an attribute class keeps its own [AttributeUsage]: what the inheritance and multiplicity rules of a query over the types that carry it read)
             bool attributeClass = attributeType != null && !s_noUsageAttributes && IsSubclassOf(t, attributeType);
             if (!anyTarget && !targets.Contains(t) && !KeptWhole(t) && !attributeClass) continue;
@@ -286,6 +289,7 @@ public sealed partial class IlCompiler
         int o = e.AddLocal(ValType.I32);
         bool ok = true;
         _attributeTemps.Clear(); _attributeTempsAll.Clear();
+        AnnotatedAttributeArguments(m, ctor, t, v);
         Constructed(t);
         Reflectable(t);
         // (GetCustomAttributes makes an array of the attribute's type, and reads AttributeUsage of it)
@@ -439,6 +443,47 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The arrays an attribute factory made for the arguments of the call it is about to make (released after it).</summary>
+    /// <summary>The types named by the arguments of the attributes the program can read, with the DynamicallyAccessedMembers
+    /// mask of the parameter, field or property each argument goes to (MemberRecords.ResolveMemberQueries keeps what the mask says).</summary>
+    readonly List<(TypeDesc Type, int Mask)> _attributeArgumentTypes = [];
+    static readonly bool s_noAttributeArgumentMembers = Environment.GetEnvironmentVariable("IL2WASM_NO_ATTRIBUTE_ARGUMENT_MEMBERS") == "1";
+
+    /// <summary>An attribute's argument that names a type (a typeof, or a type name string) and goes to a parameter, field or
+    /// property annotated with DynamicallyAccessedMembers keeps what the annotation says of that type, as ILLink and NativeAOT
+    /// keep it for a custom attribute's arguments: `[TypeConverter(typeof(ComponentConverter))]` keeps ComponentConverter's
+    /// public constructors, which TypeDescriptor.GetConverter finds by GetConstructor(Type[]) (IL2WASM_NO_ATTRIBUTE_ARGUMENT_MEMBERS=1: not).</summary>
+    void AnnotatedAttributeArguments(EcmaModule m, MethodDesc ctor, DefType at, CustomAttributeValue<TypeDesc> v)
+    {
+        if (s_noAttributeArgumentMembers) return;
+        void Arg(object? value, int mask)
+        {
+            if (mask == 0) return;
+            TypeDesc? named = value as TypeDesc;
+            if (value is string name)
+            {
+                try { named = m.GetTypeByCustomAttributeTypeName(name); }
+                catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { named = null; }
+                // (a name Type.GetType finds at run time, as Type.GetType("name")'s are)
+                if (named != null) { Reflectable(named); NoteTypeOf(named); }
+            }
+            if (named == null || named.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
+            _attributeArgumentTypes.Add((named, mask));
+        }
+        for (int i = 0; i < v.FixedArguments.Length; i++)
+            Arg(v.FixedArguments[i].Value, Il2Wasm.IL.Reach.FlowSolver.Annotation(new Il2Wasm.IL.Reach.FlowLoc(ctor, i + 1)));
+        foreach (var na in v.NamedArguments)
+        {
+            if (na.Name == null) continue;
+            int mask = 0;
+            for (TypeDesc? b = at; b != null && mask == 0; b = b.BaseType)
+            {
+                if (na.Kind == CustomAttributeNamedArgumentKind.Field) { if (b.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == na.Name) is { } fd) { mask = Il2Wasm.IL.Reach.FlowSolver.Annotation(new Il2Wasm.IL.Reach.FlowLoc(fd, -2)); break; } }
+                else if (b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + na.Name) is { } setter) { mask = Il2Wasm.IL.Reach.FlowSolver.Annotation(new Il2Wasm.IL.Reach.FlowLoc(setter, 1)); break; }
+            }
+            Arg(na.Value, mask);
+        }
+    }
+
     readonly List<int> _attributeTemps = [];
 
     void ReleaseAttributeTemps(Emitter e)

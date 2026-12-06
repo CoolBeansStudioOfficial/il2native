@@ -33,6 +33,7 @@
 //   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET; linux-x64 on
 //                       Linux, where the machine's own dotnet runs the cases)
 //   --timeout <s>       per process (default 120)
+//   --compile-timeout <s>  per il2wasm compile (default 600; the largest library cases take ~7 min on a desk, longer on a 4-core runner)
 //   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked}
 //                       ("dotnet-standin": no compiler, the .NET build stands in for the module, to prove the plumbing)
 //   --run "<cmd>"       how a module runs (default "node host/run.mjs {out}")
@@ -64,6 +65,7 @@ const par = +opt('--par', Math.max(1, Math.floor(cpus().length / 2)));
 const runs = +opt('--runs', 3);
 const rid = opt('--rid', 'win-x86');
 const timeoutMs = +opt('--timeout', 120) * 1000;
+const compileTimeoutMs = +opt('--compile-timeout', 600) * 1000;
 const filter = opt('--filter') ? new RegExp(opt('--filter')) : null;
 const compileCmd = opt('--compile', process.env.IL2WASM_COMPILE);
 // (the runner by its absolute path: a module runs in its case's directory, binDir, where host/run.mjs is not)
@@ -377,6 +379,9 @@ async function oracle(cases) {
 
 async function runIl2wasm(cases) {
   if (!compileCmd) { console.log('run: no compiler given (--compile or IL2WASM_COMPILE); skipped'); return; }
+  // (a command without {stress} builds the collects-at-every-allocation cases without --gc-stress, and every one of them
+  // then fails its GC.CollectionCount probe with 1: netwasm.yml did so until work/nw-gcroots)
+  if (compileCmd !== 'dotnet-standin' && !compileCmd.includes('{stress}')) { console.error('run: the compile command has no {stress} (the collects-at-every-allocation cases need --gc-stress)'); process.exit(2); }
   const standin = compileCmd === 'dotnet-standin';
   const results = readJson(join(work, 'results.json'), {});
   const todo = [];
@@ -398,9 +403,10 @@ async function runIl2wasm(cases) {
     let compile = { code: 0, ms: 0, stderr: '', stdout: '' };
     if (!standin) {
       const words = template(compileCmd, vars);
-      compile = await run(words[0], words.slice(1), { cwd: root, timeout: Math.max(timeoutMs, 600_000) });
+      compile = await run(words[0], words.slice(1), { cwd: root, timeout: Math.max(timeoutMs, compileTimeoutMs) });
       if (compile.code !== 0 || !existsSync(out)) {
-        results[key] = { status: 'compile-fail', compiler: compileCmd, ms: compile.ms, detail: (compile.stdout + compile.stderr).slice(-3000) };
+        results[key] = { status: 'compile-fail', compiler: compileCmd, ms: compile.ms, detail: ((compile.stdout + compile.stderr).slice(-3000) + `
+(exit ${compile.code}${compile.timedOut ? `, timed out after ${Math.round(compile.ms / 1000)} s` : ''}, ${Math.round(compile.ms / 1000)} s)`) };
         return;
       }
     }
@@ -461,6 +467,8 @@ function report(cases) {
   const results = readJson(join(work, 'results.json'), {});
   const cls = readJson(join(work, 'classification.json'), {});
   const notExtracted = readJson(join(work, 'not-extracted.json'), []);
+  // (the test methods of NetWasm's harness itself, which run no program of the suite: not cases left out)
+  const notCases = readJson(join(work, 'not-cases.json'), []);
   const rows = [];
   const t = { cases: cases.length, inputs: 0, built: 0, buildFailed: 0, oracle: 0, stable: 0, unstable: 0, oracleTimeout: 0, hwDependent: 0, modes: {} };
   for (const c of cases) {
@@ -496,10 +504,10 @@ function report(cases) {
     }
     rows.push(row);
   }
-  const rep = { commit, rid, config, date: new Date().toISOString(), totals: t, notExtracted: notExtracted.length, classification: Object.fromEntries(Object.entries(cls).filter(([k, v]) => Array.isArray(v) && k !== 'acceptedDifferences' && k !== 'specDeviationsDoc').map(([k, v]) => [k, v.length])), cases: rows };
+  const rep = { commit, rid, config, date: new Date().toISOString(), totals: t, notExtracted: notExtracted.length, notCases: notCases.length, classification: Object.fromEntries(Object.entries(cls).filter(([k, v]) => Array.isArray(v) && k !== 'acceptedDifferences' && k !== 'specDeviationsDoc').map(([k, v]) => [k, v.length])), cases: rows };
   writeJson(join(work, 'report.json'), rep);
   if (opt('--json')) writeJson(resolve(opt('--json')), rep);
-  console.log(`== NetWasm ${commit.slice(0, 12)} against .NET ${rid}: ${t.cases} cases (${t.inputs} inputs), ${notExtracted.length} test methods not extracted`);
+  console.log(`== NetWasm ${commit.slice(0, 12)} against .NET ${rid}: ${t.cases} cases (${t.inputs} inputs), ${notExtracted.length} test methods not extracted (not-extracted.json), ${notCases.length} harness tests with no program (not-cases.json)`);
   console.log(`   built ${t.built}, did not build ${t.buildFailed}; oracle ran ${t.oracle}: ${t.stable} stable over ${runs} runs, ${t.unstable} unstable, ${t.oracleTimeout} timed out${t.hwDependent ? `, ${t.hwDependent} differ without hardware intrinsics` : ''}`);
   console.log(`   classification (none skipped; expected output is .NET's): ${Object.entries(rep.classification).map(([k, n]) => `${k} ${n}`).join(', ')}`);
   if (t.libraryFailsUnderDotnet || t.casesWithDotnetPns) console.log(`   under .NET: ${t.libraryFailsUnderDotnet ?? 0} library tests fail (they assert NetWasm's behaviour), ${t.casesWithDotnetPns ?? 0} cases throw PlatformNotSupportedException`);
@@ -542,6 +550,8 @@ if (command === 'merge-oracle') {
     writeJson(join(work, 'oracle', f), mine);
   }
   console.log(`merge-oracle: ${added} records differ under ${as} (recorded), ${same} the same or unstable there, ${missing} without a record here`);
+  // (no record at all: the wrong directory, which once made every run compare against the oracle's own answer alone)
+  if (added + same + missing === 0) { console.error(`merge-oracle: no oracle records in ${from}`); process.exit(1); }
 } else {
   const t0 = Date.now();
   if (command === 'fetch' || command === 'all') await fetchCheckout();

@@ -2,6 +2,7 @@
 // to IL by Roslyn and then to WebAssembly by the IL front end (il2wasm's compiler), through the IL tests' `framework`
 // mode against the framework directory (--fw, $IL2WASM_FRAMEWORK, else artifacts/framework; tools/build-corelib.mjs
 // makes it). The compiler's switches come from the environment (IL2WASM_NO_..., IL2WASM_MEM_NAIVE, ...).
+// A module, not a command: import { ilBuild } from './il-build.mjs'; ilBuild(root, { sources, main, out, fw, build, env }).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

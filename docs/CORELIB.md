@@ -12,12 +12,15 @@ stock IL of the Mono browser-wasm runtime pack, except a few that are built from
 - The manifest's 25 `define`s, including `MONO`, `TARGET_WASM`, `TARGET_32BIT`, `TARGET_BROWSER` and
   `FEATURE_MULTITHREADING`, and its 40 exact `edit`s.
 - il2wasm's own files beside the manifest: `Boundary/` (the runtime), `Runtime/` (the Mono-derived runtime half) and
-  `Generated/` (SR, unavailable platform invokes). They are named `il2wasm/upstream/System.Private.CoreLib/...`.
+  `Generated/` (SR, unavailable platform invokes, `Interop.Boundary.g.cs`, `ProductVersionInfo.g.cs`). They are named
+  `il2wasm/upstream/System.Private.CoreLib/...`.
 - CoreLib's ILLink substitution files (`ILLink/`), merged into one `ILLink.Substitutions.xml` resource as the runtime's
   own build embeds them.
 
-The sources come from `IL2WASM_RUNTIME_SOURCES`, else the cache `$IL2WASM_CACHE` or `%LOCALAPPDATA%/il2wasm`
-(`runtime-v11.0.0`), which the tool fills with a sparse clone when files are missing.
+The sources come from `IL2WASM_RUNTIME_SOURCES`, else the cache `$IL2WASM_CACHE` or .NET's LocalApplicationData
+`/il2wasm` (`%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux), in `runtime-v11.0.0`, which the tool fills with a
+sparse clone when files are missing. The five libraries of `Extra.cs` (below) use a clone of their own beside it,
+`runtime-v11.0.0-extra`, unless `IL2WASM_RUNTIME_SOURCES` is set.
 
 ```
 dotnet build tools/BuildCoreLib -c Release
@@ -31,8 +34,8 @@ node tools/build-corelib.mjs [--out DIR] [--check]   # both; --check rebuilds in
 | File | What |
 |---|---|
 | `System.Private.CoreLib.dll`, `.pdb` | il2wasm's CoreLib: about 6.2 MB of IL, with a portable PDB |
-| 180 `*.dll` | the stock IL of `Microsoft.NETCore.App.Runtime.Mono.browser-wasm` 11.0.0 (`runtimes/browser-wasm/lib/net11.0`), copied byte for byte, except the five below |
-| `System.IO.IsolatedStorage`, `System.Net.Requests`, `System.Net.WebClient`, `System.Net.NetworkInformation`, `System.Net.Mail` (`.dll` and `.pdb`) | built from dotnet/runtime's sources by `tools/BuildCoreLib/Extra.cs`, over the pack's PlatformNotSupported ones. Each has a manifest like CoreLib's (`Upstream/<Library>/manifest.txt`, evaluated by `tools/CoreLibManifest`), is compiled against the framework directory with the pack's assembly identity, and is written over the pack's file |
+| 180 `*.dll` | the stock IL of `Microsoft.NETCore.App.Runtime.Mono.browser-wasm` 11.0.0 (`runtimes/browser-wasm/lib/net11.0`), copied byte for byte, except the nine below |
+| `System.IO.IsolatedStorage`, `System.Net.Requests`, `System.Net.WebClient`, `System.Net.NetworkInformation`, `System.Net.Mail`, `System.IO.Compression.Brotli`, `System.Net.Http`, `System.Net.WebSockets.Client`, `System.Linq.Expressions` (`.dll` and `.pdb`) | built from dotnet/runtime's sources by `tools/BuildCoreLib/Extra.cs`, over the pack's PlatformNotSupported ones (Brotli over libbrotli's side module, when the native libraries were built; for Http and WebSockets.Client, over the pack's browser builds, whose JavaScript interop becomes host imports: section 5.1; System.Linq.Expressions over the pack's own build, for its manifest's edit: lifting a user struct to Nullable makes the instance, as .NET does, instead of NativeAOT's NotSupportedException). Each has a manifest like CoreLib's (`Upstream/<Library>/manifest.txt`, evaluated by `tools/CoreLibManifest`), is compiled against the framework directory with the pack's assembly identity, and is written over the pack's file |
 | `il2wasm.substitutions.txt` | the manifest's `substitute` lines, kept for call-site folding |
 | `il2wasm.natives.txt` | the native binding table (section 7) |
 | `framework.txt` | the SHA-256 and size of every file |
@@ -136,7 +139,7 @@ imports. Its methods without IL fall into these groups:
 | `[Il2Wasm.Runtime.Import]` | 53 | host imports (module `il2wasm`): `Engine.*` (Write, WriteUtf8, NowMs, MonotonicNs, CpuTimeNs, SleepMs, RandomSeed, UtcOffsetMinutes, ProcessorCount, ThreadSpawn, CaptureStack, StackDepth, ReportException, MainCanBlock), `CommandLine.Block`, `Env.Block`, `HostOps.Host.*` (2), `Interop.Sys.Fs.*` (28), the JavaScript-interop and console imports of `Natives/InternalCalls.cs` (7) |
 | `InternalCall` | 12 | the 9 `String` constructors (the compiler lowers `newobj` of them to the matching private static `string Ctor(...)` in String.cs, as NativeAOT and Mono do); `SpanHelpers.memmove`/`memset` (upstream intrinsics: `memory.copy`/`memory.fill`); `Thread.CurrentThreadIsFinalizerThread` |
 | runtime-implemented delegate members | 312 | the compiler (delegate `.ctor`/`Invoke`/`BeginInvoke`/`EndInvoke`) |
-| `[MissingCapability]` | 23 | none: a build error where reached (Reflection.Emit's runtime half, `Marshal.GetDelegateForFunctionPointerInternal`/`GetFunctionPointerForDelegateInternal`/`PrelinkInternal`, `NativeLibrary.Load*`, `Environment.Exit`, `MetadataUpdater`) |
+| `[MissingCapability]` | 23 | none: where reached, the build warns (IL2W3001) and the method throws `PlatformNotSupportedException` (Reflection.Emit's runtime half, `Marshal.GetDelegateForFunctionPointerInternal`/`GetFunctionPointerForDelegateInternal`/`PrelinkInternal`, `NativeLibrary.LoadByName`/`LoadFromPath`/`GetSymbol`/`FreeLib`, `Environment.Exit`, `MetadataUpdater`) |
 | `[UnsafeAccessor]` | 7 | the compiler (by name, as the CLR resolves them) |
 
 **The stock libraries have 44 ImplMap methods, which are 28 distinct entry points.** il2wasm's runtime has to bind
@@ -171,8 +174,43 @@ processes and the rest), and CoreLib holds the rest of `Interop.Sys`.
   - 7 in System.Net.WebSockets.Client;
   - 18 in System.Runtime.InteropServices.JavaScript.
 
-  These are Mono's JS interop. The web framework (SPEC 8.2) and HTTP over the host's fetch would serve them, or
-  replace them, through host imports.
+  These are Mono's JS interop. The 23 of System.Net.Http and System.Net.WebSockets.Client are replaced by host imports
+  (section 5.1); the 18 of System.Runtime.InteropServices.JavaScript are for the web framework (SPEC 8.2).
+
+### 5.1 HTTP and WebSockets: the host's fetch and WebSocket
+
+System.Net.Http and System.Net.WebSockets.Client are built from dotnet/runtime's sources for the browser (their
+`TARGET_BROWSER` builds: `BrowserHttpHandler` under `HttpClient`, `BrowserWebSocket` under `ClientWebSocket`), with
+upstream's managed code unchanged. The one file each has that calls the browser runtime's JavaScript
+(`BrowserHttpInterop.cs`, `BrowserInterop.cs`) is `replaced` in the manifest by il2wasm's boundary
+(`Upstream/System.Net.Http/Boundary/BrowserHttpInterop.cs`, `Upstream/System.Net.WebSockets.Client/Boundary/
+BrowserWebSocketInterop.cs`), whose members have the same names and types:
+
+- each `[JSImport]` is an import of module `il2wasm`: `http_*` (create_controller, fetch, abort, dispose, status, type,
+  headers, body_length, body, stream_read, stream_write, stream_close, supports_streaming_request and _response) and
+  `ws_*` (create, state, open, send, receive, close, abort, protocol, close_status, close_description, release);
+- a promise is a host operation (`Il2Wasm.Runtime.HostOps`, CoreLib's Boundary): the import gets the operation's id and
+  the host completes it later; an import whose promise the browser runtime returns as null ("resolved at once")
+  answers 1; `CancelablePromise.CancelPromise` rejects a pending one with "Error: OperationCanceledException", as the
+  browser runtime does;
+- a rejected promise, or a JSImport that throws, is the stock `System.Runtime.InteropServices.JavaScript.JSException`
+  with the JavaScript error's `toString()` as its message (what the browser runtime marshals);
+- the JavaScript side is a port of the browser runtime's own (`src/mono/browser/runtime/http.ts` and `web-socket.ts`)
+  in `host/io-core.mjs`, used by every host (host/README.md).
+
+So a program sees what it sees under .NET's browser build: the same exceptions, states and messages, for example a
+cancelled WebSocket receive is an `OperationCanceledException` that leaves the socket `Aborted` (desktop .NET's
+managed WebSocket throws `TaskCanceledException`; tests f240 to f243).
+
+**Completions.** A module with threads takes them on a background thread (HostOps's pump, through
+`host_next_completion`). A module with one thread driven by the host's event loop (a page's main thread; `host/run.mjs
+--no-block`; Boundary/EventLoop.cs) has no pump: its host calls the export `il2wasm_host_complete(op, result,
+messageLength)` from its own loop, and HostOps hands the completion to `HostOps.Deliver(op, result, message)` (`pageNet`
+in `host/web/il2wasm-web.mjs`, `hostDrivenCompletions` in `host/http.mjs`). The pool's work in such a build runs from
+the host's callback without hill climbing (`ThreadPool.Unix.cs`'s `NotifyWorkItemComplete` is true, as in the
+single-threaded browser and WASI builds), which would otherwise try to start a worker thread. A build with one thread on
+a host whose main thread may block (plain Node) has neither path: its first request throws the
+`PlatformNotSupportedException` of the pump thread it cannot start.
 
 ## 6. Hello world's reach
 
@@ -231,8 +269,8 @@ method's own name when that is empty):
 lines whose targets are its WASM exports instead of CoreLib methods; the rule above stays the same (docs/PACKAGES.md).
 
 **Internal calls.** A method with `MethodImplAttributes.InternalCall` in assembly A, type T, named N is bound by an
-`internalcall A T N` row in the same way. Without a row it is a build error where it is reached, as
-`MissingCapability` is.
+`internalcall A T N` row in the same way. Without a row, as for `MissingCapability`, the build warns (IL2W3001) where
+it is reached and the method throws `PlatformNotSupportedException`.
 
 **What is bound** (`BuildCoreLib bindings`: all 56 of the stock libraries' P/Invokes and internal calls bound, 0
 with a bad signature, 0 unbound):

@@ -1,5 +1,6 @@
 // Runs a command with a timeout and a watchdog on the private bytes of its whole process tree (Windows), so a runaway
-// run is killed before it fills the pagefile and the disk. usage:
+// run is killed before it fills the pagefile and the disk (the memory watchdog needs PowerShell: elsewhere only the
+// timeout applies). usage:
 //   node tools/watch-run.mjs --gb 12 --timeout 9000 [--log file] -- command args...
 // Prints "[watch] peak private X GB, Y s, exit N" at the end; exit code is the command's (124 on timeout, 137 on memory).
 import { spawn, spawnSync } from "node:child_process";

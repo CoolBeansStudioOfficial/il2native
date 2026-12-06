@@ -22,6 +22,8 @@ sealed partial class FunctionLowering
     /// without the call that checks them.</summary>
     readonly HashSet<Node> _inBounds;
     readonly Body _body;
+    /// <summary>The method lowered.</summary>
+    internal MethodDesc Method => _body.Method;
     readonly MethodPlan _own;
     readonly WasmFunction _fn;
     readonly Emitter E;
@@ -64,6 +66,7 @@ sealed partial class FunctionLowering
         _frameSize = (_frameSize + 15) & ~15;
         if (body.UsesLocAlloc && _frameSize == 0) _frameSize = 16;
         if (_frameSize > 0) { _fb = E.AddLocal(ValType.I32); _spEntry = E.AddLocal(ValType.I32); }
+        if (body.UsesLocAlloc && _frameSize > 0) _spLive = E.AddLocal(ValType.I32);
         // (no frame, but handlers: the stack pointer at entry, which a catch puts back, RestoreFrame)
         else if (body.Regions.Count > 1 && !NoSpAtCatch) _spEntry = E.AddLocal(ValType.I32);
     }
@@ -84,6 +87,9 @@ sealed partial class FunctionLowering
     bool _frameBaseEscapes;
     /// <summary>The stack pointer on entry (a frame, or handlers): the frame is given back by setting it again.</summary>
     int _spEntry = -1;
+    /// <summary>A function with stackalloc: the stack pointer below its last one, which a catch puts back (the memory
+    /// stackalloc gave lives until the method returns, ECMA-335 III.3.47, a catch included).</summary>
+    int _spLive = -1;
 
     readonly Dictionary<Node, int> _slot = new();
     readonly Dictionary<(Node, int), int> _argSlot = new();
@@ -238,6 +244,7 @@ sealed partial class FunctionLowering
             // (the shape the back end's frame promotion knows: Wasm/FrameSlots.cs)
             E.GGet(C.StackPointer); E.Tee(_spEntry); E.I32(_frameSize); E.Op(WOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
             E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Emit(WOp.MemoryFill);
+            if (_spLive >= 0) { E.Get(_fb); E.Set(_spLive); }
         }
         else if (_spEntry >= 0) { E.GGet(C.StackPointer); E.Set(_spEntry); }
         // (pre-create the locals of the reference values: the cleanup below names them all)
@@ -381,7 +388,7 @@ sealed partial class FunctionLowering
         foreach (var n in b.Code)
         {
             // il-runtime: each operation's file and line, from the PDB (DebugInfo.cs)
-            if (n.ILOffset >= 0) { E.CurrentPos = C.PositionOf(n.Inl?.Method ?? _body.Method, n.ILOffset); C.LoweringPos = E.CurrentPos; E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); }
+            if (n.ILOffset >= 0) { E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); E.CurrentPos = C.NodePosition(n.Inl, _body.Method, n.ILOffset); C.LoweringPos = E.CurrentPos; }
             if (n.IsTerminator) { EmitTerminator(x, b, n, ctx); return; }
             EmitOp(n);
         }
@@ -437,6 +444,8 @@ sealed partial class FunctionLowering
                 return;
             case Opc.Throw:
                 // il-runtime: throw null is a NullReferenceException; the trace and the first pass (Filters.cs)
+                // (a throw in a method traces hide notes the method, for Exception.TargetSite: FrameMethods.cs)
+                if (C.ThrowSiteNote(n.Inl?.Method ?? _body.Method) is int note and > 0) { E.I32(note); E.GSet(C.ThrowSiteGlobal); }
                 Get(n.A[0]); E.Call(C.Rt.NonNull); E.Call(C.ThrowHook);
                 Get(n.A[0]);
                 if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Generic); E.Call(C.Rt.Retain); }
@@ -445,6 +454,8 @@ sealed partial class FunctionLowering
             case Opc.Rethrow:
             {
                 var h = Enclosing(b.Region, RegionKind.Catch) ?? throw new InvalidProgramException("rethrow outside a catch");
+                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw)
+                if (Ir.Constants.FirstChance && C.RaiseFirstChanceFn is { } fc) { E.Get(_handlerLocals[h].obj); E.Call(fc); }
                 // il-runtime: a rethrow's first pass (Filters.cs)
                 E.Get(_handlerLocals[h].obj); E.Call(C.FirstPass);
                 E.I32(0); E.Set(_handlerLocals[h].obj); // (its count goes on with the exception)
@@ -561,14 +572,23 @@ sealed partial class FunctionLowering
         {
             if (tr.Handlers.Count != 1) throw new InvalidProgramException("a try with a finally and other handlers");
             int exn = E.AddLocal(ValType.ExnRef);
+            // il-runtime: the exception in flight, if it is the program's (0 for another, or on the way through)
+            int fobj = E.AddLocal(ValType.I32);
+            E.I32(0); E.Set(fobj);
             var after = E.Block();
+            var join = E.Block();
             var caught = E.Block(ValType.ExnRef);
-            E.TryTable(null, (3, null, caught));
+            var caughtObj = E.Block(new FuncType([], [ValType.I32, ValType.ExnRef]));
+            E.TryTable(null, (1, C.ExceptionTag, caughtObj), (3, null, caught));
             EmitLevel(new Level(tr, tr.Entry), (lv, after, exits));
             E.End();
             E.Br(after);
             E.End();
-            E.Set(exn); E.I32(-1); E.Set(lv);
+            E.Set(exn); E.Set(fobj); E.Br(join);
+            E.End();
+            E.Set(exn);
+            E.End();
+            E.I32(-1); E.Set(lv);
             RestoreFrame();
             // il-runtime: the first pass's decision for this exception, kept while the finally runs
             int savedRecord = E.AddLocal(ValType.I32), savedClause = E.AddLocal(ValType.I32);
@@ -578,7 +598,19 @@ sealed partial class FunctionLowering
             if (fin.Kind == RegionKind.Fault) { E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); }
             var fend = E.Block();
             _finallyEnd[fin] = fend;
-            EmitLevel(new Level(fin, fin.Entry), null);
+            // il-runtime: an exception out of the finally takes the place of the one in flight, which goes (as a catch's)
+            {
+                int fx = E.AddLocal(ValType.ExnRef);
+                var fdone = E.Block();
+                var fcaught = E.Block(ValType.ExnRef);
+                E.TryTable(null, (3, null, fcaught));
+                EmitLevel(new Level(fin, fin.Entry), null);
+                E.End();
+                E.Br(fdone);
+                E.End();
+                E.Set(fx); E.Get(fobj); E.Call(C.Rt.Release); E.I32(0); E.Set(fobj); E.Get(fx); E.Op(WOp.ThrowRef);
+                E.End();
+            }
             E.End();
             if (fin.Kind == RegionKind.Fault) E.End();
             E.Get(lv); E.I32(-1); E.Op(WOp.I32Eq); E.If(); E.Get(savedRecord); E.Get(savedClause); E.Call(C.EhRestore); E.Get(exn); E.Op(WOp.ThrowRef); E.End();
@@ -627,7 +659,8 @@ sealed partial class FunctionLowering
                     E.Get(obj); E.Call(C.IsInstFn(h.CatchType)); E.If(); open = true;
                 }
                 // il-runtime: the catch took it: the exception's trace ends at this frame (DebugInfo.cs)
-                E.Get(obj); E.Call(C.OnCatchFn);
+                // (in an async method's MoveNext: it ends at an async frame, after which .NET's trace writes no "End of stack trace" line)
+                E.Get(obj); E.Call(IlCompiler.IsAsyncStateMachineMethod(_body.Method) ? C.OnAsyncCatchFn : C.OnCatchFn);
                 // il-runtime: an exception out of the handler lets the one in flight go (a rethrow hands it on)
                 {
                     int hx = E.AddLocal(ValType.ExnRef);
@@ -683,7 +716,8 @@ sealed partial class FunctionLowering
     void RestoreFrame()
     {
         if (SpAtCatchBreak) return;
-        if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
+        if (_spLive >= 0) { E.Get(_spLive); E.GSet(C.StackPointer); }
+        else if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
         else if (_spEntry >= 0) { E.Get(_spEntry); E.GSet(C.StackPointer); }
     }
 
@@ -715,6 +749,18 @@ sealed partial class FunctionLowering
         return null;
     }
 
+    /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
+    partial void LowerUniversal(Node n, ref bool done);
+    /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
+    /// when it emitted the call itself.</summary>
+    partial void MdNew(Node n, ArrayType mat, int rank, ref bool done);
+    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): sets put when the store at site is a handoff's put, so
+    /// that an initializing store goes through StoreRefLocked's exchange too. Without an implementation nothing changes.</summary>
+    partial void HandoffPut(Node site, ref bool put);
+    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): may replace the direct callee f of call n of m with a
+    /// function of the same signature (the moving wrapper at a MoveTake site). Without an implementation nothing changes.</summary>
+    partial void HandoffCallee(Node n, MethodDesc m, ref WasmFunction f);
+
     void EmitOp(Node n)
     {
         if (_gcRegions.Count > 0) RegisterGcRegion(n);
@@ -731,7 +777,7 @@ sealed partial class FunctionLowering
             case Opc.Arg: case Opc.Phi: return;
             case Opc.Const: return; // (materialised where used)
             case Opc.LdNull: E.I32(0); Set(n); return;
-            case Opc.LdStr: E.I32Addr(C.StringLiteral((string)n.X!)); Set(n); return;
+            case Opc.LdStr: E.I32Addr(n.I == Importer.LdStrLiteral ? C.IlLiteral((string)n.X!) : C.StringLiteral((string)n.X!)); Set(n); return;
             case Opc.Retain or Opc.Release when Kind(n) == CountKind.Elided: return;
             case Opc.Retain when n.A[0].Kind == VK.Struct: Rc(n, RcCategory.Naive); Get(n.A[0]); StructCounts(n.A[0].Type!, true); return;
             case Opc.Release when n.A[0].Kind == VK.Struct: Rc(n, RcCategory.Naive); Get(n.A[0]); StructCounts(n.A[0].Type!, false); Clear(n.A[0]); return;
@@ -789,6 +835,7 @@ sealed partial class FunctionLowering
                 int sz = Temp(ValType.I32);
                 Get(n.A[0]); E.I32(15); E.Op(WOp.I32Add); E.I32(-16); E.Op(WOp.I32And); E.Set(sz);
                 E.GGet(C.StackPointer); E.Get(sz); E.Op(WOp.I32Sub); E.GSet(C.StackPointer);
+                if (_spLive >= 0) { E.GGet(C.StackPointer); E.Set(_spLive); }
                 E.GGet(C.StackPointer); E.I32(0); E.Get(sz); E.Emit(WOp.MemoryFill);
                 E.GGet(C.StackPointer); Set(n);
                 return;
@@ -1250,7 +1297,9 @@ sealed partial class FunctionLowering
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             // (threads: an exchange under the place's lock, FunctionLowering.Threads.cs)
-            if (oldGoes && StoreRefLocked(addr, offset, v, moved, site)) return;
+            // (shift 3, a handoff's put on an initializing store also goes through the exchange: Lower/Handoffs.cs)
+            bool hput = false; HandoffPut(site, ref hput);
+            if ((oldGoes || hput) && StoreRefLocked(addr, offset, v, moved, site)) return;
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
             if (oldGoes) { E.Get(addr); E.Load(WOp.I32Load, offset); E.Set(old); }
             E.Get(addr); Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); } E.Store(WOp.I32Store, offset);
@@ -1537,7 +1586,14 @@ sealed partial class FunctionLowering
         PushCallArgs(n);
         if (n.Kind == VK.Struct) Get(n);
         if (rdCall) RdStaticCallContext(n);
-        E.Call(kind == CallKind.Direct ? Direct(n, m) : GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
+        if (kind == CallKind.Direct)
+        {
+            // (shift 3, a call at a MoveTake site goes to a moving wrapper with the callee's signature: Lower/Handoffs.cs)
+            var f = Direct(n, m);
+            HandoffCallee(n, m, ref f);
+            E.Call(f);
+        }
+        else E.Call(GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);
@@ -1688,7 +1744,7 @@ sealed partial class FunctionLowering
                 E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported"))); E.Op(WOp.Unreachable);
                 return;
             }
-            if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn)
+            if (!fm0.Signature.IsStatic && n.A[0].Kind == VK.Ref && n.A[1].Op == Opc.LdFtn && !IlCompiler.IsOpenInstanceDelegate(fm0, t))
             {
                 Get(n.A[0]); E.Op(WOp.I32Eqz); E.If(); E.Call(C.DelegateNullThis()); E.End();
             }

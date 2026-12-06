@@ -120,19 +120,14 @@ namespace System.Reflection
             }
             else
             {
-                if (assembly is null)
-                {
-                    type = RuntimeType.GetType(escapedTypeName, _throwOnError, _ignoreCase, ref _stackMark);
-                }
-                else
-                {
-                    type = assembly.GetType(escapedTypeName, _throwOnError, _ignoreCase);
-                }
-
-                if (type is null)
-                {
-                    return null;
-                }
+                // il2wasm: the type of the full name, nested types joined with '+' as the module's names have them, in the module's
+                // table (TypeInfo.TypeByPlainName; RuntimeType.GetType parses the name, Type.GetType's whole one, and comes back here
+                // for its leaves) or the assembly's types
+                string fullName = TypeName.Unescape(escapedTypeName);
+                for (int i = 0; i < nestedTypeNames.Length; i++) fullName += "+" + nestedTypeNames[i];
+                return assembly is null
+                    ? Il2Wasm.Runtime.TypeInfo.TypeByPlainName(fullName, _throwOnError, _ignoreCase)
+                    : assembly.GetType(fullName, _throwOnError, _ignoreCase);
             }
 
             for (int i = 0; i < nestedTypeNames.Length; i++)

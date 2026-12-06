@@ -105,6 +105,7 @@ public static class Verify
                     if (!Plan.IsRef(phi) || Kind(phi) != OwnKind.Guaranteed) continue;
                     // (its own root may be an input: the root holds its count where the phi is used, Use checks)
                     foreach (var a in phi.A)
+                        // (a phi is never a Next borrow, Plan.Validate: its path's root is a value, an argument, a static or a variable)
                         if (Plan.IsRef(a) && Kind(a) == OwnKind.Owned && !Plan.IsTrivial(a) && !(_plan.Own[phi].Path is { Root: RootKind.Val } pp && pp.Index == a.Id))
                             throw Fail("a Guaranteed phi has an Owned input other than its root (check 7)", phi, b);
                 }
@@ -127,6 +128,14 @@ public static class Verify
                         bool moved = (n.Moves >> j & 1) != 0;
                         var a = n.A[j];
                         if (moved && Plan.IsRef(a) && Kind(a) == OwnKind.Guaranteed) throw Fail("a Guaranteed value is moved (check 3)", a, b);
+                        // (a Next borrow, B10: used only by the operation its path names, with nothing between them in the
+                        // block that releases or calls: no count it relies on can go meanwhile)
+                        if (Plan.IsRef(a) && _plan.Own[a] is { Kind: OwnKind.Guaranteed, Path: { Root: RootKind.Next } np })
+                        {
+                            if (np.Index != n.Id || a.Block != b) throw Fail("a Next borrow used by another operation than its next (check 3)", a, b);
+                            for (int q = b.Code.IndexOf(a) + 1; q < i; q++)
+                                if (b.Code[q].Op is Opc.Release or Opc.Call or Opc.CallI or Opc.NewObj) throw Fail($"a Next borrow with {Body.Format(b.Code[q])} before its use (check 3)", a, b);
+                        }
                         if (call)
                         {
                             var c = args != null && j < args.Length ? args[j] : ArgConv.Lend;
@@ -144,7 +153,7 @@ public static class Verify
                     if (!threaded && (_plan.Counts[n] == CountKind.Atomic || _plan.Loads[n] == LoadKind.LoadRetain || _plan.Accesses[n] == AccessKind.Atomic))
                         throw Fail("an atomic count, load or access in a build without threads (check 9)", n, b);
                     // (7.4: a call that may have held a keeper is followed by its take)
-                    if (Plan.KeeperCalls(_ctx.Method.Context) is { } kc && Plan.NeedsTake(_ctx, n, _plan.Callees[n]) && (n.Kind != VK.Struct || Plan.TakeField(n) != null))
+                    if (Plan.KeeperCalls(_ctx.Method.Context) is { } kc && Plan.NeedsTake(_ctx, n, _plan.Callees[n]) && Plan.TakeFields(n) != null)
                     {
                         int t = i + 1;
                         while (t < b.Code.Count && (b.Code[t].Op is Opc.Release or Opc.Retain || b.Code[t].Op == Opc.LdFld && Plan.IsInserted(b.Code[t]))) t++;
@@ -330,6 +339,7 @@ public static class Verify
                     {
                         if (p.Root == RootKind.Val && _byId.TryGetValue(p.Index, out var r)) stack.Push((r, via));
                         else if (p.Root == RootKind.Arg) foreach (var arg in _body.Args) if (arg.I == p.Index && arg != x) stack.Push((arg, via));
+                        // (Static, Var: held by memory; Next: held across its one operation, which the check at uses enforces)
                     }
                     continue;
                 }

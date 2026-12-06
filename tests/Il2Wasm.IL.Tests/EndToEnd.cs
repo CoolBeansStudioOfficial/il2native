@@ -39,20 +39,44 @@ static class EndToEnd
     /// <summary>IL2WASM_IL_CHECKED=1: every program compiled as the checked build (Lower/Checks.cs), as framework mode does.</summary>
     internal static readonly bool s_checked = Environment.GetEnvironmentVariable("IL2WASM_IL_CHECKED") == "1";
 
-    public static string Run(byte[] wasm, string name, bool live = true)
+    /// <summary>noBlock: the host of a browser page's main thread (host/run.mjs --no-block: the host's event loop drives the
+    /// module, Boundary/EventLoop.cs).</summary>
+    public static string Run(byte[] wasm, string name, bool live = true, bool noBlock = false)
     {
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
         // (UTF-8 both ways: the host writes UTF-8, and a program's text beyond ASCII is compared as the oracle has it)
-        var psi = new ProcessStartInfo("node", [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
+        var psi = new ProcessStartInfo("node", noBlock ? [Path.Combine(RepoRoot, "host", "run.mjs"), file, "--no-block"] : [Path.Combine(RepoRoot, "host", "run.mjs"), file]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         if (live) { psi.Environment["IL2WASM_PRINT_LIVE"] = "1"; psi.Environment["IL2WASM_PRINT_LIVE_TYPES"] = "1"; }
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
+        LastExitCode = null;
         if (!p.WaitForExit(60_000)) { p.Kill(); return "(timed out)"; }
-        var err = stderr.Result.Replace("\r\n", "\n");
-        // (an unhandled exception: the host's report, as .NET prints its first line)
+        LastExitCode = p.ExitCode;
+        // (an unhandled exception: the host's report, as .NET prints its first line: the oracle's has no stack, Build.Oracle)
+        var err = WithoutStack(stderr.Result.Replace("\r\n", "\n"));
         return TakeHeapReport(stdout.Result.Replace("\r\n", "\n") + err);
+    }
+
+    /// <summary>The exit code of the last module run (null: it did not end in time).</summary>
+    public static int? LastExitCode;
+
+    /// <summary>A process's stderr without the stack of an unhandled exception's report (the lines that start "   at " after the
+    /// report's first line): the module's and .NET's frames are not compared.</summary>
+    internal static string WithoutStack(string err)
+    {
+        if (!err.Contains("Unhandled exception. ", StringComparison.Ordinal)) return err;
+        var kept = new List<string>();
+        bool inReport = false;
+        foreach (var line in err.Split('\n'))
+        {
+            if (line.StartsWith("Unhandled exception. ", StringComparison.Ordinal)) inReport = true;
+            else if (inReport && line.StartsWith("   at ", StringComparison.Ordinal)) continue;
+            else inReport = false;
+            kept.Add(line);
+        }
+        return string.Join("\n", kept);
     }
 
     /// <summary>What the heap report's mark pass said of the last module run: the live objects the statics reach and those they do
@@ -160,7 +184,8 @@ static class EndToEnd
         if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", "1");
         byte[] bytes;
         // ("// no-threads": the build has one thread, as IL2WASM_NO_THREADS=1: timers and the pool's work run when it waits)
-        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal);
+        // ("// no-block": the same build, run on the host of a page's main thread, whose event loop drives it: RunPrograms)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
         bool oldNoThreads = IlCompiler.NoThreads;
         if (noThreads) IlCompiler.NoThreads = true;
         // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
@@ -170,6 +195,7 @@ static class EndToEnd
         finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Wasm.IL.Ir.Constants.MemStats = oldMemStats; }
         if (Environment.GetEnvironmentVariable("IL2WASM_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
+        comp.CopyNativeLibraries(Build.Dir); // (a framework library's native side module, beside the module the host runs: libSystem.IO.Compression.Native's Brotli)
         return bytes;
     }
 
@@ -212,15 +238,30 @@ static class EndToEnd
             if (all && !Checks.InShard(name)) continue;
             if (all && Environment.GetEnvironmentVariable("IL2WASM_ONLY") is { Length: > 0 } onlyEnv && !onlyEnv.Split(',').Any(o => name.StartsWith(o))) continue;
             var src = File.ReadAllText(file);
+            // (a program that reads IL2WASM_TEST_SERVER talks to tools/net-test-server.mjs: started for it, once)
+            if (src.Contains("IL2WASM_TEST_SERVER", StringComparison.Ordinal)) NetTestServer.Ensure();
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
             // (IL2WASM_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
             var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
             if (lines.Contains("// plan: only") && !Il2Wasm.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2WASM_MEM_NAIVE=1): skipped"); continue; }
             int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
+            // ("// live-uncounted: A, B": the program's types whose objects live at exit are reported but not counted in "// live: n",
+            // because their number is not the same on every run (a merge timed by threads, SHIFT-5.md 2.9 C3); the test that expects
+            // them is the open item's own done-condition)
+            var uncounted = lines.Where(l => l.StartsWith("// live-uncounted: ")).SelectMany(l => l[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToList();
             string expected, actual;
             // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
             // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
-            try { expected = lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex ? string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..]))) : Build.Oracle(name, src); }
+            // ("// oracle: process": .NET runs the program as a process of its own, Build.OracleProcess, and the module's exit
+            // code must be .NET's as well)
+            bool byProcess = lines.Contains("// oracle: process");
+            int expectedExit = 0;
+            try
+            {
+                if (lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex) expected = string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..])));
+                else if (byProcess) (expected, expectedExit) = Build.OracleProcess(name, src);
+                else expected = Build.Oracle(name, src);
+            }
             catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
             int live = -1;
             try
@@ -230,7 +271,8 @@ static class EndToEnd
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
-                actual = Run(wasm, name);
+                actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
+                if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
                 LeakCheck(c, name);
                 // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
                 // classes, by name: shared types may be reached by two threads, local ones by no more than one)
@@ -242,6 +284,36 @@ static class EndToEnd
                         var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
                         bool may = t != null && info.Escape != null && info.Escape.MayShare(null, t);
                         c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
+                    }
+                }
+                // ("// thread-class: sendable Job, Result" (or local, shared): the class of the program's class by its allocation sites, the
+                // join over them (docs/design/SHIFT-3.md 2.1: Sendable objects move between threads only through a proven handoff slot);
+                // IL2WASM_NO_HANDOFF=1 or IL2WASM_NO_SITE_TOKENS=1: sendable reads as shared)
+                foreach (var cl in lines.Where(l => l.StartsWith("// thread-class: ")))
+                {
+                    var words = cl[17..].Split(' ', 2);
+                    // (and while the escape is built after lowering took bodies, HandoffBlind: until shift 2's ProgramSolution.Freeze builds it first)
+                    bool noHandoff = Environment.GetEnvironmentVariable("IL2WASM_NO_HANDOFF") == "1" || Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_TOKENS") == "1"
+                        || info.Escape is { HandoffBlind: true };
+                    if (info.Escape is { HandoffBlind: true } && words[0] == "sendable") c.Info($"{name}: the handoff proof is blind (the escape was built after lowering took bodies): sendable reads as shared");
+                    var wantClass = words[0] == "sendable" && noHandoff ? "shared" : words[0];
+                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                        var said = t != null && info.Escape != null ? info.Escape.ClassReport(t).ToString().ToLowerInvariant() : "?";
+                        c.True($"{name}: {tn} is {wantClass} (the analysis says {said})", said == wantClass);
+                    }
+                }
+                // ("// monitor-local: no Box, Gate" (or yes): whether a lock on an object of the class may take the thread's own table
+                // (IThreadFacts.MonitorLocal's whole-program condition, Lower/MonitorElision.cs); "no" pins the soundness side)
+                foreach (var ml in lines.Where(l => l.StartsWith("// monitor-local: ")))
+                {
+                    var words = ml[18..].Split(' ', 2);
+                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                        bool said = t != null && info.Escape != null && info.Escape.MonitorLocalReport(t);
+                        c.True($"{name}: a lock on {tn} is {(words[0] == "yes" ? "" : "not ")}elided (the analysis says {(said ? "yes" : "no")})", t != null && info.Escape != null && said == (words[0] == "yes"));
                     }
                 }
                 // ("// groups: local Node" / "// groups: shared Node": the arenas of the class's cycle component are made of objects no two
@@ -264,6 +336,56 @@ static class EndToEnd
                     bool off = Environment.GetEnvironmentVariable("IL2WASM_NO_SITE_TOKENS") == "1";
                     c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
                 }
+                // ("// worker-statics: System.RuntimeType.s_byId, ...": statics of any module's types, by namespace, type and field name,
+                // that the analysis takes for a worker's (what they hold is counted atomically): the statics of code no summary names, as
+                // lowering's calls run it (Memory/LoweringCalls.cs); a type the module does not have fails the check)
+                foreach (var wl in lines.Where(l => l.StartsWith("// worker-statics: ")))
+                    foreach (var fn in wl[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = fn.LastIndexOf('.');
+                        string tn = fn[..dot], fname = fn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var f = t?.GetFields().FirstOrDefault(x => x.IsStatic && x.GetName() == fname);
+                        bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
+                        c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
+                    }
+                // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
+                // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
+                // for one thread's; a method the module does not have fails the check; a build without threads has no plain counts)
+                foreach (var al in lines.Where(l => l.StartsWith("// atomic-counts: ")))
+                    foreach (var mn in al[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = mn.LastIndexOf('.');
+                        string tn = mn[..dot], mname = mn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                        bool plain = info.Escape == null || ms.Any(info.Escape.PlainCountIn);
+                        c.True($"{name}: the counts of {mn} are atomic (lowering says {(ms.Count == 0 ? "no such method" : plain ? "some are plain" : "atomic")})", ms.Count > 0 && !plain);
+                    }
+                // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
+                // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late
+                // imports' requesters, IlCompiler.CompileMethodCore)
+                foreach (var rl in lines.Where(l => l.StartsWith("// worker-runs: ")))
+                    foreach (var mn in rl[16..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        int dot = mn.LastIndexOf('.');
+                        string tn = mn[..dot], mname = mn[(dot + 1)..];
+                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                        bool runs = info.Escape != null && ms.Any(info.Escape.WorkerRuns);
+                        c.True($"{name}: a worker runs {mn} (the analysis says {(ms.Count == 0 ? "no such method" : runs ? "it does" : "it does not")})", runs);
+                    }
+                // ("// late-requesters: System.RuntimeType.get_TypeId 2": a method lowering imported late has at least this many requesters
+                // in the analysis, every method whose lowering asked for it, not only the first, IlCompiler.NoteAsker)
+                foreach (var ql in lines.Where(l => l.StartsWith("// late-requesters: ")))
+                {
+                    var words = ql[20..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    int dot = words[0].LastIndexOf('.');
+                    string tn = words[0][..dot], mname = words[0][(dot + 1)..];
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    var reqs = t?.GetMethods().Where(x => x.GetName() == mname).Select(x => info.Escape?.Requesters(x)).FirstOrDefault(r => r != null);
+                    c.True($"{name}: {words[0]} has at least {words[1]} requesters (the analysis has {(reqs == null ? "none" : string.Join(", ", reqs))})", reqs != null && reqs.Count >= int.Parse(words[1]));
+                }
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
                 if (lt >= 0 && programTypes)
@@ -278,7 +400,12 @@ static class EndToEnd
                         var kv = part.Split(':');
                         if (!info.Types.TryGetValue(int.Parse(kv[0]), out var t)) continue;
                         if (t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program))
-                        { live += int.Parse(kv[1]); left.Add(t + " " + kv[1]); }
+                        {
+                            var ts = t.ToString();
+                            bool not = uncounted.Any(u => ts.EndsWith("]" + u, StringComparison.Ordinal));
+                            if (!not) live += int.Parse(kv[1]);
+                            left.Add(t + " " + kv[1] + (not ? " (not counted)" : ""));
+                        }
                     }
                     if (left.Count > 0) c.Info($"{name}: left at the end: {string.Join(", ", left)}");
                     actual = actual[..lt];
@@ -298,4 +425,22 @@ static class EndToEnd
     }
 
     internal static string Indent(string s) => string.Join("", s.Split('\n').Take(int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_TEST_LINES"), out int tl) ? tl : 40).Select(l => "       | " + l + "\n"));
+}
+
+/// <summary>tools/net-test-server.mjs, the local HTTP and WebSocket server of the network programs (f240...): started once, on the
+/// first program that names IL2WASM_TEST_SERVER, its address put in this process's environment (the oracle runs here, and the
+/// module's host inherits it); it ends with this process (its stdin closes).</summary>
+static class NetTestServer
+{
+    static Process? s_server;
+
+    public static void Ensure()
+    {
+        if (s_server != null) return;
+        var psi = new ProcessStartInfo("node", [Path.Combine(EndToEnd.RepoRoot, "tools", "net-test-server.mjs")]) { RedirectStandardOutput = true, RedirectStandardInput = true };
+        s_server = Process.Start(psi)!;
+        var line = s_server.StandardOutput.ReadLine() ?? throw new Exception("tools/net-test-server.mjs did not start");
+        Environment.SetEnvironmentVariable("IL2WASM_TEST_SERVER", "http://127.0.0.1:" + line["listening ".Length..].Trim());
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { s_server.Kill(); } catch { } };
+    }
 }

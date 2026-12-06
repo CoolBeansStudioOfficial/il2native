@@ -152,7 +152,10 @@ public static class Signatures
                 if ((l.Counted & bit) == 0) continue;
                 var r = HandOverReason.None;
                 if ((l.StoresAtLastUse & bit) != 0) r |= HandOverReason.Stores;
-                if ((l.DeadLoop & bit) != 0 || l.DeadCalls[i].Any(c => c == null || !NotFurther(solution, st, c))) r |= HandOverReason.KeepsRunning;
+                // (KeepsRunning never hands over a value that can be an object with a finalizer, `this` above all: the
+                // callee's release at its last use would run the finalizer inline while the callee still runs, inside a
+                // lock it holds, before its own updates of the object are done; the caller releases it after the call)
+                if (((l.DeadLoop & bit) != 0 || l.DeadCalls[i].Any(c => c == null || !NotFurther(solution, st, c))) && !solution.MayBeFinalizable(ParamType(m, i))) r |= HandOverReason.KeepsRunning;
                 if (r != 0) { sig.Params[i] = ParamConv.HandOver; sig.Reasons[i] = r; }
             }
         }
@@ -226,6 +229,9 @@ public static class Signatures
 
     /// <summary>A counted parameter: a reference, or a struct with references (Q8: the rule covers this and structs);
     /// a byref, a pointer and a value type's this are addresses, never counted.</summary>
+    /// <summary>The type of parameter i (this = 0 of an instance method: its owning type).</summary>
+    static TypeDesc ParamType(MethodDesc m, int i) => !m.Signature.IsStatic ? (i == 0 ? m.OwningType : m.Signature[i - 1]) : m.Signature[i];
+
     static bool CountedParam(MethodDesc m, int i)
     {
         bool inst = !m.Signature.IsStatic;
@@ -461,6 +467,7 @@ public static class Signatures
         // (a cast of the parameter is a value of its own that the plan counts, with or without a call in the way, so the entry cannot
         // return it as a borrow: the verifier's check of a borrowed-return entry, RuntimeModuleBuilder.GetRuntimeModuleFromModule's `m as RuntimeModule`)
         if (viaCast && !s_noCastBlocksBorrow) return null;
+        // (a returned borrow is rooted in an argument or a static only, never Next: a Next borrow's one use is an intrinsic with no result)
         if (blocked && !(path is { Steps.Length: 0, Root: RootKind.Arg or RootKind.Static } && !viaCast && !s_noReturnThisThroughCalls)) return null;
         return path;
     }
@@ -586,7 +593,7 @@ public static class Signatures
         if (parameter < 0 || parameter >= MaxParams || parameter >= body.Args.Length) return false;
         var l = st.Locals.TryGetValue(body.Method, out var known) ? known : Analyze(solution, st, body.Method, body);
         if ((l.Counted & (1u << parameter)) == 0) return false;
-        return (l.DeadLoop & (1u << parameter)) != 0 || l.DeadCalls[parameter].Any(c => c == null || !NotFurther(solution, st, c));
+        return ((l.DeadLoop & (1u << parameter)) != 0 || l.DeadCalls[parameter].Any(c => c == null || !NotFurther(solution, st, c))) && !solution.MayBeFinalizable(ParamType(body.Method, parameter));
     }
 
     static int SizeOf(ProgramSolution sol, MethodDesc m) => StateOf(sol).Locals.TryGetValue(m, out var l) ? l.Size : int.MaxValue;

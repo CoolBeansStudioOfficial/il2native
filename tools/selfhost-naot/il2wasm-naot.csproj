@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- il2wasm compiled by NativeAOT-LLVM to WebAssembly (browser-wasm, linked by Emscripten 3.1.56): the build SPEC 13's
+       proof 3 compares the self-hosted compiler with (docs/SELFHOST-IL.md, tools/selfhost-naot.mjs). The sources are
+       src/Il2Wasm.Cli's, src/Il2Wasm/IL's and src/Il2Wasm/Wasm's, compiled for net10.0: NativeAOT-LLVM's packages
+       (dotnet-experimental) exist for 10.0 only. The module reads and writes the host's files directly (NODERAWFS). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <AssemblyName>il2wasm-naot</AssemblyName>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- (DebugInfo.cs serializes the source map's file names, plain strings, with JsonSerializer) -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <Optimize>true</Optimize>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <!-- (warnings as the .NET build has them; trimming warnings from the type system's reflection-free code are expected) -->
+    <NoWarn>$(NoWarn);IL2026;IL2104;IL3053;IL2087;IL2070;IL2075;IL2072</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Il2Wasm.Cli/Program.cs" />
+    <ProjectReference Include="IL/IL.csproj" />
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
+  </ItemGroup>
+  <PropertyGroup>
+    <!-- memory up to wasm32's 4 GiB (the self-hosted module's max-pages of 65536) -->
+    <EmccMaximumHeapSize>4GB</EmccMaximumHeapSize>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- the host's files read and written directly, as host/fs.mjs gives them to the self-hosted module -->
+    <LinkerArg Include="-s NODERAWFS=1" />
+    <LinkerArg Include="-s EXIT_RUNTIME=1" />
+  </ItemGroup>
+</Project>

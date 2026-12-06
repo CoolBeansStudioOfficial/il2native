@@ -74,7 +74,7 @@ static class Build
         var trees = files.AsParallel().AsOrdered().Select(f =>
         {
             var path = Path.Combine(root, f);
-            var text = File.ReadAllText(path);
+            var text = Src.Read(path);
             if (edits.TryGetValue(f, out var es))
                 foreach (var (from, to) in es)
                 {
@@ -115,11 +115,11 @@ static class Build
         }
         File.WriteAllBytes(dllPath, dll.ToArray());
         File.WriteAllBytes(pdbPath, pdb.ToArray());
-        File.WriteAllLines(Path.Combine(outDir, "il2wasm.substitutions.txt"),
+        Src.WriteLines(Path.Combine(outDir, "il2wasm.substitutions.txt"),
             ["# the manifest's substitute lines (already applied to CoreLib's source as bodies; kept for call-site folding)", .. substitutions.Select(p => string.Join('\t', p))]);
 
         // the runtime's native bindings (docs/CORELIB.md section 7)
-        File.Copy(Path.Combine(UpstreamDir, Lib, "natives.txt"), Path.Combine(outDir, "il2wasm.natives.txt"), true);
+        File.WriteAllText(Path.Combine(outDir, "il2wasm.natives.txt"), Src.Read(Path.Combine(UpstreamDir, Lib, "natives.txt")));
         Layout(outDir);
         Console.Error.WriteLine($"corelib: {sw.ElapsedMilliseconds,6} ms  framework laid out in {outDir}");
         return 0;
@@ -134,7 +134,7 @@ static class Build
             .Where(f => f.EndsWith(".cs") || Path.GetFileName(f) == "manifest.txt")
             .Select(f => (Name: "upstream/" + lib + "/" + Path.GetRelativePath(dir, f).Replace('\\', '/'), Path: f))
             .OrderBy(f => f.Name, StringComparer.Ordinal)
-            .Select(f => (f.Name, File.ReadAllText(f.Path)))
+            .Select(f => (f.Name, Src.Read(f.Path)))
             .ToList();
     }
 
@@ -147,7 +147,8 @@ static class Build
         var v = md.GetAssemblyDefinition().Version;
         // (the stock pack's own file and informational versions, so what a program reads from CoreLib, and Roslyn writes into a PDB, equal a stock runtime's)
         var fvi = System.Diagnostics.FileVersionInfo.GetVersionInfo(Program.PackCoreLib);
-        return $$"""
+        // (LF whatever the line endings of this file's checkout: Src)
+        return Src.Lf($$"""
             [assembly: System.Reflection.AssemblyVersion("{{v}}")]
             [assembly: System.Reflection.AssemblyFileVersion("{{fvi.FileVersion ?? v.ToString()}}")]
             [assembly: System.Reflection.AssemblyInformationalVersion("{{fvi.ProductVersion}}")]
@@ -159,7 +160,7 @@ static class Build
             [assembly: System.Reflection.AssemblyMetadata("IsTrimmable", "True")]
             [assembly: System.Runtime.CompilerServices.CompilationRelaxations(8)]
             [assembly: System.Runtime.CompilerServices.RuntimeCompatibility(WrapNonExceptionThrows = true)]
-            """;
+            """);
     }
 
     /// <summary>The stock CoreLib's public key: the stock libraries reference System.Private.CoreLib by it, so il2wasm's
@@ -187,22 +188,60 @@ static class Build
                 File.Copy(f, dst, true);
             n++;
         }
+        // (the native libraries the runtime's own libSystem.IO.Compression.Native has and the browser pack links: side modules, Native.cs;
+        // without them the library over them stays the pack's PlatformNotSupported one)
+        var native = NativeLibs.Run(outDir);
         // (the libraries built from dotnet/runtime's sources over the pack's PlatformNotSupported ones: Extra.cs)
-        ExtraLibs.Run(outDir);
+        ExtraLibs.Run(outDir, native ? [] : NativeLibs.Dependents);
         var list = Directory.EnumerateFiles(outDir).Where(f => f.EndsWith(".dll") || f.EndsWith(".pdb") || f.EndsWith(".txt") && !f.EndsWith("framework.txt") && !f.EndsWith("corelib-errors.txt"))
             .Order(StringComparer.Ordinal)
             .Select(f => $"{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(f)))}  {new FileInfo(f).Length,9}  {Path.GetFileName(f)}");
-        File.WriteAllLines(Path.Combine(outDir, "framework.txt"),
+        Src.WriteLines(Path.Combine(outDir, "framework.txt"),
             [$"# il2wasm framework: System.Private.CoreLib built by tools/BuildCoreLib from dotnet/runtime {Tag}; the rest is {Program.Meta("BrowserPackId")} {Program.Meta("BrowserPackVersion")} lib/net11.0, unmodified",
              .. list]);
         Console.Error.WriteLine($"corelib: {n} stock assemblies from {Program.PackLib}");
     }
 }
 
+/// <summary>Source text as the repository holds it, with LF line endings, whatever the checkout did to it: git on Windows
+/// (core.autocrlf) checks out this repository's files and dotnet/runtime's with CRLF, which would change the PDB's
+/// checksums, the DLL's PDB id and every string literal that spans lines. The framework is the same bytes on every
+/// machine (SPEC 7; ci.yml's determinism job compares Linux and Windows).</summary>
+static class Src
+{
+    public static string Read(string path) => Lf(File.ReadAllText(path));
+    public static string Lf(string text) => text.Replace("\r\n", "\n");
+    /// <summary>File.WriteAllLines with LF on every OS (File.WriteAllLines ends lines with Environment.NewLine).</summary>
+    public static void WriteLines(string path, IEnumerable<string> lines) => File.WriteAllText(path, string.Concat(lines.Select(l => l + "\n")));
+}
+
 /// <summary>Where the dotnet/runtime sources are: a sparse, blobless clone at the tag, as the compiler's
 /// UpstreamSources.Ensure makes it (the same cache).</summary>
 static class Sources
 {
+    /// <summary>A directory of the sources (all of it: native libraries' C files), fetched into the clone the same way.</summary>
+    public static void EnsureDir(string root, string dir)
+    {
+        if (File.Exists(Path.Combine(root, dir, ".fetched"))) return;
+        if (Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 }) { if (Directory.Exists(Path.Combine(root, dir))) return; throw new ToolException($"{dir} is missing from IL2WASM_RUNTIME_SOURCES"); }
+        Directory.CreateDirectory(Path.GetDirectoryName(root)!);
+        using var guard = Lock(root + ".lock");
+        var patterns = "/" + dir.Replace('\\', '/').Trim('/') + "/\n";
+        if (!Directory.Exists(Path.Combine(root, ".git")))
+        {
+            Git(null, null, "clone", "--filter=blob:none", "--no-checkout", "--depth", "1", "--branch", Build.Tag, "https://github.com/dotnet/runtime.git", root);
+            Git(root, null, "config", "core.longpaths", "true");
+            Git(root, patterns, "sparse-checkout", "set", "--no-cone", "--stdin");
+            Git(root, null, "checkout", Build.Tag);
+        }
+        else
+        {
+            Git(root, patterns, "sparse-checkout", "add", "--stdin");
+            Git(root, null, "sparse-checkout", "reapply");
+        }
+        File.WriteAllText(Path.Combine(root, dir, ".fetched"), "");
+    }
+
     public static void Ensure(string root, List<string> files)
     {
         var missing = files.Where(f => !File.Exists(Path.Combine(root, f))).ToList();

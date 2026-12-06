@@ -1,5 +1,5 @@
 // Reading an ANSI ByValArray of chars from native bytes beyond ASCII (UTF-8 sequences, an invalid byte, an embedded zero): the
-// characters that come out, as the desktop runtime decodes the bytes.
+// characters that come out, as .NET decodes the bytes in the system's ANSI code page (UTF-8 on Unix, as in WebAssembly).
 using System;
 using System.Runtime.InteropServices;
 

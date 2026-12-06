@@ -144,18 +144,44 @@ export function report(a, { top = 20, by = 'site' } = {}) {
   return out.join('\n');
 }
 
+/// The releases that freed an object (its count was 1 before them: the run's release bucket "1"): one per object freed,
+/// which .NET's collector would free too, so the floor of any counting scheme.
+export function frees(a) { return a.run.buckets?.release?.[2] ?? 0; }
+
+/// The module's object count call sites (the rt.retain and rt.release rows of the site table; the struct helpers' call
+/// sites apart), all and without the runtime's and generated code (owners runtime, generated, helper: the same in every
+/// build that reaches the same types, so they dilute the share of what the plan decides).
+export function staticSites(a) {
+  let all = 0, program = 0;
+  for (const s of a.sites) {
+    if (!s || (s.kind !== 'retain' && s.kind !== 'release')) continue;
+    all++;
+    if (s.owner !== 'runtime' && s.owner !== 'generated' && s.owner !== 'helper') program++;
+  }
+  return { all, program };
+}
+
+/// The removal shares of a plan build against the naive build of the same program (docs/design/SHIFT-2.md 1.1):
+/// executed (1 - executed count operations / naive's), avoidable (the same with the frees taken out of both sides),
+/// static (1 - count call sites in the module / naive's; all, and without runtime and generated code).
 export function share(plan, naive) {
   const p = totals(plan), n = totals(naive);
   const s = (a, b) => (b > 0 ? 1 - a / b : 0);
+  const pf = frees(plan), nf = frees(naive), ps = staticSites(plan), ns = staticSites(naive);
   return {
     plan: p.ops, naive: n.ops, share: s(p.ops, n.ops),
+    planFrees: pf, naiveFrees: nf, avoidable: s(p.ops - pf, n.ops - nf),
+    planSites: ps.all, naiveSites: ns.all, staticShare: s(ps.all, ns.all),
+    planProgramSites: ps.program, naiveProgramSites: ns.program, staticShareWithoutRuntime: s(ps.program, ns.program),
     planWithoutRuntime: p.withoutRuntime, naiveWithoutRuntime: n.withoutRuntime, shareWithoutRuntime: s(p.withoutRuntime, n.withoutRuntime),
     byOwner: Object.fromEntries(Object.keys({ ...n.byOwner, ...p.byOwner }).map((k) => [k, { plan: p.byOwner[k]?.ops ?? 0, naive: n.byOwner[k]?.ops ?? 0, share: s(p.byOwner[k]?.ops ?? 0, n.byOwner[k]?.ops ?? 0) }])),
   };
 }
 
 function shareText(x) {
-  const lines = [`removal share: ${(100 * x.share).toFixed(1)}% (${fmt(x.plan)} of ${fmt(x.naive)} naive count operations run); without the runtime ${(100 * x.shareWithoutRuntime).toFixed(1)}% (${fmt(x.planWithoutRuntime)} of ${fmt(x.naiveWithoutRuntime)})`];
+  const lines = [`removal share: ${(100 * x.share).toFixed(1)}% (${fmt(x.plan)} of ${fmt(x.naive)} naive count operations run); without the runtime ${(100 * x.shareWithoutRuntime).toFixed(1)}% (${fmt(x.planWithoutRuntime)} of ${fmt(x.naiveWithoutRuntime)})`,
+    `avoidable share: ${(100 * x.avoidable).toFixed(1)}% (frees taken out of both sides: ${fmt(x.planFrees)} and ${fmt(x.naiveFrees)})`,
+    `static share: ${(100 * x.staticShare).toFixed(1)}% (${fmt(x.planSites)} of ${fmt(x.naiveSites)} count call sites); without runtime and generated code ${(100 * x.staticShareWithoutRuntime).toFixed(1)}% (${fmt(x.planProgramSites)} of ${fmt(x.naiveProgramSites)})`];
   for (const [k, v] of Object.entries(x.byOwner)) lines.push(`  ${k.padEnd(12)} ${fmt(v.plan).padStart(14)} of ${fmt(v.naive).padStart(14)}  ${(100 * v.share).toFixed(1)}% removed`);
   return lines.join('\n');
 }

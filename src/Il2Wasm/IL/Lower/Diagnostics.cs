@@ -41,6 +41,7 @@ namespace Il2Wasm.IL
         public const string EntryPointMissing = "IL2W1003";
         public const string EntryPointSignature = "IL2W1004";
         public const string MarshallingUnsupported = "IL2W1005";
+        public const string WebBindingUnsupported = "IL2W1006";
         // reflection and metadata (SPEC 6.6)
         public const string ReflectionUnfollowed = "IL2W2001";
         public const string AttributeNotKept = "IL2W2002";
@@ -70,7 +71,14 @@ namespace Il2Wasm.IL.Lower
         internal int LoweringPos = -1;
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
-            => Diagnostics.Add(Locate(new Diagnostic(severity, id, message), at, ilOffset));
+        {
+            var d = Locate(new Diagnostic(severity, id, message), at, ilOffset);
+            Diagnostics.Add(d);
+            if (s_diagNow) Console.Error.WriteLine($"diag: {d}");
+        }
+        /// <summary>IL2WASM_DIAG_NOW=1: each diagnostic also written to stderr when it is found (a long compile's
+        /// warnings, such as the reflection the type flow cannot follow, seen before the compile ends).</summary>
+        static readonly bool s_diagNow = Environment.GetEnvironmentVariable("IL2WASM_DIAG_NOW") == "1";
 
         internal void Warn(string id, string message, MethodDesc? at = null, int ilOffset = 0) => Report(DiagnosticSeverity.Warning, id, message, at, ilOffset);
 
@@ -127,7 +135,7 @@ namespace Il2Wasm.IL.Lower
         };
 
         /// <summary>SPEC 4.5: a blocking wait the compiler can see on the main thread is allowed and reported as a notice
-        /// (the browser's main thread never blocks: the runtime spins there). Seen: a call to one of .NET's blocking waits
+        /// (the browser's main thread never blocks: Boundary/EventLoop.cs). Seen: a call to one of .NET's blocking waits
         /// from the program's own code outside compiler-made methods (lambdas, async and iterator bodies, which run where
         /// they are scheduled).</summary>
         internal void NoteBlockingWait(MethodDesc caller, MethodDesc callee, int ilOffset)
@@ -137,7 +145,7 @@ namespace Il2Wasm.IL.Lower
             for (var o = caller.OwningType as MetadataType; o != null; o = o.ContainingType)
                 if (o.GetName().Contains('<')) return;
             Report(DiagnosticSeverity.Info, DiagnosticIds.MainThreadBlockingWait,
-                $"{t.GetName()}.{callee.GetName()} blocks; on the browser's main thread it spins until the wait ends (the main thread may not block)", caller, ilOffset);
+                $"{t.GetName()}.{callee.GetName()} blocks; a browser page's main thread may not block: there a module with one thread throws PlatformNotSupportedException for it or holds the page for its time, as .NET's single-threaded browser build (host/README.md), and one with threads spins until the wait ends", caller, ilOffset);
         }
     }
 }

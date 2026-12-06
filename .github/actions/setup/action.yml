@@ -1,5 +1,6 @@
-# The common start of every job: .NET 11, Node 24, the compiler built and the framework built (dotnet/runtime's sources
-# cached under ~/AppData/Local/il2wasm by the hash of the Upstream manifests).
+# The common start of every job, on Linux or Windows: .NET 11, Node 24, the compiler built and the framework built
+# (dotnet/runtime's sources cached under the compiler's cache, %LOCALAPPDATA%/il2wasm or ~/.local/share/il2wasm, by the
+# hash of the Upstream manifests).
 name: setup
 description: build il2wasm and its framework
 runs:
@@ -10,16 +11,22 @@ runs:
         dotnet-version: 11.0.x
         dotnet-quality: preview
     # (global.json asks for the released 11.0.100; until the runners' feed has it, the newest 11.0 SDK there builds)
-    - shell: pwsh
-      run: Remove-Item global.json
+    - shell: bash
+      run: rm -f global.json
     - uses: actions/setup-node@v4
       with:
         node-version: 24
+    # (Emscripten's clang builds the framework's native side modules: libSystem.IO.Compression.Native.wasm, libbrotli,
+    # tools/BuildCoreLib/Native.cs; pinned to the desk's version so the side module's bytes are the same; sets EMSDK)
+    - uses: mymindstorm/setup-emsdk@v14
+      with:
+        version: 3.1.56
+        actions-cache-folder: emsdk-cache
     - uses: actions/cache@v4
       with:
-        path: ~\AppData\Local\il2wasm
+        path: ${{ runner.os == 'Windows' && '~\AppData\Local\il2wasm' || '~/.local/share/il2wasm' }}
         key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Upstream/**/manifest.txt') }}
-    - shell: pwsh
+    - shell: bash
       run: dotnet build il2wasm.sln -c Release --nologo -v q
-    - shell: pwsh
+    - shell: bash
       run: node tools/build-corelib.mjs

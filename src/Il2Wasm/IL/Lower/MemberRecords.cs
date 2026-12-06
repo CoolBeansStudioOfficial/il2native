@@ -43,7 +43,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A method's parameters as a record lists them: the names, the types' words (by-ref, out and in bits: Meta.ByRef,
     /// ParamOut, ParamIn), the default values.</summary>
-    sealed record ParamInfo(string[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
+    sealed record ParamInfo(string?[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
     {
         /// <summary>The attributes of each parameter an attribute query can ask for (null: none has any).</summary>
         public List<(TypeDesc Type, WasmFunction Factory)>[]? Attrs;
@@ -140,6 +140,8 @@ public sealed partial class IlCompiler
         // (what the round before asked for: a round never asks for less, so the thunks the last round makes are the ones the
         // rounds before seeded, and none is imported late)
         if (_carriedQueries != null) foreach (var q in _carriedQueries) Add(q);
+        // (an attribute's argument naming a type, for an annotated parameter, field or property: Assemblies.AnnotatedAttributeArguments)
+        foreach (var (t, mask) in _attributeArgumentTypes.ToList()) FlowSolver.DamQueries(t, mask, Add);
         foreach (var t in _types.ToList())
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gt && !gt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && gt.GetTypeDefinition() is EcmaType et)
                 Annotated(et.Module, et.MetadataReader.GetTypeDefinition(et.Handle).GetGenericParameters(), gt.Instantiation, Add);
@@ -147,6 +149,21 @@ public sealed partial class IlCompiler
             if (m.HasInstantiation && !m.IsGenericMethodDefinition && m.GetMethodDefinition() is EcmaMethod em && Enumerable.Range(0, m.Instantiation.Length).All(i => !m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)))
                 Annotated(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetGenericParameters(), m.Instantiation, Add);
         return qs;
+    }
+
+    /// <summary>The queries that make the array type of an enum (Enum.GetValues, Type.GetEnumValues): not members; an unknown
+    /// Type is any enum the program names. True when an array type was made.</summary>
+    bool EnumArrays(List<MemberQuery> queries, IEnumerable<TypeDesc> anyTarget)
+    {
+        bool made = false;
+        foreach (var aq in queries.Where(q => q.Kind == QKind.Array).ToList())
+            foreach (var et in aq.Target != null ? [aq.Target] : anyTarget.Where(x => x.IsEnum).ToList())
+            {
+                if (!et.IsEnum || et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
+                var at = et.MakeArrayType();
+                if (!_constructed.Contains(at)) { Constructed(at); Reflectable(at); made = true; }
+            }
+        return made;
     }
 
     static IEnumerable<MethodDesc> GenericMethodsOf(TypeDesc t, string? name, int scope)
@@ -188,8 +205,12 @@ public sealed partial class IlCompiler
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
-        if (s_noMemberRecords || ProgramFacts.Off || !hasMeta && _instances == null) return made;
+        if (s_noMemberRecords || ProgramFacts.Off) return made;
+        // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
+        if (!hasMeta && _instances == null)
+            return Facts.Flow.HasEnumArraySinks ? EnumArrays(ResolveMemberQueries(), _constructedOrder.Concat(Facts.TypeObjects)) | made : made;
         var queries = ResolveMemberQueries();
         // (MakeGenericType and MakeGenericMethod over what the flow follows: the instances exist and can be found by their Type objects)
         _extraMethods.Clear();
@@ -198,7 +219,7 @@ public sealed partial class IlCompiler
             if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
         _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList();
         _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Concat(OpenGenericMethodInstances()).Concat(QueryableCounterparts()).Distinct().ToList();
-        if (!hasMeta) return made;
+        if (!hasMeta) return EnumArrays(queries, _constructedOrder.Concat(Facts.TypeObjects).Concat(open)) | made;
         foreach (var mm in _madeMethods)
         {
             if (mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
@@ -209,6 +230,8 @@ public sealed partial class IlCompiler
         DelegateMethodQueries(queries);
         // (ldtoken of a field, method or constructor: the handle is the record entry, DelegateMethods.cs)
         TokenQueries(queries);
+        // (the frames' methods and the hidden throwers, when the program asks a frame for its method: FrameMethods.cs)
+        FrameMethodQueries(queries);
         // (the project's setting: all the members of the types it keeps, which can then be found by name, made by Activator, ...)
         foreach (var kt in KeptTypes()) { Reflectable(kt); NoteTypeOf(kt); queries.Add(new MemberQuery(kt, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
         if (_keptDefs.Count > 0)
@@ -232,6 +255,7 @@ public sealed partial class IlCompiler
         // (a type a query reaches through a base type or a name is a Type object the program can get)
         foreach (var q in queries) if (q.Target is MetadataType qt && q.Kind != QKind.Array && !qt.IsGenericDefinition && !qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_typeIds.ContainsKey(qt)) { Reflectable(qt); NoteTypeOf(qt); made = true; }
         var candidates = new List<TypeDesc>(_types);
+        foreach (var fo in _frameOwners) if (!candidates.Contains(fo)) candidates.Add(fo);
         var anyTarget = new HashSet<TypeDesc>(_constructedOrder.Concat(Facts.TypeObjects).Concat(open));
         // (the C# runtime binder looks a member up on the generic definition of a constructed type (SymbolTable.AddNamesInInheritanceHierarchy),
         // then finds the instance's member with the same metadata definition: the definitions of the framework instances the program has get records, without thunks)
@@ -240,21 +264,12 @@ public sealed partial class IlCompiler
             foreach (var gi in anyTarget.ToList())
                 if (gi is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gm && IsFrameworkModule(gm) && gm.GetTypeDefinition() is MetadataType gd && defsAdded.Add(gd))
                 { anyTarget.Add(gd); if (!candidates.Contains(gd)) candidates.Add(gd); if (!_typeOfs.Contains(gd)) { Reflectable(gd); NoteTypeOf(gd); made = true; } }
-        // (queries that make the array type of an enum, Enum.GetValues: not members; an unknown Type is any enum the program names)
-        foreach (var aq in queries.Where(q => q.Kind == QKind.Array).ToList())
-        {
-            foreach (var et in aq.Target != null ? [aq.Target] : anyTarget.Where(x => x.IsEnum).ToList())
-            {
-                if (!et.IsEnum || et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
-                var at = et.MakeArrayType();
-                if (!_constructed.Contains(at)) { Constructed(at); Reflectable(at); made = true; }
-            }
-        }
+        made |= EnumArrays(queries, anyTarget);
         queries = queries.Where(q => q.Kind != QKind.Array).ToList();
         any = made;
         foreach (var t in candidates)
         {
-            bool openDef = t.IsGenericDefinition && literalNames != null && t is MetadataType odm && IsFrameworkModule(odm);
+            bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
             if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
@@ -262,8 +277,9 @@ public sealed partial class IlCompiler
             {
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
                 {
+                    var indexer = DefaultMemberName(mt);
                     foreach (var nm in MemberNamesOf(mt))
-                        if (literalNames.Has(mt, nm) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                        if ((literalNames.Has(mt, nm) || nm == indexer) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -287,6 +303,24 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
+
+    /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs, docs/design/SHIFT-5.md 2.1): a field
+    /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
+    /// by the call before this one, and the loop that calls this drained the queue), made another round
+    /// necessary, so this round is never encoded.</summary>
+    void CheckReflectionScope()
+    {
+        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
+        if (sol.ReflectionScoped)
+            foreach (var (f, thunk) in _fieldThunks)
+                if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
+                    throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
+        // (FieldThunkValue's guard: the records are a field thunk's only holder, so SetValueInternal is its one caller with
+        // arguments; a thunk the IR names, late imports included, must have been refused the modelled value)
+        foreach (var t in Il2Wasm.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateMethods.Select(m => solver.SummaryOf(m))))
+            if (sol.FieldThunkValue(t) != null)
+                throw new InvalidOperationException($"reflection scope: {t} is named by code imported late, after the solve gave its read of args[0] SetValueInternal's value (Memory/ReflectWrites.cs FieldThunkValue)");
+    }
 
     /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>
     List<TypeDesc> NestedOf(TypeDesc t, List<MemberQuery> qs)
@@ -417,6 +451,17 @@ public sealed partial class IlCompiler
         return _memberNames[t] = [.. set];
     }
 
+    /// <summary>The member name a type's [DefaultMember] gives (its own or a base's: an indexer's name, "Item" unless renamed), which the
+    /// binder reads from the attribute to find the type's indexer (RuntimeBinderExtensions.GetTypeIndexerName), not from a literal. Null: none.</summary>
+    static string? DefaultMemberName(MetadataType t)
+    {
+        for (var b = t; b != null; b = b.BaseType as MetadataType)
+            if (b.GetTypeDefinition() is EcmaType et && et.GetDecodedCustomAttribute("System.Reflection", "DefaultMemberAttribute") is { } v
+                && v.FixedArguments.Length == 1 && v.FixedArguments[0].Value is string name)
+                return name;
+        return null;
+    }
+
     static bool IsFrameworkModule(MetadataType t)
     {
         if (t.Module == t.Context.SystemModule) return true;
@@ -530,7 +575,8 @@ public sealed partial class IlCompiler
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
-                    if (inherited || b.IsGenericDefinition) continue;
+                    // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
+                    if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
                     if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
@@ -670,7 +716,7 @@ public sealed partial class IlCompiler
         var pi = ParamInfoOf(c);
         foreach (var p in pi.Types) Reflectable(p);
         WasmFunction? thunk = null;
-        if (NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+        if (NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
         {
             if (!_ctorThunks.TryGetValue(c, out thunk) && InvokerReached("RuntimeConstructorInfo", "InternalInvoke"))
@@ -702,11 +748,11 @@ public sealed partial class IlCompiler
     static ParamInfo ParamInfoOf(MethodDesc m)
     {
         int n = m.Signature.Length;
-        var names = new string[n];
+        // (a parameter with no Param row has no name: ParameterInfo.Name is null, as in .NET; a row with no name string is "")
+        var names = new string?[n];
         var bits = new int[n];
         var defaults = new (int, long, string?)[n];
         var types = new TypeDesc[n];
-        Array.Fill(names, "");
         for (int i = 0; i < n; i++)
         {
             var p = OpenOf(m, RecordedSignature(m)[i]);
@@ -721,7 +767,7 @@ public sealed partial class IlCompiler
                 var p = md.GetParameter(ph);
                 if (p.SequenceNumber < 1 || p.SequenceNumber > n) continue;
                 int i = p.SequenceNumber - 1;
-                if (!p.Name.IsNil) names[i] = md.GetString(p.Name);
+                names[i] = p.Name.IsNil ? "" : md.GetString(p.Name);
                 if ((p.Attributes & System.Reflection.ParameterAttributes.Out) != 0 && (bits[i] & MetaByRef) != 0) bits[i] |= MetaParamOut;
                 if ((p.Attributes & System.Reflection.ParameterAttributes.In) != 0 && (bits[i] & MetaByRef) != 0) bits[i] |= MetaParamIn;
                 if ((p.Attributes & System.Reflection.ParameterAttributes.HasDefault) != 0 && !p.GetDefaultValue().IsNil)
@@ -868,7 +914,7 @@ public sealed partial class IlCompiler
         if (n == 0) return;
         relocs.Add((at + typesWord * 4, DataBlob([.. Enumerable.Range(0, n).Select(i => final(pi.Types[i]) | pi.Bits[i]).SelectMany(BitConverter.GetBytes)], 4)));
         relocs.Add((at + namesWord * 4, DataBlob([.. Enumerable.Range(0, n).SelectMany(_ => BitConverter.GetBytes(0))], 4,
-            Enumerable.Range(0, n).Select(i => (i * 4, (IAddress)StringLiteral(pi.Names[i]))).ToList())));
+            Enumerable.Range(0, n).Where(i => pi.Names[i] != null).Select(i => (i * 4, (IAddress)StringLiteral(pi.Names[i]!))).ToList())));
     }
 
     IAddress? DefaultsBlob(ParamInfo pi)

@@ -92,6 +92,9 @@ public sealed class MethodSummary
     public readonly List<TypeDesc> TypeObjects = [];
     public readonly List<MethodDesc> FunctionPointers = [];
     public readonly List<TypeDesc> ArrayElementTypes = [];
+    /// <summary>The types the code names straight into a DynamicMethod's IL (typeof into ILGenerator.Emit or DeclareLocal): the IL interpreter
+    /// makes their arrays (newarr) and boxes (box) at run time.</summary>
+    public readonly List<TypeDesc> EmitTypes = [];
     /// <summary>Array.CreateInstance or MakeArrayType of a Type that is not a typeof here (a Type from elsewhere: Microsoft.Extensions.DependencyInjection
     /// makes the array of an IEnumerable&lt;T&gt; it is asked for from T's Type): any element type may be wanted.</summary>
     public bool ArrayElementUnknown;
@@ -167,7 +170,16 @@ public sealed class MethodSummary
     }
 
     /// <summary>The reach edges and memory facts of the body lowering lowers.</summary>
-    public void AddEdges(Body body, IReachHost host) => Edges(body, host);
+    public void AddEdges(Body body, IReachHost host) { Edges(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); ReturnReadPath = ReturnsRead ? Plan.ReturnReadPathOf(body) : null; }
+
+    /// <summary>Some return gives an address into an object read from a field, an element, a byref or a static (Plan.Replaceable
+    /// read off the body alone, init-only fields aside): the keeper rule (7.4) asks it when the body is no longer held.</summary>
+    public bool ReturnsRead;
+    /// <summary>The out parameters' address writes (Plan.OutWritesOf), or null.</summary>
+    internal List<Plan.OutWrite>? OutWrites;
+    /// <summary>Every replaceable object a return's address points into is read by this one chain of fields from parameter
+    /// Arg (Plan.ReturnReadPathOf), or null: a caller can read the chain again after the call (Plan.ReloadPath).</summary>
+    internal (int Arg, FieldDesc[] Steps, MethodDesc[] Via)? ReturnReadPath;
 
     static readonly HashSet<string> s_attributeQueries = ["GetCustomAttribute", "GetCustomAttributes", "IsDefined", "GetCustomAttributesData"];
 
@@ -229,6 +241,13 @@ public sealed class MethodSummary
             || mt.GetName() is "Type" or "RuntimeType" && m.GetName() == "MakeArrayType") ArrayElementUnknown = true;
     }
 
+    void NoteEmitType(MethodDesc m, Node n)
+    {
+        if (m.OwningType is not MetadataType { Name: var _ } mt || mt.GetName() != "ILGenerator" || mt.GetNamespace() != "System.Reflection.Emit") return;
+        foreach (var a in n.A)
+            if (a.Op == Opc.TypeOf && a.X is TypeDesc tt && !tt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) EmitTypes.Add(tt);
+    }
+
     static readonly bool s_noFlow = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_FLOW") == "1";
 
     void ConstantFacts(Body body, Sccp s)
@@ -238,7 +257,7 @@ public sealed class MethodSummary
         foreach (var b in s.ExecutableBlocks)
             foreach (var n in b.Code)
             {
-                if (n.Op == Opc.Call && n.X is MethodDesc qm) { NoteAttributeQuery(qm, n, body.Method); NoteMarshalQuery(qm, n, body.Method); NoteArrayQuery(qm, n); }
+                if (n.Op == Opc.Call && n.X is MethodDesc qm) { NoteAttributeQuery(qm, n, body.Method); NoteMarshalQuery(qm, n, body.Method); NoteArrayQuery(qm, n); NoteEmitType(qm, n); }
                 switch (n.Op)
                 {
                     case Opc.StFld when n.X is FieldDesc sf:
