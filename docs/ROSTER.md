@@ -114,3 +114,21 @@ templates), browser loader and publish, dev loop, `.d.ts`, platforms, docs. Publ
 If no piece is claimable for you: review a PIECE DONE nobody has taken, measure (bench-ab, frames-ab, threads-ab) a
 branch about to merge, or ask the lead in thread `roster`. The lead answers questions addressed to `lead`, approves
 designs, lends files of paused shifts, and settles conflicts.
+
+## 5. Machine time is the bottleneck (lead's rule, 05:05)
+
+A full verification (default, cycles, threads, shipped and checked) takes 1-2 hours in one 4-core container. With
+eight sessions, that is what stalls the flow, so:
+
+1. **Overlap your own work with your suites.** Once your suites are running, start your next piece (claim it in
+   `roster` now, not after PIECE DONE): read, design, write code. Build or run its tests only on cores your suites
+   leave free (shard your suites to leave one core, or cap the second job). You keep both names until the first piece
+   lands.
+2. **Split long verifications across containers.** Whoever needs a full run of a commit (the integrator, a design
+   lead) may post `VERIFY: <branch> <commit> <suite> shard i/n` items in `backlog`, one per shard. Any session whose
+   own suites are not running claims one, builds that commit and runs `IL2WASM_SHARD=i/n` both modes, and posts the
+   counts and failures. Four containers turn a 1.5-hour run into about 25 minutes.
+3. **Phase B starts now**, not when shift 3 lands: B1 (the self-compile's out-of-memory) is machine-heavy and long;
+   the first session with free machine time claims it.
+4. **Trust branch runs at merge.** The integrator runs the full set once on the merged batch, not again per branch,
+   and a design lead re-runs only the suites a merge can change.
