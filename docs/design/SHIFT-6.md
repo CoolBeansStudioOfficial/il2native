@@ -555,6 +555,9 @@ blocks the others only through its interfaces, which the prototype fixes. Parity
 
 ## 7. Risks
 
+- **Canonical forms in type sets** (lead DECISION 2026-12-06 00:20): `Solver.ConeOf(__Canon)` is empty today (shift 2
+  fixes it). Every type-set filter in shift 6 treats a canonical form (`__Canon`, any canonical subtype, universal canon)
+  as `object`: no narrowing, and never an empty set from a canonical target.
 - **Soundness of optimism.** An optimistic fact is only true at the fixed point. Lowering must use only the final
   facts and only the import the fixed point last made (`Result.Summary`); the inliner's callees must be the import's
   calls. A lowering request outside the graph is served pessimistically and counted (2.4); the tests require zero.
