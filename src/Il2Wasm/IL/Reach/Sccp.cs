@@ -33,7 +33,16 @@ public readonly struct Val : IEquatable<Val>
     /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time
     /// (docs/SIZE-HELLO.md 7.7); IL2WASM_NO_RANGES=1 keeps them off.</summary>
     public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
-    public static readonly bool NoRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1" || Environment.GetEnvironmentVariable("IL2WASM_RANGES") != "1";
+    /// <summary>Ranges are off for the rounds unless IL2WASM_RANGES=1; inside the dataflow engine they are on
+    /// (docs/design/SHIFT-6.md 2.2, 4.4: their cost was rounds, not the analysis): on a thread processing a node
+    /// (RoundFacts.Current) or marked as the engine's (<see cref="EngineThread"/>, its replay). IL2WASM_NO_RANGES=1: off
+    /// everywhere.</summary>
+    public static bool NoRanges => s_noRanges || s_roundsNoRanges && !t_engine && RoundFacts.Current == null;
+    static readonly bool s_noRanges = Environment.GetEnvironmentVariable("IL2WASM_NO_RANGES") == "1";
+    static readonly bool s_roundsNoRanges = Environment.GetEnvironmentVariable("IL2WASM_RANGES") != "1";
+    [ThreadStatic] static bool t_engine;
+    /// <summary>This thread meets the dataflow engine's cells (Engine.Run sets it around its loop), so ranges are on.</summary>
+    public static bool EngineThread { get => t_engine; set => t_engine = value; }
     public bool IsConst => State == S.Const;
     /// <summary>An integer constant or range: its ends.</summary>
     public bool IsInt(out long lo, out long hi)
@@ -100,7 +109,8 @@ public sealed class Sccp
     /// the frame) or a struct argument's storage: anything. IL2WASM_NO_VAR_VALUES=1: anything.</summary>
     readonly Dictionary<int, List<Node>> _varLoads = new();
     readonly Dictionary<int, List<Node>> _varStores = new();
-    static readonly bool s_noVarValues = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
+    readonly bool _noVarValues = Val.NoRanges || s_noVarValuesEnv;
+    static readonly bool s_noVarValuesEnv = Environment.GetEnvironmentVariable("IL2WASM_NO_VAR_VALUES") == "1";
 
     static readonly bool s_noExactBox = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_BOX") == "1";
 
@@ -121,7 +131,7 @@ public sealed class Sccp
     {
         var x = n.A[i];
         var v = ValueOf(x);
-        if (s_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
+        if (_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
         if (n.Op == Opc.Phi) return i < b.Preds.Count ? Refined(x, v, b.Preds[i], b) : v;
         return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
     }
@@ -129,7 +139,8 @@ public sealed class Sccp
     /// <summary>IL2WASM_NO_TYPE_OBJECTS=1: a Type object or a literal is only a non-null reference (no GetType and
     /// FullName folds).</summary>
     internal static readonly bool s_noTypeObjects = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPE_OBJECTS") == "1";
-    static readonly bool s_noRefine = Val.NoRanges || Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
+    readonly bool _noRefine = Val.NoRanges || s_noRefineEnv;
+    static readonly bool s_noRefineEnv = Environment.GetEnvironmentVariable("IL2WASM_NO_BRANCH_REFINE") == "1";
     HashSet<Block>? _regionEntries;
 
     /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
@@ -211,6 +222,7 @@ public sealed class Sccp
     public static ImportFacts? Facts(Body body, Sccp s)
     {
         var f = new ImportFacts();
+        bool engine = RoundFacts.Current != null && !s_noCastFacts;
         foreach (var b in body.Blocks)
         {
             if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
@@ -218,7 +230,14 @@ public sealed class Sccp
             // (the engine: a branch whose condition is Top runs neither way yet, ImportFacts.NoWay)
             else if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && RoundFacts.Current != null && s.ValueOf(t.A[0]).State == Val.S.Top) f.BranchTo[b.ILStart] = ImportFacts.NoWay;
             foreach (var n in b.Code)
-                if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
+                if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.ILOffset >= 0 && n.X is TypeDesc ct && CastProven(s.Operand(n, 0), ct))
+                {
+                    f.Casts.Add(n.ILOffset);
+                    if (Trace) Console.Error.WriteLine($"values: cast proved in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {ct}");
+                }
+                else if (n.Op is Opc.CastClass or Opc.IsInst && engine && Trace && n.X is TypeDesc kt)
+                    Console.Error.WriteLine($"values: cast kept in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {kt}");
+                else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
                 // (a call whose value is a known object: the Type object of a type, a string)
                 else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
@@ -239,6 +258,24 @@ public sealed class Sccp
                 }
         }
         return f.IsEmpty ? null : f;
+    }
+
+    /// <summary>IL2WASM_VALUES_TRACE=1: what the engine's facts prove (casts, dispatch arguments), on stderr.</summary>
+    internal static readonly bool Trace = Environment.GetEnvironmentVariable("IL2WASM_VALUES_TRACE") == "1";
+    /// <summary>IL2WASM_NO_CAST_FACTS=1: the engine proves no cast.</summary>
+    static readonly bool s_noCastFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_FACTS") == "1";
+
+    /// <summary>A cast to t of a value with this fact succeeds without a test: the value is null, or an object of a type
+    /// that converts to t (an exact type, or null-or-that-type); or Top, read as the optimistic end (no value has reached
+    /// the cast yet: as values arrive the fact can only fail, which brings the test back, more code, never less).
+    /// Not across shared generic code (a canonical type stands for many).</summary>
+    internal static bool CastProven(Val v, TypeDesc t)
+    {
+        if (v.State == Val.S.Top || v.Equals(Val.Null)) return true;
+        if (v.Type is not { } vt || v.State is not (Val.S.NonNull or Val.S.Typed) || v.Obj != null) return false;
+        if (t.IsNullable || vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
+        if (vt.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        return vt.CanCastTo(t);
     }
 
     void Run()
@@ -385,7 +422,7 @@ public sealed class Sccp
 
     Val VarValue(int slot)
     {
-        if (s_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
+        if (_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
         var var = _body.Vars[slot];
         if (var.InFrame || var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
         // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start

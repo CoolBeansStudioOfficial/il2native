@@ -23,5 +23,8 @@ public sealed class ImportFacts
     /// <summary>The format calls the format lowering may take (Importer.IsFormatCall), by IL offset: each object argument's
     /// value where one has an exact type (the argument after the format is index 0).</summary>
     public readonly Dictionary<int, Il2Wasm.IL.Reach.Val[]> FormatArgs = new();
-    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0;
+    /// <summary>The castclass and isinst instructions (by IL offset) whose operand the whole program's facts show to be of
+    /// the target type or null (the dataflow engine only: docs/design/SHIFT-6.md 2.7): the cast is its operand, no test.</summary>
+    public readonly HashSet<int> Casts = new();
+    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0 && Casts.Count == 0;
 }
