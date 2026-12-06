@@ -81,12 +81,12 @@ public sealed class InterimOwnership : IOwnershipFacts
 
     readonly Dictionary<MethodDesc, BodyInfo?> _bodies = new();
 
-    /// <summary>The body the solve holds for the method, with its users (null: none; the method is then not known to the proof).</summary>
+    /// <summary>Some method is opaque (<see cref="Opaque"/>): a caller the proof cannot see, so no parameter is passed unique.</summary>
+    internal bool AnyUnheld { get { if (_callers == null) BuildCallers(); return _anyUnheld; } }
+
     /// <summary>A method the solve summarized whose body neither it holds nor BodyOf gives again (lowering took it, an earlier phase
     /// let it go) though it does something: it could call, store or load anything, unseen. One without a body that does nothing the
     /// summary shows (an extern, an intrinsic, a substituted stub) is not: the IR calls it as it calls an intrinsic.</summary>
-    internal bool AnyUnheld { get { if (_callers == null) BuildCallers(); return _anyUnheld; } }
-
     internal bool Opaque(MethodDesc m)
     {
         if (_sol.Summary(m) is not { } s || Info(m) != null) return false;
@@ -95,6 +95,7 @@ public sealed class InterimOwnership : IOwnershipFacts
         return b != null || s.Calls.Count > 0 || s.FieldStores.Count > 0 || s.StaticsWritten.Count > 0 || s.Intrinsics.Count > 0;
     }
 
+    /// <summary>The body the solve holds for the method, with its users (null: none; the method is then not known to the proof).</summary>
     internal BodyInfo? Info(MethodDesc m)
     {
         if (_bodies.TryGetValue(m, out var r)) return r;
