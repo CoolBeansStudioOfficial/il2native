@@ -2005,6 +2005,22 @@ public sealed partial class ProgramSolution
             var obj0 = _all[0].Context.GetWellKnownType(WellKnownType.Object);
             foreach (var (owner, (keys, values)) in groups)
             {
+                // (per key type, from the table's insertion sites, when every one is seen: InsertionPairs)
+                if (!s_noCwtSites && owner is MetadataType { ContainingType: MetadataType cwtDef } && owner.Instantiation.Length == cwtDef.Instantiation.Length
+                    && owner.Context.GetInstantiatedType(cwtDef, owner.Instantiation) is MetadataType cwt && InsertionPairs(cwt) is { } pairs)
+                {
+                    foreach (var (pk, pv) in pairs)
+                    {
+                        var hp = NewHub(HubKind.Dependent, "dependent handles' values of " + StableKey.Of(owner) + " for keys " + (pk is { } pks ? string.Join(",", pks.Items.ToArray().Take(3).Select(i => StableKey.Of(_all[i]))) + (pks.Count > 3 ? ",+" + (pks.Count - 3) : "") : "of any type"),
+                            pv is { } pvs ? SetNode(pvs) : ConeNode(obj0));
+                        Close(hp, "a dependent handle's value (held for its target)");
+                        if (pk is { } pks2) foreach (int x in pks2.Items) Edge(x, hp.Node);
+                        else foreach (int x in ConeIds(obj0)) Edge(x, hp.Node);
+                    }
+                    if (Groups.Trace != null) Console.Error.WriteLine($"groups: {StableKey.Of(cwt)}: {pairs.Count} dependent hubs by key type from its insertion sites: "
+                        + string.Join("; ", pairs.Select(p => (p.Keys is { } pk3 ? string.Join(",", pk3.Items.ToArray().Take(4).Select(i => StableKey.Of(_all[i]))) : "any key") + " -> " + (p.Values is { } pv3 ? string.Join(",", pv3.Items.ToArray().Take(4).Select(i => StableKey.Of(_all[i]))) : "object's cone"))));
+                    continue;
+                }
                 var h = NewHub(HubKind.Dependent, "dependent handles' values of " + StableKey.Of(owner), values is { } vs ? SetNode(vs) : ConeNode(obj0));
                 Close(h, "a dependent handle's value (held for its target)");
                 if (keys is { } ks) foreach (int x in ks.Items) Edge(x, h.Node);
@@ -2012,6 +2028,137 @@ public sealed partial class ProgramSolution
             }
             return true;
         }
+
+        /// <summary>IL2WASM_NO_CWT_SITES=1: one dependent hub per ConditionalWeakTable instantiation, its values those its
+        /// Container's handles are made with (AddDependentPairs as before).</summary>
+        static readonly bool s_noCwtSites = Environment.GetEnvironmentVariable("IL2WASM_NO_CWT_SITES") == "1";
+
+        /// <summary>A ConditionalWeakTable's dependents by key type (SHIFT-5.md 2.9 C2): a value enters the table only through
+        /// its insertion methods (Add, TryAdd, AddOrUpdate, GetOrAdd with a value: the value argument; GetOrAdd with a factory,
+        /// GetValue, GetOrCreateValue: what the factory's call in the table's own method returns); Resize moves the handles it
+        /// has. Each insertion site outside the table pairs its key argument's types with those values, and a key reaches the
+        /// values of the sites whose keys may be of its type. The result: the hubs, each a set of key types (null: any) and its
+        /// values (null: object's cone), key types with equal values sharing one. Null (the one hub as before) when a site is
+        /// not seen: the table's insertion method has a key or value parameter with a type no seen site gives (an unseen
+        /// caller: reflection, a delegate over the method), an insertion method is taken as a function (ldftn), or a method of
+        /// the table or its Container is called from outside it other than these.</summary>
+        List<(IdSet? Keys, IdSet? Values)>? InsertionPairs(MetadataType cwt)
+        {
+            List<(IdSet? Keys, IdSet? Values)>? No(string why) { if (Groups.Trace != null) Console.Error.WriteLine($"groups: {StableKey.Of(cwt)}: one dependent hub: {why}"); return null; }
+            if (cwt.IsCanonicalSubtype(CanonicalFormKind.Any)) return No("canonical");
+            IdSet? Of(MethodDesc m, Node a) => S.ExactTypes(m, a) is { } ex ? S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0)) : null;
+            IdSet? Join(IdSet? a, IdSet? b) => a is { } x && b is { } y ? S.Pool.Join(x, y) : null;
+            static bool InstEq(Instantiation a, Instantiation b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
+            // (a type nested in the table, at any depth, shares its instantiation; ContainingType is the definition)
+            var cwtDef0 = cwt.GetTypeDefinition();
+            bool Inside(TypeDesc t)
+            {
+                if (t == cwt) return true;
+                if (t is not MetadataType mt || !InstEq(mt.Instantiation, cwt.Instantiation)) return false;
+                for (var c = (mt.GetTypeDefinition() as MetadataType)?.ContainingType; c != null; c = c.ContainingType) if (c == cwtDef0) return true;
+                return false;
+            }
+            bool Mine(MethodDesc cm) => cm.OwningType is MetadataType ot && Inside(ot);
+            // (the kind of an insertion method: 1 its value argument, 2 its factory, 0 not an insertion)
+            int Kind(MethodDesc cm)
+            {
+                if (cm.OwningType != cwt || cm.Signature.IsStatic) return 0;
+                return cm.GetName() switch
+                {
+                    "Add" or "TryAdd" or "AddOrUpdate" when cm.Signature.Length == 2 => 1,
+                    "GetOrAdd" when cm.Signature.Length == 2 && !cm.Signature[1].IsDelegate => 1,
+                    "GetOrAdd" or "GetValue" or "GetOrCreateValue" => 2,
+                    _ => 0,
+                };
+            }
+            // (the factories' values: each call of a delegate's Invoke in the table's own GetOrAdd and GetValue; null: unknown)
+            IdSet? factory = IdSet.Empty;
+            var sites = new List<(IdSet? K, IdSet? V, bool Factory)>();
+            var keysBy = new Dictionary<MethodDesc, IdSet?>();
+            var valuesBy = new Dictionary<MethodDesc, IdSet?>();
+            foreach (var m in S.Methods.Items)
+            {
+                if (S.HeldBody(m) is not { } body) continue;
+                bool mine = Mine(m);
+                foreach (var b in body.Blocks)
+                    foreach (var n in b.Code)
+                    {
+                        if (n.X is not MethodDesc cm) continue;
+                        if (mine)
+                        {
+                            if (n.Op is Opc.Call or Opc.CallI && cm.GetName() == "Invoke" && cm.OwningType.IsDelegate && m.OwningType == cwt && m.GetName() is "GetOrAdd" or "GetValue")
+                                factory = Join(factory, Of(m, n));
+                            continue;
+                        }
+                        if (!Mine(cm)) continue;
+                        int k = Kind(cm);
+                        if (n.Op is Opc.LdFtn or Opc.LdVirtFtn) { if (k != 0) return No("ldftn of " + cm + " in " + m); continue; }
+                        if (n.Op is not (Opc.Call or Opc.NewObj)) continue;
+                        // (the table's other members from outside put nothing in: its constructor, reads, removals, Clear, the
+                        // enumerator; any other member of it or of its Container called from outside: no)
+                        // (and the table's own delegate types made: CreateValueCallback's constructor)
+                        if (k == 0 && cm.OwningType.IsDelegate && cm.IsConstructor) continue;
+                        if (k == 0) { if (cm.OwningType != cwt || !(cm.GetName() is ".ctor" or "TryGetValue" or "Remove" or "Clear" || cm.GetName().EndsWith("GetEnumerator", StringComparison.Ordinal))) return No("called from outside: " + cm + " in " + m); continue; }
+                        if (n.A.Length < 2) return No("arguments");
+                        var key = Of(m, n.A[1]);
+                        keysBy[cm] = keysBy.TryGetValue(cm, out var ok) ? Join(ok, key) : key;
+                        if (k == 1)
+                        {
+                            if (n.A.Length < 3) return No("arguments");
+                            var val = Of(m, n.A[2]);
+                            valuesBy[cm] = valuesBy.TryGetValue(cm, out var ov) ? Join(ov, val) : val;
+                            sites.Add((key, val, false));
+                        }
+                        else sites.Add((key, null, true));
+                    }
+            }
+            if (sites.Count == 0) return No("no insertion site");
+            // (an unseen caller: an insertion method's own key or value parameter holds a type no seen site gives)
+            foreach (var (cm, ks) in keysBy)
+            {
+                if (S.HeldBody(cm) is not { } cb) return No("no body for " + cm);
+                foreach (var bl in cb.Blocks)
+                    foreach (var a in bl.Code)
+                    {
+                        if (a.Op != Opc.Arg) continue;
+                        int pi = (int)a.I;
+                        IdSet? seen;
+                        if (pi == 1) seen = ks;
+                        else if (pi == 2 && Kind(cm) == 1) seen = valuesBy[cm];
+                        else continue;
+                        if (Of(cm, a) is not { } inside || seen is not { } sn || !inside.IsSubsetOf(sn)) return No($"parameter {pi} of {cm}: inside {(Of(cm, a) is { } ii ? ii.Count + " types" : "unknown")}, sites {(seen is { } se ? se.Count + " types" : "unknown")}");
+                    }
+            }
+            // (per key type: the values of every site whose keys may be of it; a site with unknown keys reaches every key type)
+            IdSet? anyKey = IdSet.Empty;   // the values of the sites whose keys are unknown
+            bool anyUnknownKey = false;
+            var byType = new SortedDictionary<int, IdSet?>();
+            foreach (var (sk, sv0, fac) in sites)
+            {
+                var sv = fac ? factory : sv0;
+                if (sk is not { } sks) { anyUnknownKey = true; anyKey = Join(anyKey, sv); continue; }
+                foreach (int x in sks.Items) byType[x] = byType.TryGetValue(x, out var have) ? Join(have, sv) : sv;
+            }
+            var result = new List<(IdSet? Keys, IdSet? Values)>();
+            if (anyUnknownKey)
+            {
+                // (every key type reaches the unknown-key sites' values: their hub takes edges from every type, below; the
+                // known key types keep their own values beside it)
+                result.Add((null, anyKey));
+            }
+            // (key types with equal values share a hub; in the order of the first key type: deterministic)
+            var order = new List<IdSet?>();
+            var members = new Dictionary<string, List<int>>();
+            foreach (var (x, v) in byType)
+            {
+                string tag = v is { } vv ? vv.ToString() : "cone";
+                if (!members.TryGetValue(tag, out var l)) { members[tag] = l = []; order.Add(v); }
+                l.Add(x);
+            }
+            foreach (var v in order) result.Add((S.Pool.Of(members[v is { } vv ? vv.ToString() : "cone"]), v));
+            return result;
+        }
+
 
         /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
         static Node? AddressOfArg(Node a)
