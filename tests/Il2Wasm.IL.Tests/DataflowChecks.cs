@@ -35,7 +35,7 @@ static class DataflowChecks
     }
 
     static KeyNode K(string s) => new(s);
-    static EngineOptions Checked => new() { Check = true };
+    static EngineOptions Checked => new() { Check = true, CheckLog = false };
     static Cell Arg(string m, int i = 0) => new('a', m, i);
     static Cell Ret(string m) => new('r', m);
 
@@ -129,7 +129,7 @@ static class DataflowChecks
             if (k == "X" && f.Value(Arg("X")).IsConst) s.Static(K("OnlyWhenConst"), "wrong way round");
             return true;
         });
-        var e6 = new Engine([bad], new EngineOptions { Check = true });
+        var e6 = new Engine([bad], new EngineOptions { Check = true, CheckLog = false });
         e6.Root(K("Main"), "entry");
         string? err = null;
         try { e6.Run(); } catch (DataflowCheckException x) { err = x.Message; }
@@ -237,7 +237,7 @@ static class DataflowChecks
         });
         string BatchGraph(bool reverse, IDependencySource src, params string[] roots)
         {
-            var g = new Engine([src], new EngineOptions { Check = true, ReverseOrder = reverse });
+            var g = new Engine([src], new EngineOptions { Check = true, CheckLog = false, ReverseOrder = reverse });
             foreach (var r in roots) g.Root(K(r), "entry");
             var res = g.Run();
             var w = new StringWriter();
