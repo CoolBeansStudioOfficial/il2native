@@ -8,7 +8,7 @@
 // time. The program ends when nothing is left to run (no timer, no work, no host operation pending: Node's loop is empty; once an
 // async Main has ended, a timer or host operation still pending no longer counts, as in .NET),
 // or at an unhandled exception; the end-of-run reports (IL2WASM_PRINT_LIVE, the heap check) are made then.
-import { readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { il2wasmImports, threadImports, writeAll } from './engine.mjs';
 import { startIo, hostDrivenCompletions } from './http.mjs';
 import { inlineNet, usesNet } from './io-core.mjs';
