@@ -375,6 +375,8 @@ public sealed class MethodSummary
                         Constructs.Add(at); MayThrow = true;
                         break;
                     case Opc.Box when n.X is TypeDesc bt:
+                        // (shift 4 piece B: a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
+                        if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType) break;
                         Constructs.Add(bt.IsNullable ? bt.Instantiation[0] : bt);
                         break;
                     case Opc.LdSFld or Opc.LdSFldA when n.X is FieldDesc sf:
