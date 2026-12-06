@@ -20,6 +20,8 @@ public sealed partial class Importer
     public static bool NoFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
     /// <summary>IL2WASM_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments (settable, as NoFormatLowering).</summary>
     public static bool NoTypedHoles = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPED_HOLES") == "1";
+    /// <summary>IL2WASM_DATAFLOW_CHECK=1 (or log): a no-way branch reports itself before it traps (NoWay).</summary>
+    static readonly bool s_noWayReport = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") is "1" or "log";
     /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
     public static bool ProgramTypedHole;
 
@@ -923,7 +925,7 @@ public sealed partial class Importer
                     else if (v.Kind is not (VK.I32 or VK.Ptr)) cond = CompareWith(CmpOp.Ne, v, ZeroOf(v));
                     I.EndStack(B, S, B.Succs);
                     // (a branch on a constant getter or a box that is never null: LinkBlocks kept only the way taken)
-                    if (B.Succs.Count == 0) Terminate(Opc.Unreachable);
+                    if (B.Succs.Count == 0) NoWay();
                     else if (B.Succs.Count == 1) { if (v.Op == Opc.Box) DropFolded(v); Terminate(Opc.Br); }
                     else Terminate(Opc.BrIf, cond);
                     return false;
@@ -941,7 +943,7 @@ public sealed partial class Importer
                     var cond = CompareWith(cmp, a2, b2);
                     I.EndStack(B, S, B.Succs);
                     // (a branch the facts decided: LinkBlocks kept only the way taken)
-                    if (B.Succs.Count == 0) Terminate(Opc.Unreachable);
+                    if (B.Succs.Count == 0) NoWay();
                     else if (B.Succs.Count == 1) Terminate(Opc.Br);
                     else Terminate(Opc.BrIf, cond);
                     return false;
@@ -953,7 +955,7 @@ public sealed partial class Importer
                     var v = Pop();
                     if (v.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("switch on a " + v.SType);
                     I.EndStack(B, S, B.Succs);
-                    if (B.Succs.Count == 0) Terminate(Opc.Unreachable);
+                    if (B.Succs.Count == 0) NoWay();
                     else if (B.Succs.Count == 1) Terminate(Opc.Br);
                     else Terminate(Opc.Switch, v);
                     return false;
@@ -1403,6 +1405,23 @@ public sealed partial class Importer
             if (arr.Kind != VK.Ref || idx.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("stelem");
             var n = Add(Opc.StElem, VK.Void, StackType.None, null, arr, idx, Coerce(val, et)).WithX(et);
             n.Ovf = checkType;
+        }
+
+        /// <summary>A branch the engine's constant propagation left undecided (ImportFacts.NoWay): neither way yet, the block ends
+        /// in a trap. At the fixed point a condition is Top only behind code that never completes, so the trap is never reached;
+        /// under IL2WASM_DATAFLOW_CHECK=1 it reports itself first (Environment.FailFast with the method and the IL offset), so a
+        /// contribution a source failed to make shows by name in the dataflow-mode suites (design-lead-6's safeguard,
+        /// shift-6-idioms DECISION 00:03). The report is the rule's replacement: the import loses it once the branch is decided.</summary>
+        void NoWay()
+        {
+            if (s_noWayReport && Ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
+                && env.GetMethods().FirstOrDefault(x => x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) is { } ff)
+            {
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} at IL_{_at:x4}"));
+                Call(ff, false);
+                Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(ff);
+            }
+            Terminate(Opc.Unreachable);
         }
 
         /// <summary>Format lowering (docs/SIZE-HELLO.md, cause 4; the old front end's FormatLowering.cs):
