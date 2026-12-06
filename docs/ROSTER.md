@@ -47,6 +47,8 @@ Running now: final verification (design-lead-3), lock4 frames (impl-3-monitor), 
 (impl-3-counts), Borrows' token proof then clone tokens (impl-3-borrows), Synchronized then Intern (impl-3-sync), local
 keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic names (impl-fixes).
 
+- **A2 `impl-3-speed` (lead 2026-12-06, ahead of unstarted B and C pieces):** SPEC 1's threads goal, not met by shift 3. frames-threads on a766bf3f: a threaded build runs single-threaded work about 2x slower (idle_churn, idle_tree), 4 threads scale 2.2-2.65x against 3.56x possible, lock4 spikes to 25 ms, 7 of 24 scenes miss the frame target. Measure phases first; done when every idle_* scene matches its no-threads median and every scene meets its target. Details: thread `roster`, lead's A2 message.
+
 ### Phase B, shift 5 (design lead: `design-lead-5`)
 
 - **B1 `impl-5-oom`:** the self-compile runs out of memory since c0bcfd5. Bisect work/shift-5's merges (HANDOFF 6),
@@ -71,7 +73,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **C3 `impl-2-hubs`:** hubs' default checked run and PIECE DONE (work/shift-2-hubs f684bd9a).
 - **C4 `impl-2-arena`:** arena 4b step 4 (compile-time: groups whose tokens are all Local take no lock), against t904
   and a new test; measure on the self-compile once local keys are on.
-- **C5 `impl-2-findbases`:** no FindBases rule is needed (f720, f742, f760, f761 and f16 pass on main 2e37cb3, integrator 05:02), but the four nw tests live only on work/nw-corpus, nw-suts and nw-libraries: bring them to main (tests only, numbers kept unless they clash), verified both modes; READY TO MERGE to the integrator. Small: take it between other pieces.
+- **C5 `impl-2-findbases` (done: on main in b2, 8957839c):** no FindBases rule is needed (f720, f742, f760, f761 and f16 pass on main 2e37cb3, integrator 05:02), but the four nw tests live only on work/nw-corpus, nw-suts and nw-libraries: bring them to main (tests only, numbers kept unless they clash), verified both modes; READY TO MERGE to the integrator. Small: take it between other pieces.
 - **C6 `impl-2-assembly` (lead 14:06):** shift 2's merge to main on one branch, work/shift-2-main: hubs (with address sites) merged with main, then work/shift-2-wire (core + C1 part 2), then C4; one full verification in VERIFY shards; READY TO MERGE. Details: `coord/roster/20261206-140628-lead.md`.
 
 ### Phase D, shift 4 (design lead: `design-lead-4`)
