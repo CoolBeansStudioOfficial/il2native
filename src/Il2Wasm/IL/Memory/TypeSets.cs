@@ -945,7 +945,9 @@ public sealed partial class ProgramSolution
             }
         // (an escaped variable may be the slot a [RawStores("frame")] method stores into: TypeInfo.Set's QCall result)
         if (escaped && acc != null) acc = Join(acc, ReadKey(st, Keys[FrameKey], staticType, reader));
-        if (acc != null)
+        // (a variable whose address went where the solve cannot follow may have been written through a reference it
+        // cannot place: the Slots of the type read; one whose every address is known, only through them)
+        if (escaped && acc != null)
         {
             if (readType == null) return null;
             acc = Join(acc, ReadKey(st, MemKey.Slot(readType), staticType, reader));
@@ -1000,7 +1002,17 @@ public sealed partial class ProgramSolution
             {
                 addrs[a.Id] = IdSet.Empty; // (a cycle through phis: what the others add)
                 IdSet? acc = IdSet.Empty;
-                foreach (var x in a.A) { acc = JoinAddr(acc, AddrOf(m, x, st, addrs)); if (acc == null) break; }
+                // (with the per-local keys, the known addresses joined with an unknown one go where the solve cannot follow:
+                // they escape, after the evaluation, so that a read through the phi, a Slot read, sees their stores)
+                IdSet lostKnown = IdSet.Empty;
+                foreach (var x in a.A)
+                {
+                    var xa = AddrOf(m, x, st, addrs);
+                    if (!s_noLocalKeys && xa is { } kx) lostKnown = Pool.Join(lostKnown, kx);
+                    acc = JoinAddr(acc, xa);
+                    if (acc == null && s_noLocalKeys) break;
+                }
+                if (acc == null && !lostKnown.IsEmpty && _curState != null) _lostAddrs.Add(lostKnown);
                 r = acc;
                 break;
             }
@@ -1012,6 +1024,9 @@ public sealed partial class ProgramSolution
         if (_addrCollect.Count > 0) _addrCollect[^1].AddRange(mine);
         return r;
     }
+
+    // (the address sets a phi lost to an unknown address while a method was evaluated: escaped after its sinks)
+    readonly List<IdSet> _lostAddrs = [];
 
     /// <summary>The join of address sets (no cap: keys are few).</summary>
     IdSet? JoinAddr(IdSet? a, IdSet? b) => a is { } x && b is { } y ? Pool.Join(x, y) : null;
@@ -1025,6 +1040,9 @@ public sealed partial class ProgramSolution
         if (s_topRoots) _capped = false;
         var nw = Join(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
+        // (with the per-local keys: the addresses it held so far go where the solve cannot follow now, as an unknown
+        // parameter's or result's do)
+        if (nw == null && !s_noLocalKeys && !s_noFieldEscapes) EscapeKeys(st, old, enqueue);
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id)) _varTop[id] = NewCause("addr-unknown", st.Vars[id].ToString() + " by " + _curNode?.Op + " " + _curNode?.X + " of " + (_curNode != null && _curNode.A.Length > 0 ? _curNode.A[0].Op + " " + _curNode.A[0].X + (_curNode.A[0].A.Length > 0 ? " <- " + _curNode.A[0].A[0].Op + " " + _curNode.A[0].A[0].X : "") : "") + " in " + _curMethod);
         st.Sets[id] = nw;
         Notify(st, id, enqueue);
@@ -1274,6 +1292,7 @@ public sealed partial class ProgramSolution
         _nSinks += sinks.Count;
         foreach (var n in sinks) { _curNode = n; isSink[n.Id] = false; Sinks(m, n, st, of, enqueue, addrs); }
         _curNode = null;
+        if (_lostAddrs.Count > 0) { if (!s_noFieldEscapes) foreach (var lost in _lostAddrs) EscapeKeys(st, lost, enqueue); _lostAddrs.Clear(); }
         _curState = null;
         _tSinks += System.Diagnostics.Stopwatch.GetTimestamp() - ts;
         if (s_bodyDump is { } dm && m.ToString()!.Contains(dm, StringComparison.Ordinal))

@@ -4,9 +4,10 @@
 // field held every type, and the thread analysis took every constructed type as shared ("saturated by ..."; every
 // count atomic, every group locked). The stored types are shared; a type the main thread alone uses stays local.
 // The `ref` shapes beside it: a local stored before its address is passed, read through the address by the callee; a
-// parameter whose address is passed; a local written through its address by a callee, then read.
+// parameter whose address is passed; a local written through its address by a callee, then read. The main thread's
+// own `out var` objects, stored into another struct's object field in a List no worker sees, stay local too.
 // escape: shared Item, Other, Entry
-// escape: local Private, PrivateNode
+// escape: local Private, PrivateNode, Lone
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -27,6 +28,8 @@ sealed class Pair
 }
 
 class PrivateNode { public PrivateNode? Next; public int V; }
+class Lone { public int V; public Lone(int v) { V = v; } public override string ToString() => "Lone" + V; }
+struct Mine { public int Op; public object? Ref; }
 class Private
 {
     public PrivateNode? Head;
@@ -38,6 +41,7 @@ static class P
     [MethodImpl(MethodImplOptions.NoInlining)] static string ReadThrough(ref object o) => o.ToString()!;
     [MethodImpl(MethodImplOptions.NoInlining)] static void WriteThrough(ref object o, int i) { o = i % 2 == 0 ? new Item(100 + i) : new Other("w" + i); }
     [MethodImpl(MethodImplOptions.NoInlining)] static string ParamAddress(object p) => ReadThrough(ref p);
+    [MethodImpl(MethodImplOptions.NoInlining)] static bool TryLone(int i, out object o) { o = new Lone(i); return i % 3 != 0; }
 
     static void Fill(List<Ins> o, Dictionary<object, int> local, Pair[] pairs)
     {
@@ -65,8 +69,11 @@ static class P
         // (the main thread's own objects, never handed to the worker or stored where it reads)
         var priv = new Private();
         for (int i = 1; i <= 5; i++) priv.Head = new PrivateNode { V = i, Next = priv.Head };
+        var mine = new List<Mine>();
+        for (int i = 0; i < 4; i++) if (TryLone(i, out var lone)) mine.Add(new Mine { Op = i, Ref = lone });
         t.Join();
         foreach (var ins in list) Console.WriteLine(ins.Op + " " + ins.Ref + " " + (ins.Ref?.GetType().Name ?? "null"));
         Console.WriteLine("private " + priv.Sum());
+        foreach (var m in mine) Console.WriteLine("mine " + m.Op + " " + m.Ref);
     }
 }
