@@ -57,6 +57,8 @@ jobs:
           path: ${{ runner.temp }}/compile.txt
       - name: The self-hosted compiler against the .NET build
         if: ${{ !inputs.compile_only }}
+        # hello and mix take about 13 minutes together on a passing build; a hang fails here instead of at the job's 3 hours
+        timeout-minutes: 45
         shell: bash
         run: |
           node tools/selfhost-il.mjs --il2wasm "$RUNNER_TEMP/il2wasm.self.wasm" --times \
