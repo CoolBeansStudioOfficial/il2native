@@ -70,8 +70,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **C3 `impl-2-hubs`:** hubs' default checked run and PIECE DONE (work/shift-2-hubs f684bd9a).
 - **C4 `impl-2-arena`:** arena 4b step 4 (compile-time: groups whose tokens are all Local take no lock), against t904
   and a new test; measure on the self-compile once local keys are on.
-- **C5 `impl-2-findbases`:** the FindBases nw-* rule (one rule for f720, f742, f760, f761, f16; the integrator posts
-  which fail on main).
+- **C5:** closed: f720, f742, f760, f761 and f16 all pass on main 2e37cb3 (integrator, 05:02).
 
 ### Phase D, shift 4 (design lead: `design-lead-4`)
 
