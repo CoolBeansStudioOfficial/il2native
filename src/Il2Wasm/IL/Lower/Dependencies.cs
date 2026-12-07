@@ -338,6 +338,7 @@ public sealed partial class IlCompiler
         return r;
     }
 
+    static readonly bool s_noLoweredConstructed = Environment.GetEnvironmentVariable("IL2WASM_NO_LOWERED_CONSTRUCTED") == "1";
     static readonly bool s_noLateWithBoxes = Environment.GetEnvironmentVariable("IL2WASM_NO_LATE_WITH_BOXES") == "1";
     static readonly bool s_noRefusedResume = Environment.GetEnvironmentVariable("IL2WASM_NO_REFUSED_PREINIT_RESUME") == "1";
 
@@ -459,18 +460,21 @@ public sealed partial class IlCompiler
                 // (B11d (lead 005148): the types lowering constructed for boxes from type ids are roots the engine resumes from, so
                 // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
                 // (the old compiler's RequestRound is satisfied by this resume: the next lowering is a fresh compiler)
-                // (a universal template lowering constructed (UniversalLowering.cs NoteUniversalTemplate: its objects are made at run time)
-                // is a root of the same resume, so that the solve sees its objects (c660). IL2WASM_NO_UNIVERSAL_CONSTRUCTED=1: none)
+                // (a type lowering constructed that the fixed point did not mark is a root of the same resume, so that the engine
+                // and the solve see its objects: a universal template (UniversalLowering.cs NoteUniversalTemplate, c660), the arrays
+                // reflection makes (Assemblies.cs RequestArrayTypes: Array.CreateInstance(typeof(IPlugin), n), f174), the other
+                // Request* rounds' types. IL2WASM_NO_LOWERED_CONSTRUCTED=1: universal templates only)
                 var univMade = new List<TypeDesc>();
+                var univSeen = new HashSet<TypeDesc>();
                 foreach (var (mn0, _, _, _) in c.FlowMisses)
-                    if (mn0 is ConstructedNode { Type: var ut } && Il2Wasm.IL.Types.IlContext.IsUniversalTemplate(ut) && !univMade.Contains(ut)) univMade.Add(ut);
+                    if (mn0 is ConstructedNode { Type: var ut } && (!s_noLoweredConstructed || Il2Wasm.IL.Types.IlContext.IsUniversalTemplate(ut)) && univSeen.Add(ut)) univMade.Add(ut);
                 univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 if ((c.BoxFromIdSeeds != null || univMade.Count > 0) && resume < MaxResumes)
                 {
                     var boxSeeds = c.BoxFromIdSeeds ?? [];
                     int marked = e.NodeCount;
                     bool newLive = false;
-                    foreach (var ut in univMade) { var un = new ConstructedNode(ut); if (!r.IsLive(un)) newLive = true; e.Root(un, "lowering: universal template"); }
+                    foreach (var ut in univMade) { var un = new ConstructedNode(ut); if (!r.IsLive(un)) newLive = true; e.Root(un, "lowering: constructed"); }
                     foreach (var t in boxSeeds)
                     {
                         var cn = new ConstructedNode(t);
@@ -483,7 +487,7 @@ public sealed partial class IlCompiler
                     if (!s_noLateWithBoxes && c._solver?.NeedsAnotherRound == true)
                         foreach (var m in c._solver.LateMethods) { var mn = new MethodNode(m); if (!r.IsMarked(mn)) newLive = true; e.Root(mn, "lowering: late import"); }
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, universal templates: {univMade.Count})");
+                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count})");
                     if (newLive || e.NodeCount != marked) continue;
                 }
                 // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
