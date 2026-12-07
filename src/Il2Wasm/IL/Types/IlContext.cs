@@ -301,8 +301,50 @@ sealed class Il2WasmFieldLayout : MetadataFieldLayoutAlgorithm
         };
     }
 
+    static readonly bool s_noExactTemplateLayout = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_TEMPLATE_LAYOUT") == "1";
+
+    /// <summary>The type with each __Canon of its instantiation (and of a struct argument's) taken as object: an exact instance's twin.</summary>
+    static TypeDesc ExactTwin(TypeDesc t)
+    {
+        if (t == t.Context.CanonType) return t.Context.GetWellKnownType(WellKnownType.Object);
+        if (t is not InstantiatedType it) return t;
+        var args = new TypeDesc[it.Instantiation.Length];
+        for (int i = 0; i < args.Length; i++) args[i] = ExactTwin(it.Instantiation[i]);
+        return it.Context.GetInstantiatedType((MetadataType)it.GetTypeDefinition(), new Instantiation(args));
+    }
+
+    static bool BaseIsTemplate(MetadataType type)
+    {
+        for (var b = type.BaseType; b != null; b = b.BaseType) if (IlContext.IsCanonTemplate(b)) return true;
+        return false;
+    }
+
     protected override ComputedInstanceFieldLayout ComputeInstanceFieldLayout(MetadataType type, int numInstanceFields)
     {
+        // (a canonical template over a base that is a template too (IEnumerableSelectIterator<__Canon,__Canon> : Iterator<__Canon>): its
+        // fields where an exact instance has them (the base's hidden word left out, as the exact base Iterator<string> has none), then its
+        // own hidden word. Shared code runs on the program's exact instances too (Iterator<__Canon>.Select<__Canon> made the program's
+        // IEnumerableSelectIterator<Person,string>): with the base's word counted, the shared constructor wrote every field 4 bytes past
+        // where the exact type's code reads it (f200). IL2WASM_NO_EXACT_TEMPLATE_LAYOUT=1: the base's word counted, as before)
+        if (!s_noExactTemplateLayout && IlContext.IsCanonTemplate(type) && BaseIsTemplate(type) && ExactTwin(type) is MetadataType twin && twin != type)
+        {
+            var mine = new List<FieldDesc>();
+            foreach (var f in type.GetFields()) if (!f.IsStatic) mine.Add(f);
+            var theirs = new List<FieldDesc>();
+            foreach (var f in twin.GetFields()) if (!f.IsStatic) theirs.Add(f);
+            if (mine.Count == theirs.Count)
+            {
+                var offsets = new FieldAndOffset[mine.Count];
+                for (int i = 0; i < mine.Count; i++) offsets[i] = new FieldAndOffset(mine[i], theirs[i].Offset);
+                var size = LayoutInt.AlignUp(twin.InstanceByteCountUnaligned, new LayoutInt(4), type.Context.Target) + new LayoutInt(4);
+                return new ComputedInstanceFieldLayout
+                {
+                    ByteCountUnaligned = size, ByteCountAlignment = twin.InstanceByteAlignment,
+                    FieldSize = size, FieldAlignment = twin.InstanceFieldAlignment,
+                    LayoutAbiStable = true, IsAutoLayoutOrHasAutoLayoutFields = true, Offsets = offsets,
+                };
+            }
+        }
         var lm = type.GetClassLayout();
         // (a class with layout over a base without it: auto, as CoreCLR lays it out)
         // (and a canonical template over a base class has its hidden word as any other: the word after its fields)
