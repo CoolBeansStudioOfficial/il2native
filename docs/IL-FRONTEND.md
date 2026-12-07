@@ -30,22 +30,14 @@ and the validator. It knows nothing of IL. `src/Il2Wasm/Upstream` is the runtime
 
 ## 2. How a compile runs
 
-By default `IlCompiler.CompileDataflow` (`Lower/Dependencies.cs`) reaches the whole program once with the dataflow engine
+`IlCompiler.CompileDataflow` (`Lower/Dependencies.cs`) reaches the whole program once with the dataflow engine
 (`Reach/Dataflow/`, docs/design/SHIFT-6.md): every method, constructed type, slot use and lowering need is a node, every
 fact a cell that only descends, and the engine runs to its fixed point. The reach, solve and lower phases below then run
 once over its final facts, read-only; the memory plan's helpers and anything lowering imports late are roots the engine
 resumes from (SHIFT-6.md 2.5). `IL2WASM_DATAFLOW_CHECK=1|log` checks lowering's requests and the sources' monotonicity
 against the fixed point, `IL2WASM_DATAFLOW_TRACE=1` prints its runs, `IL2WASM_DATAFLOW_GRAPH=file` writes its graph.
 
-`IL2WASM_NO_DATAFLOW=1` keeps the round loop instead, until the testing step has compared the two (then it goes,
-SHIFT-6.md 4.1 step 4): `IlCompiler.Compile` makes rounds over the whole program. Each round reaches the program with
-what the round before proved of it (constant arguments and returns, type flow, which fields hold what), and stops when nothing more is proved;
-the last round's module is the one encoded. By default there are at most 8 rounds (`IL2WASM_IL_ROUNDS`, in
-`Reach/RoundFacts.cs`) and a few more when the last solve was too optimistic (`Solver.NeedsAnotherRound`). Passes that
-only shape the encoded module run in the last round alone (`PlanContext.FinalRound`). `IL2WASM_IL_SOLVE_ROUNDS=1|2` makes the early rounds
-solve-only (an experiment; the monotone worklist, `IL2WASM_IL_WORKLIST`, was removed 2026-12-07: the dataflow engine replaced it). `IL2WASM_IL_ROUNDS_TRACE=1` prints each round.
-
-A round has three phases (`Lower/IlCompiler.cs`, with `ImportMethod` and `PlanMethod` in `Lower/Phases.cs`;
+The lowering has three phases (`Lower/IlCompiler.cs`, with `ImportMethod` and `PlanMethod` in `Lower/Phases.cs`;
 docs/MEMORY-IR.md 1.2):
 
 1. **Reach** (`ReachPhase`). From the roots, every reachable method is imported (`ImportMethod`: IL to the SSA IR, the
@@ -57,9 +49,10 @@ docs/MEMORY-IR.md 1.2):
    then the IR inliner with `Canon` after each step, `RedundantLoads`, `Verify`) and lowered with the body the reach
    phase imported. The queue then drains the generated parts and what they reach (dispatch, destroy functions,
    reflection records, delegate thunks, attributes) until nothing new is asked for. What lowering asks for that the IR
-   does not show is recorded in `Lower/Need.cs` and seeds the next round.
+   does not show is recorded in `Lower/Need.cs`; a method it imports late becomes a root the engine resumes from, and the
+   three phases run again over the new fixed point.
 
-After the last round, `Emit` generates the late parts (type tables, finalizers, preinitialized statics, plugin
+After the lowering, `Emit` generates the late parts (type tables, finalizers, preinitialized statics, plugin
 sections), lays out memory, adds the module's custom sections (`Lower/Sections.cs`), encodes with the back end's
 passes, validates, and adds the debug sections. The module bytes are the same on every run and machine (SPEC 7).
 
@@ -76,8 +69,6 @@ Environment variables the compiler reads. The ones that change behaviour are mea
 | `IL2WASM_NO_CANONICAL=1` | No shared canonical generics (section 4). |
 | `IL2WASM_IL_NO_OPT=1` | Skip the back end's passes. |
 | `IL2WASM_IL_BODY=name` | Print the WASM bodies of the functions whose name contains `name`. |
-| `IL2WASM_NO_DATAFLOW=1` | The round loop instead of the dataflow engine (section 2). |
-| `IL2WASM_IL_ROUNDS`, `IL2WASM_IL_ROUNDS_TRACE`, `IL2WASM_IL_SOLVE_ROUNDS` | The round loop, as in section 2 (with `IL2WASM_NO_DATAFLOW=1`). |
 | `IL2WASM_PREINIT_ONLY=text` | Preinitialize only the types whose name contains `text` (docs/PREINIT.md). |
 
 Each Memory pass has its own `IL2WASM_NO_*` switch, named where the pass is (`Memory/Signatures.cs`,

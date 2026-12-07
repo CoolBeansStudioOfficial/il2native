@@ -55,7 +55,7 @@ public sealed partial class IlCompiler
 
     /// <summary>E4c: a Type object a static constructor leaves in the data (a typeof constant, Preinit's PTypeObj) is accepted when
     /// typeof(T) is a preallocated object: the static holds that object, so it is the one typeof, GetType and FromId give. The
-    /// reach's walks (Worklist, Host) and the layout's (Preinit/Emit.cs) ask this one predicate, from T alone.
+    /// reach's walk (the dataflow engine's Host) and the layout's (Preinit/Emit.cs) ask this one predicate, from T alone.
     /// IL2WASM_NO_PREINIT_TYPEOF=1 (or IL2WASM_NO_RT_PREALLOC=1): refused, the type stays lazy as before.</summary>
     internal bool PreinitTypeObject(TypeDesc t) => !s_noPreinitTypeof && PreallocatedType(t);
 

@@ -555,15 +555,13 @@ public sealed partial class IlCompiler
                 Il2Wasm.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, but the reach never constructed it");
     }
 
-    /// <summary>B11d's round step (coord/shift-5 233910), at the end of every round's lowering (Reach), so the one place every
-    /// round driver goes through: the default rounds (Compile's RoundHolder loop), IL2WASM_IL_SOLVE_ROUNDS (CompileSolveRounds)
-    /// and IL2WASM_IL_WORKLIST (CompileWorklist), and the single round. When this round lowered a box-from-id site, the
-    /// boxable value types of the reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not
-    /// constructed are constructed by lowering, in a stable order: the next round reaches with them as seeds (SeedNext's
-    /// _seedTypes, the worklist's and the solve rounds' seed types, which are lowering's constructed types the solve did not
-    /// have), and another round is asked for (Solver.RequestRound). Both sets only grow, so it ends. With no round after this
-    /// one (the single round, a final solve round) lowering's construction alone covers them: dispatch and destroy are made
-    /// from the constructed types after lowering; a type that declares virtual methods of its own is the gap error there instead
+    /// <summary>B11d's round step (coord/shift-5 233910), after lowering: in Reach (the single compile with no facts) and in
+    /// CompileDataflow after LowerPhase. When this lowering lowered a box-from-id site, the boxable value types of the
+    /// reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not constructed are constructed by
+    /// lowering, in a stable order; CompileDataflow roots them (BoxFromIdSeeds) and resumes the engine, so the next lowering
+    /// reaches them as constructed, and the request (Solver.RequestRound) stands until then. Both sets only grow, so it ends.
+    /// With no facts (IL2WASM_NO_SCCP) lowering's construction alone covers them: dispatch and destroy are made from the
+    /// constructed types after lowering; with no resume left, a type that declares virtual methods of its own is the gap error instead
     /// (the memory analyses' callee lists are the solve's, coord/shift-5 004433). What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
     void BoxFromIdRound()
     {
@@ -576,10 +574,9 @@ public sealed partial class IlCompiler
             if (Il2Wasm.IL.Memory.Solver.IsBoxableFromId(t) && !_constructed.Contains(t) && Il2Wasm.IL.Memory.Solver.BoxFromIdSeedable(t)) missing.Add(t);
         if (missing.Count == 0) return;
         missing.Sort((a, b) => string.CompareOrdinal(Il2Wasm.IL.Memory.StableKey.Of(a), Il2Wasm.IL.Memory.StableKey.Of(b)));
-        // (a round after this one: the default rounds and the worklist's, IL2WASM_IL_SOLVE_ROUNDS' round 0; not the single round,
-        // nor a whole round of the solve rounds after their fixed point. On the dataflow path, a resume left (CompileDataflow sets
-        // _resumeLeft before LowerPhase): the engine resumes from the types constructed here, design-lead-5 005930)
-        bool roundAfter = _resumeLeft ?? (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && !(s_solveRounds && _round > 0));
+        // (a resume after this lowering: CompileDataflow sets _resumeLeft before LowerPhase, and the engine resumes from the types
+        // constructed here, design-lead-5 005930; the single compile with no facts has none)
+        bool roundAfter = _resumeLeft ?? false;
         foreach (var t in missing)
         {
             // (no round after this one: the memory analyses' callee lists for a Top receiver are the solve's, which never saw t, so
@@ -599,7 +596,7 @@ public sealed partial class IlCompiler
         // (on the dataflow path the request is satisfied by the engine's resume: the next lowering is a fresh compiler whose solver
         // never saw it; if no resume follows, CheckEncodable raises B11d's error)
         if (roundAfter)
-            _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (raise IL2WASM_IL_ROUNDS)");
+            _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (the engine's resumes ran out)");
     }
 
     /// <summary>The type declares a virtual method of its own: an override, or a method that implements an interface's.</summary>

@@ -16,7 +16,7 @@ public sealed partial class IlCompiler : IDataflowHost
     ProgramFacts IDataflowHost.ProgramFacts => Facts;
     TypeSystemContext IDataflowHost.TypeSystem => _ctx;
 
-    /// <summary>The compile-time run of a static constructor, as the worklist took it (Lower/Worklist.cs TryPreinit): null when
+    /// <summary>The compile-time run of a static constructor, as the worklist took it (the removed Lower/Worklist.cs TryPreinit, E5 step B): null when
     /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object that is not a preallocated one (E4c).</summary>
     PreinitStatics? IDataflowHost.Preinit(MetadataType mt)
     {

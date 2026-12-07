@@ -27,7 +27,7 @@ namespace Il2Wasm.IL.Lower;
 // any other failure. That method is then lowered again serially in its place (re-imported and re-planned: import is
 // deterministic), after the logs before it and before the logs after it. Each such case is counted (IL2WASM_WAVE_STATS=1).
 //
-// On only with IL2WASM_PARALLEL (more than one worker), on the dataflow engine's path (IL2WASM_NO_DATAFLOW=1 keeps the loop),
+// On only with IL2WASM_PARALLEL (more than one worker), on the dataflow engine (the only path since E5 step B),
 // and never in the measuring modes that read the emitting thread (IL2WASM_COUNT_RC, IL2WASM_STATS, the rcstats mode).
 // IL2WASM_NO_PARALLEL_LOWERING=1: the serial loop. The test of the shift: every suite's module byte-identical with and
 // without IL2WASM_PARALLEL (docs/STATUS.md's testing cases).

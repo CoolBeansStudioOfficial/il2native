@@ -188,47 +188,9 @@ public sealed partial class IlCompiler
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Wasm.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
-        // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
-        // before proved of it, until nothing more is proved; the last round's module is the one encoded)
-        // (the dataflow engine, the default: the program to its fixed point, lowered once; IL2WASM_NO_DATAFLOW=1: the rounds below)
+        // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow, SHIFT-6.md), lowered once from its facts)
         if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
-        if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
-            return CompileSolveRounds(entry);
-        if (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
-        {
-            int rounds = Il2Wasm.IL.Reach.RoundFacts.Rounds;
-            // (the memory passes that only shape the encoded module run in its round alone, PlanContext.FinalRound:
-            // the last round by the cap, or the one more round run after the facts are stable)
-            bool gate = Il2Wasm.IL.Memory.Pipeline.Planned;
-            // (every round, round 0 included, is a compiler of its own, held only by the holder: a round's compiler,
-            // module, bodies and solution are let go before the next round reaches, so one round is held at a time.
-            // The rounds run in methods of their own, so that no slot of this frame keeps an old round; a round's
-            // main function is the round's own field, for the same reason: its code reaches its compiler)
-            var h = new RoundHolder();
-            FirstRound(h, entry, !gate);
-            // (the cap's last round can still need another (Solver.NeedsAnotherRound: lowering imported late what its
-            // solve did not cover, which the next round is seeded with): up to ExtraRounds more are made then, each
-            // one encodable; past them it is the error CheckEncodable gives)
-            for (int r = 1; r < rounds || h.C!._solver?.NeedsAnotherRound == true && r < rounds + ExtraRounds; r++)
-            {
-                bool stable = NextRound(h, entry, r, !gate || r >= rounds - 1);
-                if (stable)
-                {
-                    // (stable before the cap with the gate on: one more round from the same facts, the encoded one)
-                    if (!h.C!.FinalRound)
-                    {
-                        LastRound(h, entry, r + 1);
-                        // (the encoded round can lower what no round reached (a made type's constructor thunk), and import it late: the solve did not
-                        // cover it, so another encoded round is made from it, up to ExtraRounds, as for the cap's last round: Solver.NeedsAnotherRound)
-                        for (int extra = 2; h.C!._solver?.NeedsAnotherRound == true && extra <= ExtraRounds + 1; extra++) LastRound(h, entry, r + extra);
-                    }
-                    break;
-                }
-            }
-            // (the imports kept across the rounds are not read again: the encoded round's go before it is encoded)
-            Facts.Cache = null;
-            return EmitRound(h);
-        }
+        // (without the engine (IL2WASM_NO_SCCP: no facts at all) the program is reached and lowered once, with no facts)
         var only = Reach(entry);
         _solver?.CheckEncodable();
         var one = Emit(only);
@@ -275,16 +237,8 @@ public sealed partial class IlCompiler
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
 
-    // (the dataflow engine is the default (SHIFT-6.md 4.1 step 4, E5 step A); IL2WASM_NO_DATAFLOW=1 keeps the round loop, the
-    // baseline the testing step compares against (lead 004008). IL2WASM_DATAFLOW=1 is still accepted and changes nothing.)
-    static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_NO_DATAFLOW") != "1";
 
-    /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
-    const int ExtraRounds = 4;
-
-    /// <summary>The round being compiled (IlCompiler.Compile's rounds) and the round before's facts.</summary>
-    sealed class RoundHolder { public IlCompiler? C; public Il2Wasm.IL.Reach.RoundFacts? Facts; }
-    /// <summary>A round's main function (the round's own, so that the driver holds no function of an old round).</summary>
+    /// <summary>The main function of the compiler that lowers (its own, so that the driver holds no function of another).</summary>
     WasmFunction? _main;
 
     IlCompiler FreshRound(int r, bool final)
@@ -298,179 +252,8 @@ public sealed partial class IlCompiler
         return x;
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void FirstRound(RoundHolder h, MethodDesc? entry, bool final)
-    {
-        var c = h.C = FreshRound(0, final);
-        c._main = c.Reach(entry);
-        // (round 0's warnings are reported with the encoded round's, as when this compiler ran round 0 itself)
-        Diagnostics.AddRange(c.Diagnostics);
-        h.Facts = c.Facts.Close(c.SlotImplementations(), c._constructedOrder);
-    }
-
-    /// <summary>The next round's compiler from the round held (its seeds), which is let go.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    int Advance(RoundHolder h, int r, bool final)
-    {
-        var next = FreshRound(r, final);
-        next.Facts.Previous = h.Facts;
-        h.C!.SeedNext(next);
-        int before = h.C._functions.Count;
-        h.C = next;
-        return before;
-    }
-
-    /// <summary>Round r over the round before's facts; true when its facts are the same (stable).</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    bool NextRound(RoundHolder h, MethodDesc? entry, int r, bool final)
-    {
-        int before = Advance(h, r, final);
-        var next = h.C!;
-        var facts = h.Facts!;
-        next._main = next.Reach(entry);
-        var nf = next.Facts.Close(next.SlotImplementations(), next._constructedOrder);
-        // (stable: the same facts, or the same reach and as many facts of each kind; an argument's value can
-        // change between rounds without changing what is reached, and every round's facts are sound)
-        bool stable = nf.SameAs(facts) || next._functions.Count == before && nf.ToString() == facts.ToString();
-        // (a round whose solve turned out too optimistic, Solver.NeedsAnotherRound, is never the last)
-        if (next._solver?.NeedsAnotherRound == true) stable = false;
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: at {PhaseLog.Stamp} s, {next._functions.Count} methods, {nf}{(stable ? " (stable)" : "")}{CacheText()}");
-        h.Facts = nf;
-        return stable;
-    }
-
-    /// <summary>The one more round after the facts are stable, from the same facts: the encoded one.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void LastRound(RoundHolder h, MethodDesc? entry, int r)
-    {
-        Advance(h, r, true);
-        var last = h.C!;
-        last._main = last.Reach(entry);
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"round {r}: at {PhaseLog.Stamp} s, {last._functions.Count} methods (final, after stable)");
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    byte[] EmitRound(RoundHolder h)
-    {
-        var c = h.C!;
-        c.WriteLinkSites();
-        h.C = null; h.Facts = null;
-        c._solver?.CheckEncodable();
-        var bytes = c.Emit(c._main);
-        Diagnostics.AddRange(c.Diagnostics);
-        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
-        if (KeepLowerer) Lowerer = c;
-        return bytes;
-    }
-
     int _round;
 
-    /// <summary>IL2WASM_IL_SOLVE_ROUNDS=1 (MEMORY-IR 3.4, phase 2): round 0 is a whole round (reach, solve, lower), the
-    /// rounds after it reach and solve only, to the facts' fixed point, and one more whole round from those facts is
-    /// the one encoded. A solve-only round's facts are every reached method's summary merged (a superset of the
-    /// lowered ones), with what only lowering sees taken from round 0: the methods lowering marked indirect, the
-    /// methods it imported late and the types it constructed (seeds of every later round). Each round reaches a subset
-    /// of round 0's program, so round 0's marks stay sound for all of them. IL2WASM_IL_ROUNDS is the safety bound,
-    /// reported when it is hit.</summary>
-    static readonly int s_solveRoundsMode = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IL_SOLVE_ROUNDS"), out var sr) ? sr : 0;
-    static readonly bool s_solveRounds = s_solveRoundsMode is 1 or 2;
-    /// <summary>The solve-only rounds' safety bound when IL2WASM_IL_ROUNDS is not set.</summary>
-    const int SolveRoundsBound = 64;
-
-    byte[] CompileSolveRounds(MethodDesc? entry)
-    {
-        bool trace = Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
-        int bound = Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS") is { Length: > 0 } ? Il2Wasm.IL.Reach.RoundFacts.Rounds : SolveRoundsBound;
-        FinalRound = !Il2Wasm.IL.Memory.Pipeline.Planned;
-        Reach(entry);
-        var facts = Facts.Close(SlotImplementations(), _constructedOrder);
-        var indirect0 = facts.Indirect.ToList();
-        var seedMethods = _solver!.LateMethods.Distinct().ToList();
-        var seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
-        if (trace) Console.Error.WriteLine($"round 0: {_functions.Count} methods, {facts}");
-        _solver = null; Solution = null;
-        IlCompiler Fresh(int r, bool final)
-        {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
-            CarryOver(x);
-            x.Facts.Previous = facts;
-            x.Facts.Cache = Facts.Cache;
-            x.Facts.Pure.ShareWith(Facts.Pure);
-            x._seedMethods = seedMethods; x._seedTypes = seedTypes;
-            return x;
-        }
-        int round = 1;
-        bool fixedPoint = false;
-        // (IL2WASM_IL_SOLVE_ROUNDS=2, the hybrid: after the solve-only fixed point a whole round, lowered, gives the
-        // lowering-only facts again for what is reached now: the seeds it still lowered and imported, its indirect
-        // marks, its constructed types. When its own facts are the fixed point's, it is the round encoded; else the
-        // solve-only rounds go on from them)
-        bool hybrid = s_solveRoundsMode == 2;
-        IlCompiler? last = null;
-        WasmFunction? main = null;
-        for (int whole = 0; ; whole++)
-        {
-            fixedPoint = false;
-            for (; round < bound; round++)
-            {
-                var s = Fresh(round, false);
-                s.ReachPhase(entry);
-                s.SolvePhase();
-                var sol = s.Solution!;
-                foreach (var m in sol.Methods.Items) if (sol.Summary(m) is { } sum) s.Facts.Merge(sum);
-                foreach (var m in indirect0) s.Facts.MarkIndirect(m);
-                var impls = new Dictionary<MethodDesc, MethodDesc[]>();
-                foreach (var slot in sol.Slots) impls[slot] = sol.Targets(slot).ToArray();
-                var nf = s.Facts.Close(impls, sol.Constructed);
-                bool same = nf.SameAs(facts) && FieldsText(nf) == FieldsText(facts);
-                if (trace) Console.Error.WriteLine($"round {round} (solve only): {sol.Methods.Count} methods, {nf}{(same ? " (fixed point)" : "")}{CacheText()}");
-                facts = nf;
-                if (same) { fixedPoint = true; break; }
-            }
-            if (!fixedPoint) Warn(DiagnosticIds.RoundsBound, $"rounds: the solve-only rounds stopped at their bound of {bound} before the facts' fixed point");
-            round++;
-            last = Fresh(round, true);
-            bool canonBefore = s_canonKnown;
-            int fatBefore = FatSigCount, rdBefore = RdOwnerCount;
-            main = last.Reach(entry);
-            // (shared canonical code found to be wanted while this round lowered: its early code was written without it, so the round is made again)
-            if (s_canonKnown && !canonBefore || FatSigCount != fatBefore || RdOwnerCount != rdBefore) { round++; last = Fresh(round, true); main = last.Reach(entry); }
-            if (!hybrid || !fixedPoint || whole >= MaxWholeRounds) break;
-            var wf = last.Facts.Close(last.SlotImplementations(), last._constructedOrder);
-            bool settled = wf.SameAs(facts) && FieldsText(wf) == FieldsText(facts);
-            if (trace) Console.Error.WriteLine($"round {round} (whole): {last._functions.Count} methods, {wf}{(settled ? " (settled)" : "")}{CacheText()}");
-            if (settled) break;
-            // (the next solve-only rounds start from this whole round's facts and lowering-only marks)
-            indirect0 = wf.Indirect.ToList();
-            seedMethods = (seedMethods).Where(last._solver!.WasLowered).Concat(last._solver.LateMethods).Distinct().ToList();
-            seedTypes = last._constructedOrder.Where(t => !last._solver.IsConstructed(t)).ToList();
-            facts = wf;
-            round++;
-        }
-        if (trace) Console.Error.WriteLine($"round {round} (encoded): {last!._functions.Count} methods");
-        var bytes = last.Emit(main!);
-        Diagnostics.AddRange(last.Diagnostics);
-        FinalTypes = last.FinalTypeMap();
-        SourceMap = last.SourceMap;
-        FinalEscape = last._escape;
-        return bytes;
-    }
-
-    /// <summary>The hybrid's bound on whole rounds after the first (IL2WASM_IL_SOLVE_ROUNDS=2).</summary>
-    const int MaxWholeRounds = 8;
-
-    /// <summary>The import cache's counts so far, for the rounds' trace (and resets them).</summary>
-    string CacheText()
-    {
-        if (Facts.Cache is not { } k) return "";
-        var t = $"; dispatch pairs {ImplCalls}, kept {ImplHits}, none {ImplNull}; imports kept {k.Hits}, made {k.Misses}; pure calls: memo {Il2Wasm.IL.Reach.PureCalls.MemoHits}, local {Il2Wasm.IL.Reach.PureCalls.LocalHits}, run {Il2Wasm.IL.Reach.PureCalls.Runs} ({Il2Wasm.IL.Reach.PureCalls.TaintedRuns} tainted)"; Il2Wasm.IL.Reach.PureCalls.MemoHits = Il2Wasm.IL.Reach.PureCalls.LocalHits = Il2Wasm.IL.Reach.PureCalls.Runs = Il2Wasm.IL.Reach.PureCalls.TaintedRuns = 0; ImplCalls = ImplHits = ImplNull = 0;
-        k.Hits = 0; k.Misses = 0;
-        return t;
-    }
-
-    /// <summary>A round's field values as text in a fixed order (the fingerprint of RoundFacts leaves them out).</summary>
-    static string FieldsText(Il2Wasm.IL.Reach.RoundFacts f) =>
-        string.Join("\n", f.Fields.Select(kv => kv.Key + "=" + kv.Value).OrderBy(x => x, StringComparer.Ordinal));
     /// <summary>This round's module is the one encoded (PlanContext.FinalRound; true without rounds).</summary>
     internal bool FinalRound = true;
     readonly List<string> _nativePaths = [];
@@ -654,7 +437,6 @@ public sealed partial class IlCompiler
         PhaseLog.Mark($"r{_round} lower");
         return main;
     }
-
 
     byte[] Emit(WasmFunction? main)
     {
