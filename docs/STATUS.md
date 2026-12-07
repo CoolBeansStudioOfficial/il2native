@@ -160,8 +160,10 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   cast memo lock-free), then an OutOfMemoryException at the 8 GB heap cap after round 2's signatures. Next: lowering's
   round-1 reach over the engine's imports, the groups, the memory.
   Next: the remaining profile (Sccp in imports, re-imports: imports run about twice the methods marked), then lowering.
-  The engine's executor seam (SHIFT-6.md 3.7) is wired (2026-12-07): a batch's imports run on ParallelImportExecutor's threads, one
-  per core up to 8 (IL2WASM_ENGINE_WORKERS=n, IL2WASM_NO_ENGINE_WORKERS=1: serial), their results applied in node-id order. The
+  The engine's executor seam (SHIFT-6.md 3.7) is wired (2026-12-07) but OFF by default: IL2WASM_ENGINE_WORKERS=n runs a batch's imports
+  on ParallelImportExecutor's threads, their results applied in node-id order. On by default (eeb582dd, 42dd4f25) ci failed
+  scattered programs: imports are not thread-safe (f125 a collection changed concurrently, f208 an invalid module, f197/f504/f547
+  wrong output). Finding those races is step 3 work. The
   self-compile's engine: 53 s serial, 31.8 s on 4 workers, 28 s on 12, the same 146,148 marked nodes; 13 suite programs
   byte-identical. What stays serial in a batch (registering reads, replaying sink calls, the other nodes) is about 20 s. Lowering's
   reach (Solver.Reach) imports its queue on the same threads and takes each in its turn (IL2WASM_NO_REACH_WORKERS=1: one at a

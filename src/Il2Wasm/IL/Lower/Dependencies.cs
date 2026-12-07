@@ -591,11 +591,12 @@ public sealed partial class IlCompiler
     static readonly object s_requireLogLock = new();
 
     /// <summary>The engine's import executor (one per process: its threads are kept for the next compile): IL2WASM_ENGINE_WORKERS=n
-    /// workers, by default one per core up to 8; IL2WASM_NO_ENGINE_WORKERS=1 or one core: serial (null).</summary>
+    /// workers (0 or unset: serial, null). Off by default: ci on 42dd4f25 found imports that are not thread-safe (f125: a
+    /// collection changed concurrently; f208: an invalid module; wrong output in f197, f504 and others).</summary>
     static Il2Wasm.IL.Reach.Dataflow.IImportExecutor? EngineExecutor()
     {
         if (Environment.GetEnvironmentVariable("IL2WASM_NO_ENGINE_WORKERS") == "1") return null;
-        int n = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_ENGINE_WORKERS"), out int w) && w > 0 ? w : Math.Min(Environment.ProcessorCount, 8);
+        int n = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_ENGINE_WORKERS"), out int w) && w > 0 ? w : 0;
         if (n < 2) return null;
         lock (s_requireLogLock)
         {

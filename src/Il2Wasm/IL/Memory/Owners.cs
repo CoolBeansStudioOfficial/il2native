@@ -1497,7 +1497,7 @@ internal sealed class BodyFlow
         foreach (var t in callees)
         {
             var mo = Callee(t);
-            if (mo == null || JoinedWild(mo)) continue;
+            if (mo == null) continue; // (the stored parameters are no writes: a callee's Writes joined whole leave them, c230)
             if (param < 32 && (mo.StoredParams & (1u << param)) != 0) { stored = true; unknown |= (mo.StoresUnknown & (1u << param)) != 0; if (param < mo.ParamKeys.Length) keys = S.Pool.Join(keys, mo.ParamKeys[param]); }
             else if (param >= 32) { stored = true; unknown = true; }
         }
