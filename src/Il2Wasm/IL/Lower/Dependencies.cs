@@ -457,6 +457,7 @@ public sealed partial class IlCompiler
                 ReportMisses(c, entry);
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
+                if (KeepLowerer) Lowerer = c;
                 if (trace) Report($"lowered after {resume} resumes, {c._functions.Count} functions");
                 // (IL2WASM_DATAFLOW_READS=text: each node whose name contains text, its arguments' cells and its last reads, as MethodSource.Probe)
                 if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_READS") is { Length: > 0 } rt)

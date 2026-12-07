@@ -23,7 +23,7 @@ namespace Il2Wasm.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 3;
+    public const byte Version = 4;
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;
@@ -41,7 +41,7 @@ internal sealed class ImportCodec
     /// these with the types' declared instance fields.</summary>
     public static readonly IReadOnlyDictionary<Type, string[]> Covered = new Dictionary<Type, string[]>
     {
-        [typeof(ImportFacts)] = ["BranchTo", "Calls", "Objects"],
+        [typeof(ImportFacts)] = ["BranchTo", "Calls", "Objects", "FormatArgs", "Casts", "Sites", "Receivers"],
         [typeof(MethodSummary)] =
         [
             "Method", "Direct", "ArgMeets", "FieldStores", "Return", "StaticsWritten", "TypeObjects", "FunctionPointers",
@@ -49,7 +49,7 @@ internal sealed class ImportCodec
             "AttributeQueryUnknownType", "MarshalTargets", "MarshalUnknown", "Flow", "Aliased", "AliasedPairs", "Calls", "CallTargets",
             "Slots", "SlotCalls", "Constructs", "Initializes", "Stores", "WildStores", "CallsUnknown", "Intrinsics", "IntrinsicsByAddress",
             "MayThrow", "MayReturn", "ObservesLifetime", "StaticsRead", "Delegates", "DelegateInvokes", "CallsIndirect",
-            "_unaddressed", "ReturnsRead", "OutWrites", "ReturnReadPath",
+            "_unaddressed", "ReturnsRead", "OutWrites", "ReturnReadPath", "EmitTypes", "ReplacedCalls", "ReplacedSlots",
         ],
         [typeof(Il2Wasm.IL.Memory.Plan.OutWrite)] = ["Param", "Direct", "Callee", "CalleeParam"],
         [typeof(FlowFacts)] = ["Edges", "Sinks", "NamedTypes", "Makes"],
@@ -144,6 +144,18 @@ internal sealed class ImportCodec
             Mark(ref w, "ImportFacts.Objects");
             w.Count(facts.Objects.Count);
             foreach (var (k, o) in facts.Objects) { w.S32(k); Obj(ref w, o); }
+            Mark(ref w, "ImportFacts.FormatArgs");
+            w.Count(facts.FormatArgs.Count);
+            foreach (var (k, vs) in facts.FormatArgs) { w.S32(k); w.Count(vs.Length); foreach (var v in vs) V(ref w, v); }
+            Mark(ref w, "ImportFacts.Casts");
+            w.Count(facts.Casts.Count);
+            foreach (var k in facts.Casts) w.S32(k);
+            Mark(ref w, "ImportFacts.Sites");
+            w.Count(facts.Sites.Count);
+            foreach (var (slot, args) in facts.Sites) { M(ref w, slot); w.Count(args.Length); foreach (var v in args) V(ref w, v); }
+            Mark(ref w, "ImportFacts.Receivers");
+            w.Count(facts.Receivers.Count);
+            foreach (var (m, v) in facts.Receivers) { M(ref w, m); V(ref w, v); }
         }
         Summary(ref w, s);
     }
@@ -157,6 +169,10 @@ internal sealed class ImportCodec
             for (int i = 0, n = r.Count(2); i < n; i++) facts.BranchTo.Add(r.S32(), r.S32());
             for (int i = 0, n = r.Count(3); i < n; i++) { int k = r.S32(); var kind = (VK)r.Byte(); facts.Calls.Add(k, (kind, r.S64())); }
             for (int i = 0, n = r.Count(2); i < n; i++) { int k = r.S32(); facts.Objects.Add(k, ReadObj(ref r) ?? throw new CacheFormatException("null object")); }
+            for (int i = 0, n = r.Count(2); i < n; i++) { int k = r.S32(); facts.FormatArgs.Add(k, ReadVals(ref r)); }
+            for (int i = 0, n = r.Count(1); i < n; i++) facts.Casts.Add(r.S32());
+            for (int i = 0, n = r.Count(2); i < n; i++) { var slot = _s.ReadMethod(ref r); facts.Sites.Add((slot, ReadVals(ref r))); }
+            for (int i = 0, n = r.Count(2); i < n; i++) { var m = _s.ReadMethod(ref r); facts.Receivers.Add((m, ReadV(ref r))); }
         }
         return (facts, ReadSummary(ref r));
     }
@@ -232,6 +248,9 @@ internal sealed class ImportCodec
             w.Count(rp.Steps.Length); foreach (var f in rp.Steps) F(ref w, f);
             w.Count(rp.Via.Length); foreach (var v in rp.Via) M(ref w, v);
         }
+        Mark(ref w, "MethodSummary.EmitTypes"); Types(ref w, s.EmitTypes);
+        Mark(ref w, "MethodSummary.ReplacedCalls"); Methods(ref w, s.ReplacedCalls);
+        Mark(ref w, "MethodSummary.ReplacedSlots"); Methods(ref w, s.ReplacedSlots);
         Mark(ref w, "end");
     }
 
@@ -297,6 +316,9 @@ internal sealed class ImportCodec
             for (int i = 0; i < via.Length; i++) via[i] = _s.ReadMethod(ref r);
             s.ReturnReadPath = (arg, steps, via);
         }
+        ReadTypes(ref r, s.EmitTypes);
+        ReadMethods(ref r, s.ReplacedCalls);
+        ReadMethods(ref r, s.ReplacedSlots);
         return s;
     }
 
@@ -311,6 +333,13 @@ internal sealed class ImportCodec
     static extern Val NewVal(Val.S s, long v, TypeDesc? t, long hi, object? obj);
 
     void V(ref CacheWriter w, Val v) { w.Byte((byte)v.State); w.S64(v.V); w.S64(v.Hi); TN(ref w, v.Type); Obj(ref w, v.Obj); }
+
+    Val[] ReadVals(ref CacheReader r)
+    {
+        var vs = new Val[r.Count(4)];
+        for (int j = 0; j < vs.Length; j++) vs[j] = ReadV(ref r);
+        return vs;
+    }
 
     Val ReadV(ref CacheReader r)
     {

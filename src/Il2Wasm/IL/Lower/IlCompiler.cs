@@ -88,6 +88,10 @@ public sealed partial class IlCompiler
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
+    /// <summary>Tests only: keep the compiler that lowered the module (<see cref="Lowerer"/>; off, it is dropped with its memory).</summary>
+    public bool KeepLowerer { get; set; }
+    /// <summary>The compiler that lowered the module when <see cref="KeepLowerer"/> was set (each round or resume lowers in a fresh one).</summary>
+    public IlCompiler? Lowerer { get; private set; }
     /// <summary>The last round's thread escape (the tests ask which types may be shared); null when unsolved.</summary>
     public Il2Wasm.IL.Memory.ThreadEscape? FinalEscape { get; private set; }
     /// <summary>Keep the last round's thread escape for FinalEscape (it holds the round's solution until the compiler goes).</summary>
@@ -357,6 +361,7 @@ public sealed partial class IlCompiler
         var bytes = c.Emit(c._main);
         Diagnostics.AddRange(c.Diagnostics);
         FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
+        if (KeepLowerer) Lowerer = c;
         return bytes;
     }
 

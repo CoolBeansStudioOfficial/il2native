@@ -103,13 +103,15 @@ static class CacheChecks
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
-        var comp = new IlCompiler(ctx);
+        var comp = new IlCompiler(ctx) { KeepLowerer = true };
         if (File.Exists(Path.Combine(fw, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2wasm.natives.txt"));
         var sw = Stopwatch.StartNew();
         comp.Compile(ctx.Load(name).EntryPoint!);
         c.Info($"{name}: compiled in {sw.ElapsedMilliseconds} ms (one round)");
-        Symbols(c, ctx, comp, symbolsId);
-        Bodies(c, ctx, comp, bodiesId);
+        // (the module is lowered by a fresh compiler per round or resume: its symbols and bodies are that one's)
+        var lowerer = comp.Lowerer ?? comp;
+        Symbols(c, ctx, lowerer, symbolsId);
+        Bodies(c, ctx, lowerer, bodiesId);
     }
 
     /// <summary>Runs checks in a child process (this binary, in child mode) and reports its results as this run's.</summary>
