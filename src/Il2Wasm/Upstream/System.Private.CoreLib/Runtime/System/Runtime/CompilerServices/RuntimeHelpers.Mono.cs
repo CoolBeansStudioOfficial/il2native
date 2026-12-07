@@ -263,6 +263,13 @@ namespace System.Runtime.CompilerServices
             // (a reference type: the word at target is the reference, read as Box reads it, through the ref, so the type sets
             // see the ref's keys and not a reference made from a loaded int: B11a)
             if ((Il2Wasm.Runtime.TypeInfo.Flags(id) & 1) == 0) return Unsafe.As<byte, object>(ref target);
+            return InternalBoxValue(id, addr);
+        }
+
+        // il2wasm: a box of the value of value type `id` at addr (InternalBox's value branch; BoxValueType's whole box). The type
+        // sets' rule 4 (Memory/LeafTop.cs) takes its result as a leaf box: a struct with references or a Nullable throws here.
+        private static object InternalBoxValue(int id, int addr)
+        {
             if ((Il2Wasm.Runtime.TypeInfo.Flags2(id) & 1) != 0 || (Il2Wasm.Runtime.TypeInfo.Flags2(id) & 4) != 0 && Il2Wasm.Runtime.TypeInfo.Name(id) == "Nullable`1")
                 throw Il2Wasm.Runtime.TypeInfo.NotYet("RuntimeHelpers.Box of a struct with references or of a Nullable");
             int size = Il2Wasm.Runtime.TypeInfo.Size(id), off = Il2Wasm.Runtime.TypeInfo.BoxOffset(id);
@@ -281,6 +288,19 @@ namespace System.Runtime.CompilerServices
         /// <exception cref="ArgumentException">The specified type cannot have a boxed instance of itself created.</exception>
         /// <exception cref="NotSupportedException">The passed in type is a by-ref-like type.</exception>
         /// <remarks>This returns an object that is equivalent to executing the IL box instruction with the provided target address and type.</remarks>
+        // il2wasm (B11b): Box for a caller that only boxes a value type's data, an enum's (Enum.InternalBoxEnum) or a value
+        // type's copy (RuntimeType.AllocateValueType): the value branch alone (a manifest edit makes them call it). Box's checks
+        // cannot fail for them (a constructed value type, not by-ref-like, and a non-null ref), and its reference branch never runs.
+        internal static unsafe object BoxValueType(ref byte target, RuntimeTypeHandle type)
+        {
+            RuntimeType rtType = (RuntimeType)Type.GetTypeFromHandle(type)!;
+            int id = Il2Wasm.Runtime.TypeInfo.Id(new QCallTypeHandle(ref rtType));
+            // (InternalBox's own test of the value-type flag, asserted as AllocateValueType asserts IsValueType; InternalBoxValue
+            // keeps InternalBox's checks exactly: the same NotYet for a struct with references or a Nullable)
+            System.Diagnostics.Debug.Assert((Il2Wasm.Runtime.TypeInfo.Flags(id) & 1) != 0);
+            return InternalBoxValue(id, (int)Unsafe.AsPointer(ref target));
+        }
+
         public static object? Box(ref byte target, RuntimeTypeHandle type)
         {
             if (type.Value is 0)

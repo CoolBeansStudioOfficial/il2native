@@ -439,6 +439,17 @@ public sealed class Engine
         return live;
     }
 
+    /// <summary>The live part of the graph: the roots' edges, then each live node's last dependencies in id order (a conditional one
+    /// once its condition is live too), each with its reason.</summary>
+    internal IEnumerable<(int From, int To, string Reason)> LiveEdges(HashSet<int> live)
+    {
+        foreach (var (r, why) in _roots) yield return (-1, IdOf(r), why);
+        for (int i = 0; i < _nodes.Count; i++)
+            if (live.Contains(i) && _lastDeps.TryGetValue(i, out var deps))
+                foreach (var (t, c, why) in deps)
+                    if (c == null || live.Contains(IdOf(c))) yield return (i, IdOf(t), why);
+    }
+
     /// <summary>The graph as the fixed point leaves it: the roots' edges, then each node's last dependencies in id order (a
     /// conditional one once its condition is marked), each with its reason.</summary>
     internal IEnumerable<(int From, int To, string Reason)> LastEdges()

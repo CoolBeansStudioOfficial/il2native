@@ -282,9 +282,10 @@ public sealed partial class IlCompiler
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
-        // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when lowering imported it late
-        // (_externalSeeds), as a round's late seeds are; the others are rooted after it only when it did not find them itself, so
-        // that the methods the IR reaches are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.
+        // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when it has a caller the reach
+        // doesn't see (_externalSeeds: lowering's late imports and plan keys, reflection, lowering's needs, ...), as a round's late
+        // seeds are; the others are rooted after it only when it did not find them itself, so that the methods the IR alone reaches
+        // are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.
         // IL2WASM_NO_SEEDS_AFTER_REACH=1: every seed before the reach)
         bool after = _externalSeeds != null && !s_noSeedsAfterReach;
         if (_seedMethods != null) foreach (var m in _seedMethods) if (!after || _externalSeeds!.Contains(m)) _solver.Root(m);
@@ -302,7 +303,8 @@ public sealed partial class IlCompiler
     }
 
     List<MethodDesc>? _seedMethods;
-    /// <summary>CompileDataflow: the seeds lowering imported late (rooted before the reach); null outside it.</summary>
+    /// <summary>CompileDataflow: the seeds with a caller the solver's reach doesn't see (rooted before the reach, external); null
+    /// outside it.</summary>
     internal HashSet<MethodDesc>? _externalSeeds;
     static readonly bool s_noSeedsAfterReach = Environment.GetEnvironmentVariable("IL2WASM_NO_SEEDS_AFTER_REACH") == "1";
     /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
@@ -1443,6 +1445,7 @@ public sealed partial class IlCompiler
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
+            case "Rt.PreallocatedTypes": e.I32Addr(RtTableAddress); break;
             case "Rt.StaticsEnd": e.I32Addr(new LateAddr(() => _staticsEnd)); break;
             case "Rt.Unreachable": e.Op(WOp.Unreachable); break;
             case "Mem.RefI32": break;
@@ -1954,6 +1957,7 @@ public sealed partial class IlCompiler
         // the preinitialized objects and statics (Preinit/Emit.cs), then the blobs (field data, type tables), then their
         // addresses patched in
         BuildPreinitData();
+        BuildRtEntries(); // (typeof's type objects, RtPrealloc.cs)
         foreach (var b in _blobs)
         {
             Align(Math.Max(1, b.Align));
