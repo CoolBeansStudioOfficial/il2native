@@ -430,7 +430,7 @@ sealed partial class FunctionLowering
         foreach (var n in b.Code)
         {
             // il-runtime: each operation's file and line, from the PDB (DebugInfo.cs)
-            if (n.ILOffset >= 0) { E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); E.CurrentPos = C.NodePosition(n.Inl, _body.Method, n.ILOffset); C.LoweringPos = E.CurrentPos; }
+            if (n.ILOffset >= 0) { E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); E.CurrentPos = C.NodePosition(n.Inl, _body.Method, n.ILOffset); if (!IlCompiler.InWave) C.LoweringPos = E.CurrentPos; }
             if (n.IsTerminator) { EmitTerminator(x, b, n, ctx); return; }
             EmitOp(n);
         }
@@ -1619,7 +1619,7 @@ sealed partial class FunctionLowering
     WasmFunction GuardFallbackChecked(Node n, MethodDesc m, TypeDesc[] tested)
     {
         var f = C.GuardFallback(m, tested);
-        if (f.Type.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Type.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
+        if (!C.IsWaveStandIn(f) && f.Type.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Type.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
         return f;
     }
 

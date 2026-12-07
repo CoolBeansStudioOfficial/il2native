@@ -55,7 +55,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2WASM_MEMSTATS=1: the sites of the links, numbered, for the report of the arena merges (Rt.LinkSite); the compiler
     /// writes them to IL2WASM_LINKSITES (a text file: number, tab, method, the store).</summary>
     readonly List<string> _linkSites = new();
-    internal int LinkSite(string description) { _linkSites.Add(description); return _linkSites.Count; }
+    internal int LinkSite(string description) { WasmModule.SerialOnly("a link site"); _linkSites.Add(description); return _linkSites.Count; }
     internal WasmFunction LinkSiteFn => ArenaRt("LinkSite");
     void WriteLinkSites()
     {
@@ -359,7 +359,7 @@ public sealed partial class IlCompiler
         return r;
     }
 
-    readonly Dictionary<TypeDesc, bool> _linksLeaves = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, bool> _linksLeaves = new(); // (read by F2's wave threads)
 
     /// <summary>A struct some reference of which a copy of it can store into an Inside slot (the struct is in a class's
     /// Inside field, an array's Inside elements, wherever it is copied to): its stores go through arena.link at, leaf

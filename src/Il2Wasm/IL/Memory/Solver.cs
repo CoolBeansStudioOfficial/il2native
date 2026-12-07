@@ -188,6 +188,9 @@ public sealed partial class Solver
 
     /// <summary>The method as reached here, for lowering (once: its body belongs to the lowering from then on), or null
     /// when it was not reached here.</summary>
+    /// <summary>What <see cref="Take"/> would return, without taking it (F2's waves decide whether a method joins one).</summary>
+    public ImportedMethod? Peek(MethodDesc m) => _units.TryGetValue(m, out var u) && u != null && !_taken.Contains(m) ? u : null;
+
     public ImportedMethod? Take(MethodDesc m)
     {
         if (!_units.TryGetValue(m, out var u) || u == null || !_taken.Add(m)) return null;

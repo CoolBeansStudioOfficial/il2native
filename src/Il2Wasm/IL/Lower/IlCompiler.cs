@@ -160,6 +160,7 @@ public sealed partial class IlCompiler
     /// (CoreCalled; design-lead-6, coord/shift-1-parallel 20261206-024633).</summary>
     void CoreIndirect(MethodDesc r)
     {
+        if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.CoreIndirect, r); return; }
         if (_flow == null) Facts.MarkIndirect(r);
         else _coreAsked.Add(r);
     }
@@ -595,7 +596,7 @@ public sealed partial class IlCompiler
         ExportStateParts();
         for (; ; )
         {
-            while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
+            DrainQueue();
             if (!ResolveDispatch()) break;
         }
         // the runtime's whole-program functions
@@ -604,7 +605,7 @@ public sealed partial class IlCompiler
         // the generated parts may reach more code (a destroy reaches FreeObject): compile it too
         for (; ; )
         {
-            while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
+            DrainQueue();
             if (!ResolveDispatch()) break;
         }
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
@@ -613,7 +614,7 @@ public sealed partial class IlCompiler
         while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
-                while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
+                DrainQueue();
                 _compiling = null;
                 if (!ResolveDispatch()) break;
             }
@@ -639,11 +640,12 @@ public sealed partial class IlCompiler
             var fe = new Emitter(ff); fe.Get(0); fe.Call(FunctionFor(nfree));
             for (; ; )
             {
-                while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
+                DrainQueue();
                 _compiling = null;
                 if (!ResolveDispatch()) break;
             }
         }
+        EndWaves(); // (F2: ParallelLowering.cs)
         PhaseLog.Mark($"r{_round} lower");
         return main;
     }
@@ -744,6 +746,7 @@ public sealed partial class IlCompiler
 
     internal WasmFunction FunctionFor(MethodDesc m)
     {
+        if (Wave is { } wave) return wave.Function(m); // (F2: a wave's request, replayed in queue order: ParallelLowering.cs)
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (_flow != null) CoreCalled(m);
@@ -827,6 +830,7 @@ public sealed partial class IlCompiler
     /// from a fresh import of the method, planned for that entry.</summary>
     internal WasmFunction VariantFor(MethodDesc m, Il2Wasm.IL.Memory.Variant v)
     {
+        if (Wave is { } wave) return wave.Variant(m, v);
         if (v.Kind == Il2Wasm.IL.Memory.VariantKind.Entry) return FunctionFor(m);
         NoteAsker(m);
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
@@ -1028,6 +1032,7 @@ public sealed partial class IlCompiler
     internal int TypeId(TypeDesc t)
     {
         if (_typeIds.TryGetValue(t, out int id)) return id;
+        if (Wave is { } wave) return wave.TypeId(t);
         id = _types.Count;
         _typeIds[t] = id;
         _types.Add(t);
@@ -1042,6 +1047,7 @@ public sealed partial class IlCompiler
     /// <summary>A type whose objects the program makes (dispatch and destroy cover these).</summary>
     internal void Constructed(TypeDesc t)
     {
+        if (Wave is { } wave) { wave.Constructed(t); return; }
         TypeId(t);
         Needs.Type(t, _compiling);
         Require(new Il2Wasm.IL.Reach.Dataflow.ConstructedNode(t), "constructed");
@@ -1065,6 +1071,7 @@ public sealed partial class IlCompiler
     internal WasmFunction DispatchFor(MethodDesc slot)
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
+        if (Wave is { } wave) return wave.Dispatch(slot);
         // (an instantiated generic virtual slot is the engine's GvmUseNode, as MethodSource declares it)
         Require(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Wasm.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Wasm.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
@@ -1084,6 +1091,7 @@ public sealed partial class IlCompiler
     {
         var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
         if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
+        if (Wave is { } wave) return wave.GuardFallback(slot, tested);
         DispatchFor(slot);
         var f = Module.AddFunction("guard fallback " + slot, Sig(slot));
         _guardFallbacks[key] = (f, slot, tested.ToHashSet());
@@ -1267,6 +1275,7 @@ public sealed partial class IlCompiler
         NoteStaticOwner(owner);
         if (!_staticBlockAt.TryGetValue((owner, kind), out int i))
         {
+            WasmModule.SerialOnly("a static block");
             var dt = (DefType)owner;
             int size = kind switch
             {
@@ -1295,6 +1304,7 @@ public sealed partial class IlCompiler
         if (f.HasRva) return FieldData(f);
         // (one address object per field: Wasm/StaticLoads.cs knows a slot by its object)
         if (_staticAddrs.TryGetValue(f, out var known)) return known;
+        WasmModule.SerialOnly("a static address");
         var block = StaticBlock(f.OwningType, (f.IsThreadStatic ? 2 : 0) + (f.HasGCStaticBase ? 1 : 0));
         int off = f.Offset.AsInt;
         return _staticAddrs[f] = new LateAddr(() => block.Address + off);
@@ -1312,6 +1322,7 @@ public sealed partial class IlCompiler
     /// further up the stack, storing nothing while the loop runs) before the loop. IL2WASM_NO_STATIC_HOIST=1: off.</summary>
     internal void NoteStableStatic(WasmFunction fn, MethodDesc m, FieldDesc f, IAddress slot)
     {
+        if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.StableStatic, (fn, f, slot)); return; }
         if (s_noStaticHoist || Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
         if (fn.StableStatics != null && fn.StableStatics.ContainsKey(slot)) return;
         bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
@@ -1352,6 +1363,7 @@ public sealed partial class IlCompiler
     internal IAddress StringLiteral(string s)
     {
         if (_literals.TryGetValue(s, out var l)) return l.addr;
+        if (Wave is { } wave) return wave.Literal(s);
         int i = _literalOrder.Count;
         _literalOrder.Add(s);
         if (s_reachFile) _literalWhy[i] = _compiling?.ToString() ?? GeneratedBy();

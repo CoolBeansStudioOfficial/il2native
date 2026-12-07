@@ -64,6 +64,7 @@ public sealed partial class IlCompiler
     /// <summary>The position (an index into the line table) of an IL offset of a method, or -1.</summary>
     internal int PositionOf(MethodDesc m, int ilOffset)
     {
+        if (Wave is { } wave && !_seqPoints.ContainsKey(m)) return wave.Position(m, ilOffset);
         if (!_seqPoints.TryGetValue(m, out var sp))
         {
             sp = null;
@@ -100,7 +101,8 @@ public sealed partial class IlCompiler
     /// _frameHolders for the frame and its parents).</summary>
     internal int NodePosition(Il2Wasm.IL.Ir.InlineFrame? f, MethodDesc bodyMethod, int ilOffset)
     {
-        while (f != null && _frameHolders.TryGetValue(f.Method, out var holder) && holder == null)
+        // (F2: in a wave InlineScopeOf may have buffered the frame's holder; a holder is null exactly for a hidden frame)
+        while (f != null && (_frameHolders.TryGetValue(f.Method, out var holder) ? holder == null : Wave != null && IsHiddenFrame(f.Method)))
         {
             ilOffset = f.CallILOffset;
             f = f.Parent;
@@ -119,6 +121,7 @@ public sealed partial class IlCompiler
     {
         if (f == null) return 0;
         if (_inlineScopes.TryGetValue((f, bodyMethod), out int s)) return s;
+        if (Wave is { } wave) return wave.InlineScope(f, bodyMethod);
         int parent = InlineScopeOf(f.Parent, bodyMethod);
         if (!_frameHolders.TryGetValue(f.Method, out var holder))
         {

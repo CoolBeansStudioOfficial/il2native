@@ -37,7 +37,7 @@ public sealed partial class IlCompiler
     internal readonly WasmGlobal CanonCtx = new("__canon_ctx", ValType.I32, true, 0);
     bool _canonCtxAdded;
     /// <summary>The global the instance a static method of a template runs for is passed in (read at entry: DynTypes.RunCctor and the calls of shared code set it).</summary>
-    internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
+    internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { WasmModule.SerialOnly("a global"); _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
     WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
     WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
     readonly HashSet<TypeDesc> _programThreadInstances = [];
@@ -48,7 +48,7 @@ public sealed partial class IlCompiler
     WasmFunction? _releaseDynBlock, _releaseDynThread;
     WasmFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new FuncType([ValType.I32, ValType.I32], []));
     /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
-    internal void NoteDynThreadStatics() { if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
+    internal void NoteDynThreadStatics() { if (_releaseDynThread == null && Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.DynThreadStatics); return; } if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
 
     /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2WASM_CANONICAL=1).</summary>
@@ -297,6 +297,7 @@ public sealed partial class IlCompiler
     internal Blob? RdExpression(TypeDesc t)
     {
         if (_rdBlobs.TryGetValue(t, out var b)) return b;
+        WasmModule.SerialOnly("a type expression");
         var w = new List<int>();
         var consts = new Dictionary<int, TypeDesc>();
         Blob? result = null;
@@ -629,6 +630,7 @@ public sealed partial class IlCompiler
 
     internal void NoteCanonStructArray(ArrayType at)
     {
+        if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.CanonStructArray, at); return; }
         if (_canonStructArrays.Contains(at)) return;
         _canonStructArrays.Add(at);
         Constructed(at); Reflectable(at);

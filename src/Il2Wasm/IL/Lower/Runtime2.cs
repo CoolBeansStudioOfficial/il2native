@@ -35,6 +35,7 @@ public sealed partial class IlCompiler
 
     internal Blob DataBlob(byte[] bytes, int align, List<(int, IAddress)>? relocs = null)
     {
+        WasmModule.SerialOnly("a data blob");
         var b = new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [], Why = s_reachFile ? GeneratedBy() : null };
         _blobs.Add(b);
         return b;
@@ -54,7 +55,7 @@ public sealed partial class IlCompiler
     internal void WatchEvent(Emitter e, int kind, int addrLocal = 0)
     {
         if (s_watch is not int watch) return;
-        if (_watchCount == null) { _watchCount = new WasmGlobal("il2wasm.watch", ValType.I32, true, 0); Module.Globals.Add(_watchCount); }
+        if (_watchCount == null) { WasmModule.SerialOnly("a global"); _watchCount = new WasmGlobal("il2wasm.watch", ValType.I32, true, 0); Module.Globals.Add(_watchCount); }
         e.Get(addrLocal); e.I32(watch); e.Op(WOp.I32Eq);
         e.If();
         e.GGet(_watchCount); e.I32(1); e.Op(WOp.I32Add); e.GSet(_watchCount);
@@ -622,7 +623,7 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
 
-    internal void Reflectable(TypeDesc t) { TypeId(t); if (_reflectable.Add(t)) _reflectableOrder.Add(t); }
+    internal void Reflectable(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.Reflectable, t); return; } TypeId(t); if (_reflectable.Add(t)) _reflectableOrder.Add(t); }
 
     /// <summary>A type whose name and table entries the program can see.</summary>
     bool IsReflectable(TypeDesc t) => _allTypesReflectable || _reflectable.Contains(t);
@@ -1276,7 +1277,8 @@ public sealed partial class IlCompiler
     {
         var fn = DelegateTargetFn0(m, virtualCall, delegateType);
         // (Delegate.Method: the method a delegate's function calls, kept for the program that asks: DelegateMethods.cs)
-        _delegateFnMethods.TryAdd(fn, m);
+        if (WasmModule.Wave != null) { if (!_delegateFnMethods.ContainsKey(fn)) WasmModule.SerialOnly("a delegate's method"); }
+        else _delegateFnMethods.TryAdd(fn, m);
         return fn;
     }
 

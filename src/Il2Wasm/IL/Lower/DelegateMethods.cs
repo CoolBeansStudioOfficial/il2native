@@ -36,7 +36,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A method, constructor or field the code takes the handle of (ldtoken: MethodBase.GetMethodFromHandle,
     /// FieldInfo.GetFieldFromHandle, what the C# compiler emits for expression trees over members): its record entry is the handle.</summary>
-    internal void NoteToken(object member) { if (_tokenSeen.Add(member)) _tokenMembers.Add(member); }
+    internal void NoteToken(object member) { if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.Token, member); return; } if (_tokenSeen.Add(member)) _tokenMembers.Add(member); }
 
     /// <summary>The handle of a member: the address of its record entry (a constructor's with 1 added, as RuntimeConstructorInfo's
     /// handle is); 0 when the member has no entry.</summary>

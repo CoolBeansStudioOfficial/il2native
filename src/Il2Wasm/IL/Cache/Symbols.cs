@@ -132,6 +132,9 @@ internal enum NoteKind : byte
     /// <summary>A recorded side effect (SHIFT-1.md 4.2): an ldstr text the intern table emits (impl-3-tokens' IlLiteral,
     /// Lower/InternTable.cs). a: the string. A plain set addition, replayed in queue order.</summary>
     IlLiteral,
+    /// <summary>F2 (Lower/ParallelLowering.cs): a core method looked up for the generated code (IlCompiler.CoreIndirect, from
+    /// CoreMethod and TryCoreMethod). a: the MethodDesc.</summary>
+    CoreIndirect,
 }
 
 internal readonly record struct SymbolKey(SymbolKind Kind, TypeDesc? Type, MethodDesc? Method, string? Extra);

@@ -63,6 +63,8 @@ internal sealed class Emitter
     public static readonly Dictionary<string, int>? RcSites = Environment.GetEnvironmentVariable("IL2WASM_STATS") == "1" ? new() : null;
 
     static readonly bool s_countRc = Environment.GetEnvironmentVariable("IL2WASM_COUNT_RC") == "1";
+    /// <summary>IL2WASM_COUNT_RC=1 (lowering's waves stay serial: the causes read the emitting thread's stack).</summary>
+    internal static bool CountingRc => s_countRc;
     public static readonly List<string> RcCauses = [];
     static readonly Dictionary<string, int> s_rcCauseIds = [];
 

@@ -28,7 +28,7 @@ public sealed partial class IlCompiler
     WasmFunction? _createInstance, _structCtor;
 
     /// <summary>The program takes the Type object of t (typeof): Activator can be asked for one.</summary>
-    internal void NoteTypeOf(TypeDesc t) { if (_typeOfs.Add(t)) _typeOfOrder.Add(t); }
+    internal void NoteTypeOf(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.TypeOf, t); return; } if (_typeOfs.Add(t)) _typeOfOrder.Add(t); }
 
     /// <summary>rt.create_instance(type id, nonPublic, wrap) -> the new object (its body when the program is known).</summary>
     WasmFunction CreateInstanceFn => _createInstance ??= Module.AddFunction("rt.create_instance", new FuncType([ValType.I32, ValType.I32, ValType.I32], [ValType.I32]));

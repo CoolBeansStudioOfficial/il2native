@@ -41,6 +41,7 @@ public sealed partial class IlCompiler
     internal (WasmGlobal Exact, WasmGlobal Layout) UnivCtxGlobals(TypeDesc template)
     {
         if (_univCtx.TryGetValue(template, out var g)) return g;
+        WasmModule.SerialOnly("a global");
         g = (new WasmGlobal("univ.exact " + template, ValType.I32, true, -1), new WasmGlobal("univ.layout " + template, ValType.I32, true, 0));
         Module.Globals.Add(g.Item1); Module.Globals.Add(g.Item2);
         _univCtx[template] = g;

@@ -11,17 +11,14 @@ Main is f3f44e0b plus this note. GitHub runs the suites, the self-host and the b
 one heavy job at a time, under tools/watch-run.mjs.
 
 What is left of step 1 (writing the shifts), with the branch each piece is on:
-- **E5 step A** (shift 6: dataflow is the default, and IL2WASM_NO_DATAFLOW=1 gives the rounds): work/shift-6-parity c33c5149.
-  It builds. Its shift-5 lines are approved; the lead's review of the rest is pending. **Step B** (deletes the rounds):
-  work/shift-6-parity-b 0bdf9553. It lands after testing.
+- **E5 step A** (shift 6: dataflow is the default, and IL2WASM_NO_DATAFLOW=1 gives the rounds): on main (c33c5149). **Step B**
+  (deletes the rounds): work/shift-6-parity-b 0bdf9553. It lands after testing.
 - **F1** (the import cache): on main (lead, 2026-12-07); the store is off by default (IL2WASM_CACHE=on|verify). Cases under
   "F1's cases" below.
-- **F2** (parallel lowering on the single lowering): its base is work/shift-1-parallel-wire 82f3d1c7 (F1 plus 5b), and
-  it builds. Step 1, routing lowering through ISymbols, is not written yet (design: coord shift-1-parallel 005916, no
-  ruling yet).
-- **Generic methods over T from universal code** (shift 4, design approved coord shift-4 010555): work/shift-4-univ
-  04e98d07 is written and unreviewed.
-- **Made md arrays of value types** (shift 4): work/shift-4-md-values 079abb52 is done and approved, not merged.
+- **F2** (parallel lowering waves): written and on main (lead, 2026-12-07), off unless IL2WASM_PARALLEL asks for more than one
+  worker; cases under "F2's cases" below.
+- **Generic methods over T from universal code** (shift 4): on main (04e98d07).
+- **Made md arrays of value types** (shift 4): on main (079abb52).
 - **B9** (shift 5): written and on main (lead, 2026-12-07); cases under "B9's cases" below.
 - **E4c** (preinit accepts typeof constants): written and on main (lead, 2026-12-07); cases under "E4c's cases" below.
 - **The made-instance gap** (STATUS item 13, DynTypes.Allocate's guard): not started.
@@ -275,6 +272,16 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   - The address sites' existing no-base case (a store through a placed parameter, Origin.Base null) runs OwnedDetached without that
     limit: the same self-cycle shape (a detached x stored through the parameter into x's own field). Check it in step 2; fix by the
     same MayBeContainer test if it shows.
+- **F2's cases, for testing (step 2; parallel lowering waves, Lower/ParallelLowering.cs).** The test: every suite's modules
+  byte-identical with IL2WASM_PARALLEL=1 (and =2, =8) and without it; IL2WASM_WAVE_STATS=1 reports per round the waves, their
+  methods, and the methods lowered again serially (unrouted requests, other failures). Any byte difference is a bug, not a limit.
+  Where to look first: (1) a wave's prepare runs each method's facts merge and plan before the earlier methods of the wave are
+  lowered (the serial loop interleaves them): a lowering read of a fact another method's merge or inlining changes would differ;
+  (2) a method lowered again serially is re-imported and re-planned (ImportMethod, not the reach phase's taken body); (3) a
+  warning replayed from a wave has no LoweringPos (its line may be missing where the serial loop shows the caller's); (4) the
+  makers guarded with WasmModule.SerialOnly only at their miss (a dictionary written before the guard on some path would race);
+  (5) the many guarded makers may make most methods fall back: route the frequent ones (the stats name them).
+  IL2WASM_NO_PARALLEL_LOWERING=1: the serial loop.
 - **F1's cases, for testing (step 2; the persisted import cache, docs/design/SHIFT-1.md, design 005155 approved 010345).** The
   default suite off, cold (IL2WASM_CACHE=on, empty dir), warm (again) and verify, one shared IL2WASM_CACHE_DIR: byte-identical
   modules; IL2WASM_CACHE_STATS=1's hit counts; tools/compile-bench.mjs warm against off; the stale breakdown (RoundStats). New in the

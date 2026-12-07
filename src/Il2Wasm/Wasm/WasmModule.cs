@@ -22,8 +22,25 @@ internal sealed class WasmModule
     /// <summary>False: no count fast paths (RcFastPaths): a checked build's counts check for a poisoned object, a watched address's count is logged, in rt.retain and rt.release.</summary>
     public bool CountFastPaths = true;
 
+    /// <summary>F2's waves (IL/Lower/ParallelLowering.cs): set on a thread that lowers a method of a parallel wave. The module is
+    /// the driver's: a wave thread's table slots go to the method's log (<see cref="IWaveRoute.TableSlot"/>), and any other
+    /// addition throws <see cref="WaveSerialOnlyException"/>, so that the method is lowered again serially in its place.</summary>
+    [ThreadStatic] internal static IWaveRoute? Wave;
+
+    internal interface IWaveRoute
+    {
+        int TableSlot(WasmFunction f);
+    }
+
+    /// <summary>On a wave thread: a request lowering cannot buffer (the method is lowered again serially, in queue order).</summary>
+    internal static void SerialOnly(string what)
+    {
+        if (Wave != null) throw new WaveSerialOnlyException(what);
+    }
+
     public WasmFunction AddFunction(string name, FuncType type)
     {
+        SerialOnly("a function: " + name);
         var f = new WasmFunction(name, type) { Order = Functions.Count };
         Functions.Add(f);
         return f;
@@ -100,6 +117,7 @@ internal sealed class WasmModule
 
     public int TableSlot(WasmFunction f)
     {
+        if (Wave is { } w && !f.InTable) return w.TableSlot(f);
         if (!f.InTable) { f.InTable = true; f.TableIndex = Table.Count; Table.Add(f); }
         return f.TableIndex;
     }
@@ -193,6 +211,7 @@ internal sealed class WasmModule
     static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
     public int InlineScope(int parent, WasmFunction fn, int pos)
     {
+        SerialOnly("an inline scope");
         // (a frame name and whether it is the program's: one method name in the program and in a library, two holders)
         object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
         if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
@@ -1156,3 +1175,7 @@ internal sealed class Writer
     public void Name(string s) { var b = Encoding.UTF8.GetBytes(s); U32(b.Length); Bytes(b); }
     public byte[] ToArray() => _ms.ToArray();
 }
+
+/// <summary>A request a parallel lowering wave cannot buffer (F2, IL/Lower/ParallelLowering.cs): the method is lowered again
+/// serially in its place in the queue, so the module is the serial loop's.</summary>
+internal sealed class WaveSerialOnlyException(string what) : Exception("serial only in a lowering wave: " + what);

@@ -204,9 +204,9 @@ public sealed partial class IlCompiler
 
     WasmGlobal? _threadId, _tlsBase;
     /// <summary>The current thread's managed id (1 for the main thread; a worker's from __thread_entry).</summary>
-    internal WasmGlobal ThreadIdGlobal { get { if (_threadId == null) { _threadId = new WasmGlobal("__thread_id", ValType.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
+    internal WasmGlobal ThreadIdGlobal { get { if (_threadId == null) { WasmModule.SerialOnly("a global"); _threadId = new WasmGlobal("__thread_id", ValType.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
     /// <summary>The current thread's block of thread statics.</summary>
-    internal WasmGlobal TlsBaseGlobal { get { if (_tlsBase == null) { _tlsBase = new WasmGlobal("__tls_base", ValType.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
+    internal WasmGlobal TlsBaseGlobal { get { if (_tlsBase == null) { WasmModule.SerialOnly("a global"); _tlsBase = new WasmGlobal("__tls_base", ValType.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
 
     // ------------------------------------------------------------------ thread statics
 

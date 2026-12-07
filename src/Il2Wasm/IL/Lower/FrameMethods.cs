@@ -38,7 +38,7 @@ public sealed partial class IlCompiler
     {
         get
         {
-            if (_throwSiteGlobal == null) { _throwSiteGlobal = new WasmGlobal("__throw_site", ValType.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
+            if (_throwSiteGlobal == null) { WasmModule.SerialOnly("a global"); _throwSiteGlobal = new WasmGlobal("__throw_site", ValType.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
             return _throwSiteGlobal;
         }
     }

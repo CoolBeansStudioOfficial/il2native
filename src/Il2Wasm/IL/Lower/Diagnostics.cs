@@ -72,6 +72,7 @@ namespace Il2Wasm.IL.Lower
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
         {
+            Il2Wasm.Wasm.WasmModule.SerialOnly("a diagnostic");
             var d = Locate(new Diagnostic(severity, id, message), at, ilOffset);
             Diagnostics.Add(d);
             if (s_diagNow) Console.Error.WriteLine($"diag: {d}");
@@ -80,7 +81,11 @@ namespace Il2Wasm.IL.Lower
         /// warnings, such as the reflection the type flow cannot follow, seen before the compile ends).</summary>
         static readonly bool s_diagNow = Environment.GetEnvironmentVariable("IL2WASM_DIAG_NOW") == "1";
 
-        internal void Warn(string id, string message, MethodDesc? at = null, int ilOffset = 0) => Report(DiagnosticSeverity.Warning, id, message, at, ilOffset);
+        internal void Warn(string id, string message, MethodDesc? at = null, int ilOffset = 0)
+        {
+            if (Wave is { } wave) { wave.Warn(id, message, at, ilOffset); return; }
+            Report(DiagnosticSeverity.Warning, id, message, at, ilOffset);
+        }
 
         /// <summary>A diagnostic placed at a method's source line (an IL offset of it, from the PDB) when the method is
         /// the program's own, else at its assembly and member.</summary>
@@ -140,6 +145,7 @@ namespace Il2Wasm.IL.Lower
         /// they are scheduled).</summary>
         internal void NoteBlockingWait(MethodDesc caller, MethodDesc callee, int ilOffset)
         {
+            if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.BlockingWait, caller, callee, ilOffset); return; }
             if (callee.OwningType is not MetadataType t || !s_blockingWaits.Contains($"{t.GetNamespace()}.{t.GetName()}.{callee.GetName()}")) return;
             if (!IsProgramMethod(caller) || caller.GetName().Contains('<') && caller.GetName() != "<Main>$") return; // (top-level statements' Main is <Main>$)
             for (var o = caller.OwningType as MetadataType; o != null; o = o.ContainingType)

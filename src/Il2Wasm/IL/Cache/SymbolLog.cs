@@ -34,7 +34,7 @@ namespace Il2Wasm.IL.Cache;
 /// </list>
 /// One log serves one method's lowering on one thread; ApplyTo and Patch run on the driver's thread. Nothing in it is
 /// static but TypeIdRef.Of (a concurrent table).</summary>
-internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
+internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Wasm.Wasm.WasmModule.IWaveRoute
 {
     enum R : byte
     {
@@ -50,6 +50,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
         public object? StandIn;
         public object? Answer;
         public bool Answered;
+        /// <summary>The request was answered with the real object (PeekFunction): StandIn is that object.</summary>
+        public bool Known;
     }
 
     /// <summary>A stand-in address: its number is known only after ApplyTo.</summary>
@@ -77,8 +79,16 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
     public MethodDesc? At => _inner.At;
 
     // ---- the requests
-    public WasmFunction Function(MethodDesc m) => (WasmFunction)Ask(R.Function, [m], () => _inner.Function(m))!;
-    public WasmFunction Variant(MethodDesc m, Il2Wasm.IL.Memory.Variant v) => (WasmFunction)Ask(R.Variant, [m, v], () => _inner.Variant(m, v))!;
+    public WasmFunction Function(MethodDesc m) => (WasmFunction)Ask(R.Function, [m], () => _inner.Function(m), _buffer ? PeekFunction?.Invoke(m) : null)!;
+    public WasmFunction Variant(MethodDesc m, Il2Wasm.IL.Memory.Variant v) => (WasmFunction)Ask(R.Variant, [m, v], () => _inner.Variant(m, v), _buffer ? PeekVariant?.Invoke(m, v) : null)!;
+
+    /// <summary>Buffering only (F2, Lower/ParallelLowering.cs): the function a Function request will be answered with when
+    /// it exists already (null: not yet). The request is still recorded and replayed in order (the maker's side effects
+    /// stay the serial loop's); only the body gets the real object at once instead of a stand-in, so lowering that reads
+    /// it (its type, a guard's parameter count) reads the real one. ApplyTo checks that the replay answers the same.</summary>
+    public Func<MethodDesc, WasmFunction?>? PeekFunction { get; init; }
+    /// <summary>As <see cref="PeekFunction"/>, for Variant requests.</summary>
+    public Func<MethodDesc, Il2Wasm.IL.Memory.Variant, WasmFunction?>? PeekVariant { get; init; }
     public WasmFunction Dispatch(MethodDesc slot) => (WasmFunction)Ask(R.Dispatch, [slot], () => _inner.Dispatch(slot))!;
     public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => (WasmFunction)Ask(R.GuardFallback, [slot, tested.Clone()], () => _inner.GuardFallback(slot, tested))!;
     public WasmFunction Generated(SymbolKey key) => (WasmFunction)Ask(R.Generated, [key], () => _inner.Generated(key))!;
@@ -111,7 +121,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
     public void Note(NoteKind kind, object? a = null, object? b = null, int i = 0) => Ask(R.Note, [kind, a, b, i], () => { _inner.Note(kind, a, b, i); return null; });
     public void Warn(string id, string message, MethodDesc? at, int ilOffset) => Ask(R.Warn, [id, message, at, ilOffset], () => { _inner.Warn(id, message, at, ilOffset); return null; });
 
-    object? Ask(R kind, object?[] args, Func<object?> direct)
+    object? Ask(R kind, object?[] args, Func<object?> direct, object? known = null)
     {
         if (!_buffer)
         {
@@ -122,6 +132,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
         }
         if (_applied) throw new InvalidOperationException("a request after the log was applied: " + kind);
         int i = Add(kind, args, null);
+        // (an answer known already: the real object, kept to check the replay's)
+        if (known != null) { _reqs[i].StandIn = known; _reqs[i].Known = true; return known; }
         object? standIn = kind switch
         {
             R.Function or R.Variant or R.Dispatch or R.GuardFallback or R.Generated => NewFunctionStandIn(i),
@@ -184,6 +196,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
             var q = _reqs[i];
             q.Answer = Call(target, q);
             q.Answered = true;
+            if (q.Known && !ReferenceEquals(q.Answer, q.StandIn))
+                throw new InvalidOperationException($"request {i} ({q.Kind}) was answered with {q.StandIn} during the wave and with {q.Answer} in the replay");
         }
     }
 

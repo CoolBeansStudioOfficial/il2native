@@ -26,6 +26,7 @@ public sealed partial class IlCompiler
     /// type that is only an array's element is not boxed by the program and gets none: its table entry would be unused).</summary>
     internal void Boxed(TypeDesc t)
     {
+        if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.Boxed, t); return; }
         Constructed(t);
         if (!t.IsValueType || !_boxedValues.Add(t)) return;
         if (_fieldPlansWanted) PlanOf(t);

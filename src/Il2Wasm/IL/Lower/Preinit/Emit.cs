@@ -56,6 +56,7 @@ public sealed partial class IlCompiler
     {
         if (PreinitOff || t is not MetadataType { HasStaticConstructor: true } mt) return null;
         if (_preInfo.TryGetValue(t, out var known)) return known;
+        WasmModule.SerialOnly("a static constructor's preinitialization");
         var res = PreMgr.Scan(mt);
         TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;
         // (no solution yet: the answer may change, not kept)
