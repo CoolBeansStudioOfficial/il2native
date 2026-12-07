@@ -468,12 +468,14 @@ public sealed partial class IlCompiler
     internal bool TryTypeInfo(Emitter e, string name)
     {
         if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
+        // (IL2WASM_NO_MADE_POINTERS=1: no table; every answer is -2, and DynTypes.PointerFor throws as before D4)
+        if (name == "PointerOf" && s_noMadePointers) { e.Op(WOp.Drop); e.I32(-2); return true; }
         string? kind = name switch
         {
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
             "BaseId" => "base", "ElementId" => "element", "Rank" => "rank", "CorElementType" => "cor", "Size" => "size",
             "BoxOffset" => "box_offset", "EnumInfo" => "enum_info", "Interfaces" => "interfaces", "DeclaringId" => "declaring",
-            "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "ArrayDeclared" => "array_decl", "AssemblyOf" => "assembly", "Meta" => "meta",
+            "Attributes" => "attrs", "GenericArgs" => "generic_args", "ArrayOf" => "array_of", "ArrayDeclared" => "array_decl", "PointerOf" => "pointer_of", "AssemblyOf" => "assembly", "Meta" => "meta",
             "Marshaling" => "marshal", "NullableInfo" => "nullable_info", "Variance" => "variance", "Nested" => "nested", "GenericParam" => "generic_param", "GenericParamMethod" => "generic_param_method",
             "DelegateArity" => "delegate_arity",
             _ => null,
@@ -514,7 +516,7 @@ public sealed partial class IlCompiler
         foreach (var t in _constructedOrder) Refl(t);
         var list = all ? types : refl;
         void Add(TypeDesc t) { Id(t); if (!all) Refl(t); }
-        Func<string, bool> table = k => _typeTables.ContainsKey(k) && (k != "array_of" || !all);
+        Func<string, bool> table = k => _typeTables.ContainsKey(k) && (k is not ("array_of" or "pointer_of") || !all);
         for (int i = 0; i < list.Count; i++)
             TypeObjectRelations(list[i], table, _instances != null, () => new List<TypeDesc>(types), Add);
         return list;
@@ -522,7 +524,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The types a type object of t leads to, that so have type objects too: its base, element, interfaces, generic
     /// arguments, generic definition (with `definitions`), declaring type or generic parameter owner, and the single-dimension
-    /// arrays of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
+    /// arrays and the pointer types of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
     /// reflectable types, by the tables the program reads) and the reach's "a type object of T can exist" (Memory/Solver.cs,
     /// BoxesFromIds, B11d: every relation, a superset).</summary>
     internal static void TypeObjectRelations(TypeDesc t, Func<string, bool> table, bool definitions, Func<IEnumerable<TypeDesc>> known, Action<TypeDesc> add)
@@ -535,6 +537,8 @@ public sealed partial class IlCompiler
         if (table("declaring") && t is MetadataType { ContainingType: { } ct }) add(ct);
         if (table("declaring") && GenericParameterOwner(t) is { } gpo) add(gpo);
         if (table("array_of")) foreach (var x in known()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) add(x);
+        // (MakePointerType answers with the program's pointer type of a type it can see, so that pointer type is seen too)
+        if (table("pointer_of")) foreach (var x in known()) if (x is PointerType pt && pt.ParameterType == t) add(x);
     }
 
     /// <summary>B11d (Memory/BoxesFromIds.cs): when a site that makes an object of a type given as a type object was lowered,
@@ -743,6 +747,22 @@ public sealed partial class IlCompiler
     }
     Dictionary<TypeDesc, TypeDesc>? _arrayDeclared;
     int _arrayDeclaredCount;
+
+    /// <summary>The pointer type of each element type that has one with an id (TypeInfo.PointerOf: MakePointerType's answer is the program's own
+    /// pointer type when it names one, shift 4 D4).</summary>
+    Dictionary<TypeDesc, TypeDesc> PointerOfTable()
+    {
+        if (_pointerOf != null && _pointerOfCount == _typeIds.Count) return _pointerOf;
+        var r = new Dictionary<TypeDesc, TypeDesc>();
+        foreach (var k in _typeIds.Keys) if (k is PointerType p) r.TryAdd(p.ParameterType, k);
+        _pointerOfCount = _typeIds.Count;
+        return _pointerOf = r;
+    }
+    Dictionary<TypeDesc, TypeDesc>? _pointerOf;
+    int _pointerOfCount;
+    /// <summary>IL2WASM_NO_MADE_POINTERS=1: MakePointerType of a type whose pointer type the program does not name throws NotSupportedException, as before
+    /// shift 4 D4 (TypeInfo.PointerOf answers -2; no __Canon* template).</summary>
+    internal static readonly bool s_noMadePointers = Environment.GetEnvironmentVariable("IL2WASM_NO_MADE_POINTERS") == "1";
     Dictionary<TypeDesc, TypeDesc>? _arrayOf;
     int _arrayOfCount;
 
@@ -843,6 +863,7 @@ public sealed partial class IlCompiler
                 "attrs" => t => (null, Attributes(t)),
                 "array_of" => t => (null, IdOr(ArrayOfTable().GetValueOrDefault(t))),
                 "array_decl" => t => (null, IdOr(ArrayDeclaredTable().GetValueOrDefault(t))),
+                "pointer_of" => t => (null, IdOr(PointerOfTable().GetValueOrDefault(t))),
                 "assembly" => t => (null, AssemblyIndexOf(t)),
                 "enum_info" => t => (t.IsEnum ? EnumInfo(t) : null, 0),
                 "meta" => t => (TypeRecord(t, final), 0),
@@ -856,7 +877,7 @@ public sealed partial class IlCompiler
             var vals = new (IAddress? a, int v)[count];
             // (an open generic type, typeof(List<>), has no layout)
             for (int i = 0; i < count; i++) vals[i] = byFinal[i] is { IsGenericDefinition: true } && kind is "size" or "flags2" or "box_offset" ? (null, kind == "flags2" ? 64 | 4 | (byFinal[i] is MetadataType { IsByRefLike: true } ? 2 : 0) : 0)
-                : byFinal[i] is { } t && (IsReflectable(t) || kind is not ("name" or "short_name" or "namespace")) ? entry(t) : (kind is "name" or "short_name" or "namespace" ? (StringLiteral(""), 0) : kind is "interfaces" or "generic_args" or "nested" ? (Ids([]), 0) : (null, kind is "base" or "element" or "declaring" or "array_of" or "delegate_arity" ? -1 : 0));
+                : byFinal[i] is { } t && (IsReflectable(t) || kind is not ("name" or "short_name" or "namespace")) ? entry(t) : (kind is "name" or "short_name" or "namespace" ? (StringLiteral(""), 0) : kind is "interfaces" or "generic_args" or "nested" ? (Ids([]), 0) : (null, kind is "base" or "element" or "declaring" or "array_of" or "pointer_of" or "delegate_arity" ? -1 : 0));
             var blob = new byte[count * 4];
             var relocs = new List<(int, IAddress)>();
             for (int i = 0; i < count; i++)
@@ -876,7 +897,7 @@ public sealed partial class IlCompiler
                 case "cor": e.I32(0x10); e.Op(WOp.Return); break;
                 case "element": e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Op(WOp.Return); break;
                 case "flags2" or "attrs" or "rank" or "size" or "box_offset" or "flags": e.I32(0); e.Op(WOp.Return); break;
-                case "base" or "declaring" or "array_of" or "array_decl": e.I32(-1); e.Op(WOp.Return); break;
+                case "base" or "declaring" or "array_of" or "array_decl" or "pointer_of": e.I32(-1); e.Op(WOp.Return); break;
                 default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
             }
             e.End();

@@ -53,8 +53,10 @@ public sealed class IdTable<T> where T : notnull
     /// is made in.</summary>
     public int[] StableOrder(Func<T, string> key)
     {
-        var keys = _items.Select(key).ToArray();
-        var ids = Enumerable.Range(0, _items.Count).ToArray();
+        // (loops, not LINQ: the table is generic, and a LINQ call here instantiates Enumerable's iterators per T)
+        var keys = new string[_items.Count];
+        var ids = new int[_items.Count];
+        for (int i = 0; i < _items.Count; i++) { keys[i] = key(_items[i]); ids[i] = i; }
         Array.Sort(ids, (a, b) => { int c = string.CompareOrdinal(keys[a], keys[b]); return c != 0 ? c : a.CompareTo(b); });
         return ids;
     }

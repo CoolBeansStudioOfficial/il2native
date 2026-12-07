@@ -1012,9 +1012,13 @@ public static class Plan
         /// finalizer, which must not find the slot pointing at an object whose count the load holds (Moves.Window).</summary>
         void TakeWindows()
         {
-            foreach (var (l, s2) in _slotTakes.OrderBy(p => p.Key.Id))
+            var loads = new List<Node>(_slotTakes.Keys);
+            loads.Sort((a, b) => a.Id.CompareTo(b.Id));
+            foreach (var l in loads)
             {
-                var moved = Moves.After(l).TakeWhile(n => n != s2).Where(n => n.Op == Opc.Release).ToList();
+                var s2 = _slotTakes[l];
+                var moved = new List<Node>();
+                foreach (var n in Moves.After(l)) { if (n == s2) break; if (n.Op == Opc.Release) moved.Add(n); }
                 foreach (var r in moved) r.Block.Code.Remove(r);
                 var code = s2.Block.Code;
                 code.InsertRange(code.IndexOf(s2) + 1, moved);
