@@ -89,6 +89,12 @@ public sealed partial class Solver
 
     public bool IsReached(MethodDesc m) => _units.ContainsKey(m);
 
+    /// <summary>The summaries of the methods the reach imported, in reach order.</summary>
+    public IEnumerable<MethodSummary> ReachedSummaries()
+    {
+        foreach (var u in _units.Values) if (u?.Summary is { } s) yield return s;
+    }
+
     /// <summary>Runs one(i) for each i, on any thread (CompileDataflow's lowering: the engine's import threads); null: Reach imports
     /// one method at a time.</summary>
     public Action<IReadOnlyList<int>, Action<int>>? ImportBatch;

@@ -128,7 +128,12 @@ static class CacheRunner
                 string? error = null;
                 var sw = Stopwatch.StartNew();
                 try { bytes = proc ? InChild(p, env, captured) : WithEnv(env, () => Compile(p, fw, dll!)); }
-                catch (Exception e) { error = e.GetType().Name + ": " + e.Message.Split('\n')[0]; }
+                catch (Exception e)
+                {
+                    error = e.GetType().Name + ": " + e.Message.Split('\n')[0];
+                    // (the frames that threw, for a failure CI alone shows: a race in the parallel mode, f448)
+                    c.Info($"{p.Name} {m.Name}: {e.GetType().Name} at\n      {string.Join("\n      ", (e.StackTrace ?? "").Split('\n').Take(12).Select(l => l.Trim()))}");
+                }
                 finally { if (stats && !proc) Console.SetError(oldErr); }
                 sw.Stop();
                 foreach (var line in captured.ToString().Split('\n'))

@@ -368,6 +368,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2WASM_MEM_TRACE=2: each method lowering imports itself (not reached by the reach phase), with what
     /// reached it.</summary>
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_MEM_TRACE") == "2";
+    static readonly bool s_noPremerge = Environment.GetEnvironmentVariable("IL2WASM_NO_PREMERGE") == "1";
     static readonly bool s_noDataPacking = Environment.GetEnvironmentVariable("IL2WASM_NO_DATA_PACKING") == "1";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Wasm.IL.Memory.ProgramSolution? Solution;
@@ -376,6 +377,16 @@ public sealed partial class IlCompiler
     WasmFunction? LowerPhase(MethodDesc? entry)
     {
         _lateClosed = false;
+        // (the program-wide "unknown" flags lowering reads as it goes (MadeArraysWanted, so CanonActive): from every method the reach
+        // imported, before the first method is lowered, so that a method's lowering does not depend on which methods merged before it:
+        // a wave method lowered again serially came after its wave's later methods merged (t483's parallel mode).
+        // IL2WASM_NO_PREMERGE=1: each flag as the merges at the methods' turns set it)
+        if (!s_noPremerge)
+            foreach (var s in _solver!.ReachedSummaries())
+            {
+                Facts.ArrayElementUnknown |= s.ArrayElementUnknown; Facts.MarshalUnknown |= s.MarshalUnknown;
+                Facts.AttributeQueryUnknownTarget |= s.AttributeQueryUnknownTarget; Facts.AttributeQueryUnknownType |= s.AttributeQueryUnknownType;
+            }
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var (name, m) in AllExports(entry)) Export(name, m);
