@@ -58,7 +58,7 @@ static class NullFacts
                     case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
                         set.Add(n.A[0]);
                         break;
-                    case Opc.NewObj or Opc.NewArr or Opc.Box or Opc.LdStr when n.Kind == VK.Ref:
+                    case Opc.NewObj or Opc.NewArr or Opc.Box or Opc.LdStr when n.Kind == VK.Ref && !(n.Op == Opc.Box && n.X is Internal.TypeSystem.TypeDesc bt && bt == bt.Context.UniversalCanonType):
                         set.Add(n);
                         break;
                 }

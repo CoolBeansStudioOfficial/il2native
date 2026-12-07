@@ -1238,6 +1238,8 @@ public sealed partial class Importer
                 case ILOpcode.sizeof_:
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
+                    // (shift 4 piece B: a universal T's size is its descriptor's, known at run time; the lowering answers Opc.SizeOf from it)
+                    if (Kinds.IsUniversal(t)) { Push(Add(Opc.SizeOf, VK.I32, StackType.Int32, null).WithX(t)); return true; }
                     Push(Const(VK.I32, Kinds.Of(t) == VK.Struct ? ((DefType)t).InstanceFieldSize.AsInt : Kinds.SizeOf(t)));
                     return true;
                 }

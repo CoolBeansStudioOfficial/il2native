@@ -362,8 +362,9 @@ namespace System
 
         internal object? InternalGetValue(nint index)
         {
+            // (il2wasm: CoreCLR's message, not Mono's NotSupported_Type)
             if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
-                throw new NotSupportedException(SR.NotSupported_Type);
+                throw new NotSupportedException(SR.Arg_TypeNotSupported);
 
             // (il2wasm: the array and the value as values, not through handles, so that the type sets follow them)
             return GetValueImpl(this, (int)index);
@@ -371,8 +372,9 @@ namespace System
 
         internal void InternalSetValue(object? value, nint index)
         {
+            // (il2wasm: CoreCLR's message, not Mono's NotSupported_Type)
             if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
-                throw new NotSupportedException(SR.NotSupported_Type);
+                throw new NotSupportedException(SR.Arg_TypeNotSupported);
 
             SetValueImpl(this, value, (int)index);
         }

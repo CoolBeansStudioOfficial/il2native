@@ -255,6 +255,9 @@ public sealed partial class IlCompiler
     partial void FillUnivInfoHook(Func<TypeDesc, int> final);
     /// <summary>ResolveDispatch: the universal templates' implementations of a slot over value types, asked for with the rest.</summary>
     partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any);
+    /// <summary>Generics.IsNullable, IsEnum and Implements (key) over a universal T: the answer at run time, from T's descriptor (IsNullable,
+    /// IsEnum) or its exact id (Implements, whose generic definition argument is still on the stack); sets done when it lowered the call.</summary>
+    partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done);
 
     /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
     /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
@@ -1460,6 +1463,14 @@ public sealed partial class IlCompiler
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
             case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
+            case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" when m.Instantiation[0].IsCanonicalSubtype(CanonicalFormKind.Universal):
+            {
+                // (shift 4 piece B: T is known only at run time, so the answer comes from its descriptor or its exact id)
+                bool done = false;
+                UniversalGenericsHook(fl, key, m, n, e, ref done);
+                if (!done) throw new NotSupportedException($"{key} over {m.Instantiation[0]} without universal templates");
+                break;
+            }
             case "Generics.IsNullable": e.I32(m.Instantiation[0].IsNullable ? 1 : 0); break;
             case "Generics.IsEnum": e.I32(m.Instantiation[0].IsEnum ? 1 : 0); break;
             case "Generics.Implements":
@@ -1850,6 +1861,17 @@ public sealed partial class IlCompiler
                     // (a struct's method on its box: this is the value, after the header)
                     for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
                     e.Call(FunctionFor(impl));
+                    e.Op(WOp.Return);
+                }));
+            }
+            // (piece B: the universal templates whose universal form implements the slot, each its own case, through its adapter; UniversalAdapters.cs)
+            foreach (var (tmpl, fn) in UniversalCases(slot))
+            {
+                bool valueThis = tmpl.IsValueType;
+                cases.Add(([Final(tmpl)], () =>
+                {
+                    for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && valueThis) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                    e.Call(fn);
                     e.Op(WOp.Return);
                 }));
             }

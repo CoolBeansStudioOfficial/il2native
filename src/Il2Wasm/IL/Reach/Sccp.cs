@@ -470,8 +470,8 @@ public sealed class Sccp
             case Opc.LdNull: return Val.Null;
             // (a box of a Nullable<T> without a value is null)
             // (a box of a value type is an object of exactly that type; IL2WASM_NO_EXACT_BOX=1: only not null)
-            // (a box of __UniversalCanon may be null, like a Nullable's: shift 4's universal code, coord/shift-4-univ 01:49)
-            case Opc.Box: return n.X is TypeDesc bt && (bt.IsNullable || bt == bt.Context.UniversalCanonType) || n.Type is { IsNullable: true } ? Val.Bottom
+            // (a universal value's box may be null, like a Nullable's: Kinds.BoxMayBeNull)
+            case Opc.Box: return n.X is TypeDesc bt && Kinds.BoxMayBeNull(bt) || n.Type is { IsNullable: true } ? Val.Bottom
                 : !s_noExactBox && n.X is TypeDesc { IsValueType: true } vt && !vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? Val.Exact(vt) : Val.NonNull;
             case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
             case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);

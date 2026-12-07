@@ -39,7 +39,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     /// template, a method of a shared generic struct, a generic method over __Canon.</summary>
     public static bool IsShared(MethodDesc m) =>
         IlContext.CanonEnabled && m is not Internal.IL.Stubs.ILStubMethod && !m.IsGenericMethodDefinition
-        && (IlContext.IsCanonTemplate(m.OwningType) || IsStructCtx(m) || IsGenericCtx(m));
+        && (IlContext.IsCanonTemplate(m.OwningType) || IlContext.IsUniversalTemplate(m.OwningType) || IsStructCtx(m) || IsGenericCtx(m));
 
     /// <summary>A method of a shared generic struct (Span&lt;__Canon&gt;): its caller leaves the record of the struct's arguments in the context global.</summary>
     public static bool IsStructCtx(MethodDesc m) => IlContext.IsCanonStruct(m.OwningType);
@@ -48,7 +48,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     public static bool IsGenericCtx(MethodDesc m) => m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);
 
     /// <summary>The method reads the context global at entry (a static method of a template, a generic method, a shared struct's).</summary>
-    public static bool ReadsContextGlobal(MethodDesc m) => m.Signature.IsStatic && IlContext.IsCanonTemplate(m.OwningType) || IsGenericCtx(m) || IsStructCtx(m);
+    public static bool ReadsContextGlobal(MethodDesc m) => m.Signature.IsStatic && (IlContext.IsCanonTemplate(m.OwningType) || IlContext.IsUniversalTemplate(m.OwningType)) || IsGenericCtx(m) || IsStructCtx(m);
 
     /// <summary>A runtime-determined type has an expression over the instance's arguments (the spec language of DynTypes: a
     /// parameter, a constant, an instance of a definition, an SZ or md array). Lowering's own test is CanonicalSpecs' RdExpression,

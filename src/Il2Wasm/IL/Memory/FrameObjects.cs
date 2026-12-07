@@ -76,6 +76,8 @@ public static class FrameObjects
         if (ctor.OwningType is not DefType { IsValueType: false, IsString: false, IsDelegate: false } t || t is ArrayType) return false;
         if (!ctor.IsConstructor || ctor.Signature.IsStatic) return false;
         if (Il2Wasm.IL.Lower.IlCompiler.FinalizerOf(t) != null) return false;
+        // (an object whose layout is made at run time, a universal template's: its size is not the compiler's; docs/design/SHIFT-4.md 2.2)
+        if (IlContext.HasUniversal(t)) return false;
         int size;
         try { size = IlContext.InstanceSize(t); } catch (Exception) { return false; }
         if (size > MaxSize) return false;

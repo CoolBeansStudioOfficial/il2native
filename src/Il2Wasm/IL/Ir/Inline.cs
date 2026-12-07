@@ -318,7 +318,7 @@ public static class Inline
 
     /// <summary>A reference that cannot be null: an object made here (newobj, a box, a string literal).</summary>
     static bool IsKnownNonNull(Node v) => v.Kind == VK.Ref && v.Op is Opc.NewObj or Opc.LdStr or Opc.Box
-        && !(v.Op == Opc.Box && v.X is TypeDesc { IsNullable: true });
+        && !(v.Op == Opc.Box && v.X is TypeDesc bt && (bt.IsNullable || bt == bt.Context.UniversalCanonType));
 
     static bool SiteFits(Node call, Proto p, bool knownNonNull)
     {

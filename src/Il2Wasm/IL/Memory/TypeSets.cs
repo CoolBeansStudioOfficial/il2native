@@ -82,7 +82,14 @@ public sealed partial class ProgramSolution
     bool ViewOfExactElements(TypeDesc e, MemKey own, MemKey k)
     {
         if (k.Kind is not (KeyKind.Elem or KeyKind.Slot)) return true;
+        // (an element key's type is the static element type of an array reference, and one that can point at an e[] is a u[] that
+        // e[] is assignable to: e casts to u (CanCastTo: base classes, interfaces, variance). A Slot's type is the value type of a
+        // store whose array is not typed as one, or the pointee type of a reference the solve cannot place (`ref Hidden` made from
+        // a pointer into an object[]): a Slot(V) with V narrower than e may still write e[]'s elements, so either direction. Today
+        // ReinterpretAliases below keeps every Slot whenever the program has a reinterpretation, which the corelib always gives;
+        // this keeps it without leaning on that)
         if (e.CanCastTo((TypeDesc)k.Target!)) return true;
+        if (k.Kind == KeyKind.Slot && ((TypeDesc)k.Target!).CanCastTo(e)) return true;
         return !s_noAliasPairs && ReinterpretAliases(own, k) || s_noAliasPairs;
     }
 
@@ -106,6 +113,49 @@ public sealed partial class ProgramSolution
             if (s_topRoots && acc == null) _readTops.Add(st.Sets[a] == null ? VarCause(st, a) : ReadCapCause(st, id, a, reader));
         }
         return Filter(acc, e);
+    }
+
+    static readonly bool s_noExactReads = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_READS") == "1";
+
+    /// <summary>B9a: an element read through a receiver whose set is known and holds only single-dimensional arrays of a
+    /// reference element type reads, for each such array type e[], what the elements of an array whose exact type is e[] can
+    /// be (ReadElemsExact): not the covariant join of the static key with the elements of every narrower array type, which
+    /// an object of exact type e[] never holds. Any other receiver set (unknown, empty, a non-array, a value-type element)
+    /// reads the key as before (ReadKey). IL2WASM_NO_EXACT_READS=1 (or IL2WASM_NO_EXACT_ELEMENTS=1): ReadKey.
+    /// Sound because ReadElemsExact keeps every key an exact e[]'s elements are written through:
+    /// - the wider views by the type system's own cast test (e.CanCastTo, ViewOfExactElements): array covariance over base
+    ///   classes and interfaces (string[] as IComparable[] or object[]) and variance in the element (IEnumerable&lt;string&gt;[]
+    ///   as IEnumerable&lt;object&gt;[]);
+    /// - stelem and stelem.ref through any such view (an Elem key of a type e casts to);
+    /// - ldelema then a store through the ref (ref locals, `ref a[i]`), Span&lt;T&gt;/Memory&lt;T&gt; and MemoryMarshal over the array,
+    ///   IList&lt;T&gt;.set_Item through SZArrayHelper and CopyTo: their stores are Slot or Elem keys of a type e casts to
+    ///   (a Slot key in either cast direction once work/shift-5-slot-views is in: ViewOfExactElements);
+    /// - Array.Copy, Array.SetValue: the array model writes the element key of each array type the target can be, or
+    ///   Elem(object) when its set is unknown (ModelSetBoxed, the copy model), both kept; Unsafe.As and other reinterpretations:
+    ///   ReinterpretAliases; raw stores: RawRefStore and the escaped keys make the read the key's (ReadElemsExact joins
+    ///   every alias that is not an Elem or Slot key).
+    /// Pseudo-type ids (hook E) are mapped by Real first: they are delegates, so such a set reads the key.</summary>
+    IdSet? ReadElemsOf(State st, MemKey k, IdSet? receivers, TypeDesc? staticType, MethodDesc reader)
+    {
+        if (s_noExactReads || s_noExactElements || Real(receivers) is not { } rs || rs.Count == 0) return ReadKey(st, k, staticType, reader);
+        // (outside the token solve, a set mapped by Real holds constructed types only: an id past them is a site token read in
+        // the wrong mode, the c553 class TargetsOver guards too)
+        if (!_tokMode && rs.Items[^1] >= _all!.Length)
+            throw new InvalidOperationException($"type sets: an element read in {reader} saw id {rs.Items[^1]} past the {_all.Length} constructed types outside the token solve");
+        var elems = new List<TypeDesc>(2);
+        foreach (int i in rs.Items)
+        {
+            if (TypeOfId(i) is not ArrayType { IsSzArray: true } a || a.ElementType.IsValueType || a.ElementType.IsPointer || a.ElementType.IsByRef || a.ElementType.IsFunctionPointer)
+                return ReadKey(st, k, staticType, reader);
+            if (!elems.Contains(a.ElementType)) elems.Add(a.ElementType);
+        }
+        IdSet? acc = IdSet.Empty;
+        foreach (var e in elems)
+        {
+            acc = Join(acc, ReadElemsExact(st, e, reader));
+            if (acc == null) break;
+        }
+        return staticType != null ? Filter(acc, staticType) : acc;
     }
 
     public IEnumerable<TypeDesc>? ElementsHoldExact(TypeDesc e) => ElementsHoldExactSet(e) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
@@ -212,10 +262,11 @@ public sealed partial class ProgramSolution
 
     // The delegates (MEMORY-IR 5.5, tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
     // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
-    // creation the sites do not show (an ldvirtftn, a newobj of a pointer that is no ldftn), or any delegate made by reflection
+    // creation the sites do not show (a newobj of a pointer that is no ldftn or ldvirtftn), or any delegate made by reflection
     // (CreateDelegate, a function pointer's delegate, the object-array thunks), is unknown: its Invoke's result is Top, as before.
     // IL2WASM_NO_DELEGATE_MODEL=1: no model.
     static readonly bool s_noDelegateModel = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_MODEL") == "1";
+    static readonly bool s_noDelegateVirt = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_VIRT") == "1";
     readonly Dictionary<TypeDesc, List<MethodDesc>> _dlgMethods = new();
     readonly HashSet<TypeDesc> _dlgUnknown = new();
     bool _dlgDynamic;
@@ -342,6 +393,15 @@ public sealed partial class ProgramSolution
                         {
                             if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
                             if (!dl.Contains(dmeth)) dl.Add(dmeth);
+                        }
+                        // (a virtual method's delegate, newobj D(x, ldvirtftn m): it runs m's implementation on x's exact type, which
+                        // Targets(m) holds, since it is m's implementations over every constructed type of m's owner's cone and x is one
+                        // of those. So D's methods take all of them, as the ldvirtftn's external roots below do. IL2WASM_NO_DELEGATE_VIRT=1:
+                        // the type is unknown, as before)
+                        else if (!s_noDelegateVirt && dctor.Signature.Length == 2 && n.A.Length == 2 && n.A[1].Op == Opc.LdVirtFtn && n.A[1].X is MethodDesc dvm)
+                        {
+                            if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
+                            foreach (var dt in Targets(dvm)) if (!dl.Contains(dt)) dl.Add(dt);
                         }
                         else _dlgUnknown.Add(dtype);
                     }
@@ -880,6 +940,8 @@ public sealed partial class ProgramSolution
     IdSet? Exact(TypeDesc? t)
     {
         if (t == null) return null;
+        // (shift 4 piece B: a box of __UniversalCanon is a box of a value type known at run time only: no exact set)
+        if (Kinds.IsUniversal(t)) return null;
         if (t.IsNullable) t = t.Instantiation[0];
         if (_allIndex == null) { _allIndex = new(); for (int i = 0; i < _all!.Length; i++) _allIndex[_all[i]] = i; }
         if (_exact.TryGetValue(t, out var known)) return known;
@@ -1574,6 +1636,7 @@ public sealed partial class ProgramSolution
             case Opc.Call when n.X is MethodDesc m && m.OwningType is MetadataType g && g.GetName() == "Generics" && g.GetNamespace() == "Il2Wasm.Runtime" && m.HasInstantiation:
             {
                 var t = m.Instantiation[0];
+                if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (shift 4 piece B: T is known at run time only; lowering asks its descriptor)
                 switch (m.GetName())
                 {
                     case "IsNullable": return t.IsNullable ? 1 : 0;
@@ -1806,7 +1869,7 @@ public sealed partial class ProgramSolution
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
             // (a record's field-writing thunk reads the value it stores from args[0]: SetValueInternal's value, Memory/ReflectWrites.cs)
             case Opc.LdElem when n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 1 && ConstOf(n.A[1]) == 0 && FieldThunkValue(m) is { } tv: return Filter(ReadVar(st, new Var(VarKind.Param, tv.Method, tv.Param, default), m), n.Type);
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return CloneRead(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } cer ? Filter(cer.Value, n.Type) : ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadKey(st, MemKey.Elem(at.ElementType), n.Type, m);
+            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at: return CloneRead(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } cer ? Filter(cer.Value, n.Type) : ReadSite(st, MemKey.Elem(at.ElementType), n.A[0], of, m) is { } er ? Filter(er.Value, n.Type) : ReadElemsOf(st, MemKey.Elem(at.ElementType), n.A[0].Kind == VK.Ref ? of(n.A[0]) : null, n.Type, m);
             case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return ReadThrough(m, n.A[0], n.Type, st, addrs);
             // (a string.FastAllocateString call in the token solve: its site's token)
             case Opc.Call when _tokMode && SiteToken(m, n) is int st0 && n.X is MethodDesc sfa && IsTakeOfNewString(n): return Pool.Of(st0);
@@ -2049,18 +2112,32 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>A virtual call's targets over its receiver's set (the static type's when the set is unknown).</summary>
-    IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of)
+    /// <summary>A slot's targets over the receiver's set (`of` gives it). `tokenSets`: `of` gives the token solve's sets,
+    /// read after it (CloneTokens' audit): their ids past the constructed types are site tokens, not hook E's
+    /// pseudo-types (the two number from the same base), so they are not mapped by Real; TypeOfId reads a token.</summary>
+    IEnumerable<MethodDesc> TargetsOver(MethodDesc slot, Node? receiver, Func<Node, IdSet?> of, bool tokenSets = false)
     {
-        var rs = receiver != null && receiver.Kind == VK.Ref ? Real(of(receiver)) : null;
+        var rs = receiver != null && receiver.Kind == VK.Ref ? (tokenSets ? of(receiver) : Real(of(receiver))) : null;
         if (rs is not { } set) return Targets(slot, receiver?.Kind == VK.Ref ? receiver.Type : null);
-        if (_targetsOver.TryGetValue((slot, set), out var known)) return known;
+        // (a set read as the type solve's holds constructed types only once Real has mapped its pseudo-types: an id past
+        // them is a site token read in the wrong mode, the c553 class)
+        if (!tokenSets && !_tokMode && set.Count > 0 && set.Items[^1] >= _all!.Length)
+            throw new InvalidOperationException($"type sets: TargetsOver of {slot} read a set with id {set.Items[^1]} past the {_all.Length} constructed types outside the token solve");
+        if (_targetsOver.TryGetValue((slot, set, tokenSets), out var known)) return known;
         var r = new HashSet<MethodDesc>();
         foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
-        return _targetsOver[(slot, set)] = r.OrderBy(x => StableKey.Of(x), StringComparer.Ordinal).ToArray();
+        // (sorted by stable key, as before; the keys of distinct methods differ)
+        var keyed = new List<(string K, MethodDesc M)>(r.Count);
+        foreach (var x in r) keyed.Add((StableKey.Of(x), x));
+        keyed.Sort((a, b) => string.CompareOrdinal(a.K, b.K));
+        var sorted = new MethodDesc[keyed.Count];
+        for (int i = 0; i < sorted.Length; i++) sorted[i] = keyed[i].M;
+        return _targetsOver[(slot, set, tokenSets)] = sorted;
     }
 
-    // (a slot's targets over a receiver set: the same for every call that asks)
-    readonly Dictionary<(MethodDesc, IdSet), MethodDesc[]> _targetsOver = new();
+    // (a slot's targets over a receiver set: the same for every call that asks; keyed by the mode the set is read in, since
+    // ids past the constructed types are site tokens in the token solve's sets)
+    readonly Dictionary<(MethodDesc, IdSet, bool), MethodDesc[]> _targetsOver = new();
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Sinks(MethodDesc m, Node n, State st, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {

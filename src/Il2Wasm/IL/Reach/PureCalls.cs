@@ -55,6 +55,7 @@ public sealed class PureCalls
     {
         if (!m.HasInstantiation || m.OwningType is not MetadataType g || g.GetName() != "Generics" || g.GetNamespace() != "Il2Wasm.Runtime") return null;
         var t = m.Instantiation[0];
+        if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (shift 4 piece B: T is known at run time only; lowering asks its descriptor)
         switch (m.GetName())
         {
             case "IsNullable" when call.A.Length == 0: return t.IsNullable ? 1 : 0;
