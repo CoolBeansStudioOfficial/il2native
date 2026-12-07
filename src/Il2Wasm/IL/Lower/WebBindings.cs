@@ -276,7 +276,7 @@ public sealed partial class IlCompiler
     {
         var t = _ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "WebBinding"u8, throwIfNotFound: true)!;
         var r = t.GetMethods().First(x => x.GetName() == name && x.Signature.Length == arity && x.HasInstantiation == generic);
-        Facts.MarkIndirect(r);
+        CoreIndirect(r); // (the rounds' MarkIndirect, and the dataflow engine's runtime helper)
         return r;
     }
 

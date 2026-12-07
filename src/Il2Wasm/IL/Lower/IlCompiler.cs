@@ -636,7 +636,9 @@ public sealed partial class IlCompiler
             var nm = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("NativeMemory"));
             var nalloc = nm.GetMethods().First(x => x.GetName() == "AlignedAlloc" && x.Signature.Length == 2);
             var nfree = nm.GetMethods().First(x => x.GetName() == "AlignedFree" && x.Signature.Length == 1);
-            Facts.MarkIndirect(nalloc); Facts.MarkIndirect(nfree);
+            // (called by the library with arguments of its own: CoreIndirect, which the dataflow engine settles as a runtime helper's
+            // (f670: Facts.MarkIndirect alone is the rounds'; the engine folded AlignedAlloc behind the export to unreachable))
+            CoreIndirect(nalloc); CoreIndirect(nfree);
             var af = Module.AddFunction("il2wasm_native_alloc", new FuncType([ValType.I32], [ValType.I32]));
             af.Exports.Add("il2wasm_native_alloc");
             var ae = new Emitter(af); ae.Get(0); ae.I32(16); ae.Call(FunctionFor(nalloc)); // (16-aligned, as malloc's)
