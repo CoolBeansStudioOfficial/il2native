@@ -332,9 +332,21 @@ public sealed class RoundFacts
     // tracked as before)
     public static bool FieldTracked(FieldDesc f) => f.OwningType is MetadataType { IsValueType: false, IsDelegate: false, IsString: false } ot && !ot.IsArray
         && !ot.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) && f.FieldType.Category is not TypeFlags.Single and not TypeFlags.Double
-        && (s_noDelegateBaseFields || !IsDelegateBase(ot));
+        && (s_noDelegateBaseFields || !IsDelegateBase(ot))
+        && (s_noAttributeFields || !IsAttribute(ot));
 
     static readonly bool s_noDelegateBaseFields = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_BASE_FIELDS") == "1";
+
+    // (an attribute object is made by lowering's generated factory (Lower/Assemblies.cs AttributeFactory), which calls its constructor
+    // with the blob's arguments and writes its named fields where no import sees a call or a store: its fields are never a fact
+    // (f467: HasScriptsAttribute's ScriptTypes folded to null). IL2WASM_NO_ATTRIBUTE_FIELDS=1: tracked as before)
+    static readonly bool s_noAttributeFields = Environment.GetEnvironmentVariable("IL2WASM_NO_ATTRIBUTE_FIELDS") == "1";
+    static bool IsAttribute(MetadataType t)
+    {
+        for (var b = t.BaseType; b != null; b = b.BaseType)
+            if (b is MetadataType mb && mb.GetName() == "Attribute" && mb.GetNamespace() == "System" && mb.Module == mb.Context.SystemModule) return true;
+        return false;
+    }
     static bool IsDelegateBase(MetadataType t) => t.GetName() is "Delegate" or "MulticastDelegate" && t.GetNamespace() == "System" && t.Module == t.Context.SystemModule;
 
     static readonly string? s_argsOnly = Environment.GetEnvironmentVariable("IL2WASM_IL_ARGS_ONLY") is { Length: > 0 } ao ? ao : null;
