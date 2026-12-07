@@ -68,6 +68,14 @@ public sealed partial class Solver
 
     public void Root(MethodDesc m) => Root(m, false);
 
+    /// <summary>A root whose callers the IR does not show, rooted after Reach has begun (CompileDataflow's seeds the reach did not
+    /// find itself): an external root, as one rooted before Reach is.</summary>
+    public void RootExternal(MethodDesc m)
+    {
+        if (_reaching && !_units.ContainsKey(m)) _externalRoots.Add(m);
+        Root(m);
+    }
+
     public void Root(MethodDesc m, bool direct)
     {
         if (!_reaching) _externalRoots.Add(m);

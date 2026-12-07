@@ -282,15 +282,29 @@ public sealed partial class IlCompiler
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
-        if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
+        // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when lowering imported it late
+        // (_externalSeeds), as a round's late seeds are; the others are rooted after it only when it did not find them itself, so
+        // that the methods the IR reaches are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.
+        // IL2WASM_NO_SEEDS_AFTER_REACH=1: every seed before the reach)
+        bool after = _externalSeeds != null && !s_noSeedsAfterReach;
+        if (_seedMethods != null) foreach (var m in _seedMethods) if (!after || _externalSeeds!.Contains(m)) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
         RootPluginExports();
         RootStateExports();
         _solver.Reach();
+        if (after && _seedMethods != null)
+        {
+            bool any = false;
+            foreach (var m in _seedMethods) if (!_solver.IsReached(m)) { _solver.RootExternal(m); any = true; }
+            if (any) _solver.Reach();
+        }
         PhaseLog.Mark($"r{_round} reach");
     }
 
     List<MethodDesc>? _seedMethods;
+    /// <summary>CompileDataflow: the seeds lowering imported late (rooted before the reach); null outside it.</summary>
+    internal HashSet<MethodDesc>? _externalSeeds;
+    static readonly bool s_noSeedsAfterReach = Environment.GetEnvironmentVariable("IL2WASM_NO_SEEDS_AFTER_REACH") == "1";
     /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
     internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
     List<TypeDesc>? _seedTypes;

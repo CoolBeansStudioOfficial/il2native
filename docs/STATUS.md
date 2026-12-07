@@ -197,6 +197,9 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     136,064 B lowered from the fixed point against 88,646 B with the rounds (impl-6-needs 234335, before step A). The rounds
     went with E5 step B (work/shift-6-parity-b): the round loop, its solve-only and worklist variants, the facts' fingerprint
     and IL2WASM_NO_DATAFLOW. IL2WASM_NO_SCCP still reaches and lowers once with no facts.
+    One cause, read in code and not measured: lowering's solve rooted every live method before its reach, so all were external
+    and indirect roots (no handoffs, ArgFresh or TypeRoots shapes, unknown arguments). Now only the late imports are, and a seed
+    the reach doesn't find is rooted after it (IL2WASM_NO_SEEDS_AFTER_REACH=1 undoes it).
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 

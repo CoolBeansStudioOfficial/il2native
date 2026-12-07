@@ -379,9 +379,12 @@ public sealed partial class IlCompiler
         if (trace) Report("fixed point");
         // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
         var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache { ReadFrom = engineCache } : null;
+        // (the methods lowering imported late, which the engine resumed from: the lowering's solve roots them as external)
+        var lateRoots = new HashSet<MethodDesc>();
         for (int resume = 0; ; resume++)
         {
             var c = FreshRound(1 + resume, true);
+            c._externalSeeds = lateRoots;
             c.Facts.Cache = lowerCache;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
@@ -437,7 +440,7 @@ public sealed partial class IlCompiler
                 if (c._solver?.NeedsAnotherRound == true && resume < MaxResumes)
                 {
                     int marked = e.NodeCount;
-                    foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
+                    foreach (var m in c._solver.LateMethods) { lateRoots.Add(m); e.Root(new MethodNode(m), "lowering: late import"); }
                     r = e.Run();
                     if (trace) Report($"resume {resume + 1} (late imports)");
                     if (e.NodeCount != marked) continue;
