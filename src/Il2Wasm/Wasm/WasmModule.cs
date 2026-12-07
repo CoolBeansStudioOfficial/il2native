@@ -13,6 +13,10 @@ internal sealed class WasmModule
     public string MemoryModule = "env", MemoryName = "memory";
     public int MemoryMinPages = 256, MemoryMaxPages = 16384;
     public bool MemoryShared = true;
+    /// <summary>When set, the function table is exported under this name and has no greatest size: a host that embeds the
+    /// module calls the program's function pointers through it and puts its own functions in it (an engine's callback
+    /// table handed to the program as function pointers).</summary>
+    public string? TableExport;
     /// <summary>The program can start threads (another thread may drop a reference this one reads).</summary>
     public bool UsesThreads = true;
     /// <summary>False: no count fast paths (RcFastPaths): a checked build's counts check for a poisoned object, a watched address's count is logged, in rt.retain and rt.release.</summary>
@@ -178,14 +182,29 @@ internal sealed class WasmModule
 
     /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (Inliner): the scope the call
     /// was in (0: the function's own code), the method, and the call's source position. An instruction's Inl names
-    /// the innermost; the engine rebuilds the frames from the table Encode makes of them (il2wasm.inline).</summary>
+    /// the innermost; the engine rebuilds the frames from the table Encode makes of them (il2wasm.inline).
+    /// A scope is what a trace shows of it, the frame name (taken when the scope is made, on a holder of its own: a
+    /// function made a stub later loses its name) at a position: the exact instances of one generic definition inline
+    /// their siblings under one name (.NET prints `List`1.Grow`, not the type arguments), so their bodies carry the same
+    /// scopes and stay alike for ShareConstants (IL2WASM_NO_SHARE_INSTANCES=1: a scope per function, as before).</summary>
     public readonly List<(int parent, WasmFunction fn, int pos)> InlineScopes = [default];
-    readonly Dictionary<(int, WasmFunction, int), int> _inlineScopeIds = [];
+    readonly Dictionary<(int, object, int), int> _inlineScopeIds = [];
+    readonly Dictionary<(string, bool), WasmFunction> _scopeHolders = [];
+    static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2WASM_NO_SHARE_INSTANCES") == "1";
     public int InlineScope(int parent, WasmFunction fn, int pos)
     {
-        if (_inlineScopeIds.TryGetValue((parent, fn, pos), out int id)) return id;
+        // (a frame name and whether it is the program's: one method name in the program and in a library, two holders)
+        object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
+        if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
+        if (!s_scopePerFunction)
+        {
+            var hk = ((string, bool))key;
+            if (!_scopeHolders.TryGetValue(hk, out var holder))
+                _scopeHolders[hk] = holder = new WasmFunction("inline frame " + hk.Item1, new FuncType([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
+            fn = holder;
+        }
         InlineScopes.Add((parent, fn, pos));
-        return _inlineScopeIds[(parent, fn, pos)] = InlineScopes.Count - 1;
+        return _inlineScopeIds[(parent, key, pos)] = InlineScopes.Count - 1;
     }
 
     static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2WASM_NO_CONST_LOCALS") == "1";
@@ -533,7 +552,9 @@ internal sealed class WasmModule
             foreach (var f in imports) { s.Name(f.ImportModule!); s.Name(f.ImportName!); s.Byte(0x00); s.U32(TypeOf(f.Type)); }
         });
         Section(w, 3, s => { s.U32(defined.Count); foreach (var f in defined) s.U32(TypeOf(f.Type)); });
-        if (Table.Count > 0)
+        if (TableExport != null)
+            Section(w, 4, s => { s.U32(1); s.Byte(0x70); s.Byte(0x00); s.U32(Table.Count); });
+        else if (Table.Count > 0)
             Section(w, 4, s => { s.U32(1); s.Byte(0x70); s.Byte(0x01); s.U32(Table.Count); s.U32(Table.Count); });
         if (Tags.Count > 0)
             Section(w, 13, s => { s.U32(Tags.Count); foreach (var t in Tags) { s.Byte(0); s.U32(TypeOf(t.Type)); } });
@@ -558,6 +579,7 @@ internal sealed class WasmModule
         foreach (var f in defined.Concat(imports)) foreach (var e in f.Exports) exports.Add((e, 0, f.Index));
         foreach (var g in globals) if (g.Export != null) exports.Add((g.Export, 3, g.Index));
         foreach (var t in Tags) if (t.Export != null) exports.Add((t.Export, 4, t.Index));
+        if (TableExport != null) exports.Add((TableExport, 1, 0));
         exports.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
         Section(w, 7, s => { s.U32(exports.Count); foreach (var e in exports) { s.Name(e.name); s.Byte(e.kind); s.U32(e.idx); } });
         if (Table.Count > 0)

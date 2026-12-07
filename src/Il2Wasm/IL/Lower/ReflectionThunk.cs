@@ -117,8 +117,22 @@ sealed class ReflectionThunk : ILStubMethod
         var ft = f.FieldType;
         // (a static field of a template: the block of statics of the instance the target names, not the template's own)
         bool shared = f.IsStatic && !f.IsThreadStatic && Il2Wasm.IL.Types.IlContext.IsCanonTemplate(f.OwningType) && f.OwningType.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynTypes"u8, throwIfNotFound: false) != null;
+        // (a static of a universal template: laid out per made instance at run time, Boundary/DynLayout.cs)
+        bool univ = f.IsStatic && !f.IsThreadStatic && !f.IsLiteral && Il2Wasm.IL.Types.IlContext.IsUniversalTemplate(f.OwningType);
+        if (univ) shared = true;
         void StaticAddress()
         {
+            if (univ)
+            {
+                var lay = f.OwningType.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynLayout"u8);
+                c.EmitLdArg(0);
+                c.EmitLdc(IlCompiler.UnivStaticIndex(f));
+                MethodDesc? sfa = null;
+                foreach (var x in lay.GetMethods()) if (x.GetName() == "StaticFieldAddress") { sfa = x; break; }
+                c.Emit(ILOpcode.call, e.NewToken(sfa ?? throw new InvalidOperationException("CoreLib has no DynLayout.StaticFieldAddress")));
+                c.Emit(ILOpcode.conv_u);
+                return;
+            }
             var dyn = f.OwningType.Context.SystemModule.GetType("Il2Wasm.Runtime"u8, "DynTypes"u8);
             c.EmitLdArg(0);
             c.EmitLdc(f.Offset.AsInt);
@@ -264,6 +278,16 @@ sealed class ReflectionThunk : ILStubMethod
         }
         var back = LoadArgs(e, c, sig);
         c.Emit(ILOpcode.newobj, e.NewToken(ctor));
+        // (an immortal-instance class's object is made immortal before anything sees it, as its own sites make theirs (shape B,
+        // Memory/ImmortalInstances.cs); a constructor that throws never gets here, and its object is released by the throw)
+        if (Il2Wasm.IL.Memory.ImmortalInstances.AnyOn && Il2Wasm.IL.Memory.ImmortalInstances.Marked(t))
+        {
+            var sys = (EcmaModule)t.Context.SystemModule!;
+            c.Emit(ILOpcode.dup);
+            c.Emit(ILOpcode.call, e.NewToken(sys.GetType("Il2Wasm.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "AddressOf")));
+            c.EmitLdc(-1);
+            c.Emit(ILOpcode.call, e.NewToken(sys.GetType("Il2Wasm.Runtime"u8, "Mem"u8).GetMethods().First(x => x.GetName() == "StoreI32")));
+        }
         if (t.IsValueType) c.Emit(ILOpcode.box, e.NewToken(t));
         StoreBack(c, back);
         c.Emit(ILOpcode.ret);

@@ -1,0 +1,74 @@
+# Proof 4, self-hosting as a product (SPEC 10, 13; docs/SELFHOST-PROJECT.md): Roslyn and il2wasm compiled to
+# WebAssembly build samples/selfhost-project (a .csproj with NuGet packages, restored from nuget.org by host/nuget.mjs)
+# in Node with no .NET in the build, and the lock file, DLL, PDB and module must equal the build by the tools' .NET
+# builds byte for byte; the module's output must equal what `dotnet run` printed (expected.txt). Heavy: the two
+# self-hosted builds run in parallel jobs (il2wasm's about 8.5 GB and tens of minutes on a 4-core runner, Roslyn's
+# about twice the module and several times as long). By hand only:
+#   gh workflow run proof4.yml --ref work/<task>
+name: proof4
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: proof4-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tool:
+    strategy:
+      fail-fast: true
+      matrix:
+        tool: [il2wasm, csc]
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      MSYS_NO_PATHCONV: '1'
+      DOTNET_GCHeapHardLimit: '0x300000000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Build ${{ matrix.tool }} to WebAssembly
+        shell: bash
+        run: |
+          dotnet build -c Release tools/selfhost-il/Csc --nologo -v q
+          if [ "${{ matrix.tool }}" = il2wasm ]; then in=src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll; else in=tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll; fi
+          start=$(date +%s)
+          dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll "$in" -o "$RUNNER_TEMP/${{ matrix.tool }}.wasm" --max-pages 65536 --framework artifacts/framework
+          echo "${{ matrix.tool }}.wasm built in $(( $(date +%s) - start )) s, $(stat -c %s "$RUNNER_TEMP/${{ matrix.tool }}.wasm") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.tool }}-wasm
+          path: ${{ runner.temp }}/${{ matrix.tool }}.wasm
+          retention-days: 3
+
+  proof:
+    needs: tool
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      MSYS_NO_PATHCONV: '1'
+      DOTNET_GCHeapHardLimit: '0x200000000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Build Roslyn as a program (the .NET-hosted side)
+        run: dotnet build -c Release tools/selfhost-il/Csc --nologo -v q
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-wasm'
+          merge-multiple: true
+          path: ${{ runner.temp }}/tools
+      - name: The project built by the WebAssembly toolchain against the .NET-hosted one
+        shell: bash
+        run: |
+          node tools/selfhost-project.mjs --csc "$RUNNER_TEMP/tools/csc.wasm" --il2wasm "$RUNNER_TEMP/tools/il2wasm.wasm" \
+            --packages "$RUNNER_TEMP/packages" samples/selfhost-project 2>&1 | tee "$RUNNER_TEMP/proof4.txt"
+          code=${PIPESTATUS[0]}
+          { echo '```'; cat "$RUNNER_TEMP/proof4.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proof4
+          path: ${{ runner.temp }}/proof4.txt

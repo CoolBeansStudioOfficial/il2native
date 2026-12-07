@@ -12,7 +12,7 @@ public sealed partial class ProgramSolution
     internal void DumpTypeSets()
     {
         if (!TypeSetsSolved || Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_DUMPALL") is not { Length: > 0 } file || _ts is not { } st) return;
-        string Set(IdSet? s) => s is { } x ? "{" + string.Join(",", x.Items.ToArray().Select(t => StableKey.Of(_all![t])).OrderBy(n => n, StringComparer.Ordinal)) + "}" : "?";
+        string Set(IdSet? s) => s is { } x ? "{" + string.Join(",", x.Items.ToArray().Select(PseudoName).OrderBy(n => n, StringComparer.Ordinal)) + "}" : "?";
         var lines = st.Vars.Select((v, i) =>
         {
             string name = v.Kind switch

@@ -16,7 +16,37 @@ namespace Il2Wasm.IL.Ir;
 /// last written, which no SSA value names. Every other variable keeps its try-entry value in the handlers.</summary>
 public sealed partial class Importer
 {
-    static readonly bool s_noFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
+    /// <summary>IL2WASM_NO_FORMAT_LOWERING=1 (settable: the tests turn the rule off and on in one process).</summary>
+    public static bool NoFormatLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_FORMAT_LOWERING") == "1";
+    /// <summary>IL2WASM_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments (settable, as NoFormatLowering).</summary>
+    public static bool NoTypedHoles = Environment.GetEnvironmentVariable("IL2WASM_NO_TYPED_HOLES") == "1";
+    /// <summary>IL2WASM_DATAFLOW_CHECK=1 (or log): a no-way branch reports itself before it traps (NoWay).</summary>
+    static readonly bool s_noWayReport = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK") is "1" or "log";
+    /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
+    public static bool ProgramTypedHole;
+
+    /// <summary>Environment.FailFast(string), or null.</summary>
+    static MethodDesc? FailFastOf(MetadataType env)
+    {
+        foreach (var x in env.GetMethods()) if (x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) return x;
+        return null;
+    }
+
+    /// <summary>A call the format lowering may take: <c>string.Format(string, object[, object[, object]])</c>, or a library SR's
+    /// <c>SR.Format</c> of that shape whose resource keys are off for good (ResourceStrings.KeysOff).</summary>
+    public static bool IsFormatCall(MethodDesc m)
+    {
+        var sig = m.Signature;
+        if (!sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
+        for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
+        return m.OwningType is MetadataType ot && (ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Wasm.IL.Reach.ResourceStrings.KeysOff(et));
+    }
+
+    /// <summary>An LdStr's I when its text is an IL literal (ldstr, or string.Empty): string.Intern's pool holds it
+    /// (Lower/InternTable.cs). An LdStr the importer folds (a Type's name, a resource string, string.Format) has 0: .NET makes
+    /// those strings at run time, outside the pool.</summary>
+    public const long LdStrLiteral = 1;
+
     static readonly bool s_noEmptyFinally = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_FINALLY") == "1";
 
     /// <summary>The method's exception regions, without the finally blocks that do nothing: `foreach` over a List's or a
@@ -304,8 +334,11 @@ public sealed partial class Importer
             rd.ReadILOpcode();
             // (a conditional branch or switch the facts decided: only the way taken)
             if ((IsBranch(last) && last is not (ILOpcode.br or ILOpcode.br_s or ILOpcode.leave or ILOpcode.leave_s) || last == ILOpcode.switch_)
-                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && _blockAt.TryGetValue(to, out var tb))
-                Edge(b, tb);
+                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && (to == ImportFacts.NoWay || _blockAt.ContainsKey(to)))
+            {
+                // (ImportFacts.NoWay: neither way yet, the block ends in a trap)
+                if (to != ImportFacts.NoWay) Edge(b, _blockAt[to]);
+            }
             else if (IsBranch(last))
             {
                 var t = _blockAt[rd.ReadBranchDestination(last)];
@@ -347,7 +380,9 @@ public sealed partial class Importer
         if (!_rdTried)
         {
             _rdTried = true;
-            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || Il2Wasm.IL.Types.IlContext.IsCanonStruct(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
+            bool universal = false;
+            UniversalTemplateHook(_method.OwningType, ref universal);
+            if ((Il2Wasm.IL.Types.IlContext.IsCanonTemplate(_method.OwningType) || universal || Il2Wasm.IL.Types.IlContext.IsCanonStruct(_method.OwningType) || _method.HasInstantiation && _method.IsCanonicalMethod(CanonicalFormKind.Any)) && !_method.IsGenericMethodDefinition && _method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em
                 && Internal.IL.EcmaMethodIL.Create(em) is { } typicalIl)
                 _rdIl = new InstantiatedMethodIL(_method.GetSharedRuntimeFormMethodTarget(), typicalIl);
         }
@@ -367,9 +402,19 @@ public sealed partial class Importer
     internal MethodDesc CanonicalCallee(MethodDesc m)
     {
         if (_rdIl == null || m.IsGenericMethodDefinition || !m.IsCanonicalMethod(CanonicalFormKind.Any)) return m;
+        MethodDesc? universal = null;
+        UniversalCalleeHook(m, ref universal);
+        if (universal != null) return universal;
         var c = m.GetCanonMethodTarget(CanonicalFormKind.Specific);
         return c;
     }
+
+    /// <summary>Shift 4 piece B (universal shared code, docs/design/SHIFT-4.md): whether t is a universal template, whose bodies get
+    /// runtime-determined lookups as a __Canon template's do. No implementation without piece B: never set.</summary>
+    partial void UniversalTemplateHook(TypeDesc t, ref bool yes);
+    /// <summary>Shift 4 piece B: in universal code, the callee with each argument canonicalized on its own, keeping __UniversalCanon
+    /// (KeyValuePair&lt;__UniversalCanon,int&gt;); set only when m holds __UniversalCanon. No implementation without piece B: never set.</summary>
+    partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee);
 
     /// <summary>The value of a call at this offset to a constant getter, or null.</summary>
     long? ConstantCallAt(int at)
@@ -817,7 +862,7 @@ public sealed partial class Importer
                 case ILOpcode.ldc_i8: Push(Const(VK.I64, (long)rd.ReadILUInt64())); return true;
                 case ILOpcode.ldc_r4: Push(ConstF(VK.F32, rd.ReadILFloat())); return true;
                 case ILOpcode.ldc_r8: Push(ConstF(VK.F64, rd.ReadILDouble())); return true;
-                case ILOpcode.ldstr: Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(I._il.GetObject(rd.ReadILToken()))); return true;
+                case ILOpcode.ldstr: Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(I._il.GetObject(rd.ReadILToken())).WithI(LdStrLiteral)); return true;
                 case ILOpcode.dup: { var v = Pop(); Push(v); Push(v); return true; }
                 case ILOpcode.pop: Pop(); return true;
 
@@ -905,7 +950,8 @@ public sealed partial class Importer
                     else if (v.Kind is not (VK.I32 or VK.Ptr)) cond = CompareWith(CmpOp.Ne, v, ZeroOf(v));
                     I.EndStack(B, S, B.Succs);
                     // (a branch on a constant getter or a box that is never null: LinkBlocks kept only the way taken)
-                    if (B.Succs.Count == 1) { if (v.Op == Opc.Box) DropFolded(v); Terminate(Opc.Br); }
+                    if (B.Succs.Count == 0) NoWay();
+                    else if (B.Succs.Count == 1) { if (v.Op == Opc.Box) DropFolded(v); Terminate(Opc.Br); }
                     else Terminate(Opc.BrIf, cond);
                     return false;
                 }
@@ -922,7 +968,8 @@ public sealed partial class Importer
                     var cond = CompareWith(cmp, a2, b2);
                     I.EndStack(B, S, B.Succs);
                     // (a branch the facts decided: LinkBlocks kept only the way taken)
-                    if (B.Succs.Count == 1) Terminate(Opc.Br);
+                    if (B.Succs.Count == 0) NoWay();
+                    else if (B.Succs.Count == 1) Terminate(Opc.Br);
                     else Terminate(Opc.BrIf, cond);
                     return false;
                 }
@@ -933,7 +980,8 @@ public sealed partial class Importer
                     var v = Pop();
                     if (v.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("switch on a " + v.SType);
                     I.EndStack(B, S, B.Succs);
-                    if (B.Succs.Count == 1) Terminate(Opc.Br);
+                    if (B.Succs.Count == 0) NoWay();
+                    else if (B.Succs.Count == 1) Terminate(Opc.Br);
                     else Terminate(Opc.Switch, v);
                     return false;
                 }
@@ -1035,11 +1083,15 @@ public sealed partial class Importer
                 }
                 case ILOpcode.stelem: { var et = (TypeDesc)I._il.GetObject(rd.ReadILToken()); var val = Pop(); var idx = Pop(); var arr = Pop(); StElem(arr, idx, val, et, !et.IsValueType); return true; }
 
+                // ldfld, stfld and ldflda naming a static field (C# never emits them; IL generators such as Avalonia's XAML
+                // compiler do): the object is dropped unread, never null-checked, and the static is accessed (its type's
+                // .cctor first), as CoreCLR does
                 case ILOpcode.ldfld:
                 {
-                    var f = (FieldDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftok = rd.ReadILToken();
+                    var f = (FieldDesc)I._il.GetObject(ftok);
                     var o = Pop();
-                    if (f.IsStatic) { Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
+                    if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
                     if (o.Kind is not (VK.Ref or VK.Ptr or VK.Struct)) throw Invalid("ldfld of a " + o.Kind);
                     o = InPlace(o); // (a struct just loaded: its field read where it is, StructReads.cs)
                     Push(AddOfType(Opc.LdFld, f.FieldType, o).WithX(f));
@@ -1047,16 +1099,20 @@ public sealed partial class Importer
                 }
                 case ILOpcode.stfld:
                 {
-                    var f = (FieldDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftok = rd.ReadILToken();
+                    var f = (FieldDesc)I._il.GetObject(ftok);
                     var v = Pop(); var o = Pop();
+                    if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Add(Opc.StSFld, VK.Void, StackType.None, null, Coerce(v, f.FieldType)).WithX(f); return true; }
                     if (o.Kind != VK.Ref && o.Kind != VK.Ptr) throw Invalid("stfld on a " + o.Kind);
                     Add(Opc.StFld, VK.Void, StackType.None, null, o, Coerce(v, f.FieldType)).WithX(f);
                     return true;
                 }
                 case ILOpcode.ldflda:
                 {
-                    var f = (FieldDesc)I._il.GetObject(rd.ReadILToken());
+                    int ftok = rd.ReadILToken();
+                    var f = (FieldDesc)I._il.GetObject(ftok);
                     var o = Pop();
+                    if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Push(Add(Opc.LdSFldA, VK.Ptr, StackType.ByRef, f.FieldType.MakeByRefType()).WithX(f)); return true; }
                     Push(Add(Opc.LdFldA, VK.Ptr, StackType.ByRef, f.FieldType.MakeByRefType(), o).WithX(f));
                     return true;
                 }
@@ -1064,7 +1120,7 @@ public sealed partial class Importer
                     // string.Empty: [Intrinsic], never initialized by its type (the runtime's empty string, as the JIT
                     // and NativeAOT treat it): the literal ""
                     rd.ReadILToken();
-                    Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(""));
+                    Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX("").WithI(LdStrLiteral));
                     return true;
                 case ILOpcode.ldsfld: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); _rdPending = I.RdIndexOf(ftok); Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
                 case ILOpcode.stsfld: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); _rdPending = I.RdIndexOf(ftok); Add(Opc.StSFld, VK.Void, StackType.None, null, Coerce(Pop(), f.FieldType)).WithX(f); return true; }
@@ -1182,6 +1238,8 @@ public sealed partial class Importer
                 case ILOpcode.sizeof_:
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
+                    // (shift 4 piece B: a universal T's size is its descriptor's, known at run time; the lowering answers Opc.SizeOf from it)
+                    if (Kinds.IsUniversal(t)) { Push(Add(Opc.SizeOf, VK.I32, StackType.Int32, null).WithX(t)); return true; }
                     Push(Const(VK.I32, Kinds.Of(t) == VK.Struct ? ((DefType)t).InstanceFieldSize.AsInt : Kinds.SizeOf(t)));
                     return true;
                 }
@@ -1384,6 +1442,25 @@ public sealed partial class Importer
             n.Ovf = checkType;
         }
 
+        /// <summary>A branch the engine's constant propagation left undecided (ImportFacts.NoWay): neither way yet, the block ends
+        /// in a trap. At the fixed point a condition is Top only behind code that never completes, so the trap is never reached;
+        /// under IL2WASM_DATAFLOW_CHECK=1 it reports itself first (Environment.FailFast with the method), so a contribution a
+        /// source failed to make shows by name in the dataflow-mode suites (design-lead-6's safeguard, shift-6-idioms DECISION
+        /// 00:03). The report is the rule's replacement: the import loses it once the branch is decided. One message per method,
+        /// not per branch: the message is the call's argument, a contribution, and a literal that changed as the method's
+        /// branches are decided one by one would not be monotone (it would go from one literal to another).</summary>
+        void NoWay()
+        {
+            if (s_noWayReport && Ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
+                && FailFastOf(env) is { } ff)
+            {
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} (IL2WASM_IL_DUMP shows its blocks)"));
+                Call(ff, false);
+                Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(ff);
+            }
+            Terminate(Opc.Unreachable);
+        }
+
         /// <summary>Format lowering (docs/SIZE-HELLO.md, cause 4; the old front end's FormatLowering.cs):
         /// <c>string.Format(fmt, a[, b[, c]])</c>, and a library SR's <c>SR.Format</c> whose resource keys are off for good
         /// (ResourceStrings.KeysOff), with a constant format of plain holes (<c>{n}</c>, <c>{{</c>, <c>}}</c>: no alignment, no
@@ -1394,19 +1471,47 @@ public sealed partial class Importer
         bool LowerFormat(MethodDesc m)
         {
             var sig = m.Signature;
-            if (s_noFormatLowering || !sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
-            for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
-            if (m.OwningType is not MetadataType ot) return false;
-            if (!(ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Wasm.IL.Reach.ResourceStrings.KeysOff(et))) return false;
+            if (NoFormatLowering || !IsFormatCall(m)) return false;
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
             var holes = new Node[argc];
+            // (a typed hole: the value type T whose ToString() the hole is, for an argument that is null or a boxed T)
+            var typed = new TypeDesc?[argc];
+            Il2Wasm.IL.Reach.Val[]? known = null;
+            I._facts?.FormatArgs.TryGetValue(_at, out known);
+            // (inside the dataflow engine (docs/IDIOMS.md, "Inside the fixed point") the argument values are cells still
+            // descending, read optimistically: Top (no value yet) and null are a null hole, which formats as nothing, so the
+            // lowering only gains code as a value goes Top, null, a boxed T, and is given up only at Bottom. The rounds read
+            // settled facts, as before)
+            bool optimistic = Il2Wasm.IL.Reach.RoundFacts.Current != null;
+            // (an argument proven null: its piece is null, the argument itself still evaluated where it is)
+            var nulled = new bool[argc];
+            bool byFacts = false;
             for (int i = 0; i < argc; i++)
             {
                 var a = S[S.Count - argc + i];
-                if (!(a.Op == Opc.LdNull || a.Type is { IsString: true })) return false;
                 holes[i] = a;
+                if (a.Op == Opc.LdNull || a.Type is { IsString: true }) continue;
+                if (optimistic && known != null && known[i].State is Il2Wasm.IL.Reach.Val.S.Top || optimistic && known != null && known[i].Equals(Il2Wasm.IL.Reach.Val.Null))
+                {
+                    nulled[i] = true;
+                    byFacts = true;
+                    continue;
+                }
+                if (NoTypedHoles) return false;
+                // (a box of T here, or the constant propagation's value of the argument: null or exactly a boxed T)
+                var t = a.Op == Opc.Box && a.X is TypeDesc bt ? bt
+                    : known != null && known[i] is { State: Il2Wasm.IL.Reach.Val.S.NonNull or Il2Wasm.IL.Reach.Val.S.Typed, Obj: null, Type: { } kt } ? kt : null;
+                if (t == null || !HoleIsToString(t)) return false;
+                if (a.Op != Opc.Box) byFacts = true;
+                typed[i] = t;
             }
+            MethodDesc? holeOf = null;
+            if (Ctx.SystemModule.GetType("Il2Wasm.Runtime"u8, "FormatHole"u8, throwIfNotFound: false) is MetadataType holes0)
+                foreach (var x in holes0.GetMethods()) if (x.GetName() == "Of") { holeOf = x; break; }
+            bool anyTyped = false;
+            foreach (var t in typed) if (t != null) { anyTyped = true; break; }
+            if (holeOf == null && anyTyped) return false;
             // the pieces: literal text, or an argument's index
             var pieces = new List<object>();
             var lit = new StringBuilder();
@@ -1436,12 +1541,35 @@ public sealed partial class Importer
             if (concat == null) return false;
             for (int i = 0; i < argc; i++) Pop();
             DropFolded(Pop());
+            for (int i = 0; i < argc; i++) if (nulled[i]) holes[i] = Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
+            if (anyTyped && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
+            // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Reach/Dataflow FactGuarded)
+            if (byFacts)
+            {
+                Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(concat);
+                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) Il2Wasm.IL.Reach.Dataflow.FactGuarded.Add(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
+            }
+            // (each typed hole once, in argument order: FormatHole.Of<T>, the value's ToString() or null)
+            for (int i = 0; i < argc; i++)
+                if (typed[i] is { } ht && pieces.Contains(i))
+                {
+                    Push(holes[i]);
+                    var inst = Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ht));
+                    Call(inst, false);
+                    holes[i] = Pop();
+                }
             foreach (var p in pieces)
                 Push(p is int idx ? holes[idx] : Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX((string)p));
             for (int i = pieces.Count; i < 8; i++) Push(Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object)));
             Call(concat, false);
             return true;
         }
+
+        /// <summary>A value type whose hole in a composite format (no provider, no alignment, no item format) writes what its
+        /// ToString() gives: the integer primitives and char, whose ISpanFormattable.TryFormat with an empty format and a
+        /// null provider writes the decimal digits with the current culture's negative sign (the char itself), as ToString().</summary>
+        static bool HoleIsToString(TypeDesc t) => t.Category is TypeFlags.SByte or TypeFlags.Byte or TypeFlags.Int16 or TypeFlags.UInt16
+            or TypeFlags.Int32 or TypeFlags.UInt32 or TypeFlags.Int64 or TypeFlags.UInt64 or TypeFlags.Char && t is MetadataType { IsEnum: false };
 
         void Call(MethodDesc m, bool virt)
         {

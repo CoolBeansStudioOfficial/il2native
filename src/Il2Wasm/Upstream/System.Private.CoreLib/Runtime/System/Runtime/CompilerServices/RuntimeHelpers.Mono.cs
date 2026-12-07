@@ -237,6 +237,7 @@ namespace System.Runtime.CompilerServices
             int size = Il2Wasm.Runtime.TypeInfo.Size(id);
             int total = RuntimeType.FromId(id).IsValueType ? Il2Wasm.Runtime.TypeInfo.BoxOffset(id) + size : Math.Max(size, 12);
             int a = Il2Wasm.Runtime.Rt.AllocObject(total, id);
+            Il2Wasm.Runtime.TypeInfo.ImmortalIfMarked(a, id);
             new Span<byte>((void*)(a + 12), total - 12).Clear();
             return Il2Wasm.Runtime.Rt.Take<object>(a);
         }
@@ -259,7 +260,9 @@ namespace System.Runtime.CompilerServices
         {
             int id = Il2Wasm.Runtime.TypeInfo.Id(type);
             int addr = (int)Unsafe.AsPointer(ref target);
-            if ((Il2Wasm.Runtime.TypeInfo.Flags(id) & 1) == 0) return Il2Wasm.Runtime.Rt.Borrow<object>(Il2Wasm.Runtime.Mem.LoadI32(addr));
+            // (a reference type: the word at target is the reference, read as Box reads it, through the ref, so the type sets
+            // see the ref's keys and not a reference made from a loaded int: B11a)
+            if ((Il2Wasm.Runtime.TypeInfo.Flags(id) & 1) == 0) return Unsafe.As<byte, object>(ref target);
             if ((Il2Wasm.Runtime.TypeInfo.Flags2(id) & 1) != 0 || (Il2Wasm.Runtime.TypeInfo.Flags2(id) & 4) != 0 && Il2Wasm.Runtime.TypeInfo.Name(id) == "Nullable`1")
                 throw Il2Wasm.Runtime.TypeInfo.NotYet("RuntimeHelpers.Box of a struct with references or of a Nullable");
             int size = Il2Wasm.Runtime.TypeInfo.Size(id), off = Il2Wasm.Runtime.TypeInfo.BoxOffset(id);

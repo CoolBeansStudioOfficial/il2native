@@ -385,5 +385,7 @@ namespace System.Runtime.CompilerServices
     public static class Unsafe
     {
         public static ref TTo As<TFrom, TTo>(ref TFrom source) => throw new System.InvalidOperationException();
+        public static unsafe void InitBlock(void* startAddress, byte value, uint byteCount) => throw new System.InvalidOperationException();
+        public static unsafe void CopyBlock(void* destination, void* source, uint byteCount) => throw new System.InvalidOperationException();
     }
 }

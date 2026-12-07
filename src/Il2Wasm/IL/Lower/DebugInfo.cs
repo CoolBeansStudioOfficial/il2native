@@ -153,10 +153,59 @@ public sealed partial class IlCompiler
         return false;
     }
 
-    /// <summary>"Namespace.Type`1.Method[T](Int32 x, String&amp; s)" from the method's definition.</summary>
+    /// <summary>"Namespace.Type`1.Method[T](Int32 x, String&amp; s)" from the method's definition. A method of an async method's or an
+    /// iterator's state machine is named by the method the C# compiler made it from, as .NET's trace names it (StackTrace.ToString,
+    /// TryResolveStateMachineMethod): "Program.Later(Int32 x)" for an async method's MoveNext, "Program.Numbers(Int32 n)+MoveNext()"
+    /// for an iterator's.</summary>
     static string FrameName(MethodDesc m)
     {
         var def = (EcmaMethod)m.GetTypicalMethodDefinition();
+        if (StateMachineOrigin(def) is { } sm) return MethodFrameName(sm.Origin) + (sm.Iterator ? "+" + def.GetName() + "()" : "");
+        return MethodFrameName(def);
+    }
+
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EcmaType, Tuple<EcmaMethod?, bool, bool>> s_stateMachines = new();
+
+    /// <summary>For a method of a compiler-generated state machine (a type that implements IAsyncStateMachine or IEnumerator,
+    /// nested in the type of the method it was made from): that method (the one whose AsyncStateMachine, IteratorStateMachine or
+    /// AsyncIteratorStateMachine attribute names the type) and whether it is an iterator; null for any other method.</summary>
+    internal static (EcmaMethod Origin, bool Iterator, bool Async)? StateMachineOrigin(MethodDesc m)
+    {
+        if (m.GetTypicalMethodDefinition() is not EcmaMethod def || def.OwningType is not EcmaType owner) return null;
+        var r = s_stateMachines.GetValue(owner, static owner =>
+        {
+            if (owner.ContainingType is not EcmaType parent || !owner.HasCustomAttribute("System.Runtime.CompilerServices", "CompilerGeneratedAttribute")) return new(null, false, false);
+            bool isAsync = false, isEnumerator = false;
+            foreach (var i in owner.ExplicitlyImplementedInterfaces)
+                if (i is MetadataType mi)
+                {
+                    if (mi.GetName() == "IAsyncStateMachine" && mi.GetNamespace() == "System.Runtime.CompilerServices") isAsync = true;
+                    else if (mi.GetName() == "IEnumerator" && mi.GetNamespace() == "System.Collections") isEnumerator = true;
+                }
+            if (!isAsync && !isEnumerator) return new(null, false, false);
+            foreach (var cm in parent.GetMethods())
+            {
+                if (cm is not EcmaMethod cem) continue;
+                bool found = false, iterator = false;
+                foreach (var (name, it) in StateMachineAttributes)
+                    if (cem.GetDecodedCustomAttribute("System.Runtime.CompilerServices", name) is { } a && a.FixedArguments.Length == 1
+                        && a.FixedArguments[0].Value is TypeDesc smt && smt.GetTypeDefinition() == owner)
+                    { found = true; iterator |= it; }
+                if (found) return new(cem, iterator, isAsync);
+            }
+            return new(null, false, false);
+        });
+        return r.Item1 is { } origin ? (origin, r.Item2, r.Item3) : null;
+    }
+
+    static readonly (string Name, bool Iterator)[] StateMachineAttributes =
+        [("AsyncStateMachineAttribute", false), ("IteratorStateMachineAttribute", true), ("AsyncIteratorStateMachineAttribute", true)];
+
+    /// <summary>Whether the method is one of an async method's state machine (.NET's trace writes no "End of stack trace" line after its frame).</summary>
+    internal static bool IsAsyncStateMachineMethod(MethodDesc m) => StateMachineOrigin(m) is { Async: true };
+
+    static string MethodFrameName(EcmaMethod def)
+    {
         var sb = new StringBuilder();
         AppendTypeFull(sb, (MetadataType)def.OwningType);
         sb.Append('.').Append(def.GetName());
@@ -201,6 +250,9 @@ public sealed partial class IlCompiler
     };
 
     /// <summary>(ex): a catch took the exception: its trace ends at this frame.</summary>
+    /// <summary>(ex): a catch in an async method's MoveNext took the exception (Rt.OnAsyncCatch: its trace ends at an async frame).</summary>
+    internal WasmFunction OnAsyncCatchFn => _onAsyncCatch ??= TryCoreMethod("Il2Wasm.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn;
+    WasmFunction? _onAsyncCatch;
     internal WasmFunction OnCatchFn => _onCatch ??= TryCoreMethod("Il2Wasm.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new FuncType([ValType.I32], []));
 
     /// <summary>The functions that can be on the stack when a trace is taken: those that call the host's capture_stack
@@ -266,17 +318,8 @@ public sealed partial class IlCompiler
             Vlq(0);
         }
         var json = new StringBuilder("{\"version\":3,\"sources\":[");
-        // (a file name as a JSON string, escaped as JsonSerializer escapes a string by default: JsonEncodedText uses the same
-        // default escaping without the reflection-based serializer, whose field setters (FieldInfo.SetValue) would otherwise
-        // be reached by il2wasm's own self-compile: docs/design/SHIFT-5.md 2.5. The serializer writes a lone surrogate as
-        // U+FFFD where JsonEncodedText throws, so the name goes through UTF-8 first, which replaces it the same way: the same
-        // text as the serializer's on 222,005 strings, lone surrogates included)
-        for (int i = 0; i < _files.Count; i++)
-        {
-            if (i > 0) json.Append(',');
-            string name = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(_files[i].Replace('\\', '/')));
-            json.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(name).ToString()).Append('"');
-        }
+        // (a file name as a JSON string, as JsonSerializer writes it, without the reflection-based serializer: JsonQuote)
+        for (int i = 0; i < _files.Count; i++) { if (i > 0) json.Append(','); json.Append(JsonQuote.Of(_files[i].Replace('\\', '/'))); }
         json.Append("],\"names\":[],\"mappings\":\"").Append(sb).Append("\"}");
         return json.ToString();
     }

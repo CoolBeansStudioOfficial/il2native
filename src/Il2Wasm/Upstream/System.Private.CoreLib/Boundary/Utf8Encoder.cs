@@ -17,7 +17,7 @@ namespace Il2Wasm.Runtime
         {
             ref char left = ref ((EncoderNLS)encoder)._charLeftOver;
             if (bytes.Length < (long)(chars.Length + 1) * 3 && Count(chars, left, flush) > bytes.Length)
-                throw new ArgumentException(SR.Argument_EncodingConversionOverflowBytes.Replace("{0}", "65001").Replace("{1}", "System.Text.EncoderReplacementFallback"), "bytes");
+                throw new ArgumentException(SR.Format(SR.Argument_EncodingConversionOverflowBytes, "65001", "System.Text.EncoderReplacementFallback"), "bytes");
             int o = 0, i = 0, n = chars.Length;
             char pending = left;
             left = '\0';

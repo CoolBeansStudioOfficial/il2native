@@ -1,7 +1,8 @@
 # Where the size of `Console.WriteLine(42)` goes
 
-`class P { static void Main() { System.Console.WriteLine(42); } }` (tools/hello42.cs) compiles to **220,088 B** with the
-default settings (measured 2026-12-05, `Console.WriteLine(42)` prints 42). NetWasm's goal for the same program is 28,383
+`class P { static void Main() { System.Console.WriteLine(42); } }` (tools/hello42.cs) compiles to **88,754 B** with the
+default settings (measured 2026-12-05 on work/size-hello, `Console.WriteLine(42)` prints 42; 220,088 B before that
+branch, section 9). NetWasm's goal for the same program is 28,383
 B (SPEC 9 names the comparison). The owner stopped the size work on 2026-11-28: System.Console stays the stock IL, and
 no multi-day size lever or compile-time loss is worth a few KB. This file says where hello's size goes, which rules
 landed, and which were rejected or left unbuilt. The base for the numbers below is the module of 2026-11-28 before any
@@ -18,7 +19,7 @@ of this work, 1,157,045 B.
   subtree's size is only an upper bound on what cutting it removes.
 - `IL2WASM_SIZE_CUT=text|text...` is a measurement aid that **changes behaviour**: a method whose name contains one of
   the texts gets no body, so it traps, and nothing that only it reached is imported (`Lower/Phases.cs`,
-  `ImportMethod`). It measures what a rule that makes a path unreachable would remove.
+  `ImportMethod`; source paths in this file are under `src/Il2Wasm/IL/`). It measures what a rule that makes a path unreachable would remove.
 
 ## 2. Where the bytes went, and where they go now
 
@@ -69,7 +70,8 @@ half of cause 3, specializing format calls on constant arguments, was not built 
 **Cause 4: message formatting.** `string.Format` and `SR.Format` with a constant format string whose arguments are all
 `string` (or null) lower to `string.Concat` of the pieces: exact, because a string formats as itself and null as "".
 Alone it made the module larger, until the type-query fold and the analyses below took the formatter's other entries
-out of the path.
+out of the path. Since 2026-12-05 a hole whose argument is (or the facts prove is) null or a boxed integer or char is
+lowered too, to the value's `ToString()` (typed holes, section 9).
 
 **Cause 8: data packing.** The whole data segment is packed with `DataCompression` when that is smaller with the
 expander (SPEC 5, packing data); resources and frames already were. 354,253 to 231,220 B.
@@ -79,7 +81,7 @@ rule that a type is reflectable only if a Type object of it can reach code that 
 about 199 KB. Integer ranges, branch refinement, variable values and native facts (IL2WASM_NO_RANGES / IL2WASM_RANGES,
 IL2WASM_NO_BRANCH_REFINE, IL2WASM_NO_VAR_VALUES, IL2WASM_NO_NATIVE_FACTS / IL2WASM_NATIVE_FACTS) together close the
 console write's `bytesWritten < 0` error path, which needs about nine rounds of facts to chain. At the default of six
-rounds each saves under 50 B of hello, so ranges and native facts are opt-in. `IL2WASM_RANGES=1 IL2WASM_NATIVE_FACTS=1
+rounds then (8 now: `Reach/RoundFacts.cs`) each saves under 50 B of hello, so ranges and native facts are opt-in. `IL2WASM_RANGES=1 IL2WASM_NATIVE_FACTS=1
 IL2WASM_IL_ROUNDS=12` gave 199,011 B against 206,006 B by default (2026-11-28).
 
 Already in and measured on the base: the ownership planner -89 KB (`IL2WASM_MEM_NAIVE=1` is the naive plan), the final
@@ -97,11 +99,11 @@ WebAssembly pass -453 KB (`IL2WASM_IL_NO_OPT=1` turns it off).
 - **Removing the encoders' and decoders' fallback paths (L6).** 14 KB, but that is real .NET behaviour for unpaired
   surrogates, so no proof removes it.
 - **An il2wasm Console boundary (decision D2).** A TextWriter that writes UTF-16 to the host with no StreamWriter,
-  encoder or SafeFileHandle is how NetWasm and the retired compiler reached 28 KB. The owner ruled that System.Console
+  encoder or SafeFileHandle is how NetWasm reaches 28 KB. The owner ruled that System.Console
   stays the stock IL (SPEC 9); its write path is shortened only by the IL pattern rule of section 8. With the stock
   Console the 28,383 B goal is out of reach by analysis alone.
 - **12 rounds by default.** Hello world compiles in 11.7 s with 12 rounds against 10.1 s with 6, and the large
-  library program (section 7) takes 273 s longer: the default went back to 6.
+  library program (section 7) takes 273 s longer: the default went back to 6 (since raised to 8, `Reach/RoundFacts.cs`).
 - **Packing the data segment by deflate.** Deflate-raw level 9 of the base payload was estimated at 59,841 B; the
   module's own LZ is slightly worse and is the one used.
 
@@ -129,7 +131,7 @@ shared: the large program's times vary by about 40 s from one run to the next.
 | 6 rounds | 10,047 | 158,245 | 5,379,494 |
 | 6 rounds, every new analysis off | 7,013 to 8,756 | 140,552 to 195,758 | 5,396,721 |
 
-- 12 rounds cost far more than the 0.5 s the large program could spare, so six is the default.
+- 12 rounds cost far more than the 0.5 s the large program could spare, so six became the default (8 now).
 - At six rounds, ranges, branch refinement, variable values and native facts save under 50 B of hello each, so they are
   opt-in. Exact receivers and the Type-object folds save 23 KB of hello and cost nothing measurable, so they stay on.
 - The rules made hello world faster to compile (10.0 s against 23.9 s) and the large program's module 28% smaller,
@@ -150,3 +152,51 @@ writes the same bytes (one U+FFFD for each lone surrogate, a trailing high surro
 `EncoderNLS._charLeftOver`, the stock ArgumentException when the destination is too small) and does not reach the
 stock encoder, its fallback buffers or their error messages. Any program with another encoding takes the stock path.
 `IL2WASM_NO_CONSOLE_IDIOM=1` turns it off; tests f100 to f107 cover it.
+
+## 9. The size-hello branch (2026-12-05)
+
+Hello world after each commit, with the default settings (desk measurements; the bench module is `tools/bench` without
+custom sections, 500.5 KB in the GitHub baseline):
+
+| Commit | Change | Switch, test | Hello |
+|---|---|---|---:|
+| 018257a5 | Utf8Encoder's overflow message through SR.Format (lowered to Concat) instead of string.Replace | | 212,079 |
+| 019deade | Environment.GetEnvironmentVariable reads one variable through getenv, as upstream's Unix code does, instead of parsing the whole environment into a Dictionary (ArrayPool reached it in every program) | f791 | 155,123 |
+| 3bfa9a1e | Correctness: after a caught exception, stackalloc memory still in use was handed to callees; the stack pointer now stays below the method's last stackalloc | f793 | |
+| 009a5e84 | UTF-8 decoder idiom (docs/IDIOMS.md) | IL2WASM_NO_UTF8_DECODER_IDIOM, f792 | 139,967 |
+| e90e40b | Typed format holes (docs/IDIOMS.md) | IL2WASM_NO_TYPED_HOLES, IL2WASM_NO_EXACT_BOX, f790 | 88,754 |
+
+The bench module went from 492.3 KB to 480.7 KB on the branch.
+
+**The formatting web was a cycle the rounds could not drop.** `IL2WASM_SIZE_CUT=ThrowNegative` showed that one method
+held 51 KB, yet every caller of `ArgumentOutOfRangeException.ThrowNegative<int>` in the module was inside the code it
+reached: `string.Format` reaches `IFormattable.ToString` on int, then int's format-string formatting
+(`FormatInt32Slow`), `ValueListBuilder.Grow`, `ArrayPool.Rent`, `ThrowIfNegative` and `ThrowNegative` again, which
+formats its value through `string.Format`, and `ArgumentOutOfRangeException.Message` formats the stored actual value
+the same way. Code outside entered it only through facts that code inside made: `Number.FormatInt32`'s format argument
+was not the constant null because int's `ToString(string, IFormatProvider)` called it, and `_actualValue` was not
+always null because `ThrowNegative` stored it. The rounds only remove code (each round's facts are computed over the
+round before's reach), so such a cycle, once reached in the first round, keeps itself alive; the optimistic worklist
+experiment (`IL2WASM_IL_WORKLIST=1`) keeps it too, through the seeds of its first whole round. Typed holes cut the
+cycle where it is made: `ThrowNegative<int>`'s boxed value and `Message`'s field (proved null or a boxed int) are
+formatted by `ToString()`, so no reached code calls the formatter with an int.
+
+How it was found: the module's call edges (one line per direct call, written by a local, uncommitted change to the
+encoder) for the default build and the `IL2WASM_SIZE_CUT` build; the functions only the default build has are what the
+cut removes, and the edges from outside that set into it are the only ways in.
+
+**Next: the console write's error path, about 22 KB.** `BrowserConsoleStream.Write` throws `Interop.GetIOException`
+when `Interop.Sys.Write` returns a negative value, which il2wasm's `SystemNative_Write` never does for descriptors 1
+and 2 (the console stream's `SafeFileHandle`). Proving it needs ranges and native facts and a chain of about nine
+facts, one per round (the handle's field, `DangerousGetHandle`, the marshaller, the P/Invoke's argument and return):
+
+| Settings | Hello | Bench module |
+|---|---:|---:|
+| default (8 rounds) | 88,754 | 480.7 KB |
+| IL2WASM_RANGES=1 IL2WASM_NATIVE_FACTS=1 | 88,599 | |
+| the same with IL2WASM_IL_ROUNDS=10 (the rounds settle at round 8, then one more) | 66,740 | 466.2 KB |
+
+Both analyses were left opt-in and 12 rounds rejected for compile time on the large library program (section 7),
+which was not re-measured here. Making them default, or letting a small program take more rounds, is the owner's
+decision. Faster convergence (a callee's return facts used by its callers in the same round) would shorten the chain
+for every program.

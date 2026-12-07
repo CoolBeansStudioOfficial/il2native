@@ -15,13 +15,17 @@ export const godotSharp = join(nuget, 'godotsharp', version, 'lib', 'net8.0', 'G
 export const generators = join(nuget, 'godot.sourcegenerators', version, 'analyzers', 'dotnet', 'cs', 'Godot.SourceGenerators.dll');
 export const frames = 60; // (the frame rate both runs are fixed to: one physics tick a frame)
 
+/** The stock editor: IL2WASM_GODOT_EDITOR, else the one `node tools/proof5.mjs fetch` unpacked into the cache, else an
+ * install under C:\\Program Files\\Godot. */
 export function editor() {
   if (process.env.IL2WASM_GODOT_EDITOR) return process.env.IL2WASM_GODOT_EDITOR;
-  const install = 'C:\\Program Files\\Godot';
-  const find = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? find(join(d, e.name)) : new RegExp(`^Godot_v${version}-stable_mono_.*_console\\.exe$`).test(e.name) ? [join(d, e.name)] : []);
-  const found = existsSync(install) ? find(install) : [];
-  if (!found.length) throw new Error('no stock Godot editor: set IL2WASM_GODOT_EDITOR');
-  return found[0];
+  const name = new RegExp(`^Godot_v${version}-stable_mono_(.*_console\\.exe|linux\\.x86_64)$`);
+  const find = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? find(join(d, e.name)) : name.test(e.name) ? [join(d, e.name)] : []);
+  for (const dir of [join(cache, 'godot-' + version, 'editor'), 'C:\\Program Files\\Godot']) {
+    const found = existsSync(dir) ? find(dir) : [];
+    if (found.length) return found[0];
+  }
+  throw new Error('no stock Godot editor: node tools/proof5.mjs fetch, or set IL2WASM_GODOT_EDITOR');
 }
 
 export function run(cmd, args, opts = {}) {

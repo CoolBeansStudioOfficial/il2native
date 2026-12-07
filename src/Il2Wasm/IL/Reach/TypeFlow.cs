@@ -94,6 +94,7 @@ public sealed class FlowFacts
     public readonly List<TypeDesc> NamedTypes = [];
     public readonly List<FlowMake> Makes = [];
     public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0 || Makes.Count > 0;
+    public override string ToString() => $"flow facts: {Edges.Count} edges, {Sinks.Count} sinks, {Makes.Count} makes";
 }
 
 /// <summary>The local part of the type flow: from one method's SSA body, the Type values its reflection calls ask of
@@ -109,9 +110,42 @@ sealed class FlowBuilder
     public readonly FlowFacts Facts = new();
     public readonly List<TypeDesc> NamedTypes = [];
 
-    /// <summary>The type of a full name ("Ns.Outer+Inner", with an assembly part after a comma left out) among the
-    /// assemblies of the context; null when there is none, or the name is a generic instance, array or by-ref.</summary>
-    internal static TypeDesc? FindType(TypeSystemContext ctx, string name)
+    /// <summary>The type a name gives (Type.GetType's), among the assemblies of the context: parsed by the framework's own
+    /// parser, System.Reflection.Metadata.TypeName (the one CoreLib's TypeNameParser is, which the program's Type.GetType runs:
+    /// TypeInfo.GetTypeByName), and resolved as its TypeNameResolver resolves it (ILLink's TypeNameResolver does the same): a
+    /// generic instance from its definition and arguments (each may be assembly-qualified), arrays, pointers and by-refs from
+    /// their element; the leaves by FindPlainType. Null when the name does not parse or names no type.</summary>
+    internal static TypeDesc? FindType(TypeSystemContext ctx, string name, bool ignoreCase = false)
+    {
+        if (!System.Reflection.Metadata.TypeName.TryParse(name.AsSpan(), out var parsed)) return null;
+        return Resolve(parsed);
+
+        TypeDesc? Resolve(System.Reflection.Metadata.TypeName tn)
+        {
+            if (tn.IsSimple) return FindPlainType(ctx, tn.AssemblyName is { } an ? tn.FullName + ", " + an.Name : tn.FullName, ignoreCase);
+            if (tn.IsConstructedGenericType)
+            {
+                if (Resolve(tn.GetGenericTypeDefinition()) is not MetadataType def) return null;
+                var args = tn.GetGenericArguments();
+                if (!def.HasInstantiation || def.Instantiation.Length != args.Length) return null;
+                var resolved = new TypeDesc[args.Length];
+                for (int i = 0; i < args.Length; i++)
+                {
+                    // (a type the program cannot make an instance over: a by-ref, a pointer, void)
+                    if (Resolve(args[i]) is not { } a || a.IsByRef || a.IsPointer || a.IsVoid) return null;
+                    resolved[i] = a;
+                }
+                return ctx.GetInstantiatedType(def, new Instantiation(resolved));
+            }
+            if (Resolve(tn.GetElementType()) is not { } e) return null;
+            if (tn.IsArray) return e.IsByRef || e.IsVoid ? null : tn.IsSZArray ? e.MakeArrayType() : e.MakeArrayType(tn.GetArrayRank());
+            return tn.IsByRef ? (e.IsByRef ? null : e.MakeByRefType()) : e.IsByRef ? null : e.MakePointerType();
+        }
+    }
+
+    /// <summary>The type of a full name that names no constructed type ("Ns.Outer+Inner", with an assembly part after a comma left
+    /// out) among the assemblies of the context; null when there is none.</summary>
+    static TypeDesc? FindPlainType(TypeSystemContext ctx, string name, bool ignoreCase)
     {
         int comma = name.IndexOf(',');
         string assembly = comma >= 0 ? name[(comma + 1)..].Trim() : "";
@@ -122,6 +156,8 @@ sealed class FlowBuilder
         int dot = parts[0].LastIndexOf('.');
         string ns = dot < 0 ? "" : parts[0][..dot], first = dot < 0 ? parts[0] : parts[0][(dot + 1)..];
         if (ctx is not Il2Wasm.IL.Types.IlContext ic) return null;
+        // (an assembly the name gives is loaded if it is not yet, as .NET's loader does; it is the only one looked in)
+        if (assembly.Length > 0) ic.Load(assembly, throwIfNotFound: false);
         foreach (var m in ic.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
         {
             if (assembly.Length > 0 && m.Assembly.GetName().Name != assembly) continue;
@@ -129,10 +165,28 @@ sealed class FlowBuilder
             for (int i = 1; i < parts.Length && t != null; i++) t = t.GetNestedType(System.Text.Encoding.UTF8.GetBytes(parts[i]));
             if (t != null) return t;
         }
+        // (ignoring case, as Type.GetType(name, throwOnError, ignoreCase: true) matches: the first of the assemblies' types in the
+        // same order whose full name equals it so)
+        if (ignoreCase)
+            foreach (var m in ic.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
+            {
+                if (assembly.Length > 0 && m.Assembly.GetName().Name != assembly) continue;
+                foreach (var t in m.GetAllTypes())
+                    if (t is MetadataType mt && string.Equals(PlainFullName(mt), name, StringComparison.OrdinalIgnoreCase)) return mt;
+            }
         return null;
+
+        static string PlainFullName(MetadataType t) => t.ContainingType is MetadataType ct ? PlainFullName(ct) + "+" + t.GetName()
+            : (t.GetNamespace().Length > 0 ? t.GetNamespace() + "." : "") + t.GetName();
     }
 
-    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; }
+    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; _engine = RoundFacts.Current != null; }
+
+    /// <summary>Inside the dataflow engine (docs/design/SHIFT-6.md 3.1): an argument still Top has no contribution yet, so a reflection call
+    /// whose name or binding flags is Top asks for nothing yet (the optimistic end), rather than for any name; it is made again when the
+    /// argument descends. The rounds never see Top here, so their behaviour is unchanged.</summary>
+    readonly bool _engine;
+    bool _topArg;
 
     static bool IsTypeType(TypeDesc? t) => t is MetadataType { Name: var _ } m && m.GetNamespace() == "System" && m.GetName() is "Type" or "RuntimeType"
         || t is MetadataType m2 && m2.GetNamespace() == "System.Reflection" && m2.GetName() == "TypeInfo";
@@ -229,9 +283,12 @@ sealed class FlowBuilder
         if (name == "GetTypeInfo" && c.Signature.IsStatic && c.Signature.Length == 1 && n.A.Length == 1 && (on is "IntrospectionExtensions" or "RuntimeReflectionExtensions"))
             return Eval(n.A[0]);
         // (Type.GetType("Ns.Name"), a name the code gives: the type of that name in the program's assemblies and the framework)
-        if (name == "GetType" && c.Signature.IsStatic && ons == "System" && on == "Type" && c.Signature.Length >= 1 && c.Signature[0].IsString && n.A.Length >= 1 && StringArg(n, 0) is { } tn)
+        if (IsGetTypeByName(c) && n.A.Length >= 1 && StringArg(n, 0) is { } tn)
         {
-            if (FindType(c.Context, tn) is { } found) { NamedTypes.Add(found); return Named(found); }
+            // (Type.GetType(name, throwOnError, ignoreCase): a case-insensitive match unless ignoreCase is the constant false)
+            bool ignoreCase = c.Signature.Length >= 3 && c.Signature[2].IsWellKnownType(WellKnownType.Boolean) && n.A.Length >= 3
+                && !(_s.Operand(n, 2) is { IsConst: true, V: 0 });
+            if (FindType(c.Context, tn, ignoreCase) is { } found) { NamedTypes.Add(found); return Named(found); }
             return new FlowExpr();   // (no such type: null)
         }
         if (name == "GetInterface" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length >= 2 && c.Signature.Length >= 1 && c.Signature[0].IsString)
@@ -262,6 +319,14 @@ sealed class FlowBuilder
     }
 
     readonly Dictionary<Node, FlowMake> _makes = new();
+
+    /// <summary>A MakeGenericType call that is an argument where no Type flow is asked for (Activator.CreateInstance(Type), served by the
+    /// activation switch; an object parameter): made whether or not its result is looked at, as at the top of a block.</summary>
+    void NestedMake(Node a)
+    {
+        while (a.Op is Opc.CastClass or Opc.IsInst && a.A.Length > 0) a = a.A[0];
+        if (a.Op == Opc.Call && a.X is MethodDesc mc && mc.GetName() == "MakeGenericType" && !mc.Signature.IsStatic && a.A.Length == 2 && IsTypeType(mc.OwningType)) MakeOf(a, mc);
+    }
 
     /// <summary>The MakeGenericType call of a node (one object for the call, whoever asks).</summary>
     FlowMake MakeOf(Node n, MethodDesc c)
@@ -349,6 +414,10 @@ sealed class FlowBuilder
     const int DefaultScope = Instance | Static | Public;
 
     /// <summary>The flow facts of the body: the places Type values go and the reflection calls that ask of them.</summary>
+    /// <summary>Type.GetType(string, ...): a type by its name.</summary>
+    static bool IsGetTypeByName(MethodDesc c) => c.GetName() == "GetType" && c.Signature.IsStatic && c.Signature.Length >= 1 && c.Signature[0].IsString
+        && c.OwningType is MetadataType o && o.GetNamespace() == "System" && o.GetName() == "Type";
+
     public FlowFacts Build()
     {
         foreach (var b in _s.ExecutableBlocks)
@@ -357,6 +426,9 @@ sealed class FlowBuilder
                 switch (n.Op)
                 {
                     case Opc.Call when n.X is MethodDesc c:
+                        // (Type.GetType of a constant name names that type whatever its result is used for, as ILLink marks it:
+                        // the program may print it, compare it, or make an object of it; EvalCall's rule, run here for every such call)
+                        if (IsGetTypeByName(c)) Eval(n);
                         CallFacts(n, c);
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
@@ -389,6 +461,16 @@ sealed class FlowBuilder
 
     void CallFacts(Node n, MethodDesc c)
     {
+        int sinks = Facts.Sinks.Count;
+        _topArg = false;
+        CallFactsCore(n, c);
+        // (a sink asked with a Top name or flags: nothing yet, see _engine)
+        if (_topArg && Facts.Sinks.Count > sinks) Facts.Sinks.RemoveRange(sinks, Facts.Sinks.Count - sinks);
+        _topArg = false;
+    }
+
+    void CallFactsCore(Node n, MethodDesc c)
+    {
         var sig = c.Signature;
         int off = sig.IsStatic ? 0 : 1;
         // (every Type argument goes to its parameter, a Type receiver to the callee's `this`)
@@ -400,13 +482,14 @@ sealed class FlowBuilder
         {
             var pt = sig[j];
             var a = n.A[j + off];
-            if (activation || j + off == skipEdge) continue;
+            if (activation || j + off == skipEdge) { NestedMake(a); continue; }
             if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, j + off), Eval(a), _m));
             else if (pt.IsObject && (a.Op == Opc.TypeOf || a.Op == Opc.Call && a.X is MethodDesc gm && gm.GetName() == "GetType" && !gm.Signature.IsStatic))
             {
                 var ev = Eval(a);
                 if (!ev.Unknown) Facts.Edges.Add((new FlowLoc(c, j + off), ev, _m));
             }
+            else NestedMake(a);
         }
         // (Type.MakeGenericType: made whether or not its result is looked at)
         if (c.GetName() == "MakeGenericType" && !sig.IsStatic && n.A.Length == 2 && IsTypeType(c.OwningType)) MakeOf(n, c);
@@ -473,6 +556,7 @@ sealed class FlowBuilder
     long? ConstArg(Node n, int i)
     {
         var v = _s.Operand(n, i);
+        if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.IsConst ? v.V : null;
     }
 
@@ -481,7 +565,26 @@ sealed class FlowBuilder
         var a = n.A[i];
         if (a.Op == Opc.LdStr && a.X is string s) return s;
         var v = _s.Operand(n, i);
+        if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.Obj as string;
+    }
+
+    /// <summary>The names a string argument can be when it is not one constant: each constant a phi or a local's stores bring (ILLink's
+    /// dataflow over string values: GetMethod(b ? "A" : "B") asks for A and B); null when one of them is not a constant.</summary>
+    List<string>? StringArgs(Node n, int i)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<Node>();
+        bool Walk(Node x)
+        {
+            if (!seen.Add(x) || seen.Count > 32) return seen.Count <= 32;
+            if (x.Op == Opc.LdStr && x.X is string s) { if (!names.Contains(s)) names.Add(s); return true; }
+            if (_s.ValueOf(x) is { Obj: string vs } && x.Op != Opc.Phi) { if (!names.Contains(vs)) names.Add(vs); return true; }
+            if (x.Op == Opc.Phi) { foreach (var a in x.A) if (!Walk(a)) return false; return true; }
+            if (x.Op == Opc.VarLd && VarStores().TryGetValue(x.I, out var st)) { foreach (var a in st) if (!Walk(a)) return false; return true; }
+            return false;
+        }
+        return Walk(n.A[i]) && names.Count is > 1 and <= 8 ? names : null;
     }
 
     /// <summary>The binding scope of a call's BindingFlags argument; the default when it has none; -1 when it is not a
@@ -561,6 +664,13 @@ sealed class FlowBuilder
                         arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
                         break;
                     }
+            // (a name chosen between constants: a query for each)
+            if (nm == null && q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && n.A.Length > 1 && q.Kind != QKind.Member && StringArgs(n, 1) is { } names)
+            {
+                var recv = Eval(n.A[0]);
+                foreach (var each in names) Facts.Sinks.Add(new FlowSink(q.Kind, each, scope, recv, Site(n, c), Lib, arity));
+                return true;
+            }
             Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, q.Named ? null : _m));
             return true;
         }

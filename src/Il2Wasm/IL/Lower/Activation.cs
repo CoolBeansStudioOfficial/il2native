@@ -43,6 +43,7 @@ public sealed partial class IlCompiler
         var name = m.GetName();
         if (!(name == "CreateInstanceOfT" && m.Signature.Length == 0 || name == "CreateInstanceMono" && m.Signature.Length == 2
               || name == "CallDefaultStructConstructor" && m.Signature.Length == 1)) return false;
+        CheckLoweringCall("System", "RuntimeType", "get_TypeId");
         var typeId = rtt.GetMethods().First(x => x.GetName() == "get_TypeId");
         fl.PushArgs(n);
         int a = e.AddLocal(ValType.I32), b = e.AddLocal(ValType.I32);
@@ -89,8 +90,16 @@ public sealed partial class IlCompiler
     /// <summary>Once Activator is reached: each candidate's constructor compiled (ResolveDispatch's fixed point).</summary>
     bool RequestActivation()
     {
-        if (_createInstance == null) return false;
         bool any = false;
+        if (UninitializedReached()) foreach (var t in ActivationCandidates().ToList())
+            {
+                // (RuntimeHelpers.GetUninitializedObject makes an object of any of these types without a constructor: each that can be
+                // instantiated is a type the program constructs, a value type's box too, so its type tests, dispatch and destroy see it)
+                if (_constructed.Contains(t) || ActivationOf(t).how is not (0 or 3 or 6) || t is not DefType || t.IsArray || t.IsGenericDefinition || t.IsByRefLike || t.IsDelegate || t.IsPointer || t.IsByRef || t.IsFunctionPointer) continue;
+                Constructed(t);
+                any = true;
+            }
+        if (_createInstance == null) return any;
         foreach (var t in ActivationCandidates().ToList())
         {
             if (!_activationSeen.Add(t)) continue;
@@ -105,6 +114,21 @@ public sealed partial class IlCompiler
         if (TryCoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "CannotCreate") is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
         if (TryCoreMethod("Il2Wasm.Runtime", "ThrowHelpers", "InvocationFailed") is { } inv && !_functions.ContainsKey(inv)) { FunctionFor(inv); any = true; }
         return any;
+    }
+
+    MethodDesc? _uninitialized;
+    bool _uninitializedLooked;
+
+    /// <summary>Whether RuntimeHelpers.GetUninitializedObject's allocation (il2wasm's GetUninitializedObjectInternal) is compiled, or was
+    /// reached by the round before (it can be inlined into its caller).</summary>
+    bool UninitializedReached()
+    {
+        if (!_uninitializedLooked)
+        {
+            _uninitializedLooked = true;
+            _uninitialized = _ctx.SystemModule.GetType("System.Runtime.CompilerServices"u8, "RuntimeHelpers"u8, throwIfNotFound: false)?.GetMethods().FirstOrDefault(m => m.GetName() == "GetUninitializedObjectInternal");
+        }
+        return _uninitialized != null && (_functions.ContainsKey(_uninitialized) || Facts.Previous is { } prev && prev.Reached(_uninitialized));
     }
 
     void EmitCreateInstance(System.Func<TypeDesc, int> final)
@@ -131,8 +155,11 @@ public sealed partial class IlCompiler
                 // (a non-public constructor: only with nonPublic)
                 if (ctor != null && !IsPublic(ctor)) { e.Get(1); e.Op(WOp.I32Eqz); e.If(); e.Get(0); e.I32(3); e.Call(cannot); e.End(); }
                 int size = t.IsValueType ? IlContext.ObjectHeader + System.Math.Max(4, Kinds.SizeOf(t)) : IlContext.InstanceSize((DefType)t);
-                e.I32(size); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
-                if (IlContext.IsCanonTemplate(t)) { e.Get(o); e.Get(exact); e.Store(WOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
+                if (!PushUniversalInstanceSize(e, t, exact)) e.I32(size); // HOOK(B): a made universal instance's size
+                e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
+                if (IlContext.IsCanonTemplate(t) || IlContext.IsUniversalTemplate(t)) { e.Get(o); e.Get(exact); e.Store(WOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
+                // (an immortal-instance class's object, unless its constructor always throws: Memory/ImmortalInstances.cs)
+                if (ctor != null && !t.IsValueType && Solution is { } imm && imm.ActivationMakesImmortal(t, ctor)) { e.Get(o); e.I32(-1); e.Store(WOp.I32Store); }
                 if (ctor != null && t.IsValueType) { e.Get(0); e.Get(o); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Get(2); e.Call(StructCtorFn); }
                 else if (ctor != null) EmitCtorCall(e, ctor, o, ex, invocation, () => { e.Get(o); e.Call(Rt.Release); });
                 e.Get(o); e.Op(WOp.Return);
