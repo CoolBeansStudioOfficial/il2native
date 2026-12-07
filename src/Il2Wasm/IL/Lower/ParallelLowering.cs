@@ -46,6 +46,7 @@ public sealed partial class IlCompiler
     static readonly bool s_waveStats = Environment.GetEnvironmentVariable("IL2WASM_WAVE_STATS") == "1";
     /// <summary>IL2WASM_WAVE_FORCE_FALLBACK=1 (a check of the fallback path): every wave method is lowered again serially.</summary>
     static readonly bool s_waveForceFallback = Environment.GetEnvironmentVariable("IL2WASM_WAVE_FORCE_FALLBACK") == "1";
+    static readonly bool s_waveParallelPlans = Environment.GetEnvironmentVariable("IL2WASM_WAVE_PARALLEL_PLANS") == "1";
     /// <summary>The most methods in one wave (a bound on the memory the plans of a wave hold at once).</summary>
     const int MaxWave = 256;
 
@@ -204,6 +205,13 @@ public sealed partial class IlCompiler
             index[i] = i;
         }
         if (n < 2) _waveStats.SerialWaves++;
+        // (the plans are made one at a time in queue order: a plan reads and fills the memory analysis's whole-program memos
+        // (ProgramBorrows' effects, the solution's key ids and set pool), which are neither concurrent nor, made in another
+        // order, the serial loop's; the cache job's parallel mode: a corrupted Dictionary in DestroyEffects, and modules
+        // differing from the serial loop's. The executor hands items out in index order, so a thread waiting for its turn
+        // waits only on items already running. IL2WASM_WAVE_PARALLEL_PLANS=1: planned concurrently)
+        int turn = 0;
+        var gate = new object();
         _waveExecutor!.Run(index, i =>
         {
             var item = wave[i];
@@ -212,13 +220,19 @@ public sealed partial class IlCompiler
             var oldView = Il2Wasm.IL.Reach.RoundFacts.Current;
             WasmModule.Wave = log;
             Il2Wasm.IL.Reach.RoundFacts.Current = view;
+            bool myTurn = false;
             try
             {
                 using var cs = EnterCanonState(canon);
                 using var rn = RouteCanonNotes((set, key) => log.Note(NoteKind.CanonSpec, key, null, set));
-                if (s_waveForceFallback) throw new WaveSerialOnlyException("IL2WASM_WAVE_FORCE_FALLBACK");
-                BoxFromIdConstructed(item.M);
-                item.Plan ??= PlanMethod(item.M, item.Body!);
+                if (!s_waveParallelPlans) { lock (gate) { while (turn != i) System.Threading.Monitor.Wait(gate); } myTurn = true; }
+                try
+                {
+                    if (s_waveForceFallback) throw new WaveSerialOnlyException("IL2WASM_WAVE_FORCE_FALLBACK");
+                    BoxFromIdConstructed(item.M);
+                    item.Plan ??= PlanMethod(item.M, item.Body!);
+                }
+                finally { if (myTurn) lock (gate) { turn++; System.Threading.Monitor.PulseAll(gate); } }
                 new FunctionLowering(this, item.Body!, item.Plan, item.F).Run();
             }
             catch (Exception e) { item.Failure = e; }

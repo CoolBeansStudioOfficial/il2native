@@ -217,7 +217,7 @@ public sealed partial class IlCompiler
     readonly HashSet<FieldDesc> _tlsFieldSet = [];
     readonly List<FieldDesc> _tlsFields = [];
     readonly Dictionary<FieldDesc, int> _tlsIntrinsicAt = new();
-    readonly Dictionary<FieldDesc, bool> _intrinsicStatic = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _intrinsicStatic = new();   // (read by wave threads too)
     int[]? _tlsOffsets;
 
     bool IsIntrinsicStatic(FieldDesc f)
@@ -243,6 +243,8 @@ public sealed partial class IlCompiler
             if (!_tlsIntrinsicAt.TryGetValue(f, out int at))
             {
                 if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
+                // (a new thread-local block on a wave thread: lowered again serially, so the blocks keep the serial loop's order)
+                WasmModule.SerialOnly("a thread-local block");
                 at = _tlsBlocks.Count;
                 _tlsIntrinsicAt[f] = at;
                 _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
@@ -252,7 +254,7 @@ public sealed partial class IlCompiler
             return;
         }
         int idx = TlsBlockFor(f.OwningType, f.HasGCStaticBase ? 3 : 2);
-        if (_tlsFieldSet.Add(f)) _tlsFields.Add(f);
+        if (!_tlsFieldSet.Contains(f)) { WasmModule.SerialOnly("a thread static's first use"); _tlsFieldSet.Add(f); _tlsFields.Add(f); }
         int off = f.Offset.AsInt, i = idx;
         e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add);
     }
@@ -264,6 +266,7 @@ public sealed partial class IlCompiler
         if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
         {
             if (_tlsOffsets != null) throw new InvalidOperationException($"a thread static of {owner} reached after the thread-local block was laid out");
+            WasmModule.SerialOnly("a thread-local block");
             var dt = (DefType)owner;
             int size = kind == 2 ? dt.ThreadNonGcStaticFieldSize.AsInt : dt.ThreadGcStaticFieldSize.AsInt;
             int align = kind == 2 ? Math.Max(8, dt.ThreadNonGcStaticFieldAlignment.AsInt) : 8;

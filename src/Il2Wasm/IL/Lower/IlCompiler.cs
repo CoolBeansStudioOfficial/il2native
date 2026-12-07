@@ -1362,6 +1362,9 @@ public sealed partial class IlCompiler
     internal IAddress NamedStatic(string name, int size, int align)
     {
         if (_named.TryGetValue(name, out var a)) return a;
+        // (a new block on a wave thread: the method is lowered again serially in its place, so the blocks are made in the
+        // serial loop's order; f129's parallel mode: rt.ref.locks made by Rt.PlaceLockWord's wave moved the later blocks)
+        WasmModule.SerialOnly("a named static block");
         int i = _staticBlocks.Count;
         _staticBlocks.Add((null!, false, size, align));
         a = new LateAddr(() => _blockOffsets[i]);
@@ -1373,6 +1376,7 @@ public sealed partial class IlCompiler
     IAddress InitFlag(TypeDesc t)
     {
         if (_initFlags.TryGetValue(t, out var a)) return a;
+        WasmModule.SerialOnly("an initialization flag");
         int i = _staticBlocks.Count;
         _staticBlocks.Add((t, false, 4, 4));
         a = new LateAddr(() => _blockOffsets[i]);

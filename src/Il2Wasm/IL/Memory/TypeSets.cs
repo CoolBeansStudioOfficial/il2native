@@ -550,6 +550,9 @@ public sealed partial class ProgramSolution
     bool FrozenMayAlias(State st, MemKey r, int wid)
     {
         MemKey w = st.Vars[wid].Key;
+        // (an escaped frame variable's key: KeysMayAlias(st, rid, wid)'s rule; its target is its method, no type to compare)
+        if (w.Kind == KeyKind.Var) return r.Kind == KeyKind.Slot && r.Target is TypeDesc { IsValueType: false };
+        if (r.Kind == KeyKind.Var) return false;
         if (w.Kind == KeyKind.Elem && r.Kind is KeyKind.Field or KeyKind.Static) return false;
         if (!s_noFieldEscapes)
         {
