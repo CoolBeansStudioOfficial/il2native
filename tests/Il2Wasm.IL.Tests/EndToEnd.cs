@@ -460,7 +460,12 @@ static class EndToEnd
                     string tn = words[0][..dot], mname = words[0][(dot + 1)..];
                     var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
                     var reqs = t?.GetMethods().Where(x => x.GetName() == mname).Select(x => info.Escape?.Requesters(x)).FirstOrDefault(r => r != null);
-                    c.True($"{name}: {words[0]} has at least {words[1]} requesters (the analysis has {(reqs == null ? "none" : string.Join(", ", reqs))})", reqs != null && reqs.Count >= int.Parse(words[1]));
+                    // (the dataflow engine, the default, declares a call lowering makes as the asking method's need (Reach/Dataflow
+                    // MethodSource), so the method is no late import and has no requesters: "worker-runs" above checks the edge itself)
+                    if (reqs == null && Environment.GetEnvironmentVariable("IL2WASM_NO_DATAFLOW") != "1")
+                        c.Info($"{name}: {words[0]} is no late import (the dataflow engine declares it)");
+                    else
+                        c.True($"{name}: {words[0]} has at least {words[1]} requesters (the analysis has {(reqs == null ? "none" : string.Join(", ", reqs))})", reqs != null && reqs.Count >= int.Parse(words[1]));
                 }
                 int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
                 int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
