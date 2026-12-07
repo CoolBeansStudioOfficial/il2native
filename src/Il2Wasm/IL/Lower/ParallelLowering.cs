@@ -313,8 +313,9 @@ public sealed partial class IlCompiler
 
     /// <summary>The compiler's own symbols for one method's requests, as a wave's log replays them (on the compiling thread, in
     /// queue order, with _compiling the method). Only what the makers route reaches it.</summary>
-    sealed class CompilerSymbols(IlCompiler c, MethodDesc at) : ISymbols
+    sealed class CompilerSymbols(IlCompiler c, MethodDesc at) : ISymbols, SymbolLog.IStaticFields
     {
+        public IAddress StaticField(FieldDesc f) => c.StaticAddress(f);
         public MethodDesc? At => at;
         public WasmFunction Function(MethodDesc m) => c.FunctionFor(m);
         public WasmFunction Variant(MethodDesc m, Variant v) => c.VariantFor(m, v);
@@ -355,6 +356,7 @@ public sealed partial class IlCompiler
                 case NoteKind.CanonSpec: ApplyCanonNote(i, a!); break;
                 case NoteKind.IlLiteral: c._ilLiterals.Add((string)a!); break;
                 case NoteKind.CoreIndirect: c.CoreIndirect((MethodDesc)a!); break;
+                case NoteKind.RtEntry: c.RtEntry((TypeDesc)a!); break;
                 case NoteKind.InlinedFacts:
                 {
                     var su = (MethodSummary)a!;

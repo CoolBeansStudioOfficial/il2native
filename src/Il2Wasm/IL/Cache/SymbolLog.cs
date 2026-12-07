@@ -39,7 +39,14 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Wasm
     enum R : byte
     {
         Function, Variant, Dispatch, GuardFallback, Generated, OwnFunction, TypeId, Constructed, Literal, StaticAddress,
-        Global, TableSlot, LinkSite, EhSite, Position, InlineScope, Note, Warn,
+        Global, TableSlot, LinkSite, EhSite, Position, InlineScope, Note, Warn, StaticField,
+    }
+
+    /// <summary>The symbols that also answer a static field's own address object (F2: IlCompiler.StaticAddress, one
+    /// object per field). Not part of ISymbols: only a wave's log asks it, and only the compiler's symbols answer it.</summary>
+    internal interface IStaticFields
+    {
+        IAddress StaticField(FieldDesc f);
     }
 
     /// <summary>One request: its kind, its arguments, the stand-in it was answered with (buffer) and the real answer.</summary>
@@ -106,6 +113,14 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Wasm
     public void Constructed(TypeDesc t) => Ask(R.Constructed, [t], () => { _inner.Constructed(t); return null; });
     public IAddress Literal(string s) => (IAddress)Ask(R.Literal, [s], () => _inner.Literal(s))!;
     public IAddress StaticAddress(TypeDesc owner, int block) => (IAddress)Ask(R.StaticAddress, [owner, block], () => _inner.StaticAddress(owner, block))!;
+    /// <summary>A static field's address (IStaticFields): one stand-in per field in this log, as the compiler keeps one
+    /// object per field (Wasm/StaticLoads.cs knows a slot by its object).</summary>
+    public IAddress StaticField(FieldDesc f)
+    {
+        if (_staticFields.TryGetValue(f, out var a)) return a;
+        return _staticFields[f] = (IAddress)Ask(R.StaticField, [f], () => ((IStaticFields)_inner).StaticField(f))!;
+    }
+    readonly Dictionary<FieldDesc, IAddress> _staticFields = new();
     /// <summary>Not recorded and never buffered: data the compiler made before lowering, read as it is (null: none).</summary>
     public IAddress? Data(SymbolKey key) => _inner.Data(key);
     public WasmGlobal Global(SymbolKey key) => (WasmGlobal)Ask(R.Global, [key], () => _inner.Global(key))!;
@@ -137,7 +152,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Wasm
         object? standIn = kind switch
         {
             R.Function or R.Variant or R.Dispatch or R.GuardFallback or R.Generated => NewFunctionStandIn(i),
-            R.Literal or R.StaticAddress or R.LinkSite or R.EhSite => new StandInAddress(this, i),
+            R.Literal or R.StaticAddress or R.StaticField or R.LinkSite or R.EhSite => new StandInAddress(this, i),
             R.Global => NewGlobalStandIn(i),
             R.TypeId => NewNumber(i, _typeIdStandIns, -(1 << 24)),
             R.TableSlot => NewNumber(i, _slotStandIns, -(1 << 24)),
@@ -222,6 +237,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Wasm
             case R.Constructed: t.Constructed((TypeDesc)a[0]!); return null;
             case R.Literal: return t.Literal((string)a[0]!);
             case R.StaticAddress: return t.StaticAddress((TypeDesc)a[0]!, (int)a[1]!);
+            case R.StaticField: return ((IStaticFields)t).StaticField((FieldDesc)a[0]!);
             case R.Global: return t.Global((SymbolKey)a[0]!);
             case R.TableSlot: return t.TableSlot(Real((WasmFunction)a[0]!));
             case R.LinkSite: return t.LinkSite((string)a[0]!);

@@ -1304,7 +1304,8 @@ public sealed partial class IlCompiler
         if (f.HasRva) return FieldData(f);
         // (one address object per field: Wasm/StaticLoads.cs knows a slot by its object)
         if (_staticAddrs.TryGetValue(f, out var known)) return known;
-        WasmModule.SerialOnly("a static address");
+        // (F2: on a wave thread, a stand-in; the replay asks again in queue order, which makes the block where serial lowering would)
+        if (Wave is { } wave) return wave.StaticField(f);
         var block = StaticBlock(f.OwningType, (f.IsThreadStatic ? 2 : 0) + (f.HasGCStaticBase ? 1 : 0));
         int off = f.Offset.AsInt;
         return _staticAddrs[f] = new LateAddr(() => block.Address + off);

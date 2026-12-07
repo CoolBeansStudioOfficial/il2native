@@ -138,6 +138,9 @@ internal enum NoteKind : byte
     /// <summary>F2: an inlined callee's facts, recorded as the caller's own (IlCompiler.PlanMethod's Facts.Merge and AddDirectCallees; the
     /// caller is At). a: the callee's MethodSummary.</summary>
     InlinedFacts,
+    /// <summary>F2: typeof(T)'s preallocated object noted as an entry (IlCompiler.RtEntry, E4c; also asks T's and RuntimeType's type
+    /// ids). a: the TypeDesc.</summary>
+    RtEntry,
 }
 
 internal readonly record struct SymbolKey(SymbolKind Kind, TypeDesc? Type, MethodDesc? Method, string? Extra);
