@@ -24,26 +24,27 @@ goals, so it is not chased directly: no piece exists only to move proof 3's numb
 self-hosted compiler stays a correctness check (SPEC 13: same output as the .NET build), so the self-host hang is fixed
 first.
 
-**Code first, no tests, until the shifts are done (owner, 2026-12-06 20:15, tightened 2026-12-07 00:35).** Every
-shift (1-6) is written code-only, with no tests at all: waiting hours for verification between shifts is what slowed
-the whole flow. Shift 7 is not a shift: it is part of final QC (phase G). The order is:
+**Code first, no tests, until the shifts are done (owner, 2026-12-06 20:15, tightened 2026-12-07 00:35, order set
+2026-12-07 01:05).** Every shift (1-6) is written code-only, with no tests at all: waiting hours for verification
+between shifts is what slowed the whole flow. Shift 7 is not a shift: it is part of final QC (phase G). The order is:
 
-1. **All shifts, code only.** A piece is done when it builds and its design lead approves the code. Nobody runs a
-   test, a suite, a self-compile, a benchmark or a measurement, and nobody writes new test programs. A bug someone
+1. **Write the shifts, code only.** A piece is done when it builds and its design lead approves the code. Nobody runs
+   a test, a suite, a self-compile, a benchmark or a measurement, and nobody writes new test programs. A bug someone
    already knows of gets one line in docs/STATUS.md's open items (the repro in words), not a test.
-2. **Then the remaining spec work** the shifts make possible (size, speed, threads, memory: SPEC 1's goals), code
-   first in the same way.
-3. **Then testing**, which by then is fast (shift 1's caching and parallelism), and the introduced bugs are found
-   and fixed in one pass.
-4. **Then final QC (phase G):** every suite case passes on main, both modes; the gates skipped here (bench, frames,
-   threads, proof measurements, 2.8's gate); then shift 7's product work.
+2. **Test and fix** the shifts: the suites, both modes, self-host and the STATUS lines, fast by then (shift 1's
+   caching and parallelism); the introduced bugs are found and fixed in one pass.
+3. **Write the final spec steps** the shifts make possible (size, speed, threads, memory: SPEC 1's goals), code only
+   in the same way.
+4. **Test and fix** again.
+5. **Final QC (phase G):** the owner and the lead discuss it and work on it directly (every suite case passing on
+   main, both modes; the gates skipped here; shift 7's product work).
 
-Until step 3 this replaces section 5, AGENTS.md section 3's "verify in your container", and every test, PIECE DONE
+Until step 2 this replaces section 5, AGENTS.md section 3's "verify in your container", and every test, PIECE DONE
 measurement and VERIFY step in this file. What stays: behaviour identical to .NET (as designed and reviewed); no GC;
 RC at compile time; patch by pattern; determinism; an `IL2WASM_NO_*` switch for each new transformation (it makes a
 later failure cheap to find); the design review; no new LINQ in src/Il2Wasm/IL (a build-time rule until E6). The
 integrator merges approved pieces as they come, with a build only, and doesn't wait on or report main's GitHub runs;
-their failures are collected for step 3.
+their failures are collected for step 2.
 
 Phases overlap: a session with no piece in the active phases takes the next phase's first unclaimed piece. Up to three
 phases may be active at once (from 2026-12-06 18:50: B, C and D).

@@ -149,7 +149,7 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
       over b4 is C6's analysis state kept into the second round. impl-bisect is measuring it.
     - The round memory fix landed with b11 (impl-bisect 230935: about 5 GB of an abandoned round kept through a static
       delegate). Whether the self-compile now fits, mix's timeout (item 10) and f501's peak are checked in testing
-      (roster step 3).
+      (roster step 2).
     - f501's compile peaks near its 8 GB limit: 7,986 MB on b7, 7,307 MB on b9, 7,801 MB on b10 (up from 5.7-7.1 GB).
       The limit stays, so it is about to fail. It is the round-1 memory fix's second measure (lead 215645): likely the same retained analysis state.
 13. **Shift 4's gaps (universal code, made types), from D1 and D4:**
@@ -167,11 +167,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
       guard, lead 003125). Running the exact canonical type (`Thr2<KeyValuePair<__Canon,int>>`) as the made instance's code is the gap;
     - a static of a generic type that is not a template, named by shared code (`List<KeyValuePair<T,int>>.s_emptyArray`): today's
       shared-code PlatformNotSupportedException;
-    - for testing (roster step 3), the guard's case: H<C> made over a class named by a string, whose methods make `Thr2<T>`,
+    - for testing (roster step 2), the guard's case: H<C> made over a class named by a string, whose methods make `Thr2<T>`,
       `Thr2<List<T>>`, `Thr2<KeyValuePair<T,int>>` and `List<KeyValuePair<T,int>>` and read a field or Count: each gives .NET's
       answer or PlatformNotSupportedException, and nothing is left unreachable at exit (before the guard: a 0-byte block written past,
       the made id's byte in the object's count, "Thr2`1[T] count 4" at exit). Checked builds trap at an object allocated below its header.
-- **B11d's cases, for testing (step 3; work/shift-5-boxfromid, no test files: ROSTER section 1).** A box from a type id
+- **B11d's cases, for testing (step 2; work/shift-5-boxfromid, no test files: ROSTER section 1).** A box from a type id
   (RuntimeHelpers.InternalBox's value branch, RuntimeType.CreateInstanceInternal, GetUninitializedObjectInternal) of a value type the
   program never boxes itself trapped in the box's first virtual call (no dispatch case). Each passes as .NET's:
   - Enum.ToObject(typeof(Color), 1) of an enum boxed nowhere else: ToString, GetHashCode() == 1, `is Color`, the cast back,
@@ -199,7 +199,7 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   - Once B11b lands: t689 (main and a worker box through RuntimeHelpers.Box's reference branch) with `escape: local Note`.
   - Enum.ToObject's box stored in a static and read by a worker thread (t692's shape): with B11b the static saturates nothing
     in both threads phases, and it saturates again under IL2WASM_NO_ROOT_TYPEIDS=1.
-14. **Shift 4 piece D's meeting commit (D5, work/shift-4-share-meet), for testing (roster step 3):** with the hooks implemented,
+14. **Shift 4 piece D's meeting commit (D5, work/shift-4-share-meet), for testing (roster step 2):** with the hooks implemented,
     instance families reach ShareConstants and dispatch stubs merge identical implementations. Cases: a virtual call over
     List<A>/List<B>.GetEnumerator gives one case for both ids (IL2WASM_DISPATCH_CASES_STATS=1 shows candidates 2, cases 1) with
     .NET's output; a struct implementation among merged reference ones keeps its own case (box); IL2WASM_NO_SHARE_INSTANCES=1 gives
