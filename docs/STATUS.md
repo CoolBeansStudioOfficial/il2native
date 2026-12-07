@@ -142,7 +142,12 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     - f501's compile now peaks at 7,986 MB of its 8 GB limit (b7, up from 5.7-7.1 GB): the limit stays, so it is about to
       fail. It is the round-1 memory fix's second measure (lead 215645): likely the same retained analysis state.
 13. **Shift 4's gaps (universal code, made types), from D1 and D4:**
-    - arrays of a universal element: the gate throws PlatformNotSupportedException until D2 step 2 removes it;
+    - arrays of a universal element: D2 step 2 (work/shift-4-arrays-values) makes vectors of the type argument (T[] over
+      `__UniversalCanon[]`); the gate still refuses arrays only built over it (a U[][] element, a U[,], a Pair<U>[]);
+    - made md arrays of value types (`Pt[,]`, `Pt[*]` of a type named at run time): .NET creates them, il2wasm throws
+      PlatformNotSupportedException, our error: the piece after D2 step 2 (lead shift-4-arrays 215441);
+    - universal code that calls a generic method (`List<T>`'s IList.Add calls ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>;
+      `Array.Empty<T>`) throws PlatformNotSupportedException (c909);
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
     - generic virtual methods on a universal template, and IDynamicInterfaceCastable receivers (lead 231230);
     - an array of pointers that is not a vector (T*[,]) still throws (D4).
