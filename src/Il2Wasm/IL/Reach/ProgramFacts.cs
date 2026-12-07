@@ -253,6 +253,19 @@ public sealed class ProgramFacts : ISccpOracle
 
     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
     /// all its returns.</summary>
+    /// <summary>A virtual call's implementation's value: ValueOf with the receiver an object (a struct's method on its box: its this
+    /// is the box's data, not known); a is the arguments' copy, made at the first implementation PureCalls may evaluate.</summary>
+    Val ImplValue(MethodDesc impl, Val[] args, ref Val[]? a)
+    {
+        if (a == null)
+        {
+            if (Pure.AlwaysImpure(impl)) return Previous != null && !Opaque(impl) ? Previous.Return(impl) : Val.Bottom;
+            a = (Val[])args.Clone();
+        }
+        if (a.Length > 0) a[0] = impl.OwningType.IsValueType ? Val.Bottom : Val.NonNull;
+        return ValueOf(impl, a);
+    }
+
     Val ValueOf(MethodDesc impl, Val[] args)
     {
         var (pure, iv) = Pure.Evaluate(impl, args, valueOnly: true);
@@ -311,6 +324,7 @@ public sealed class ProgramFacts : ISccpOracle
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
 
+    static readonly bool s_noLazyArgs = Environment.GetEnvironmentVariable("IL2WASM_NO_LAZY_ARGS") == "1";
     static readonly bool s_noBottomImpl = Environment.GetEnvironmentVariable("IL2WASM_NO_BOTTOM_IMPL") == "1";
     public Val Call(Node call, Val[] args, out bool removable)
     {
@@ -339,28 +353,26 @@ public sealed class ProgramFacts : ISccpOracle
             if (Previous is { Optimistic: true } && !Previous.Implements(m, one)) return Val.Top;
             return ValueOf(one, args);
         }
+        // (one copy for every implementation: ValueOf only reads it; made when one PureCalls may evaluate is met: the others'
+        // value does not depend on the arguments. IL2WASM_NO_LAZY_ARGS=1: always made)
+        Val[]? a = s_noLazyArgs ? (Val[])args.Clone() : null;
+        // (an implementation whose value is Bottom whatever the arguments (one PureCalls refuses for any, whose return is Bottom:
+        // both stay so, as facts only descend) makes the call's Bottom once the slot has it: asked first, through the coarse
+        // Implements (a yes stays), so the slot's set is not read and its growth does not redo the import. The engine's view
+        // only (serial; lowering's reads stay as they were). IL2WASM_NO_BOTTOM_IMPL=1: not)
+        bool bottomFirst = !s_noBottomImpl && Previous is { EngineMode: true };
+        if (bottomFirst && Previous!.BottomImpls.TryGetValue(m, out var bi) && Previous.Implements(m, bi) && ImplValue(bi, args, ref a).State == Val.S.Bottom) return Val.Bottom;
         // otherwise every implementation over the types the round before constructed, with the same value
         if (Previous is { Optimistic: true } && Previous.Impls(m) is { Length: 0 }) return Val.Top;
         if (Previous != null && Previous.Impls(m) is { Length: > 0 } impls)
         {
             var r = Val.Top;
-            // (one copy for every implementation: ValueOf only reads it)
-            var a = (Val[])args.Clone();
-            // (an implementation whose value is Bottom whatever the arguments (one PureCalls refuses for any, whose return is Bottom:
-            // both stay so, as facts only descend) makes the call's Bottom: asked first, the rest need not be. IL2WASM_NO_BOTTOM_IMPL=1: not)
-            if (!s_noBottomImpl && Previous.BottomImpls.TryGetValue(m, out var bi))
-            {
-                if (a.Length > 0) a[0] = bi.OwningType.IsValueType ? Val.Bottom : Val.NonNull;
-                if (ValueOf(bi, a).State == Val.S.Bottom) return Val.Bottom;
-            }
             foreach (var impl in impls)
             {
-                // (a struct's method on its box: its this is the box's data, not known)
-                if (a.Length > 0) a[0] = impl.OwningType.IsValueType ? Val.Bottom : Val.NonNull;
-                var iv = ValueOf(impl, a);
+                var iv = ImplValue(impl, args, ref a);
                 if (iv.State == Val.S.Bottom)
                 {
-                    if (!s_noBottomImpl && Pure.AlwaysImpure(impl)) Previous.BottomImpls.TryAdd(m, impl);
+                    if (bottomFirst && Pure.AlwaysImpure(impl)) Previous.BottomImpls.TryAdd(m, impl);
                     return Val.Bottom;
                 }
                 r = Val.Meet(r, iv);

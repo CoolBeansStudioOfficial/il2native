@@ -148,7 +148,15 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   again: AskHint, IL2WASM_NO_ASK_HINTS); Sccp's tables are sized once; PureCalls refuses at once a callee it refuses for any
   arguments; a virtual call's value asks first an implementation already found Bottom whatever the arguments (each call walked
   about 100 implementations; IL2WASM_NO_BOTTOM_IMPL, the bench build byte-identical with and without). Batch 130 of the
-  self-compile: 143 s, then 73 s, then 44 s.
+  self-compile: 143 s, then 73 s, then 44 s. Then the order: a batch takes
+  the nodes never processed first and the ones to process again only when none are left (EngineOptions.FreshFirst,
+  IL2WASM_NO_FRESH_FIRST): the whole reach finishes in 53 s locally (296,000 imports). The fixed point depends on the order
+  only where ranges widen and values rise (f549: one more box from a type id, 314 B; the bench byte-identical). And the
+  restarts: the self-compile was compiled four times (single-threaded, threaded, then again for AppContext's first-chance
+  handlers), each a whole reach; now a compile stops when its reach marks the method that restarts it (Threads.SpawnCore,
+  GC.GetGeneration, add_FirstChanceException, Meta.FrameMethod), and Compile compiles again with no early stop if no solve
+  then found it (Threads.cs EarlyStop, IL2WASM_NO_EARLY_STOPS; the modules of the tests that restart byte-identical). The
+  self-compile now does one whole reach; lowering is what is left (past 230 s, 8.4 GB).
   Next: the remaining profile (Sccp in imports, re-imports: imports run about twice the methods marked), then lowering.
   The engine's executor seam (SHIFT-6.md 3.7) is not wired: with ParallelImportExecutor the reach was not deterministic
   and only 1.2x faster on 4 workers, so it stays serial.

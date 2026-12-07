@@ -38,7 +38,7 @@ public sealed partial class IlCompiler
     internal static bool ThreadBuild => Ir.Constants.Threads;
 
     /// <summary>Thrown out of a round's solve when the program can start threads and the build is not the threaded one.</summary>
-    sealed class ThreadsSeen : Exception { }
+    sealed class ThreadsSeen : Exception { public bool Early; }
     bool _restarted;
 
     public byte[] Compile(MethodDesc entry)
@@ -48,6 +48,35 @@ public sealed partial class IlCompiler
         // the solve and the program is compiled again with it on)
         // (the same for AppDomain.FirstChanceException's handlers, Ir.Constants.FirstChance, and the frames' methods,
         // Ir.Constants.Frames: a program that refers to them starts with them on, any other way they are reached compiles it again)
+        if (!_keepGenerations) { s_solveSaw.Clear(); s_threadedSolve = false; }
+        for (int pass = 0; ; pass++)
+        {
+            var (bytes, early) = CompilePass(entry);
+            // (a feature or the threads turned on when the reach marked its method (EarlyStop), and no solve found it reached: the
+            // program is compiled again with no early stop, so that the module is the one the solve's stops make)
+            if (_keepGenerations || pass > 0 || s_speculationOff || early.Count == 0 || Confirmed(early)) return bytes;
+            if (s_traceThreads) Console.Error.WriteLine($"features: {string.Join(", ", early)} turned on at the mark and found by no solve: compiled again without early stops");
+            s_speculationOff = true;
+            try { return CompilePass(entry).Bytes; }
+            finally { s_speculationOff = false; }
+        }
+    }
+
+    static bool Confirmed(List<string> early)
+    {
+        foreach (var f in early) if (f == "threads" ? !s_threadedSolve : !s_solveSaw.Contains(f)) return false;
+        return true;
+    }
+
+    /// <summary>The features a solve of this compile found reached (Seen's names), for the early stops' check.</summary>
+    static readonly HashSet<string> s_solveSaw = [];
+    /// <summary>The features (and "threads") turned on when the reach marked their method, in this top-level compile.</summary>
+    static readonly List<string> s_early = [];
+    static bool s_speculationOff;
+
+    (byte[] Bytes, List<string> Early) CompilePass(MethodDesc entry)
+    {
+        if (!_keepGenerations) s_early.Clear();
         if (!_keepGenerations)
         {
             Ir.Constants.Generations = AsksGeneration();
@@ -62,7 +91,7 @@ public sealed partial class IlCompiler
             for (bool restart = false; ; restart = true)
             {
                 var bytes = CompileOnce(entry, restart);
-                if (bytes != null) return bytes;
+                if (bytes != null) return (bytes, [.. s_early]);
             }
         }
         finally { if (!_keepGenerations) { Ir.Constants.Generations = false; Ir.Constants.FirstChance = false; Ir.Constants.Frames = false; } }
@@ -84,7 +113,8 @@ public sealed partial class IlCompiler
         }
         catch (GenerationsSeen seen) when (!_keepGenerations)
         {
-            if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached, compiled again with it on");
+            if (seen.Early) s_early.Add(seen.Message);
+            if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached{(seen.Early ? " (marked by the reach)" : "")}, compiled again with it on");
             switch (seen.Message)
             {
                 case Seen.Generations: Ir.Constants.Generations = true; break;
@@ -97,7 +127,7 @@ public sealed partial class IlCompiler
 
     /// <summary>Thrown out of a round's solve when a feature the build left out is reached (GC.GetGeneration and the births,
     /// AppDomain.FirstChanceException's handlers, the frames' methods); its message names the feature (Seen).</summary>
-    sealed class GenerationsSeen(string feature) : Exception(feature) { }
+    sealed class GenerationsSeen(string feature) : Exception(feature) { public bool Early; }
     static class Seen { public const string Generations = "GC.GetGeneration", FirstChance = "AppDomain.FirstChanceException", Frames = "a frame's method"; }
     bool _keepGenerations;
 
@@ -107,6 +137,9 @@ public sealed partial class IlCompiler
     void CheckGenerationsSeen()
     {
         if (Solution == null) return;
+        if (Solution.AsksGeneration) s_solveSaw.Add(Seen.Generations);
+        if (Solution.Reaches("System", "AppContext", "add_FirstChanceException")) s_solveSaw.Add(Seen.FirstChance);
+        if (Solution.Reaches("Il2Wasm.Runtime", "Meta", "FrameMethod")) s_solveSaw.Add(Seen.Frames);
         if (!Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen(Seen.Generations);
         if (!Ir.Constants.FirstChance && Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new GenerationsSeen(Seen.FirstChance);
         if (!Ir.Constants.Frames && Solution.Reaches("Il2Wasm.Runtime", "Meta", "FrameMethod")) throw new GenerationsSeen(Seen.Frames);
@@ -177,9 +210,10 @@ public sealed partial class IlCompiler
         if (_round != 0 || _restarted) return CompileOnce(entry);
         Ir.Constants.Threads = false;
         try { return CompileOnce(entry); }
-        catch (ThreadsSeen)
+        catch (ThreadsSeen seen)
         {
-            if (s_traceThreads) Console.Error.WriteLine("threads: Threads.SpawnCore reached, compiled again as the threaded build");
+            if (seen.Early) s_early.Add("threads");
+            if (s_traceThreads) Console.Error.WriteLine($"threads: Threads.SpawnCore reached{(seen.Early ? " (marked by the reach)" : "")}, compiled again as the threaded build");
             Ir.Constants.Threads = true;
             try
             {
@@ -193,9 +227,34 @@ public sealed partial class IlCompiler
         }
     }
 
+    static readonly bool s_noEarlyStops = Environment.GetEnvironmentVariable("IL2WASM_NO_EARLY_STOPS") == "1";
+    /// <summary>A solve of this top-level compile found the program threaded (CheckThreadsSeen).</summary>
+    static bool s_threadedSolve;
+
+    /// <summary>The compile is stopped when the reach marks the method that makes it compiled again (Threads.SpawnCore in the
+    /// single-threaded build's first compile, GC.GetGeneration, AppContext.add_FirstChanceException and Meta.FrameMethod when their
+    /// feature is off), not at the solve after the whole reach and lowering's reach (the self-compile: two minutes of a reach
+    /// thrown away). Compile checks that a solve found each such one reached, else compiles again with no early stop.
+    /// IL2WASM_NO_EARLY_STOPS=1: stopped at the solve only.</summary>
+    Action<Il2Wasm.IL.Reach.Dataflow.DepNode>? EarlyStop()
+    {
+        if (s_noEarlyStops || s_speculationOff) return null;
+        bool threads = _round == 0 && !_restarted && !ThreadBuild && !NoThreads && Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_FORCE_THREAD_BUILD") != "1";
+        return n =>
+        {
+            if (n is not Il2Wasm.IL.Reach.Dataflow.MethodNode { Method: var m } || m.OwningType is not MetadataType t) return;
+            string name = m.GetName(), tn = t.GetName(), ns = t.GetNamespace();
+            if (threads && name == "SpawnCore" && tn == "Threads" && ns == "Il2Wasm.Runtime") throw new ThreadsSeen { Early = true };
+            if (!Ir.Constants.Generations && name == "GetGeneration" && tn == "GC" && ns == "System") throw new GenerationsSeen(Seen.Generations) { Early = true };
+            if (!Ir.Constants.FirstChance && name == "add_FirstChanceException" && tn == "AppContext" && ns == "System") throw new GenerationsSeen(Seen.FirstChance) { Early = true };
+            if (!Ir.Constants.Frames && name == "FrameMethod" && tn == "Meta" && ns == "Il2Wasm.Runtime") throw new GenerationsSeen(Seen.Frames) { Early = true };
+        };
+    }
+
     /// <summary>After a round's solve: the single-threaded build stops when the program can start a thread.</summary>
     void CheckThreadsSeen()
     {
+        if (Solution != null && Solution.Threaded) s_threadedSolve = true;
         if (Solution != null && Solution.Threaded && !ThreadBuild) throw new ThreadsSeen();
     }
 

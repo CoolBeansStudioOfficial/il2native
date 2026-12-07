@@ -80,7 +80,8 @@ try
     // (only by name: "cache [prefix]", every program compiled in each cache mode and the modules compared, CacheMode.cs)
     if (filter == "cache") CacheRunner.Run(c, args.Length > 1 ? args[1] : "");
 }
-finally { try { Directory.Delete(Build.Dir, true); } catch { } }
+// (IL2WASM_TEST_KEEP=1: the modules and assemblies stay, to compare two builds' bytes)
+finally { if (Environment.GetEnvironmentVariable("IL2WASM_TEST_KEEP") != "1") try { Directory.Delete(Build.Dir, true); } catch { } }
 Console.WriteLine($"{c.Passed} passed, {c.Failed} failed");
 return c.Failed == 0 ? 0 : 1;
 

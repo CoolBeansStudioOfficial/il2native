@@ -144,6 +144,7 @@ public sealed class PureCalls
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _impure = new();
 
     /// <summary>Evaluate answers "not pure" for m whatever the arguments.</summary>
+    static readonly bool s_noLazyArgs = Environment.GetEnvironmentVariable("IL2WASM_NO_LAZY_ARGS") == "1";
     internal bool AlwaysImpure(MethodDesc m) => Off || !s_noEntryCheck && _impure.GetOrAdd(m, ImpureForAnyArgs);
 
     /// <summary>Run's refusals that do not depend on the arguments: a static constructor it could start, no body it can
@@ -246,7 +247,7 @@ public sealed class PureCalls
             bool keepsAlive = call.A.Any(a => Kinds.Counted(a.Type ?? m.Context.GetWellKnownType(WellKnownType.Object)) && a.Kind is VK.Ref or VK.Struct && a.Op is not (Opc.LdStr or Opc.LdNull));
             if (pure) { removable = !keepsAlive; return keepsAlive && v.State == Val.S.Bottom ? Val.Bottom : v; }
         }
-        else if (!m.IsAbstract)
+        else if (!m.IsAbstract && (s_noLazyArgs || !AlwaysImpure(m)))
         {
             // (an instance method's value: the call stays, and with it the receiver's null check)
             var a = (Val[])args.Clone();

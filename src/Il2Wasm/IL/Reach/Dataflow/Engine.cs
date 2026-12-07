@@ -43,6 +43,15 @@ public sealed class EngineOptions
     /// <summary>(tests) Each batch's nodes run their sources in reverse order: what an executor's order may be. The result
     /// must not change (the sink calls are replayed in id order whatever the order they were made in).</summary>
     public bool ReverseOrder;
+    /// <summary>Called with each node as it is marked; it may throw to stop the run (Lower/Threads.cs: the single-threaded build
+    /// stops at Threads.SpawnCore).</summary>
+    public Action<DepNode>? OnMarked;
+    /// <summary>A batch takes the queued nodes never processed when there are any, and the ones to process again only when there are
+    /// none: an import done again then sees the facts its new callees gave, not each step of them (the self-compile's reach: 296,000
+    /// imports, where every queued node in each batch had passed 430,000 a third of the way). The fixed point is the one the engine
+    /// reaches in any order, but for what depends on the order of the steps: a range widened after RangeWidening changes, a value
+    /// rise (f549: one more box from a type id, 314 B). IL2WASM_NO_FRESH_FIRST=1: every queued node in each batch.</summary>
+    public bool FreshFirst = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_FIRST") != "1";
 }
 
 /// <summary>Runs a batch's imports (SHIFT-6.md 3.7). The batch is the whole queue's MethodNodes at that point, never sized
@@ -152,6 +161,7 @@ public sealed class Engine
             // (a node marked makes the conditional dependencies waiting on it real; and is a fact: IsMarked readers run again)
             if (_pending.Remove(n, out var waiting)) foreach (var (t, f, r) in waiting) Mark(t, f, r);
             Changed(new Cell('m', n));
+            _o.OnMarked?.Invoke(n);
         }
     }
 
@@ -175,9 +185,16 @@ public sealed class Engine
     void RunBatch()
     {
         Batches++;
-        var ids = new int[_queue.Count];
-        _queue.CopyTo(ids);
-        _queue.Clear();
+        int[] ids;
+        if (_o.FreshFirst && _queue.Count > 0)
+        {
+            var fresh = new List<int>();
+            foreach (var q in _queue) if (!_done.Contains(q)) fresh.Add(q);
+            if (fresh.Count > 0) { ids = fresh.ToArray(); foreach (var q in ids) _queue.Remove(q); }
+            else { ids = new int[_queue.Count]; _queue.CopyTo(ids); _queue.Clear(); }
+        }
+        else { ids = new int[_queue.Count]; _queue.CopyTo(ids); _queue.Clear(); }
+        foreach (var q in ids) _done.Add(q);
         var ctxs = new Ctx[ids.Length];
         var methods = new List<MethodNode>();
         var at = new Dictionary<DepNode, int>();
@@ -415,6 +432,8 @@ public sealed class Engine
         _ => d.ToString()!,
     };
 
+    // (the nodes processed at least once: EngineOptions.FreshFirst)
+    readonly HashSet<int> _done = new();
     void Changed(Cell c)
     {
         if (_readers.TryGetValue(c, out var rs))

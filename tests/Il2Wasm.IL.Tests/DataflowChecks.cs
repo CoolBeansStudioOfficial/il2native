@@ -141,6 +141,7 @@ static class DataflowChecks
         if (EndToEnd.FrameworkDir() is { } fw)
         {
             // (a program's engine run on the IL CoreLib, with the check counting)
+            // (in the order every queued node runs in each batch: 759's rise needs the format lowering to see the boxed int first)
             Result OnFramework(string name, string source)
             {
                 var refs = System.IO.Directory.GetFiles(fw, "*.dll");
@@ -148,7 +149,7 @@ static class DataflowChecks
                 var ctx = new Il2Wasm.IL.Types.IlContext();
                 ctx.AddAssemblies(refs.Append(dll));
                 ctx.SetCoreLib();
-                return new Il2Wasm.IL.Lower.IlCompiler(ctx).DataflowRun(ctx.Load(name).EntryPoint!, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false });
+                return new Il2Wasm.IL.Lower.IlCompiler(ctx).DataflowRun(ctx.Load(name).EntryPoint!, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false, FreshFirst = false });
             }
             MethodNode? Live(Result r, string type, string name) => r.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == name && n.Method.OwningType.ToString()!.Contains(type));
             var r755 = OnFramework("df755", "class P { static int Main() { System.ReadOnlySpan<char> s = \"ab\"; return s.ToString().Length; } }");
@@ -273,7 +274,7 @@ static class DataflowChecks
             }
             return true;
         });
-        var ec = new Engine([coarse], new EngineOptions { Check = false });
+        var ec = new Engine([coarse], new EngineOptions { Check = false, FreshFirst = false });
         ec.Root(K("Main"), "entry");
         var rc = ec.Run();
         c.True("757 a coarse read runs its reader again when its answer changes (none, one, many)", rc.IsMarked(K("Exact T1")) && rc.IsMarked(K("Dispatch")));

@@ -396,6 +396,9 @@ public sealed partial class IlCompiler
             src.Facets.Add(rf);
             sources.AddRange(rf.Sources);
         }
+        // (the single-threaded build is compiled again as the threaded one once Threads.SpawnCore is reached: the engine stops when
+        // it marks it rather than at the solve after it; so for the features, Threads.cs EarlyStop)
+        o.OnMarked = EarlyStop();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
