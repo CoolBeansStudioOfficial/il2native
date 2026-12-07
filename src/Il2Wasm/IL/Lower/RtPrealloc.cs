@@ -21,9 +21,6 @@ public sealed partial class IlCompiler
     static readonly bool s_noRtPrealloc = Environment.GetEnvironmentVariable("IL2WASM_NO_RT_PREALLOC") == "1";
 
     readonly Dictionary<TypeDesc, Blob?> _rtEntries = new();
-    /// <summary>The methods whose lowering has a typeof, and whether one of them is a call of Type.FromId (FinalTypeOfCalls).</summary>
-    readonly Dictionary<MethodDesc, bool> _typeOfCalls = new();
-    internal void NoteTypeOf(MethodDesc m, bool call) { lock (_typeOfCalls) _typeOfCalls[m] = call || _typeOfCalls.GetValueOrDefault(m); }
     readonly List<TypeDesc> _rtEntryOrder = [];
     Blob? _rtTable;
     bool _rtLaidOut;

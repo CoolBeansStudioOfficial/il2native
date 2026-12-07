@@ -90,8 +90,6 @@ public sealed partial class IlCompiler
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
     /// <summary>The last round's thread escape (the tests ask which types may be shared); null when unsolved.</summary>
     public Il2Wasm.IL.Memory.ThreadEscape? FinalEscape { get; private set; }
-    /// <summary>The last round's methods whose lowering has a typeof, and whether one is a call of Type.FromId (RtPrealloc.cs; the tests' "// typeof-no-call:").</summary>
-    public IReadOnlyDictionary<MethodDesc, bool> FinalTypeOfCalls { get; private set; } = new Dictionary<MethodDesc, bool>();
     /// <summary>Keep the last round's thread escape for FinalEscape (it holds the round's solution until the compiler goes).</summary>
     public bool KeepEscape;
     Il2Wasm.IL.Memory.ThreadEscape? _escape;
@@ -208,7 +206,7 @@ public sealed partial class IlCompiler
         var only = Reach(entry);
         _solver?.CheckEncodable();
         var one = Emit(only);
-        FinalTypes = FinalTypeMap(); FinalEscape = _escape; FinalTypeOfCalls = _typeOfCalls;
+        FinalTypes = FinalTypeMap(); FinalEscape = _escape;
         return one;
     }
 
@@ -313,7 +311,7 @@ public sealed partial class IlCompiler
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
         Diagnostics.AddRange(c.Diagnostics);
-        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; FinalTypeOfCalls = c._typeOfCalls; SourceMap = c.SourceMap;
+        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
         return bytes;
     }
 
@@ -406,7 +404,7 @@ public sealed partial class IlCompiler
         Diagnostics.AddRange(last.Diagnostics);
         FinalTypes = last.FinalTypeMap();
         SourceMap = last.SourceMap;
-        FinalEscape = last._escape; FinalTypeOfCalls = last._typeOfCalls;
+        FinalEscape = last._escape;
         return bytes;
     }
 

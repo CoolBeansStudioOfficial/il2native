@@ -893,8 +893,7 @@ sealed partial class FunctionLowering
                 // the type's one RuntimeType (CoreLib's, by its id: immortal)
                 C.NoteTypeOf((TypeDesc)n.X!);
                 // (a type of the program's own: its object in the data, RtPrealloc.cs, E4b)
-                if (C.PreallocatedType((TypeDesc)n.X!)) { C.NoteTypeOf(_body.Method, call: false); E.I32Addr(C.RtEntry((TypeDesc)n.X!)); Set(n); return; }
-                C.NoteTypeOf(_body.Method, call: true);
+                if (C.PreallocatedType((TypeDesc)n.X!)) { E.I32Addr(C.RtEntry((TypeDesc)n.X!)); Set(n); return; }
                 E.Tid(C.TypeId((TypeDesc)n.X!)); E.Call(C.FunctionFor(C.CoreMethod("System", "Type", "FromId"))); Set(n);
                 return;
             case Opc.LdToken:
