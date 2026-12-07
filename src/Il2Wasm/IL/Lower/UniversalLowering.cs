@@ -955,6 +955,7 @@ sealed partial class FunctionLowering
     bool UnivStaticAddr(Node n, FieldDesc f)
     {
         if (f.IsThreadStatic) { UniversalTrap("a thread static of a universal template"); return false; }
+        C.NoteStaticOwnerTemplate(f.OwningType);
         if (f.OwningType == UniversalOwner && _univExact >= 0) E.Get(_univExact);
         else if (RdTypeOf(n) is { } owner) E.Get(RdTid(n, owner));
         else { UniversalTrap("a static of another universal instance"); return false; }

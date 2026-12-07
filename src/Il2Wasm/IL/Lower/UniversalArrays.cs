@@ -100,6 +100,8 @@ public sealed partial class IlCompiler
     /// <summary>A round step (CanonicalArrays.cs RequestArrayTemplates): an array creator over an element the flow does not follow, with universal
     /// code on, makes the universal array and the descriptors of the value types such a Type can be (every primitive, and each value type the
     /// program has a Type object of, as a universal template's arguments). True: something was constructed or noted.</summary>
+    static readonly bool s_noUnivNamedValues = Environment.GetEnvironmentVariable("IL2WASM_NO_UNIV_NAMED_VALUES") == "1";
+
     bool UnivArraysForCreators()
     {
         if (!Facts.ArrayElementUnknown || s_noUnivArrays || !IlContext.UniversalActive) return false;
@@ -108,6 +110,14 @@ public sealed partial class IlCompiler
         int before = _univValueTypes.Count;
         foreach (var wk in s_primitives) NoteUniversalValue(_ctx.GetWellKnownType(wk));
         foreach (var vt in new List<TypeDesc>(Facts.TypeObjects)) NoteUniversalValue(vt);
+        // (and every value type a name finds (Type.GetType("Pt"), the reflectable ones) or the program boxes: a Type the flow does not follow
+        // can be any of them, and its made array needs its descriptor (c927: Pt named only by a string, Array.CreateInstance(pt, 2, 2) threw
+        // NotSupportedException). IL2WASM_NO_UNIV_NAMED_VALUES=1: typeof's only, as before)
+        if (!s_noUnivNamedValues)
+        {
+            foreach (var vt in new List<TypeDesc>(_reflectableOrder)) if (vt.IsValueType) NoteUniversalValue(vt);
+            foreach (var vt in new List<TypeDesc>(_constructedOrder)) if (vt.IsValueType) NoteUniversalValue(vt);
+        }
         return made || _univValueTypes.Count != before;
     }
 

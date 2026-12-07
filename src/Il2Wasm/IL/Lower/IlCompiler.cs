@@ -1044,9 +1044,24 @@ public sealed partial class IlCompiler
         // (a universal template that universal code names, new Thrower<T>() or EqualityComparer<T>.Default, joins as one OpenGenerics made)
         // (only while lowering runs: what NoteUniversalTemplate asks for must still be compiled, and a type id given after the last compile is
         // the tables', which universal code did not name)
-        if (IlContext.UniversalActive && !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t) && t.GetTypeDefinition() is MetadataType { IsValueType: false } ud && UniversalParametersOk(ud))
-            NoteUniversalTemplate(t);
+        if (UniversalTemplateToNote(t)) NoteUniversalTemplate(t);
         return id;
+    }
+
+    bool UniversalTemplateToNote(TypeDesc t) => IlContext.UniversalActive && !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t)
+        && t.GetTypeDefinition() is MetadataType { IsValueType: false } ud && UniversalParametersOk(ud);
+
+    static readonly bool s_noStaticOwnerTemplates = Environment.GetEnvironmentVariable("IL2WASM_NO_STATIC_OWNER_TEMPLATES") == "1";
+
+    /// <summary>A universal template whose static universal code reads (Array.Empty&lt;U&gt;'s EmptyArray&lt;U&gt;.Value): noted as one, so that its
+    /// statics have a layout row (DynLayout.StaticAddress), even when its type id was given before (f921: "the statics of EmptyArray`1[Pt] have no
+    /// layout"). On a wave thread a template not noted yet sends the method to the serial loop. IL2WASM_NO_STATIC_OWNER_TEMPLATES=1: not</summary>
+    internal void NoteStaticOwnerTemplate(TypeDesc t)
+    {
+        TypeId(t);
+        if (s_noStaticOwnerTemplates || !UniversalTemplateToNote(t)) return;
+        if (Wave != null) throw new InvalidOperationException("a universal template noted on a wave thread");
+        NoteUniversalTemplate(t);
     }
 
     /// <summary>A type whose objects the program makes (dispatch and destroy cover these).</summary>
