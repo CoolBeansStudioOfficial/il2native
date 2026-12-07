@@ -59,8 +59,9 @@ const refDir = join(refPack, readdirSync(refPack).filter((v) => existsSync(join(
 const fsRoot = win ? resolve('/').slice(0, 3) : '/';
 const vpath = (p) => (win ? '/' + p.slice(3).replaceAll('\\', '/') : p);
 
-// One process, its wall time and peak resident set (sampled; the kernel's high-water mark on Linux).
-function measure(cmd, argv, env) {
+// One process, its wall time and peak resident set (sampled; the kernel's high-water mark on Linux). limitMs: killed when it
+// runs longer (r.over set).
+function measure(cmd, argv, env, limitMs) {
   return new Promise((done) => {
     const t = performance.now();
     const child = spawn(cmd, argv, { env: { ...process.env, ...env } });
@@ -79,9 +80,12 @@ function measure(cmd, argv, env) {
       } catch { }
     };
     const timer = setInterval(sample, win ? 1000 : 50);
+    let over = false;
+    const limit = limitMs ? setTimeout(() => { over = true; child.kill('SIGKILL'); }, limitMs) : null;
     child.on('exit', (code, signal) => {
       clearInterval(timer);
-      done({ code: code ?? signal, ms: performance.now() - t, peak, stdout, stderr });
+      if (limit) clearTimeout(limit);
+      done({ code: code ?? signal, ms: performance.now() - t, peak, stdout, stderr, over });
     });
   });
 }
@@ -120,7 +124,10 @@ for (const p of programs) {
     for (let i = 0; i < runs; i++) {
       const [c, a, e] = b.cmd(dll, wasm);
       rmSync(wasm + '.peak', { force: true });
-      const r = await measure(c, a, e);
+      // (the self-hosted compiler either beats NativeAOT-LLVM's build or fails: it is stopped once it has run as long as
+      // NativeAOT-LLVM's best on the same program, and how much slower it would have been is not measured; the owner, 2026-12-07)
+      const r = await measure(c, a, e, b.key === 'self' && row.naot ? row.naot.s * 1000 : 0);
+      if (r.over) { console.error(`selfhost-naot: ${b.name} is slower than NativeAOT-LLVM's build on ${name} (stopped at ${row.naot.s} s)`); best = null; bad++; break; }
       r.linear = linear(r, wasm);
       if (r.code !== 0) { console.error(`selfhost-naot: ${b.name} failed (${r.code})\n${r.stdout.slice(-4000)}${r.stderr.slice(-4000)}`); best = null; if (b.key === 'naot') naotBad++; else bad++; break; }
       if (!best || r.ms < best.ms) best = { ...r, peak: Math.max(r.peak, best?.peak ?? 0) };
