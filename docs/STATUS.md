@@ -161,8 +161,10 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
    `node tools/netwasm-triage.mjs <results.json>` sorts the failures of a run (the suite's work directory, or the
    netwasm workflow's artifacts).
 2. **Ported old-suite programs that fail.** 231 of tests/Conformance's 233 programs are ported into the IL tests
-   (072_http and 145_size_hello are not). 20 of the ports are parked in tests/Il2Wasm.IL.Tests/PendingPrograms, which no
-   suite runs, each with its cause in a PENDING line: make one pass, then move it to its suite's directory.
+   (072_http and 145_size_hello are not). Two programs are parked in tests/Il2Wasm.IL.Tests/PendingPrograms (c618, a revival in the cycle fallback; f666, a made
+   Dictionary<string, Point>, which needs a two-parameter universal template), which no
+   suite runs, each with its cause in a PENDING line: make one pass, then move it to its suite's directory
+   (c222 and c560 pass now and are back in CyclePrograms, 2026-12-07).
 3. **Leaks still open:** the f69 leak of the self-hosted compiler, and the ParameterInfo leaks in naive mode. Naive
    mode is a measurement mode, not shipped.
 4. **Proofs for the owner:** proof 4 (self-hosting as a product) and proof 5 (the Godot game, tests/Godot,

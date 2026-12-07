@@ -1,4 +1,3 @@
-// PENDING: MovedAway: the let-go subtree a held member was moved out of stays until the member's new place goes (doubly 8 live, .NET 3 at the collection): its group is not freed at the cut
 // Ported from tests/Conformance/185_arena_count_paths.cs (the old suite): the same program.
 // A member's first and last outside reference, and the stores into members' slots, in each case their usual path
 // leaves to the full one: a member that is not
