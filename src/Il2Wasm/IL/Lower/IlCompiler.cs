@@ -1004,6 +1004,11 @@ public sealed partial class IlCompiler
         id = _types.Count;
         _typeIds[t] = id;
         _types.Add(t);
+        // (a universal template that universal code names, new Thrower<T>() or EqualityComparer<T>.Default, joins as one OpenGenerics made)
+        // (only while lowering runs: what NoteUniversalTemplate asks for must still be compiled, and a type id given after the last compile is
+        // the tables', which universal code did not name)
+        if (IlContext.UniversalActive && !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t) && t.GetTypeDefinition() is MetadataType { IsValueType: false } ud && UniversalParametersOk(ud))
+            NoteUniversalTemplate(t);
         return id;
     }
 
@@ -1465,7 +1470,7 @@ public sealed partial class IlCompiler
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
             case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
-            case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" when m.Instantiation[0].IsCanonicalSubtype(CanonicalFormKind.Universal):
+            case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" or "Generics.New" or "Generics.NewOfNullableArg" when AnyUniversalArgument(m):
             {
                 // (shift 4 piece B: T is known only at run time, so the answer comes from its descriptor or its exact id)
                 bool done = false;

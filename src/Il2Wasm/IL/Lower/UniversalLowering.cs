@@ -460,9 +460,22 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, Blob> _univImplements = [];
     WasmFunction? _univIdAnswer;
 
+    /// <summary>A Generics intrinsic over a type argument known at run time only (shift 4 piece B): the hook answers it.</summary>
+    static bool AnyUniversalArgument(MethodDesc m)
+    {
+        for (int i = 0; i < m.Instantiation.Length; i++) if (m.Instantiation[i].IsCanonicalSubtype(CanonicalFormKind.Universal)) return true;
+        return false;
+    }
+
     partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done)
     {
         var t = m.Instantiation[0];
+        if (key is "Generics.New" or "Generics.NewOfNullableArg")
+        {
+            UniversalGenericsNew(fl, key, m, n, e);
+            done = true;
+            return;
+        }
         if (key == "Generics.Implements")
         {
             // (the generic definition is a constant; the answer is T's exact id's, from the table FillUnivInfo writes for this definition)
@@ -477,6 +490,40 @@ public sealed partial class IlCompiler
         e.I32(key == "Generics.IsNullable" ? 4 : 8); e.Op(WOp.I32And);
         e.I32(0); e.Op(WOp.I32Ne);
         done = true;
+    }
+
+    /// <summary>Generics.New&lt;T&gt;("Open`1") over a universal T (EqualityComparer&lt;T&gt;.Default's GenericEqualityComparer&lt;T&gt;): the made
+    /// instance of the definition over T's exact type (over T's underlying type for NewOfNullableArg), DynLayout.MadeInstanceFor, an object of it
+    /// (DynTypes.Allocate) and the universal template's parameterless constructor on it. The template joins the program here (TypeId). A
+    /// definition of several parameters, one without a universal template or without that constructor, and an exact type that is the program's
+    /// own instance throw PlatformNotSupportedException, as today.</summary>
+    void UniversalGenericsNew(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e)
+    {
+        e.Op(WOp.Drop);
+        var gd = GenericDefinition(n.A[0]);
+        var univ = _ctx.UniversalCanonType;
+        DefType? template = null;
+        if (m.Instantiation.Length == 1 && gd.Instantiation.Length == 1)
+            try { template = (DefType)gd.MakeInstantiatedType(univ); } catch (TypeSystemException) { }
+        bool ok = template != null && IlContext.IsUniversalTemplate(template) && template.GetTypeDefinition() is MetadataType { IsValueType: false } td
+            && UniversalParametersOk(td) && template.GetDefaultConstructor() != null;
+        if (!ok)
+        {
+            e.I32Addr(StringLiteral(key + " of " + gd + " over a type argument"));
+            e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            e.Op(WOp.Unreachable);
+            return;
+        }
+        TypeId(template!); // (the template joins, NoteUniversalTemplate: its definition's layout entry, which MadeInstanceFor's template needs)
+        Constructed(template!);
+        TypeId(gd); Reflectable(gd);
+        int o = e.AddLocal(ValType.I32);
+        e.Tid(TypeId(gd)); fl.PushUniversalDescriptor(m.Instantiation[0]); e.I32(key == "Generics.NewOfNullableArg" ? 1 : 0);
+        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "MadeInstanceFor")));
+        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate")));
+        e.Tee(o);
+        e.Call(FunctionFor(template!.GetDefaultConstructor()!));
+        e.Get(o);
     }
 
     /// <summary>rt.univ_id_answer(table, id): the answer the table [n, (id, answer) * n] gives an id; an id it lacks (a value type no universal
