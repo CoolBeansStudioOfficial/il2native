@@ -554,15 +554,13 @@ public sealed partial class IlCompiler
                 Il2Wasm.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, but the reach never constructed it");
     }
 
-    /// <summary>B11d's round step (coord/shift-5 233910), at the end of every round's lowering (Reach), so the one place every
-    /// round driver goes through: the default rounds (Compile's RoundHolder loop), IL2WASM_IL_SOLVE_ROUNDS (CompileSolveRounds)
-    /// and IL2WASM_IL_WORKLIST (CompileWorklist), and the single round. When this round lowered a box-from-id site, the
-    /// boxable value types of the reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not
-    /// constructed are constructed by lowering, in a stable order: the next round reaches with them as seeds (SeedNext's
-    /// _seedTypes, the worklist's and the solve rounds' seed types, which are lowering's constructed types the solve did not
-    /// have), and another round is asked for (Solver.RequestRound). Both sets only grow, so it ends. With no round after this
-    /// one (the single round, a final solve round) lowering's construction alone covers them: dispatch and destroy are made
-    /// from the constructed types after lowering. What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
+    /// <summary>B11d's round step (coord/shift-5 233910), after lowering: in Reach (the single compile with no facts) and in
+    /// CompileDataflow after LowerPhase. When this lowering lowered a box-from-id site, the boxable value types of the
+    /// reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not constructed are constructed by
+    /// lowering, in a stable order; CompileDataflow roots them (BoxFromIdSeeds) and resumes the engine, so the next lowering
+    /// reaches them as constructed, and the request (Solver.RequestRound) stands until then. Both sets only grow, so it ends.
+    /// With no facts (IL2WASM_NO_SCCP) lowering's construction alone covers them: dispatch and destroy are made from the
+    /// constructed types after lowering. What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
     void BoxFromIdRound()
     {
         if (_solver == null) return;
@@ -578,8 +576,8 @@ public sealed partial class IlCompiler
         foreach (var t in missing) Constructed(t);
         // (the dataflow path roots them and resumes, CompileDataflow: E5, lead 005148)
         BoxFromIdSeeds = missing;
-        if (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off)
-            _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (raise IL2WASM_IL_ROUNDS)");
+        if (!Il2Wasm.IL.Reach.ProgramFacts.Off)
+            _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (the engine's resumes ran out)");
     }
 
     static readonly bool s_boxFromIdTrace = Environment.GetEnvironmentVariable("IL2WASM_BOXFROMID_TRACE") == "1";

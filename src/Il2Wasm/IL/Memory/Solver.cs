@@ -267,7 +267,7 @@ public sealed partial class Solver
     public void CheckEncodable()
     {
         if (_lateRound)
-            throw new InvalidOperationException("release effects: a dependent handle's setter was imported late in the last round, after its solve left dependents' releases out (raise IL2WASM_IL_ROUNDS)");
+            throw new InvalidOperationException("release effects: a dependent handle's setter was imported late after the last resume, after its solve left dependents' releases out (the engine's resumes ran out)");
         if (_roundWhy != null) BoxFromIdGap(_roundWhy);
     }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2WASM_VERIFY") == "1";
