@@ -469,12 +469,25 @@ public sealed partial class IlCompiler
                 foreach (var (mn0, _, _, _) in c.FlowMisses)
                     if (mn0 is ConstructedNode { Type: var ut } && (!s_noLoweredConstructed || Il2Wasm.IL.Types.IlContext.IsUniversalTemplate(ut)) && univSeen.Add(ut)) univMade.Add(ut);
                 univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
-                if ((c.BoxFromIdSeeds != null || univMade.Count > 0) && resume < MaxResumes)
+                // (a core method the generated code calls with arguments no seen call gives (IlCompiler.CoreCalled: a dynamic argument
+                // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
+                // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the
+                // ArgumentException after it lowered as unreachable). IL2WASM_NO_HELPER_MISS_RESUME=1: not)
+                var helpers = new List<MethodDesc>();
+                if (!s_noHelperMissResume)
+                {
+                    var helperSeen = new HashSet<MethodDesc>();
+                    foreach (var (mn0, _, _, _) in c.FlowMisses)
+                        if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
+                    helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
+                }
+                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && resume < MaxResumes)
                 {
                     var boxSeeds = c.BoxFromIdSeeds ?? [];
                     int marked = e.NodeCount;
                     bool newLive = false;
                     foreach (var ut in univMade) { var un = new ConstructedNode(ut); if (!r.IsLive(un)) newLive = true; e.Root(un, "lowering: constructed"); }
+                    foreach (var hm in helpers) { var hn = new RuntimeHelperNode(hm); if (!r.IsMarked(hn)) newLive = true; e.Root(hn, "lowering: core method of generated code"); }
                     foreach (var t in boxSeeds)
                     {
                         var cn = new ConstructedNode(t);
@@ -529,6 +542,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The engine's resumes after the memory solve (docs/design/SHIFT-6.md 2.5: zero or one expected).</summary>
     const int MaxResumes = 4;
+    static readonly bool s_noHelperMissResume = Environment.GetEnvironmentVariable("IL2WASM_NO_HELPER_MISS_RESUME") == "1";
 
     /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2WASM_DATAFLOW_CHECK=1, listed with
     /// =log; counted on stderr and in IL2WASM_DATAFLOW_REQUIRE_LOG (one line per compile).</summary>
