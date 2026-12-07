@@ -145,7 +145,10 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   each read (now memoized per set size, IL2WASM_NO_IMPLS_MEMO); PureCalls ran the constant propagation of callees whose
   always-run blocks hold a node it never allows (IL2WASM_NO_PURE_ENTRY_CHECK); the engine asked every asker of a set cell
   again at each addition (now a Contains asker wakes only when its member is added, and a saturated answer is not asked
-  again: AskHint, IL2WASM_NO_ASK_HINTS); Sccp's tables are sized once. Batch 130 of the self-compile: 143 s, then 73 s.
+  again: AskHint, IL2WASM_NO_ASK_HINTS); Sccp's tables are sized once; PureCalls refuses at once a callee it refuses for any
+  arguments; a virtual call's value asks first an implementation already found Bottom whatever the arguments (each call walked
+  about 100 implementations; IL2WASM_NO_BOTTOM_IMPL, the bench build byte-identical with and without). Batch 130 of the
+  self-compile: 143 s, then 73 s, then 44 s.
   Next: the remaining profile (Sccp in imports, re-imports: imports run about twice the methods marked), then lowering.
   The engine's executor seam (SHIFT-6.md 3.7) is not wired: with ParallelImportExecutor the reach was not deterministic
   and only 1.2x faster on 4 workers, so it stays serial.

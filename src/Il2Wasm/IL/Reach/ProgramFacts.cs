@@ -311,6 +311,7 @@ public sealed class ProgramFacts : ISccpOracle
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
 
+    static readonly bool s_noBottomImpl = Environment.GetEnvironmentVariable("IL2WASM_NO_BOTTOM_IMPL") == "1";
     public Val Call(Node call, Val[] args, out bool removable)
     {
         var v = Pure.CallValue(call, args, out removable);
@@ -343,13 +344,25 @@ public sealed class ProgramFacts : ISccpOracle
         if (Previous != null && Previous.Impls(m) is { Length: > 0 } impls)
         {
             var r = Val.Top;
+            // (one copy for every implementation: ValueOf only reads it)
+            var a = (Val[])args.Clone();
+            // (an implementation whose value is Bottom whatever the arguments (one PureCalls refuses for any, whose return is Bottom:
+            // both stay so, as facts only descend) makes the call's Bottom: asked first, the rest need not be. IL2WASM_NO_BOTTOM_IMPL=1: not)
+            if (!s_noBottomImpl && Previous.BottomImpls.TryGetValue(m, out var bi))
+            {
+                if (a.Length > 0) a[0] = bi.OwningType.IsValueType ? Val.Bottom : Val.NonNull;
+                if (ValueOf(bi, a).State == Val.S.Bottom) return Val.Bottom;
+            }
             foreach (var impl in impls)
             {
                 // (a struct's method on its box: its this is the box's data, not known)
-                var a = (Val[])args.Clone();
                 if (a.Length > 0) a[0] = impl.OwningType.IsValueType ? Val.Bottom : Val.NonNull;
                 var iv = ValueOf(impl, a);
-                if (iv.State == Val.S.Bottom) return Val.Bottom;
+                if (iv.State == Val.S.Bottom)
+                {
+                    if (!s_noBottomImpl && Pure.AlwaysImpure(impl)) Previous.BottomImpls.TryAdd(m, impl);
+                    return Val.Bottom;
+                }
                 r = Val.Meet(r, iv);
             }
             return r;

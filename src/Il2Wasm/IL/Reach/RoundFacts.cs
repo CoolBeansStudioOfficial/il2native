@@ -190,6 +190,8 @@ public sealed class RoundFacts
 
     /// <summary>The types the round before constructed (made objects of: new, boxes, arrays, the runtime's own).</summary>
     public HashSet<TypeDesc> Constructed = [];
+    /// <summary>Per slot, an implementation whose value under this view is Bottom for any arguments (ProgramFacts.Call).</summary>
+    internal readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, MethodDesc> BottomImpls = new();
     public static readonly bool NoExactThis = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_THIS") == "1";
     readonly Dictionary<TypeDesc, TypeDesc?> _thisTypes = new();
 

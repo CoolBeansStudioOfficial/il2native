@@ -74,6 +74,9 @@ public sealed class PureCalls
     {
         if (Off) return (false, Val.Bottom);
         if (!valueOnly && !m.Signature.IsStatic) return (false, Val.Bottom);
+        // (a callee Run refuses whatever the arguments: no key, no memo, no evaluation. Its answer does not depend on where it is
+        // asked from, so an evaluation above it is not tainted by it either. IL2WASM_NO_PURE_ENTRY_CHECK=1: as before)
+        if (!s_noEntryCheck && _impure.GetOrAdd(m, ImpureForAnyArgs)) return (false, Val.Bottom);
         var key = (m, string.Join(",", args.Select(a => a.ToString())));
         if (_memo.TryGetValue(key, out var r)) { System.Threading.Interlocked.Increment(ref MemoHits); return r; }
         var st = _state.Value!;
@@ -136,6 +139,22 @@ public sealed class PureCalls
         if (!anyRet || HasCycle(body, s)) return (false, Val.Bottom);
         if (m.Signature.ReturnType.IsVoid) return (true, Val.Bottom);
         return ret.IsConst ? (true, ret) : (false, Val.Bottom);
+    }
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _impure = new();
+
+    /// <summary>Evaluate answers "not pure" for m whatever the arguments.</summary>
+    internal bool AlwaysImpure(MethodDesc m) => Off || !s_noEntryCheck && _impure.GetOrAdd(m, ImpureForAnyArgs);
+
+    /// <summary>Run's refusals that do not depend on the arguments: a static constructor it could start, no body it can
+    /// evaluate, or a node it never allows in the blocks that always run (a substituted method is answered, not refused).</summary>
+    bool ImpureForAnyArgs(MethodDesc m)
+    {
+        if (m.Signature.IsStatic && m.OwningType is MetadataType { HasStaticConstructor: true, IsBeforeFieldInit: false }) return true;
+        if (_subs.Method(m) is not null) return false;
+        var body = BodyOf(m);
+        if (body == null || body.Regions.Count != 1 || body.Vars.Count != 0 || body.UsesLocAlloc) return true;
+        return _entryForbidden.GetOrAdd(body, EntryForbidden);
     }
 
     static readonly bool s_noEntryCheck = Environment.GetEnvironmentVariable("IL2WASM_NO_PURE_ENTRY_CHECK") == "1";
