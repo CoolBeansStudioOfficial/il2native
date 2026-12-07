@@ -156,7 +156,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   handlers), each a whole reach; now a compile stops when its reach marks the method that restarts it (Threads.SpawnCore,
   GC.GetGeneration, add_FirstChanceException, Meta.FrameMethod), and Compile compiles again with no early stop if no solve
   then found it (Threads.cs EarlyStop, IL2WASM_NO_EARLY_STOPS; the modules of the tests that restart byte-identical). The
-  self-compile now does one whole reach; lowering is what is left (past 230 s, 8.4 GB).
+  self-compile now does one whole reach. After it (local, phases at IL2WASM_IL_PHASES=2): lowering's reach of round 1 about
+  60 s more, then round 2's type sets 11 s, site tokens 18 s, groups 50 s (was 89 s: the owners' solve joins a callee's Writes
+  past the cap whole, IL2WASM_NO_WILD_JOIN; arrays indexed by their definitions in DispatchIndex, IL2WASM_NO_ARRAY_DEFS; the
+  cast memo lock-free), then an OutOfMemoryException at the 8 GB heap cap after round 2's signatures. Next: lowering's
+  round-1 reach over the engine's imports, the groups, the memory.
   Next: the remaining profile (Sccp in imports, re-imports: imports run about twice the methods marked), then lowering.
   The engine's executor seam (SHIFT-6.md 3.7) is not wired: with ParallelImportExecutor the reach was not deterministic
   and only 1.2x faster on 4 workers, so it stays serial.

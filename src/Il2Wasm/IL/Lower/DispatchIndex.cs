@@ -12,7 +12,8 @@ namespace Il2Wasm.IL.Lower;
 /// chain). The pairs a slot is resolved over are then those of its owner's definition, in the order the types were
 /// constructed, which is the order the full scan over every constructed type found them in (the rest answered "not
 /// related" and no implementation). Arrays, pointers and the like, and slots owned by object or Nullable (which anything
-/// can be cast to), are candidates of every slot. IL2WASM_VERIFY_DISPATCH=1 checks each answer against the full
+/// can be cast to), are candidates of every slot; an array of the slots whose owner's definition is one of its own base types' or
+/// interfaces' definitions. IL2WASM_VERIFY_DISPATCH=1 checks each answer against the full
 /// scan.</summary>
 public sealed class DispatchIndex
 {
@@ -20,19 +21,16 @@ public sealed class DispatchIndex
     public sealed class Defs
     {
         readonly Dictionary<TypeDesc, TypeDesc[]?> _of = new();
-        readonly Dictionary<(TypeDesc, TypeDesc), bool> _casts = new();
+        readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, TypeDesc), bool> _casts = new();
         static readonly bool s_noCastMemo = Environment.GetEnvironmentVariable("IL2WASM_NO_CAST_MEMO") == "1";
 
         /// <summary>a.CanCastTo(b), kept for the rounds of the compilation (a function of the two types).</summary>
         public bool CanCast(TypeDesc a, TypeDesc b)
         {
             if (s_noCastMemo) return a.CanCastTo(b);
-            lock (_casts)
-            {
-                if (_casts.TryGetValue((a, b), out var r)) return r;
-            }
+            if (_casts.TryGetValue((a, b), out var r)) return r;
             bool v = a.CanCastTo(b);
-            lock (_casts) _casts[(a, b)] = v;
+            _casts[(a, b)] = v;
             return v;
         }
 
@@ -48,6 +46,24 @@ public sealed class DispatchIndex
             lock (_of) _of[x] = r;
             return r;
         }
+
+        /// <summary>An array's definitions: its base chain's and its interfaces' (IList`1, IEnumerable`1...), each by definition
+        /// alone, since array covariance casts string[] to IList&lt;object&gt; (the owner is looked up by its definition), or null
+        /// when it is a candidate of every slot (not an array, or IL2WASM_NO_ARRAY_DEFS=1).</summary>
+        public TypeDesc[]? ArrayDefs(TypeDesc x)
+        {
+            if (s_noArrayDefs || x is not ArrayType) return null;
+            lock (_arrays) if (_arrays.TryGetValue(x, out var r)) return r;
+            var set = new HashSet<TypeDesc>();
+            for (var c = x.BaseType; c != null; c = c.BaseType) set.Add(c.GetTypeDefinition());
+            foreach (var i in x.RuntimeInterfaces) set.Add(i.GetTypeDefinition());
+            var a = new TypeDesc[set.Count];
+            set.CopyTo(a);
+            lock (_arrays) _arrays[x] = a;
+            return a;
+        }
+        readonly Dictionary<TypeDesc, TypeDesc[]> _arrays = new();
+        static readonly bool s_noArrayDefs = Environment.GetEnvironmentVariable("IL2WASM_NO_ARRAY_DEFS") == "1";
 
         static TypeDesc[]? Compute(TypeDesc x)
         {
@@ -65,6 +81,8 @@ public sealed class DispatchIndex
 
     readonly Defs _defs;
     readonly Dictionary<TypeDesc, List<int>> _byDef = new();
+    /// <summary>The arrays by each definition they can be cast to (Defs.ArrayDefs).</summary>
+    readonly Dictionary<TypeDesc, List<int>> _arraysByDef = new();
     readonly List<int> _always = [];
     int _synced;
     static readonly List<int> s_none = [];
@@ -78,7 +96,17 @@ public sealed class DispatchIndex
         for (; _synced < constructed.Count; _synced++)
         {
             var ds = _defs.Of(constructed[_synced]);
-            if (ds == null) { _always.Add(_synced); continue; }
+            if (ds == null)
+            {
+                if (_defs.ArrayDefs(constructed[_synced]) is { } ads)
+                    foreach (var d in ads)
+                    {
+                        if (!_arraysByDef.TryGetValue(d, out var al)) _arraysByDef[d] = al = [];
+                        al.Add(_synced);
+                    }
+                else _always.Add(_synced);
+                continue;
+            }
             foreach (var d in ds)
             {
                 if (!_byDef.TryGetValue(d, out var l)) _byDef[d] = l = [];
@@ -112,7 +140,7 @@ public sealed class DispatchIndex
         if (!_owners.TryGetValue(owner, out var ol)) _owners[owner] = ol = new OwnerList();
         if (ol.Scanned < to)
         {
-            foreach (int i in Find(constructed, owner, ol.Scanned, to)) if (constructed[i].CanCastTo(owner)) ol.Pos.Add(i);
+            foreach (int i in Find(constructed, owner, ol.Scanned, to)) if (_defs.CanCast(constructed[i], owner)) ol.Pos.Add(i);
             ol.Scanned = to;
         }
         for (int k = Lower(ol.Pos, from); k < ol.Pos.Count && ol.Pos[k] < to; k++) yield return ol.Pos[k];
@@ -124,13 +152,14 @@ public sealed class DispatchIndex
         Sync(constructed);
         var a = _byDef.GetValueOrDefault(owner.HasVariance ? owner.GetTypeDefinition() : owner) ?? s_none;
         var b = _always;
-        int ia = Lower(a, from), ib = Lower(b, from);
+        var c = _arraysByDef.GetValueOrDefault(owner.GetTypeDefinition()) ?? s_none;
+        int ia = Lower(a, from), ib = Lower(b, from), ic = Lower(c, from);
         for (; ; )
         {
-            int va = ia < a.Count ? a[ia] : int.MaxValue, vb = ib < b.Count ? b[ib] : int.MaxValue;
-            int v = Math.Min(va, vb);
+            int va = ia < a.Count ? a[ia] : int.MaxValue, vb = ib < b.Count ? b[ib] : int.MaxValue, vc = ic < c.Count ? c[ic] : int.MaxValue;
+            int v = Math.Min(va, Math.Min(vb, vc));
             if (v >= to) yield break;
-            if (va <= vb) ia++; else ib++;
+            if (va == v) ia++; else if (vb == v) ib++; else ic++;
             yield return v;
         }
     }

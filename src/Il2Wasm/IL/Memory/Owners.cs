@@ -117,9 +117,12 @@ public sealed class MethodOwners
     /// keys holds the method's Mods (a write the paths do not place is an entry with root Any).</summary>
     public IReadOnlyList<SlotRef> Writes
     {
-        get { if (_finish != null) lock (this) if (_finish is { } f) { _writes = f(_writes); _finish = null; } return _writes; }
+        get { if (_finish != null) lock (this) if (_finish is { } f) { _writes = f(_writes); _finish = null; WildKeys = null; } return _writes; }
         set => _writes = value;
     }
+    /// <summary>The solve's Writes when past the cap (every entry a wild container): their keys, sorted (BodyFlow.CalleeWrites
+    /// joins them whole). Null once FinishWrites ran, or below the cap.</summary>
+    internal int[]? WildKeys;
     IReadOnlyList<SlotRef> _writes = [];
     // (the solve's last step, made when Writes is first read: the method's Mods folded in, OwnerFacts.FinishWrites)
     internal Func<IReadOnlyList<SlotRef>, IReadOnlyList<SlotRef>>? _finish;
@@ -1494,17 +1497,37 @@ internal sealed class BodyFlow
         foreach (var t in callees)
         {
             var mo = Callee(t);
-            if (mo == null) continue;
+            if (mo == null || JoinedWild(mo)) continue;
             if (param < 32 && (mo.StoredParams & (1u << param)) != 0) { stored = true; unknown |= (mo.StoresUnknown & (1u << param)) != 0; if (param < mo.ParamKeys.Length) keys = S.Pool.Join(keys, mo.ParamKeys[param]); }
             else if (param >= 32) { stored = true; unknown = true; }
         }
         if (stored) Event(arg, call, keys, unknown);
     }
 
+    // (the callees' Writes past the cap, each joined whole: Summarize unions their keys once, where adding each key at each call
+    // made the owners' solve most of the self-compile's memory solve. IL2WASM_NO_WILD_JOIN=1: key by key)
+    static readonly bool s_noWildJoin = Environment.GetEnvironmentVariable("IL2WASM_NO_WILD_JOIN") == "1";
+    readonly HashSet<int[]> _calleeWild = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>A callee's Writes joined whole when they are past the cap and so are (or will be, with them) the body's: the same
+    /// keys AddWrite would add one by one, and over 64 of them, so the body's writes fall to their keys too.</summary>
+    bool JoinedWild(MethodOwners mo)
+    {
+        if (s_noWildJoin || mo._finish != null || mo.WildKeys is not { } wk || _writeKeys == null && wk.Length <= 64) return false;
+        if (_writeKeys == null)
+        {
+            _writeKeys = [];
+            foreach (var w in _writes) _writeKeys.Add(w.Key);
+            _writes.Clear();
+        }
+        _calleeWild.Add(wk);
+        return true;
+    }
+
     void CalleeWrites(Node call, MethodDesc[] callees, Func<int, AccessPath?> argPath)
     {
         foreach (var t in callees)
-            if (Callee(t) is { } mo)
+            if (Callee(t) is { } mo && !JoinedWild(mo))
                 foreach (var w in mo.Writes)
                 {
                     if (_writeKeys != null) { _writeKeys.Add(w.Key); continue; }
@@ -1929,11 +1952,31 @@ internal sealed class BodyFlow
             foreach (var (_, keys, unknown) in evs) { mo.ParamKeys[i] = S.Pool.Join(mo.ParamKeys[i], keys); if (unknown) mo.StoresUnknown |= 1u << i; }
         }
         // writes, capped (FinishWrites adds what Mods has beyond them once the solve is done)
-        if (_writeKeys != null)
+        if (_writeKeys != null && _calleeWild.Count > 0)
+        {
+            // (the keys in order: Sorted's order for entries that differ only by key)
+            int max = -1;
+            foreach (int k in _writeKeys) max = Math.Max(max, k);
+            foreach (var wk in _calleeWild) if (wk.Length > 0) max = Math.Max(max, wk[^1]);
+            var bits = new bool[max + 2];
+            foreach (int k in _writeKeys) bits[k + 1] = true;
+            foreach (var wk in _calleeWild) foreach (int k in wk) bits[k + 1] = true;
+            var keys = new List<int>();
+            for (int i = 0; i < bits.Length; i++) if (bits[i]) keys.Add(i - 1);
+            var anyWrites = new List<SlotRef>(keys.Count);
+            foreach (int k in keys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
+            mo.Writes = anyWrites;
+            mo.WildKeys = keys.ToArray();
+        }
+        else if (_writeKeys != null)
         {
             var anyWrites = new List<SlotRef>(_writeKeys.Count);
             foreach (int k in _writeKeys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
             mo.Writes = F.Sorted(anyWrites);
+            var keys = new int[_writeKeys.Count];
+            _writeKeys.CopyTo(keys);
+            Array.Sort(keys);
+            mo.WildKeys = keys;
         }
         else mo.Writes = F.Sorted(_writes);
         // takes: a take of a field or static slot of the method's roots whose value it returns
