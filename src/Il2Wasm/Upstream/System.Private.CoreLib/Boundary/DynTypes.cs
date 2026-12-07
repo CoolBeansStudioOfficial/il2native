@@ -70,11 +70,42 @@ namespace Il2Wasm.Runtime
                     int ta = Mem.LoadI32(ga + 4 + 4 * k);
                     if (ta == canon) fits = (TypeInfo.Flags(args[k]) & 1) == 0 && (TypeInfo.Flags2(args[k]) & 32) == 0;
                     else if (ta != args[k] && IsUniversalCanon(ta)) { anyUniversal = true; fits = universal && (TypeInfo.Flags2(args[k]) & 32) == 0; }
-                    else fits = ta == args[k];
+                    else fits = ta == args[k] || StructFits(ta, args[k], canon, 0);
                 }
                 if (fits && anyUniversal == universal) return t;
             }
             return -1;
+        }
+
+        /// <summary>Whether an argument (a struct of the program or a made one, KeyValuePair&lt;C,int&gt;) is an instance of a template's struct argument in
+        /// canonical form (KeyValuePair&lt;__Canon,int&gt;): the same definition, each __Canon position a reference type, the others equal or fitting in turn.
+        /// The compiler makes such templates unless IL2WASM_NO_NESTED_CANON=1 (IlContext.CanonShape); then no template argument is such a struct.</summary>
+        static bool StructFits(int ta, int a, int canon, int depth)
+        {
+            if (depth > 8 || (TypeInfo.Flags(a) & 1) == 0 || (TypeInfo.Flags(ta) & 1) == 0) return false;
+            int dt = DefOf(ta);
+            if (dt < 0 || dt != DefOf(a)) return false;
+            int gt = TypeInfo.GenericArgs(ta), n = Mem.LoadI32(gt);
+            int[] aa = ArgsOfAny(a);
+            if (aa.Length != n) return false;
+            bool any = false;
+            for (int k = 0; k < n; k++)
+            {
+                int x = Mem.LoadI32(gt + 4 + 4 * k);
+                if (x == canon) { if ((TypeInfo.Flags(aa[k]) & 1) != 0 || (TypeInfo.Flags2(aa[k]) & 32) != 0) return false; any = true; }
+                else if (x != aa[k]) { if (!StructFits(x, aa[k], canon, depth + 1)) return false; any = true; }
+            }
+            return any;
+        }
+
+        /// <summary>The arguments of a generic instance, made or the program's.</summary>
+        static int[] ArgsOfAny(int id)
+        {
+            if (IsDynamic(id)) return ArgumentsOf(id);
+            int ga = TypeInfo.GenericArgs(id), n = ga == 0 ? 0 : Mem.LoadI32(ga);
+            var r = new int[n];
+            for (int k = 0; k < n; k++) r[k] = Mem.LoadI32(ga + 4 + 4 * k);
+            return r;
         }
 
         /// <summary>Whether the id is __UniversalCanon's (Boundary/DynLayout.cs keeps it, so a program without universal code keeps DynTypes' statics).</summary>

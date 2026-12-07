@@ -132,20 +132,39 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static bool IsCanonTemplate(TypeDesc t)
     {
         if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false, IsInterface: false } mt) return false;
-        return CanonShape(mt);
+        return CanonShape(mt, nested: !NoNestedCanon);
     }
 
-    /// <summary>An instance with at least one __Canon argument whose other arguments are concrete types (Dictionary&lt;__Canon,int&gt;): a canonical form, as NativeAOT's specific canonical forms are.</summary>
-    static bool CanonShape(MetadataType mt)
+    /// <summary>IL2WASM_NO_NESTED_CANON=1: a class instance whose argument is a struct over __Canon (Thr2&lt;KeyValuePair&lt;__Canon,int&gt;&gt;) is no
+    /// template, and a made instance of it (Thr2&lt;KeyValuePair&lt;C,int&gt;&gt; for a class C named at run time, made by __Canon code) throws
+    /// PlatformNotSupportedException in DynTypes.Allocate (STATUS item 13's gap). On: it is a template like Repo&lt;__Canon&gt;, the canonical
+    /// form NativeAOT's shared code has for it, and DynTypes.TemplateFor matches the made instance's struct argument against its own.</summary>
+    public static readonly bool NoNestedCanon = Environment.GetEnvironmentVariable("IL2WASM_NO_NESTED_CANON") == "1";
+
+    /// <summary>An instance with at least one __Canon argument whose other arguments are concrete types (Dictionary&lt;__Canon,int&gt;): a canonical form, as NativeAOT's specific canonical forms are.
+    /// <paramref name="nested"/>: an argument may also be a struct in that shape (KeyValuePair&lt;__Canon,int&gt;), the canonical form of a struct over a reference type.</summary>
+    static bool CanonShape(MetadataType mt, bool nested = false)
     {
         bool any = false;
         foreach (var a in mt.Instantiation)
         {
             // (a universal form is not a __Canon template: IsUniversalTemplate)
             if (a == a.Context.CanonType) any = true;
+            else if (nested && NestedCanonStruct(a)) any = true;
             else if (a.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
         }
         return any;
+    }
+
+    /// <summary>A struct instance over __Canon in canonical form: each argument __Canon, a concrete type, or such a struct (never __UniversalCanon, never a
+    /// class over __Canon, which the canonical form makes __Canon itself).</summary>
+    static bool NestedCanonStruct(TypeDesc a)
+    {
+        if (a is not MetadataType { IsValueType: true, HasInstantiation: true, IsGenericDefinition: false, IsByRefLike: false } s || !a.IsCanonicalSubtype(CanonicalFormKind.Specific)
+            || a.IsCanonicalSubtype(CanonicalFormKind.Universal)) return false;
+        foreach (var x in s.Instantiation)
+            if (x != x.Context.CanonType && x.IsCanonicalSubtype(CanonicalFormKind.Any) && !NestedCanonStruct(x)) return false;
+        return true;
     }
 
     /// <summary>A generic struct instance over __Canon alone (Span&lt;__Canon&gt;, List&lt;__Canon&gt;.Enumerator): its methods are shared by every reference-type instantiation, told which

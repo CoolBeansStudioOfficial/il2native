@@ -21,7 +21,7 @@ What is left of step 1 (writing the shifts), with the branch each piece is on:
 - **Made md arrays of value types** (shift 4): on main (079abb52).
 - **B9** (shift 5): written and on main (lead, 2026-12-07); cases under "B9's cases" below.
 - **E4c** (preinit accepts typeof constants): written and on main (lead, 2026-12-07); cases under "E4c's cases" below.
-- **The made-instance gap** (STATUS item 13, DynTypes.Allocate's guard): not started.
+- **The made-instance gap** (STATUS item 13): written and on main (lead, 2026-12-07, IL2WASM_NO_NESTED_CANON); its case is item 13's "guard's case".
 - Held for testing: E4b's tests (work/shift-6-rtprealloc f5f8854c), and the restart fix (work/round-memory-rf 3221e5e1:
   it lands only if the self-compile's module is byte-identical with it).
 - Known open: the self-hosted hello runs past 20 minutes (the self-compile exits 0 in 1,917 s at a peak of 12.8 GB).
@@ -203,7 +203,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     - an array of pointers that is not a vector (T*[,]) still throws (D4);
     - a made instance no template serves (`Thr2<KeyValuePair<C,int>>` or `List<KeyValuePair<T,int>>` named by `__Canon` code over a
       class C made by name, where no universal template serves it either): DynTypes.Allocate throws PlatformNotSupportedException (the
-      guard, lead 003125). Running the exact canonical type (`Thr2<KeyValuePair<__Canon,int>>`) as the made instance's code is the gap;
+      guard, lead 003125). Written (lead, 2026-12-07, untested): a class instance over a struct in canonical form (`Thr2<KeyValuePair<__Canon,int>>`)
+      is a template (IlContext.CanonShape, IL2WASM_NO_NESTED_CANON=1: not), and DynTypes.TemplateFor matches a made or program struct argument
+      (`KeyValuePair<C,int>`) against it (StructFits), so the made instance runs the canonical type's code. To check in testing: the guard's
+      case below, and that templates gained this way (List<KeyValuePair<__Canon,int>> in Dictionary's shared code) leave other suites unchanged
+      but for size (each is a template now: a hidden word and a row);
     - a static of a generic type that is not a template, named by shared code (`List<KeyValuePair<T,int>>.s_emptyArray`): today's
       shared-code PlatformNotSupportedException;
     - for testing (roster step 2), the guard's case: H<C> made over a class named by a string, whose methods make `Thr2<T>`,
