@@ -181,10 +181,19 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
     }
 
+    /// <summary>An edge of this source to a method that the memory solver's own reach also makes (Memory/Solver.cs Reach): a call of
+    /// a summary (Calls), a constructed type's edges (Construct), a slot's implementation (Dispatch), a type's initializer (Initializes),
+    /// the object marks' hooks (MarksReached). Every other reason (roots, replacements, reflection, lowering's needs, the native
+    /// servers, preinit) is a caller the solver doesn't see: CompileDataflow keeps its target an external root of lowering's solve.
+    /// The reasons are the literals below; a new edge kind of the solver's reach that is added here must be one it makes too.</summary>
+    internal static bool ReachFinds(string reason) => reason is "call" or "call the facts introduced" or "type edge" or "cctor" or "object marks"
+        || reason.StartsWith("implementation on ", System.StringComparison.Ordinal);
+
     /// <summary>An instance method no way in has passed a receiver to yet: its `this` cell is Top.</summary>
     internal static bool NoReceiver(MethodDesc m, IFactView facts) => !m.Signature.IsStatic && facts.Value(new Cell('a', m, 0)).State == Val.S.Top;
 
     static readonly bool s_noReplacedReturns = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_RETURNS") == "1";
+    static readonly bool s_noReplacedSlots = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_SLOTS") == "1";
 
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
@@ -196,7 +205,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (NoReceiver(m, facts)) return;
         System.Threading.Interlocked.Increment(ref Imports);
         IReadOnlyCollection<MethodDesc> introduced;
-        IReadOnlyList<MethodDesc> replacedCalls;
+        IReadOnlyList<(MethodDesc Call, bool Slot)> replacedCalls;
         ImportedMethod? imported;
         ProgramFacts.TakeFirstSolve();
         FactGuarded.Begin();
@@ -207,7 +216,11 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
         // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
-        foreach (var x in replacedCalls) if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
+        foreach (var (x, slot) in replacedCalls)
+        {
+            if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
+            if (slot && !s.ReplacedSlots.Contains(x)) s.ReplacedSlots.Add(x);
+        }
         Func<MethodDesc, bool>? executable = null, executableSlot = null;
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
@@ -293,6 +306,14 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // left Top, the call that comes back once the guard fails would make the code after it not executable, a lost
         // dependency, StreamWriter.Flush's after the console idiom's _isThrowException went 0 to 0..1; IL2WASM_NO_REPLACED_RETURNS=1: not)
         if (!s_noReplacedReturns) foreach (var x in s.ReplacedCalls) sink.Contribute(new Cell('r', x), Val.Bottom);
+        // (a virtual call a fact-guarded rule replaced keeps its slot's use declared while the rule holds: when the guard fails, the
+        // stock call that comes back devirtualizes over the slot's implementations; with none declared its read finds none, NoWay
+        // prunes the code after it, and the node loses dependencies it had (f794's StreamWriter.Flush after the console idiom's
+        // _isThrowException went 0 to 0..1). Lead 003729, option (a): a guard that reads the slot cannot stay monotone (c).
+        // IL2WASM_NO_REPLACED_SLOTS=1: not)
+        if (!s_noReplacedSlots)
+            foreach (var x in s.ReplacedSlots)
+                sink.Static(x.HasInstantiation && !x.IsGenericMethodDefinition ? new GvmUseNode(x.GetMethodDefinition(), x.Instantiation) : new SlotUseNode(x), "slot of a replaced call");
         foreach (var dt in s.DelegateInvokes)
             foreach (var x in dt.GetMethods())
                 if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(x)) sink.Contribute(new Cell('r', x), Val.Bottom);

@@ -243,11 +243,20 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     List<A>/List<B>.GetEnumerator gives one case for both ids (IL2WASM_DISPATCH_CASES_STATS=1 shows candidates 2, cases 1) with
     .NET's output; a struct implementation among merged reference ones keeps its own case (box); IL2WASM_NO_SHARE_INSTANCES=1 gives
     the module as before D5; the shipped suite's module sizes should drop, not rise.
-15. **Dataflow mode, for testing (E5 step A, work/shift-6-parity):** with IL2WASM_DATAFLOW_CHECK=log, f794 reported
-    StreamWriter.Flush losing Span.Slice, op_Implicit and slot Stream.Flush when the console idiom is given up (the replaced
-    Encoder.GetBytes slot never had its implementations declared, so NoWay pruned the rest of Flush). E5 step A's ruling (a)
-    keeps a replaced virtual call's slot use (IL2WASM_NO_REPLACED_SLOTS); check 0 violations. Dataflow is the default on that
-    branch (IL2WASM_NO_DATAFLOW=1 for the rounds).
+15. **Dataflow mode, for testing (step 2):** with IL2WASM_DATAFLOW_CHECK=log, f794 reports StreamWriter.Flush
+    losing Span.Slice, op_Implicit and slot Stream.Flush when the console idiom is given up. The replaced Encoder.GetBytes
+    slot never had its implementations declared, so NoWay prunes the rest of Flush for a round. A lost dependency the
+    check doesn't accept. Ruled (a) (lead 003729): a replaced virtual call keeps its slot use declared (IL2WASM_NO_REPLACED_SLOTS=1:
+    not), in E5's work/shift-6-parity, written without a run: check it in step 2.
+16. **The dataflow engine is the default (E5 step A); its size is a known regression, for the spec steps (step 3):** hello42 was
+    136,064 B lowered from the fixed point against 88,646 B with the rounds (impl-6-needs 234335, before step A). The rounds
+    stay behind IL2WASM_NO_DATAFLOW=1 until testing (step 2) compares the two; E5 step B deletes them after that. One cause, read
+    in code and not measured: lowering's solve rooted every live method before its reach, so all were external and indirect roots
+    (no handoffs, ArgFresh or TypeRoots shapes, unknown arguments). Now only a seed with a caller the reach doesn't see is
+    (MethodSource.ReachFinds), and a seed the reach doesn't find is rooted after it (IL2WASM_NO_SEEDS_AFTER_REACH=1 undoes it).
+    - The reflection invoker gate (IL2WASM_NO_REFLECT_INVOKER_GATE): a reflected body is needed only once InternalInvoke is marked.
+      Step 2 checks a reflected method reached only through MethodHandle.GetFunctionPointer + calli, or a delegate made by
+      CreateDelegate with no Invoke anywhere: the body must exist (.NET's answer), not a trap.
 - **E6's cases, for testing (step 2; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
   System.Linq.Enumerable.IsSizeOptimized is true (WasmFeatures.props) and [FeatureSwitchDefinition] getters fold from the
   feature switches (IL2WASM_NO_FEATURE_SWITCH_DEFS=1: not folded, the speed-optimized path as before).

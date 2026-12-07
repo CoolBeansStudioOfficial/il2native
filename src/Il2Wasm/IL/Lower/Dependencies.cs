@@ -73,7 +73,8 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
 
 public sealed partial class IlCompiler
 {
-    /// <summary>The program reached and its facts by the dataflow engine, lowered once (IL2WASM_DATAFLOW=1); false: the rounds.</summary>
+    /// <summary>The program reached and its facts by the dataflow engine, lowered once (the default); false: the rounds
+    /// (IL2WASM_NO_DATAFLOW=1).</summary>
     public bool Dataflow = s_dataflow;
     /// <summary>Lowering's check against the fixed point (IL2WASM_DATAFLOW_CHECK): "1" a miss fails the compile, "trap" only the no-receiver traps report (misses counted), "log" lists the
     /// misses, null counts them.</summary>
@@ -392,6 +393,13 @@ public sealed partial class IlCompiler
             foreach (var n in r.LiveNodes)
                 if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
                 else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
+            // (the seeds with a caller the solver's reach doesn't see: a live edge into them that isn't one the reach makes too (a root,
+            // lowering's late imports and plan keys, reflection, lowering's needs, a replacement: MethodSource.ReachFinds). They stay
+            // external roots of lowering's solve, unknown arguments, even when the reach finds them; design-lead-5 005930)
+            c._externalSeeds = [];
+            foreach (var (_, to, why) in r.LiveEdges)
+                if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
+            c._resumeLeft = resume < MaxResumes;
             var before = RoundFacts.Current;
             RoundFacts.Current = new FinalView(r);
             try
@@ -411,7 +419,27 @@ public sealed partial class IlCompiler
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
+                // (B11d's round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
+                // nothing constructed are constructed, and are roots below)
+                c.BoxFromIdRound();
                 c._solver!.Report();
+                // (B11d (lead 005148): the types lowering constructed for boxes from type ids are roots the engine resumes from, so
+                // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
+                // (the old compiler's RequestRound is satisfied by this resume: the next lowering is a fresh compiler)
+                if (c.BoxFromIdSeeds is { } boxSeeds && resume < MaxResumes)
+                {
+                    int marked = e.NodeCount;
+                    bool newLive = false;
+                    foreach (var t in boxSeeds)
+                    {
+                        var cn = new ConstructedNode(t);
+                        if (!r.IsLive(cn)) newLive = true;
+                        e.Root(cn, "lowering: box from id");
+                    }
+                    r = e.Run();
+                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types)");
+                    if (newLive || e.NodeCount != marked) continue;
+                }
                 // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
                 // that its solve covers it, unless no more resumes are left)
                 if (c._solver?.NeedsAnotherRound == true && resume < MaxResumes)

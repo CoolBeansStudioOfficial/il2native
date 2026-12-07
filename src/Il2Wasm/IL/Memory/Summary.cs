@@ -153,6 +153,8 @@ public sealed class MethodSummary
     /// <summary>The calls a fact-guarded rule of the import replaced by its helper (the engine's MethodSource, FactGuarded):
     /// their returns are Bottom, so that the call that comes back when the guard fails is not one whose return is still Top.</summary>
     public readonly List<MethodDesc> ReplacedCalls = [];
+    /// <summary>Of those, the virtual calls: their slot's use stays declared while the rule holds (lead 003729, option (a)).</summary>
+    public readonly List<MethodDesc> ReplacedSlots = [];
     /// <summary>The body calls through a function pointer (calli).</summary>
     public bool CallsIndirect;
 

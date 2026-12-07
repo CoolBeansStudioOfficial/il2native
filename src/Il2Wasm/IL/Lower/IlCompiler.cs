@@ -185,7 +185,7 @@ public sealed partial class IlCompiler
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Wasm.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
-        // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
+        // (the dataflow engine, the default: the program to its fixed point, lowered once; IL2WASM_NO_DATAFLOW=1: the rounds below)
         if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
@@ -267,7 +267,9 @@ public sealed partial class IlCompiler
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
 
-    static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
+    // (the dataflow engine is the default (SHIFT-6.md 4.1 step 4, E5 step A); IL2WASM_NO_DATAFLOW=1 keeps the round loop, the
+    // baseline the testing step compares against (lead 004008). IL2WASM_DATAFLOW=1 is still accepted and changes nothing.)
+    static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_NO_DATAFLOW") != "1";
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
     const int ExtraRounds = 4;
@@ -498,15 +500,31 @@ public sealed partial class IlCompiler
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
-        if (_seedMethods != null) foreach (var m in _seedMethods) _solver.Root(m);
+        // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when it has a caller the reach
+        // doesn't see (_externalSeeds: lowering's late imports and plan keys, reflection, lowering's needs, ...), as a round's late
+        // seeds are; the others are rooted after it only when it did not find them itself, so that the methods the IR alone reaches
+        // are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.
+        // IL2WASM_NO_SEEDS_AFTER_REACH=1: every seed before the reach)
+        bool after = _externalSeeds != null && !s_noSeedsAfterReach;
+        if (_seedMethods != null) foreach (var m in _seedMethods) if (!after || _externalSeeds!.Contains(m)) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
         RootPluginExports();
         RootStateExports();
         _solver.Reach();
+        if (after && _seedMethods != null)
+        {
+            bool any = false;
+            foreach (var m in _seedMethods) if (!_solver.IsReached(m)) { _solver.RootExternal(m); any = true; }
+            if (any) _solver.Reach();
+        }
         PhaseLog.Mark($"r{_round} reach");
     }
 
     List<MethodDesc>? _seedMethods;
+    /// <summary>CompileDataflow: the seeds with a caller the solver's reach doesn't see (rooted before the reach, external); null
+    /// outside it.</summary>
+    internal HashSet<MethodDesc>? _externalSeeds;
+    static readonly bool s_noSeedsAfterReach = Environment.GetEnvironmentVariable("IL2WASM_NO_SEEDS_AFTER_REACH") == "1";
     /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
     internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
     List<TypeDesc>? _seedTypes;

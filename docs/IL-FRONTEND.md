@@ -30,8 +30,16 @@ and the validator. It knows nothing of IL. `src/Il2Wasm/Upstream` is the runtime
 
 ## 2. How a compile runs
 
-`IlCompiler.Compile` makes rounds over the whole program. Each round reaches the program with what the round before
-proved of it (constant arguments and returns, type flow, which fields hold what), and stops when nothing more is proved;
+By default `IlCompiler.CompileDataflow` (`Lower/Dependencies.cs`) reaches the whole program once with the dataflow engine
+(`Reach/Dataflow/`, docs/design/SHIFT-6.md): every method, constructed type, slot use and lowering need is a node, every
+fact a cell that only descends, and the engine runs to its fixed point. The reach, solve and lower phases below then run
+once over its final facts, read-only; the memory plan's helpers and anything lowering imports late are roots the engine
+resumes from (SHIFT-6.md 2.5). `IL2WASM_DATAFLOW_CHECK=1|log` checks lowering's requests and the sources' monotonicity
+against the fixed point, `IL2WASM_DATAFLOW_TRACE=1` prints its runs, `IL2WASM_DATAFLOW_GRAPH=file` writes its graph.
+
+`IL2WASM_NO_DATAFLOW=1` keeps the round loop instead, until the testing step has compared the two (then it goes,
+SHIFT-6.md 4.1 step 4): `IlCompiler.Compile` makes rounds over the whole program. Each round reaches the program with
+what the round before proved of it (constant arguments and returns, type flow, which fields hold what), and stops when nothing more is proved;
 the last round's module is the one encoded. By default there are at most 8 rounds (`IL2WASM_IL_ROUNDS`, in
 `Reach/RoundFacts.cs`) and a few more when the last solve was too optimistic (`Solver.NeedsAnotherRound`). Passes that
 only shape the encoded module run in the last round alone (`PlanContext.FinalRound`). `IL2WASM_IL_WORKLIST=1` replaces
@@ -69,7 +77,8 @@ Environment variables the compiler reads. The ones that change behaviour are mea
 | `IL2WASM_NO_CANONICAL=1` | No shared canonical generics (section 4). |
 | `IL2WASM_IL_NO_OPT=1` | Skip the back end's passes. |
 | `IL2WASM_IL_BODY=name` | Print the WASM bodies of the functions whose name contains `name`. |
-| `IL2WASM_IL_ROUNDS`, `IL2WASM_IL_ROUNDS_TRACE`, `IL2WASM_IL_WORKLIST`, `IL2WASM_IL_SOLVE_ROUNDS` | The round loop, as in section 2. |
+| `IL2WASM_NO_DATAFLOW=1` | The round loop instead of the dataflow engine (section 2). |
+| `IL2WASM_IL_ROUNDS`, `IL2WASM_IL_ROUNDS_TRACE`, `IL2WASM_IL_WORKLIST`, `IL2WASM_IL_SOLVE_ROUNDS` | The round loop, as in section 2 (with `IL2WASM_NO_DATAFLOW=1`). |
 | `IL2WASM_PREINIT_ONLY=text` | Preinitialize only the types whose name contains `text` (docs/PREINIT.md). |
 
 Each Memory pass has its own `IL2WASM_NO_*` switch, named where the pass is (`Memory/Signatures.cs`,

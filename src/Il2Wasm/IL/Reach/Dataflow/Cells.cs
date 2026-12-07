@@ -138,15 +138,15 @@ public interface IImportFacet
 public static class FactGuarded
 {
     [ThreadStatic] static HashSet<MethodDesc>? t_introduced;
-    [ThreadStatic] static List<MethodDesc>? t_replaced;
+    [ThreadStatic] static List<(MethodDesc Call, bool Slot)>? t_replaced;
     public static void Begin() { t_introduced = []; t_replaced = []; }
     public static IReadOnlyCollection<MethodDesc> End() { var l = t_introduced ?? []; t_introduced = null; return l; }
     /// <summary>The calls the rules replaced since Begin, in order (taken after End).</summary>
-    public static IReadOnlyList<MethodDesc> EndReplaced() { var l = t_replaced ?? []; t_replaced = null; return l; }
+    public static IReadOnlyList<(MethodDesc Call, bool Slot)> EndReplaced() { var l = t_replaced ?? []; t_replaced = null; return l; }
     /// <summary>A helper a fact-guarded rule put in place of a call (nothing outside Begin and End).</summary>
     public static void Add(MethodDesc helper) => t_introduced?.Add(helper);
-    /// <summary>The call a fact-guarded rule put a helper in place of (nothing outside Begin and End).</summary>
-    public static void Replaced(MethodDesc call) => t_replaced?.Add(call);
+    /// <summary>The call a fact-guarded rule put a helper in place of (nothing outside Begin and End); slot: it was a virtual call.</summary>
+    public static void Replaced(MethodDesc call, bool slot) => t_replaced?.Add((call, slot));
 }
 
 /// <summary>The dependencies of the node kinds a source handles. Static is called when the node is first marked and again
