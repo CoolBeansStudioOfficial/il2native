@@ -296,19 +296,6 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>This round's facts, for the next.</summary>
     readonly HashSet<TypeDesc> _aliased = [];
 
-    public RoundFacts Close(Dictionary<MethodDesc, MethodDesc[]> impls, IEnumerable<TypeDesc> constructed)
-    {
-        // (the runtime's own methods are called by the generated code with arguments of its own)
-        foreach (var m in _args.Keys)
-            if (m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal))
-                // (the natives are called only as the P/Invokes they serve, or directly: their arguments are the calls')
-                && !(Native != null && !s_noNativeFacts && t.GetNamespace() == "Il2Wasm.Runtime.Natives"))
-                _indirect.Add(m);
-        var classes = new HashSet<TypeDesc>();
-        foreach (var t in constructed) for (TypeDesc? b = t; b != null; b = b.BaseType) classes.Add(b);
-        return new RoundFacts([.. _written], _args.ToDictionary(), [.. _indirect], impls, _returns) { Fields = _fields, PreinitValue = PreinitStatic, ReachedMethods = [.. _directCallees.Keys], ConstructedClasses = classes, Aliased = _aliased, Constructed = [.. constructed] };
-    }
-
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
 
     public Val Call(Node call, Val[] args, out bool removable)

@@ -22,7 +22,6 @@ namespace Il2Wasm.IL.Reach;
 /// </list></summary>
 public sealed class RoundFacts
 {
-    public static readonly int Rounds = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS"), out var r) && r > 0 ? r : 8;
     public static readonly bool NoUnwrittenStatics = Environment.GetEnvironmentVariable("IL2WASM_NO_UNWRITTEN_STATICS") == "1";
     public static readonly bool NoConstantArgs = Environment.GetEnvironmentVariable("IL2WASM_NO_CONSTANT_ARGS") == "1";
     public static readonly bool NoDevirtValues = Environment.GetEnvironmentVariable("IL2WASM_NO_DEVIRT_VALUES") == "1";
@@ -33,29 +32,17 @@ public sealed class RoundFacts
     public readonly Dictionary<MethodDesc, MethodDesc[]> Implementations;
     /// <summary>Each method's value at every return the constant propagation saw run.</summary>
     public readonly Dictionary<MethodDesc, Val> Returns;
-    readonly string _fingerprint;
 
     public RoundFacts(HashSet<FieldDesc> written, Dictionary<MethodDesc, Val[]> args, HashSet<MethodDesc> indirect, Dictionary<MethodDesc, MethodDesc[]> impls, Dictionary<MethodDesc, Val> returns)
     {
         WrittenStatics = written; Args = args; Indirect = indirect; Implementations = impls; Returns = returns;
-        // (a round's facts, as text in a fixed order: two rounds that proved the same have the same)
-        var parts = new List<string>();
-        parts.AddRange(written.Select(f => "w " + f));
-        parts.AddRange(args.Where(a => !indirect.Contains(a.Key)).Select(a => "a " + a.Key + " " + string.Join(",", a.Value)));
-        parts.AddRange(impls.Select(i => "i " + i.Key + " " + string.Join(",", i.Value.Select(x => x.ToString()).OrderBy(x => x, StringComparer.Ordinal))));
-        parts.AddRange(returns.Where(r => r.Value.State != Val.S.Bottom).Select(r => "r " + r.Key + " " + r.Value));
-        parts.Sort(StringComparer.Ordinal);
-        _fingerprint = string.Join("\n", parts);
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_DUMP") is { Length: > 0 } dump) System.IO.File.WriteAllText(dump + "." + s_dumps++, _fingerprint);
     }
 
-    static int s_dumps;
-
-    /// <summary>The live view of the worklist (Lower/Worklist.cs): the facts read as they stand while the program is still being
+    /// <summary>The live view of the dataflow engine (Reach/Dataflow/MethodSource.cs, with EngineMode): the facts read as they stand while the program is still being
     /// reached, each starting from the optimistic end and only descending as more of the program is reached: an argument no
     /// call has been seen to give is Top (not yet called), a return not yet seen is Top, a field of a class no object has been
     /// made of is Top, a slot with no implementation yet is the empty set, an instance method's this with no constructed
-    /// subtype is Top. Only the worklist's own facts are optimistic: a finished round's are read as before.</summary>
+    /// subtype is Top. Only the engine's own view is optimistic: lowering's, from the fixed point, is not.</summary>
     public bool Optimistic;
 
     /// <summary>The dataflow engine's view (docs/design/SHIFT-6.md 3.2, IL2WASM_DATAFLOW=1): every fact is a cell of the engine,
@@ -112,7 +99,6 @@ public sealed class RoundFacts
         return n == 0 ? 0 : 2;
     }
 
-    public bool SameAs(RoundFacts o) => _fingerprint == o._fingerprint;
 
     public override string ToString() => $"{Fields.Count(f => f.Value.State != Val.S.Bottom)} fields with a value, {WrittenStatics.Count} statics written, {Args.Count(a => !Indirect.Contains(a.Key) && a.Value.Any(v => v.IsConst))} methods with a constant argument, {Args.Count(a => !Indirect.Contains(a.Key) && a.Value.Any(v => v.State == Val.S.Range))} with a range, {Returns.Count(r => r.Value.State == Val.S.Range)} returns in a range, {Implementations.Count} slots";
 
