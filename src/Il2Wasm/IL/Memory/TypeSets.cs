@@ -552,6 +552,8 @@ public sealed partial class ProgramSolution
             if (rf && wf) return false;
             if (rf && w.Kind == KeyKind.Slot) return false;
             if (wf && r.Kind == KeyKind.Elem) return false;
+            // (B9 rule 1: an element key that is no variable never escaped either)
+            if (!s_noElemEscapes && r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot) return false;
         }
         return KeysMayAlias(r, w);
     }
@@ -730,13 +732,31 @@ public sealed partial class ProgramSolution
 
     static readonly string? s_whyTop = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_WHYTOP") is { Length: > 0 } w ? w : null;
     static readonly bool s_noFieldEscapes = Environment.GetEnvironmentVariable("IL2WASM_NO_FIELD_ESCAPES") == "1";
+    /// <summary>IL2WASM_NO_ELEM_ESCAPES=1 (or IL2WASM_NO_FIELD_ESCAPES=1): element keys stay out of EscapeKeys and alias every Slot
+    /// of a type they can hold, as before B9.</summary>
+    static readonly bool s_noElemEscapes = s_noFieldEscapes || Environment.GetEnvironmentVariable("IL2WASM_NO_ELEM_ESCAPES") == "1";
     static readonly bool s_noParamFilter = Environment.GetEnvironmentVariable("IL2WASM_NO_PARAM_FILTER") == "1";
 
     /// <summary>A field's or a static's address reached what the solve cannot follow (an intrinsic's arithmetic, a span
     /// made over it, a pointer, a method whose address parameter is unknown): its memory may be read and written
     /// through references the solve cannot place, the Slot keys. From now on its reads see the Slots' stores and the
     /// Slot reads see its stores. IL2WASM_NO_FIELD_ESCAPES=1: every field and static is taken as escaped (the rule
-    /// before: a field's read saw every Slot's stores of a type it can hold).</summary>
+    /// before: a field's read saw every Slot's stores of a type it can hold).
+    /// B9 rule 1 (SHIFT-5.md, design-lead-5 005251): element keys escape the same way (IL2WASM_NO_ELEM_ESCAPES=1: not). Every way an
+    /// element address is made or moves, followed (the address set keeps Elem(e)) or escaping Elem(e) at the operand:
+    ///   followed: ldelema and stelem/ldelem (AddrOf's element case); MemoryMarshal.GetArrayDataReference and the array-model
+    ///     intrinsics (Elem keys); Unsafe.As/AsRef over an element ref (a forward); a ref stored into a ref field (Span's and
+    ///     ReadOnlySpan's _reference, StFld k==1 into a ByRefType field) and read back (the field's address set); a call's
+    ///     address argument (AddrParam), a return, a phi, a comparison;
+    ///   escaping at the operand (Follows false): Unsafe.Add/Subtract/AddByteOffset and other arithmetic on the ref, conv to a
+    ///     pointer or pinning, Memory&lt;T&gt; over an array (an object and an index, read back by its span: the array reference, not an
+    ///     element address, so the elements are reached by ldelema or Span again), a delegate Invoke's address argument, any
+    ///     intrinsic whose first ref it does not write through; a phi that joins it with an unknown address (_lostAddrs);
+    ///   Unsafe.As over the array reference itself (object[] as T[]): its element stores are Elem(T) stores, which alias Elem(object)
+    ///     by ReinterpretAliases in KeysMayAlias0 (unchanged, not cut by the Slot rule below);
+    ///   raw stores: [RawStores("elements")] writes Elem keys and RawRefStore makes every slot unknown, the same channels a field
+    ///     reaches, so the field rule's argument covers elements.
+    /// Coarse by design: an Elem key is per element type, so one escaping object[] element address escapes Elem(object) everywhere.</summary>
     void EscapeKeys(State st, IdSet? keys, Action<MethodDesc> enqueue)
     {
         if (keys is not { } ks) return;
@@ -748,7 +768,7 @@ public sealed partial class ProgramSolution
             // (a frame variable's key, with the per-local keys: its memory may be read through a reference the solve
             // cannot place, a Slot read, which from now on sees its stores; its own reads see the Slots and the frame
             // slot already, ReadLocal)
-            if (key.Kind is not (KeyKind.Field or KeyKind.Static) && !(!s_noLocalKeys && IsLocalVarKey(key))) continue;
+            if (key.Kind is not (KeyKind.Field or KeyKind.Static) && !(!s_noElemEscapes && key.Kind == KeyKind.Elem) && !(!s_noLocalKeys && IsLocalVarKey(key))) continue;
             int id = VarId(st, new Var(VarKind.Key, null, 0, key));
             if (!st.Escaped.Add(id)) continue;
             // (it aliases the Slots now: its own alias list is made again, the Slots' writers' lists too, and it joins
@@ -829,6 +849,9 @@ public sealed partial class ProgramSolution
             if (rf && wf) return false;
             if (rf && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
             if (wf && r.Kind == KeyKind.Elem) return false;
+            // (B9 rule 1: an element and a Slot, the same memory only once the element's address escaped; a Slot read still sees
+            // every element write, an over-approximation of reads)
+            if (!s_noElemEscapes && r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
         }
         long k = (long)rid << 32 | (uint)wid;
         if (_aliasById.TryGetValue(k, out var known)) return known;
