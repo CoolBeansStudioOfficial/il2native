@@ -1,4 +1,4 @@
-# il2wasm: status and handoff (2026-12-05)
+# il2wasm: status and handoff (2026-12-07)
 
 Read this first if you are picking the project up with no other context. It says what il2wasm is, what works, what
 is open, how to build and check everything, the rules the owner set, and where everything is. The design is
@@ -7,23 +7,28 @@ docs/SPEC.md (read-only: change it only with the owner's say-so).
 **Now (2026-12-07): no fleet, the lead works directly.** The owner's order is: write the shifts (code only, no
 tests), test and fix, write the final spec steps, test and fix, then final QC, which the owner and the lead do
 together (docs/ROSTER.md section 1). The 8-session fleet is retired, and docs/AGENTS.md's rules section still applies.
-Main is f3f44e0b plus this note. GitHub runs the suites, the self-host and the benches. Locally, run only small repros,
-one heavy job at a time, under tools/watch-run.mjs.
+GitHub runs the suites, the self-host and the benches. Locally, run only small repros, one heavy job at a time, under
+tools/watch-run.mjs.
 
-What is left of step 1 (writing the shifts), with the branch each piece is on:
-- **E5 step A** (shift 6: dataflow is the default, and IL2WASM_NO_DATAFLOW=1 gives the rounds): on main (c33c5149). **Step B**
-  (deletes the rounds): work/shift-6-parity-b 0bdf9553. It lands after testing.
-- **F1** (the import cache): on main (lead, 2026-12-07); the store is off by default (IL2WASM_CACHE=on|verify). Cases under
-  "F1's cases" below.
-- **F2** (parallel lowering waves): written and on main (lead, 2026-12-07), off unless IL2WASM_PARALLEL asks for more than one
-  worker; cases under "F2's cases" below.
-- **Generic methods over T from universal code** (shift 4): on main (04e98d07).
-- **Made md arrays of value types** (shift 4): on main (079abb52).
-- **B9** (shift 5): written and on main (lead, 2026-12-07); cases under "B9's cases" below.
-- **E4c** (preinit accepts typeof constants): written and on main (lead, 2026-12-07); cases under "E4c's cases" below.
-- **The made-instance gap** (STATUS item 13): written and on main (lead, 2026-12-07, IL2WASM_NO_NESTED_CANON); its case is item 13's "guard's case".
-- Held for testing: E4b's tests (work/shift-6-rtprealloc f5f8854c), and the restart fix (work/round-memory-rf 3221e5e1:
-  it lands only if the self-compile's module is byte-identical with it).
+**Step 1 (writing the shifts) is done (2026-12-07).** Everything written is on main: E5 step A (dataflow is the default,
+IL2WASM_NO_DATAFLOW=1 gives the rounds), F1 (the import cache, off by default), F2 (parallel lowering waves, off unless
+IL2WASM_PARALLEL asks for more than one worker), shift 4's generic methods over T from universal code and made md value
+arrays, B9 (shift 5's address stores), E4c (preinit accepts typeof constants), and the made-instance gap (item 13,
+IL2WASM_NO_NESTED_CANON). Every new transformation has its IL2WASM_NO_* switch.
+
+**Step 2 (test and fix) is next**, in this order:
+1. ci.yml on main: the default suites and the IL tests (the tests that came with F1's merge, CacheChecks, ImportCacheChecks,
+   CacheMode, ParallelChecks, have never run). Every failure is fixed forward; a fix that changes a module says which switch
+   bisects it.
+2. The "cases, for testing" blocks below, each written as tests where a suite can hold them: the reflection invoker gate,
+   E4c's, B9's, F2's (every suite byte-identical with IL2WASM_PARALLEL=1/2/8), F1's (off, cold, warm, verify byte-identical),
+   md value arrays and c909's shapes, item 13's guard case, B11d's, E6's, OnThrow precision's.
+3. selfhost.yml and bench.yml against the GitHub baseline (speed ratios, sizes; items 15 and 16 below: the f794 loss under
+   dataflow, E5's size regression).
+4. Then the held branches: E5 step B (work/shift-6-parity-b 0bdf9553, deletes the rounds) once the suites pass on the
+   default; E4b's tests (work/shift-6-rtprealloc f5f8854c); the restart fix (work/round-memory-rf 3221e5e1), only if the
+   self-compile's module is byte-identical with it.
+
 - Known open: the self-hosted hello runs past 20 minutes (the self-compile exits 0 in 1,917 s at a peak of 12.8 GB).
   Inline.PreinitedType's [ThreadStatic] Func at Lower/Phases.cs:124 holds the last round's compiler, the same shape as
   the removed hook. f501's peak is unmeasured since b10. E6's merge commit 84f9a36a has the wrong subject (the STATUS
