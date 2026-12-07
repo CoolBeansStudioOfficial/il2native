@@ -1535,6 +1535,7 @@ public sealed partial class IlCompiler
             case "Il2WasmArrays.HasCountedElements": e.Call(ArrayFn("counted")); break;
             case "Il2WasmArrays.CopyElements": e.Call(ArrayFn("copy")); break;
             case "Il2WasmArrays.ClearElements": e.Call(ArrayFn("clear")); break;
+            case "Il2WasmArrays.AssignElement": e.Call(ArrayFn("assign")); break;
             case "Il2WasmArrays.BoxesElements": _boxesElements = true; break;
             case "TextScan.Eq16":
             {
