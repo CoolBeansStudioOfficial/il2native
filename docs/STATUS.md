@@ -4,6 +4,25 @@ Read this first if you are picking the project up with no other context. It says
 is open, how to build and check everything, the rules the owner set, and where everything is. The design is
 docs/SPEC.md (read-only: change it only with the owner's say-so).
 
+## Where we are (kept current: check here first)
+
+The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stops and waits for the owner.
+
+- [x] **1. Code all architectural shifts** (done 2026-12-07)
+- [ ] **2. Run tests, fix the bugs step 1 introduced, clean up** <- NOW
+  - [ ] 2a. Fix ci.yml failures on main forward. Done so far: f241 (ForeachList), B11d canon boxes (f177/f178/f193),
+        import codec v4 (510/511), CacheChecks (501-504), replaced slot sets (770-787), c205 (refused preinit resumes the
+        engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes). Open: universal-canon cycle
+        leaks (c660/c661/c905-c924), c208/c232 under IL2WASM_MEMSTATS, c712, the remaining f-tests (reflection,
+        expressions, dynamic).
+  - [ ] 2b. Write the "cases, for testing" blocks as tests
+  - [ ] 2c. selfhost.yml and bench.yml against the GitHub baseline (items 15, 16)
+  - [ ] 2d. Land the held branches: E5 step B, E4b's tests, the restart fix (if byte-identical)
+  - [ ] 2e. Cleanup: debug code, stale docs, dead switches
+- [ ] **3. Code the remaining items to meet the spec**
+- [ ] **4. Run tests, fix the bugs step 3 introduced, clean up**
+- [ ] **5. Discuss QC with the owner, then work on it together** (stop and wait)
+
 **Now (2026-12-07): no fleet, the lead works directly.** The owner's order is: write the shifts (code only, no
 tests), test and fix, write the final spec steps, test and fix, then final QC, which the owner and the lead do
 together (docs/ROSTER.md section 1). The 8-session fleet is retired, and docs/AGENTS.md's rules section still applies.
@@ -16,7 +35,7 @@ IL2WASM_PARALLEL asks for more than one worker), shift 4's generic methods over 
 arrays, B9 (shift 5's address stores), E4c (preinit accepts typeof constants), and the made-instance gap (item 13,
 IL2WASM_NO_NESTED_CANON). Every new transformation has its IL2WASM_NO_* switch.
 
-**Step 2 (test and fix) is next**, in this order:
+**Step 2 (test and fix) is in progress** (the checklist above is current), in this order:
 1. ci.yml on main: the default suites and the IL tests (the tests that came with F1's merge, CacheChecks, ImportCacheChecks,
    CacheMode, ParallelChecks, have never run). Every failure is fixed forward; a fix that changes a module says which switch
    bisects it.

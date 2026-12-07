@@ -338,6 +338,7 @@ public sealed partial class IlCompiler
         return r;
     }
 
+    static readonly bool s_noLateWithBoxes = Environment.GetEnvironmentVariable("IL2WASM_NO_LATE_WITH_BOXES") == "1";
     static readonly bool s_noRefusedResume = Environment.GetEnvironmentVariable("IL2WASM_NO_REFUSED_PREINIT_RESUME") == "1";
 
     /// <summary>The static constructors of the types the engine's host answered as preinitialized and the preinit manager
@@ -468,6 +469,11 @@ public sealed partial class IlCompiler
                         if (!r.IsLive(cn)) newLive = true;
                         e.Root(cn, "lowering: box from id");
                     }
+                    // (this lowering's late imports are roots of the same resume: the next lowering is a fresh compiler, which would
+                    // import them late again, one resume each (f125: three box resumes, each dropping ~3,200 late methods, left none
+                    // for the late step). IL2WASM_NO_LATE_WITH_BOXES=1: not)
+                    if (!s_noLateWithBoxes && c._solver?.NeedsAnotherRound == true)
+                        foreach (var m in c._solver.LateMethods) { var mn = new MethodNode(m); if (!r.IsMarked(mn)) newLive = true; e.Root(mn, "lowering: late import"); }
                     r = e.Run();
                     if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types)");
                     if (newLive || e.NodeCount != marked) continue;
