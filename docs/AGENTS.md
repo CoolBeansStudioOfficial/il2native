@@ -1,5 +1,8 @@
 # Brief for every il2wasm agent
 
+**Retired with the fleet (owner, 2026-12-07).** No agent sessions run now. Section 2's rules still bind all
+work; sections 1 and 3-6 (roles, the board, the flow, reports) are a record only.
+
 Every session reads this file before anything else. It also reads its own prompt (the role and task), docs/STATUS.md
 (the state, the owner's rules, the code map) and docs/PLAN.md (the plan and every open branch). docs/SPEC.md is
 binding: never edit it. When this file and a prompt disagree, this file wins, unless the prompt says the lead changed

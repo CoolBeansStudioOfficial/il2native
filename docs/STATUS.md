@@ -4,6 +4,38 @@ Read this first if you are picking the project up with no other context. It says
 is open, how to build and check everything, the rules the owner set, and where everything is. The design is
 docs/SPEC.md (read-only: change it only with the owner's say-so).
 
+**Now (2026-12-07): no fleet, the lead works directly.** The owner's order is: write the shifts (code only, no
+tests), test and fix, write the final spec steps, test and fix, then final QC, which the owner and the lead do
+together (docs/ROSTER.md section 1). The 8-session fleet is retired, and docs/AGENTS.md's rules section still applies.
+Main is f3f44e0b plus this note. GitHub runs the suites, the self-host and the benches. Locally, run only small repros,
+one heavy job at a time, under tools/watch-run.mjs.
+
+What is left of step 1 (writing the shifts), with the branch each piece is on:
+- **E5 step A** (shift 6: dataflow is the default, and IL2WASM_NO_DATAFLOW=1 gives the rounds): work/shift-6-parity c33c5149.
+  It builds. Its shift-5 lines are approved; the lead's review of the rest is pending. **Step B** (deletes the rounds):
+  work/shift-6-parity-b 0bdf9553. It lands after testing.
+- **F1** (the import cache): work/shift-1-import cf3f8259 is merged with main and builds. The design was approved
+  (coord shift-1 010345), but no code from it is written yet: the engine path, the plugin key, lazy encoding at
+  Close with a byte budget.
+- **F2** (parallel lowering on the single lowering): its base is work/shift-1-parallel-wire 82f3d1c7 (F1 plus 5b), and
+  it builds. Step 1, routing lowering through ISymbols, is not written yet (design: coord shift-1-parallel 005916, no
+  ruling yet).
+- **Generic methods over T from universal code** (shift 4, design approved coord shift-4 010555): work/shift-4-univ
+  04e98d07 is written and unreviewed.
+- **Made md arrays of value types** (shift 4): work/shift-4-md-values 079abb52 is done and approved, not merged.
+- **B9** (shift 5, C3's address stores as one class): design only, ruled at coord shift-5 005251. Two rules, with the
+  switches IL2WASM_NO_ELEM_ESCAPES and IL2WASM_NO_SOLVED_PLACEMENT. The conditions are in docs/design/SHIFT-5.md.
+- **E4c** (preinit accepts typeof constants): design only, at coord shift-6 004952; it builds on E4b's PreallocatedType.
+- **The made-instance gap** (STATUS item 13, DynTypes.Allocate's guard): not started.
+- Held for testing: E4b's tests (work/shift-6-rtprealloc f5f8854c), and the restart fix (work/round-memory-rf 3221e5e1:
+  it lands only if the self-compile's module is byte-identical with it).
+- Known open: the self-hosted hello runs past 20 minutes (the self-compile exits 0 in 1,917 s at a peak of 12.8 GB).
+  Inline.PreinitedType's [ThreadStatic] Func at Lower/Phases.cs:124 holds the last round's compiler, the same shape as
+  the removed hook. f501's peak is unmeasured since b10. E6's merge commit 84f9a36a has the wrong subject (the STATUS
+  row is right).
+- The stale branches were archived as `archive/*` tags (50 of them), and the merged branches were deleted. The board
+  (branch coord) is kept as a record.
+
 **Next phase (2026-12-05): read docs/PLAN.md.** It holds the owner's direction (fix root causes through six architectural
 shifts, fanned out wide), how the work runs now, and every branch the 2026-12-05 fleet left. "Landed on main" below lists
 what the integrator has merged since.

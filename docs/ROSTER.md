@@ -1,5 +1,9 @@
 # Roster: eight sessions, every shift, no owner input
 
+**Retired (owner, 2026-12-07 01:20).** The fleet stopped at the lead's 011100 and every session was archived. The
+lead works directly in one session, and GitHub Actions runs the tests in parallel. This file is a record of how the
+fleet ran. Section 1's order of steps still holds, and docs/STATUS.md's "Now" section has the work that is left.
+
 From 2026-12-06 03:50 UTC, eight cloud sessions work through the whole plan without the owner starting or stopping
 anything. Sessions are not replaced between shifts: when a session runs out of work in its shift, it takes the next
 piece below. The lead watches the board and decides anything this file doesn't.
