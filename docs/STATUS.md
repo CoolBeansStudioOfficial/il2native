@@ -43,8 +43,8 @@ together (docs/ROSTER.md section 1). The 8-session fleet is retired, and docs/AG
 GitHub runs the suites, the self-host and the benches. Locally, run only small repros, one heavy job at a time, under
 tools/watch-run.mjs.
 
-**Step 1 (writing the shifts) is done (2026-12-07).** Everything written is on main: E5 step A (dataflow is the default,
-IL2WASM_NO_DATAFLOW=1 gives the rounds), F1 (the import cache, off by default), F2 (parallel lowering waves, off unless
+**Step 1 (writing the shifts) is done (2026-12-07).** Everything written is on main: E5 step A (dataflow is the default;
+step B, merged 3da75aa9, deleted the rounds), F1 (the import cache, off by default), F2 (parallel lowering waves, off unless
 IL2WASM_PARALLEL asks for more than one worker), shift 4's generic methods over T from universal code and made md value
 arrays, B9 (shift 5's address stores), E4c (preinit accepts typeof constants), and the made-instance gap (item 13,
 IL2WASM_NO_NESTED_CANON). Every new transformation has its IL2WASM_NO_* switch.
@@ -58,13 +58,11 @@ IL2WASM_NO_NESTED_CANON). Every new transformation has its IL2WASM_NO_* switch.
    md value arrays and c909's shapes, item 13's guard case, B11d's, E6's, OnThrow precision's.
 3. selfhost.yml and bench.yml against the GitHub baseline (speed ratios, sizes; items 15 and 16 below: the f794 loss under
    dataflow, E5's size regression).
-4. Then the held branches: E5 step B (work/shift-6-parity-b 0bdf9553, deletes the rounds) once the suites pass on the
-   default; E4b's tests (work/shift-6-rtprealloc f5f8854c); the restart fix (work/round-memory-rf 3221e5e1), only if the
-   self-compile's module is byte-identical with it.
+4. The held branches: done (E4b's tests, the restart fix 31e16efb, E5 step B 3da75aa9).
 
 - Known open: the self-hosted hello runs past 20 minutes (the self-compile exits 0 in 1,917 s at a peak of 12.8 GB).
-  Inline.PreinitedType's [ThreadStatic] Func at Lower/Phases.cs:124 holds the last round's compiler, the same shape as
-  the removed hook. f501's peak is unmeasured since b10. E6's merge commit 84f9a36a has the wrong subject (the STATUS
+  Inline.PreinitedType's [ThreadStatic] Func (Lower/Phases.cs) holds the last compile's compiler until the next one sets it
+  (rounds are gone; a restart's compiler only). f501's peak is unmeasured since b10. E6's merge commit 84f9a36a has the wrong subject (the STATUS
   row is right).
 - The stale branches were archived as `archive/*` tags (50 of them), and the merged branches were deleted. The board
   (branch coord) is kept as a record.
@@ -340,7 +338,7 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     not), in E5's work/shift-6-parity, written without a run: check it in step 2.
 16. **The dataflow engine is the default (E5 step A); its size is a known regression, for the spec steps (step 3):** hello42 was
     136,064 B lowered from the fixed point against 88,646 B with the rounds (impl-6-needs 234335, before step A). The rounds
-    stay behind IL2WASM_NO_DATAFLOW=1 until testing (step 2) compares the two; E5 step B deletes them after that. One cause, read
+    were deleted by E5 step B (3da75aa9). One cause, read
     in code and not measured: lowering's solve rooted every live method before its reach, so all were external and indirect roots
     (no handoffs, ArgFresh or TypeRoots shapes, unknown arguments). Now only a seed with a caller the reach doesn't see is
     (MethodSource.ReachFinds), and a seed the reach doesn't find is rooted after it (IL2WASM_NO_SEEDS_AFTER_REACH=1 undoes it).
