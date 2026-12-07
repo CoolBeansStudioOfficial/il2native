@@ -461,7 +461,7 @@ public sealed partial class IlCompiler
     WasmFunction? _univIdAnswer;
 
     /// <summary>A Generics intrinsic over a type argument known at run time only (shift 4 piece B): the hook answers it.</summary>
-    static bool AnyUniversalArgument(MethodDesc m)
+    internal static bool AnyUniversalArgument(MethodDesc m)
     {
         for (int i = 0; i < m.Instantiation.Length; i++) if (m.Instantiation[i].IsCanonicalSubtype(CanonicalFormKind.Universal)) return true;
         return false;
@@ -724,6 +724,9 @@ sealed partial class FunctionLowering
                     case Opc.NewObj when n.X is MethodDesc c && c.OwningType is DefType { IsValueType: false } ct && !IlContext.IsUniversalTemplate(ct)
                         && ct.InstanceByteCount.IsIndeterminate:
                         return "an object of a type made over a type argument";
+                    // (a generic virtual method over the argument: its targets' method-level contexts are not made by the dispatch (STATUS item 13))
+                    case Opc.Call when !s_noUnivMethods && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc { HasInstantiation: true } gm && IlCompiler.AnyUniversalArgument(gm):
+                        return "a generic virtual method over a type argument";
                 }
         return null;
     }
@@ -772,20 +775,128 @@ sealed partial class FunctionLowering
         done = true;
     }
 
+    /// <summary>IL2WASM_NO_UNIVERSAL_METHODS=1: a generic method over the type argument of universal code (M&lt;__UniversalCanon&gt;, its
+    /// callee) is not universal code: it throws PlatformNotSupportedException at entry when it holds a universal value, as before.</summary>
+    internal static readonly bool s_noUnivMethods = System.Environment.GetEnvironmentVariable("IL2WASM_NO_UNIVERSAL_METHODS") == "1";
+
+    /// <summary>A generic method over one type argument, __UniversalCanon itself, of an owner with no shared argument (Array.Empty&lt;U&gt;,
+    /// ThrowHelper.IfNullAndNullsAreIllegalThenThrow&lt;U&gt;): universal code whose descriptor comes from its own instantiation, the record
+    /// DynTypes.MethodContext made that its caller (universal code, PushContextValue) left in the context global.</summary>
+    bool UniversalMethodLevel =>
+        !s_noUnivMethods && IlContext.UniversalActive && _body.Method is not ReflectionThunk && _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition
+        && _body.Method.Instantiation.Length == 1 && _body.Method.Instantiation[0] == _body.Method.Context.UniversalCanonType
+        && !_body.Method.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any);
+
     partial void UniversalFrame()
     {
         var owner = UniversalOwner;
+        if (owner == null && UniversalMethodLevel)
+        {
+            UniversalMethodFrame();
+            return;
+        }
         if (owner == null)
         {
             if (_univSlots.Count > 0) UniversalTrap("universal values outside universal code");
+            return;
+        }
+        // (a generic method of a universal template over a type argument of its own: two universal levels, both __UniversalCanon here, which one
+        // descriptor would mix up when the body holds a universal value; its lookups are runtime-determined and keep them apart)
+        if (_body.Method is not ReflectionThunk && _body.Method.HasInstantiation && IlCompiler.AnyUniversalArgument(_body.Method) && UsesUniversalValues())
+        {
+            UniversalTrap("a generic method over a type argument of a universal template");
             return;
         }
         int arity = 0, k = -1;
         for (int i = 0; i < owner.Instantiation.Length; i++)
             if (owner.Instantiation[i] == owner.Context.UniversalCanonType) { arity++; if (k < 0) k = i; }
         if (arity != 1) { UniversalTrap("a universal template of several universal arguments"); return; }
-        // (a value whose type holds the argument inside another type (KeyValuePair<T,int>, T?) needs that type's made descriptor: not yet)
         var u = owner.Context.UniversalCanonType;
+        if (UniversalGate(u)) return;
+        var def = owner.GetTypeDefinition();
+        C.Reflectable(def);
+        _univDesc = E.AddLocal(ValType.I32); _univSize = E.AddLocal(ValType.I32);
+        bool isStatic = _body.Method.Signature.IsStatic && _body.Method is not ReflectionThunk;
+        if (owner.IsValueType)
+        {
+            // (a universal struct's method: its context is the global's; `this` is the value's address)
+            PushEntryContext(); E.Tid(C.TypeId(def)); E.I32(k); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "ArgDescOfId")));
+            E.Set(_univDesc);
+        }
+        else
+        {
+            // (the exact instance: `this`'s hidden word for an instance method (a reflection thunk's target, its first argument), the context
+            // global for a static one; its made layout, which holds the argument's descriptor and the fields' offsets, comes from this thread's
+            // last one for the template (two globals: a wasm global is the thread's own) or from DynLayout.CtxLayout)
+            if (C.Groups.Any) C.RequestUniversalArena();
+            var (ge, gl) = C.UnivCtxGlobals(owner);
+            _univExact = E.AddLocal(ValType.I32); _univLay = E.AddLocal(ValType.I32);
+            if (isStatic)
+            {
+                // (a static generic method's context is the record of its instantiation, whose first word is the instance it runs for:
+                // PushContextValue)
+                PushEntryContext();
+                if (_body.Method.HasInstantiation) E.Load(WOp.I32Load);
+            }
+            else { E.Get(0); E.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)owner)); }
+            E.Set(_univExact);
+            E.Get(_univExact); E.GGet(ge); E.Op(WOp.I32Ne);
+            E.If();
+            E.Get(_univExact); E.Tid(C.TypeId(def)); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "CtxLayout"))); E.GSet(gl);
+            E.Get(_univExact); E.GSet(ge);
+            E.End();
+            E.GGet(gl); E.Set(_univLay);
+            _univFieldCount = IlCompiler.OwnInstanceFields(def).Count;
+            E.Get(_univLay); E.Load(WOp.I32Load, 16 + 8 * _univFieldCount + 4 + 4 * k); E.Set(_univDesc);
+        }
+        E.Get(_univDesc); E.Load(WOp.I32Load); E.Set(_univSize);
+        UniversalStorage();
+    }
+
+    /// <summary>The universal values' storage, below the fixed frame (the descriptor and its size are in their locals).</summary>
+    void UniversalStorage()
+    {
+        if (_univSlots.Count == 0) return;
+        // (the frame moves down by the universal storage, n slots of the size rounded to 8: [fb, fb+frame) fixed, then the values)
+        int step = E.AddLocal(ValType.I32), total = E.AddLocal(ValType.I32);
+        E.Get(_univSize); E.I32(7); E.Op(WOp.I32Add); E.I32(-8); E.Op(WOp.I32And); E.Set(step);
+        E.Get(step); E.I32(_univSlots.Count); E.Op(WOp.I32Mul); E.Set(total);
+        E.Get(_fb); E.Get(total); E.Op(WOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
+        E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Get(total); E.Op(WOp.I32Add); E.Emit(WOp.MemoryFill);
+        for (int i = 0; i < _univSlots.Count; i++)
+        {
+            E.Get(_fb);
+            E.Get(_fb); E.I32(_frameSize); E.Op(WOp.I32Add); if (i > 0) { E.Get(step); E.I32(i); E.Op(WOp.I32Mul); E.Op(WOp.I32Add); }
+            E.Store(WOp.I32Store, _univSlots[i]);
+        }
+    }
+
+    /// <summary>The context global as the method found it at entry: PrepareRdLookups' copy, made before its lookups call out, when it made one
+    /// (with no lookup there is no call before this one).</summary>
+    void PushEntryContext() { if (_rdCtx >= 0) E.Get(_rdCtx); else E.GGet(C.CanonCtxGlobal()); }
+
+    /// <summary>The body holds a value, an address or a type operand of a universal type.</summary>
+    bool UsesUniversalValues()
+    {
+        if (_univSlots.Count > 0) return true;
+        static bool U(TypeDesc? t)
+        {
+            while (t is ByRefType or PointerType) t = ((ParameterizedType)t).ParameterType;
+            return t != null && Kinds.IsUniversal(t);
+        }
+        foreach (var b in _body.Blocks)
+        {
+            foreach (var n in b.Phis) if (U(n.Type)) return true;
+            foreach (var n in b.Code) if (U(n.Type) || n.X is TypeDesc xt && U(xt)) return true;
+        }
+        foreach (var v in _body.Vars) if (U(v.Type)) return true;
+        return false;
+    }
+
+    /// <summary>The gate of a universal body (the template's or a method-level one): true, the method traps at entry.</summary>
+    bool UniversalGate(TypeDesc u)
+    {
+        // (a value whose type holds the argument inside another type (KeyValuePair<T,int>, T?) needs that type's made descriptor: not yet)
         // (an address or a pointer of one too: ldflda of a KeyValuePair<T,int> field; and a node's type operand, initobj or sizeof of one)
         bool Inner(TypeDesc? nt)
         {
@@ -802,52 +913,28 @@ sealed partial class FunctionLowering
         if (inner)
         {
             UniversalTrap("a value of a type made over a type argument");
-            return;
+            return true;
         }
-        if (UniversalRefusal(u) is { } refused) { UniversalTrap(refused); return; }
-        var def = owner.GetTypeDefinition();
-        C.Reflectable(def);
+        if (UniversalRefusal(u) is { } refused) { UniversalTrap(refused); return true; }
+        return false;
+    }
+
+    /// <summary>The entry of a method-level universal method (UniversalMethodLevel): the record its caller left in the context global, read by
+    /// PrepareRdLookups into _rdCtx before any call of the entry (DescOf below may call out, and so may the lookups PrepareRdLookups makes), holds
+    /// its one type argument's exact id at +8 (DynTypes.MethodContext: owner, count, three ids, the next link); its descriptor is DescOf's. The
+    /// owner is exact: its fields and statics are lowered as any type's. A nested call of M2&lt;U&gt; is a runtime-determined call as in a
+    /// template's body: PushContextValue's id of U is LookupGM's from the same record.</summary>
+    void UniversalMethodFrame()
+    {
+        var u = _body.Method.Context.UniversalCanonType;
+        if (UniversalGate(u)) return;
+        if (_rdCtx < 0) throw new NotSupportedException($"{_body.Method}: a method-level universal method whose context record was not read at entry");
         _univDesc = E.AddLocal(ValType.I32); _univSize = E.AddLocal(ValType.I32);
-        bool isStatic = _body.Method.Signature.IsStatic && _body.Method is not ReflectionThunk;
-        if (owner.IsValueType)
-        {
-            // (a universal struct's method: its context is the global's; `this` is the value's address)
-            E.GGet(C.CanonCtxGlobal()); E.Tid(C.TypeId(def)); E.I32(k); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "ArgDescOfId")));
-            E.Set(_univDesc);
-        }
-        else
-        {
-            // (the exact instance: `this`'s hidden word for an instance method (a reflection thunk's target, its first argument), the context
-            // global for a static one; its made layout, which holds the argument's descriptor and the fields' offsets, comes from this thread's
-            // last one for the template (two globals: a wasm global is the thread's own) or from DynLayout.CtxLayout)
-            if (C.Groups.Any) C.RequestUniversalArena();
-            var (ge, gl) = C.UnivCtxGlobals(owner);
-            _univExact = E.AddLocal(ValType.I32); _univLay = E.AddLocal(ValType.I32);
-            if (isStatic) E.GGet(C.CanonCtxGlobal()); else { E.Get(0); E.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)owner)); }
-            E.Set(_univExact);
-            E.Get(_univExact); E.GGet(ge); E.Op(WOp.I32Ne);
-            E.If();
-            E.Get(_univExact); E.Tid(C.TypeId(def)); E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "CtxLayout"))); E.GSet(gl);
-            E.Get(_univExact); E.GSet(ge);
-            E.End();
-            E.GGet(gl); E.Set(_univLay);
-            _univFieldCount = IlCompiler.OwnInstanceFields(def).Count;
-            E.Get(_univLay); E.Load(WOp.I32Load, 16 + 8 * _univFieldCount + 4 + 4 * k); E.Set(_univDesc);
-        }
+        E.Get(_rdCtx); E.Load(WOp.I32Load, 8);
+        E.Call(C.FunctionFor(C.CoreMethod("Il2Wasm.Runtime", "DynLayout", "DescOf")));
+        E.Set(_univDesc);
         E.Get(_univDesc); E.Load(WOp.I32Load); E.Set(_univSize);
-        if (_univSlots.Count == 0) return;
-        // (the frame moves down by the universal storage, n slots of the size rounded to 8: [fb, fb+frame) fixed, then the values)
-        int step = E.AddLocal(ValType.I32), total = E.AddLocal(ValType.I32);
-        E.Get(_univSize); E.I32(7); E.Op(WOp.I32Add); E.I32(-8); E.Op(WOp.I32And); E.Set(step);
-        E.Get(step); E.I32(_univSlots.Count); E.Op(WOp.I32Mul); E.Set(total);
-        E.Get(_fb); E.Get(total); E.Op(WOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
-        E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Get(total); E.Op(WOp.I32Add); E.Emit(WOp.MemoryFill);
-        for (int i = 0; i < _univSlots.Count; i++)
-        {
-            E.Get(_fb);
-            E.Get(_fb); E.I32(_frameSize); E.Op(WOp.I32Add); if (i > 0) { E.Get(step); E.I32(i); E.Op(WOp.I32Mul); E.Op(WOp.I32Add); }
-            E.Store(WOp.I32Store, _univSlots[i]);
-        }
+        UniversalStorage();
     }
 
     /// <summary>An instance field of a universal template (its offset is the made type's run-time layout's).</summary>

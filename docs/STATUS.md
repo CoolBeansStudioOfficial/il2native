@@ -191,13 +191,18 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     - made md arrays of value types (`Pt[,]`, `Pt[*]` of a type named at run time) are made over the universal md templates
       (work/shift-4-md-values); universal code's own `U[,]` (an md array over its type argument: newobj, Get, Set, Address) is still
       refused by the gate (lead shift-4-arrays 001337);
-    - for (c), the md value arrays' cases (work/shift-4-md-values, no test written, roster 003556): Array.CreateInstance,
+    - for testing (step 2), the md value arrays' cases (work/shift-4-md-values, no test written, roster 003556): Array.CreateInstance,
       MakeArrayType(rank), CreateInstanceFromArrayType and Type.GetType("Pt[,]") of a struct with references, a numbers-only struct, an
       enum and double, ranks 1 (lower bounds), 2, 3 and computed; names, bounds, GetValue/SetValue and .NET's errors; Copy within and
       between arrays, a T[*] into a vector and back (struct and double), Clear, Clone; a cycle built only by SetValue into a Pt[,] and one
       moved by Copy/Clear/Clone, every node finalized; a freed md value array's space reused by one of another element and rank.
-    - universal code that calls a generic method (`List<T>`'s IList.Add calls ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>;
-      `Array.Empty<T>`) throws PlatformNotSupportedException (c909);
+    - universal code that calls a generic method over its own type argument (`Array.Empty<T>`, ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>):
+      M<__UniversalCanon> of an exact owner is method-level universal code (work/shift-4-univ, lead 010555, IL2WASM_NO_UNIVERSAL_METHODS,
+      reviewed and merged, lead 2026-12-07). Still refused with PlatformNotSupportedException: a method instantiation of more than one
+      argument or one built over U (M<KeyValuePair<U,int>>), a generic method of a universal template over its own universal argument when
+      its body holds a universal value, and a generic virtual call over U from universal code;
+    - for testing (roster step 2), c909's shapes: List<T>.IList.Add over a struct T made by name, string interpolation of a T,
+      Array.Empty<T>().Length, a nested M<T> calling M2<T>, and each refused case above giving PlatformNotSupportedException;
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
     - generic virtual methods on a universal template, and IDynamicInterfaceCastable receivers (lead 231230);
     - an array of pointers that is not a vector (T*[,]) still throws (D4);
