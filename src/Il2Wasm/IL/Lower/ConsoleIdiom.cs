@@ -65,6 +65,7 @@ public static class ConsoleIdiom
         FactGuarded.Add(helper);
         foreach (var n in calls)
         {
+            FactGuarded.Replaced((MethodDesc)n.X!);
             n.X = helper;
             n.Sub = (byte)CallKind.Direct;
             n.Ovf = false;
@@ -97,6 +98,7 @@ public static class ConsoleIdiom
             foreach (var x in helper.GetMethods()) if (x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1) { h = x; break; }
             if (h == null) return;
             FactGuarded.Add(h);
+            FactGuarded.Replaced((MethodDesc)n.X!);
             n.X = h;
             n.Sub = (byte)CallKind.Direct;
             n.Ovf = false;
