@@ -39,8 +39,31 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Build Roslyn as a program (the samples' C# compiler)
         run: dotnet build -c Release tools/selfhost-il/Csc --nologo -v q
+      - name: Emscripten SDK 3.1.56 (NativeAOT-LLVM links with it)
+        uses: actions/cache@v4
+        id: emsdk-cache
+        with:
+          path: ${{ runner.temp }}/emsdk
+          key: emsdk-3.1.56-${{ runner.os }}
+      - name: Install the Emscripten SDK
+        if: ${{ steps.emsdk-cache.outputs.cache-hit != 'true' }}
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          cd "$RUNNER_TEMP/emsdk" && ./emsdk install 3.1.56 && ./emsdk activate 3.1.56
+      # (the self-compile's time limit: NativeAOT-LLVM's build of the same compiler on this runner, restore excluded. The
+      # self-compile is faster or it fails; how much slower it would have been is not measured (the owner, 2026-12-07))
+      - name: NativeAOT-LLVM builds il2wasm (the self-compile's time limit)
+        timeout-minutes: 20
+        run: |
+          export EMSDK="$RUNNER_TEMP/emsdk" PATH="$RUNNER_TEMP/emsdk:$RUNNER_TEMP/emsdk/upstream/emscripten:$PATH"
+          dotnet restore tools/selfhost-naot/il2wasm-naot.csproj -v q --nologo
+          start=$(date +%s)
+          dotnet publish tools/selfhost-naot/il2wasm-naot.csproj -c Release --no-restore -o tests/out/selfhost-naot/naot -v q --nologo
+          secs=$(( $(date +%s) - start ))
+          echo "NAOT_BUILD_S=$secs" >> "$GITHUB_ENV"
+          echo "NativeAOT-LLVM builds il2wasm in $secs s: the self-compile's limit" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: il2wasm compiles itself
-        timeout-minutes: 45
+        timeout-minutes: 30
         env:
           DOTNET_GCHeapHardLimit: ${{ inputs.heap || '0x320000000' }}
           EXTRA: ${{ inputs.env }}
@@ -49,24 +72,13 @@ jobs:
         run: |
           for kv in $EXTRA; do export "$kv"; done
           set +e
-          bash tools/peak-rss.sh dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
+          timeout -s KILL "${NAOT_BUILD_S}s" bash tools/peak-rss.sh dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
             -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework > "$RUNNER_TEMP/selfbuild.txt" 2>&1
           code=$?
+          if [ $code = 137 ]; then echo "self-compile: slower than NativeAOT-LLVM's build of il2wasm ($NAOT_BUILD_S s): stopped" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
           { echo "self-compile: exit $code, $(grep '^\[peak-rss\]' "$RUNNER_TEMP/selfbuild.txt"), $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm" 2>/dev/null) bytes"
             echo '```'; grep -E '^(groups|mem):' "$RUNNER_TEMP/selfbuild.txt" | head -40; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           exit $code
-      - name: Emscripten SDK 3.1.56 (NativeAOT-LLVM links with it)
-        if: ${{ !inputs.compile_only }}
-        uses: actions/cache@v4
-        id: emsdk-cache
-        with:
-          path: ${{ runner.temp }}/emsdk
-          key: emsdk-3.1.56-${{ runner.os }}
-      - name: Install the Emscripten SDK
-        if: ${{ !inputs.compile_only && steps.emsdk-cache.outputs.cache-hit != 'true' }}
-        run: |
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          cd "$RUNNER_TEMP/emsdk" && ./emsdk install 3.1.56 && ./emsdk activate 3.1.56
       - name: The self-hosted compiler against NativeAOT-LLVM's build and the .NET build
         if: ${{ !inputs.compile_only }}
         timeout-minutes: 20
