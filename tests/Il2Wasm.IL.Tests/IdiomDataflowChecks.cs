@@ -20,6 +20,7 @@ static class IdiomDataflowChecks
 {
     sealed record Reached(Result R, List<string> Violations)
     {
+        public Il2Wasm.IL.Types.IlContext? Ctx { get; init; }
         public bool Marked(string method) => R.NodesOf<MethodNode>().Any(n => n.Method.ToString()!.Contains(method, StringComparison.Ordinal));
         public bool Live(string method) => R.LiveNodes.OfType<MethodNode>().Any(n => n.Method.ToString()!.Contains(method, StringComparison.Ordinal));
         public int Methods => R.NodesOf<MethodNode>().Count();
@@ -82,7 +83,7 @@ static class IdiomDataflowChecks
                 Console.WriteLine($"   {name}: {(r.IsLive(n) ? "live" : "not live")} {n.Method}");
                 if (Environment.GetEnvironmentVariable("IL2WASM_IDIOM_TESTS_READS") == "1") foreach (var rd in r.Reads(n)) Console.WriteLine($"      read {rd.Cell.Kind} {rd.Cell.Key} {rd.Cell.Index} = {rd.Answer}");
             }
-        return new Reached(r, violations);
+        return new Reached(r, violations) { Ctx = ctx };
     }
 
     /// <summary>Sets a rule's switch for one reach and puts it back.</summary>
@@ -114,6 +115,10 @@ static class IdiomDataflowChecks
         c.True("780 encoder idiom on: Utf8Encoder.GetBytes is live", on.Live("Utf8Encoder.GetBytes"));
         c.True("780 encoder idiom on: the stock Encoder.GetBytes(ReadOnlySpan, Span, bool) is not marked", !on.Marked("]System.Text.Encoder.GetBytes(ReadOnlySpan`1<char>,Span`1<uint8>,bool)"));
         NoRuleViolations(c, "780", on);
+        // (the call the idiom replaced has a Bottom return, so the stock call that comes back if the guard fails later is not one
+        // whose return is still Top: the code after it stays executable, f794's StreamWriter.Flush; IL2WASM_NO_REPLACED_RETURNS=1: Top)
+        var encoder = on.Ctx!.SystemModule.GetType("System.Text"u8, "Encoder"u8)!.GetMethods().First(m => m.ToString()!.Contains("GetBytes(ReadOnlySpan`1<char>,Span`1<uint8>,bool)", StringComparison.Ordinal));
+        c.True($"780 encoder idiom on: the replaced Encoder.GetBytes's return is Bottom ({on.R.Value(new Cell('r', encoder))})", on.R.Value(new Cell('r', encoder)).State == Val.S.Bottom);
 
         // 781: the same program with the rule off (IL2WASM_NO_CONSOLE_IDIOM=1), and with every idiom off (NoIdioms)
         var off = With(v => ConsoleIdiom.Off = v, true, ConsoleIdiom.Off, () => Reach(fw, "i781", Hello));

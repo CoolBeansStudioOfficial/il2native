@@ -20,6 +20,21 @@ public sealed partial class IlCompiler : IDataflowHost
     /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object.</summary>
     PreinitStatics? IDataflowHost.Preinit(MetadataType mt)
     {
+        var now = PreinitNow(mt);
+        // (the manager is the compile's: lowering between the engine's runs may refuse a type it ran (Lower/Preinit/Emit.cs).
+        // The engine keeps its first answer, marked refused, so that a resumed run declares no less: monotone, SHIFT-6.md 2.2)
+        lock (_preinitSeen)
+        {
+            if (_preinitSeen.TryGetValue(mt, out var seen)) return now ?? (seen is { } s ? s with { Refused = true } : null);
+            _preinitSeen[mt] = now;
+        }
+        return now;
+    }
+
+    readonly Dictionary<MetadataType, PreinitStatics?> _preinitSeen = new();
+
+    PreinitStatics? PreinitNow(MetadataType mt)
+    {
         if (PreinitOff) return null;
         var res = PreMgr.Scan(mt);
         if (!res.Ok || res.Statics == null) return null;
