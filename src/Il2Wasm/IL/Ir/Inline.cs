@@ -358,13 +358,19 @@ public static class Inline
     static Proto? ProtoOf(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
     {
         var cache = s_protos.GetValue(sol, _ => new());
-        if (cache.TryGetValue(m, out var p)) return p;
+        Proto? p;
+        lock (cache) if (cache.TryGetValue(m, out p)) return p;
+        // (F2's lowering waves: a prototype is made only in queue order, on the compiling thread; a wave thread that needs one not made yet
+        // makes its method lowered again serially in its place, Lower/ParallelLowering.cs. Which prototypes exist when a method is planned,
+        // and how each was made, are the serial loop's)
+        Il2Wasm.Wasm.WasmModule.SerialOnly("an inlining prototype");
         s_asked++;
         // (while it is made, a recursive request gets none: recursion is never inlined)
         cache[m] = null;
         bool outer = !ProtoClock.IsRunning;
         if (outer) ProtoClock.Start();
         try { p = MakeProto(sol, m, callee); }
+        catch { cache.Remove(m); throw; } // (a failed make leaves no answer: the next request makes it again)
         finally { if (outer) ProtoClock.Stop(); }
         cache[m] = p;
         return p;

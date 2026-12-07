@@ -44,6 +44,8 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noParallelLowering = Environment.GetEnvironmentVariable("IL2WASM_NO_PARALLEL_LOWERING") == "1";
     static readonly bool s_waveStats = Environment.GetEnvironmentVariable("IL2WASM_WAVE_STATS") == "1";
+    /// <summary>IL2WASM_WAVE_FORCE_FALLBACK=1 (a check of the fallback path): every wave method is lowered again serially.</summary>
+    static readonly bool s_waveForceFallback = Environment.GetEnvironmentVariable("IL2WASM_WAVE_FORCE_FALLBACK") == "1";
     /// <summary>The most methods in one wave (a bound on the memory the plans of a wave hold at once).</summary>
     const int MaxWave = 256;
 
@@ -89,7 +91,7 @@ public sealed partial class IlCompiler
                 if (!Wavable(m, f)) break;
                 _queue.Dequeue();
                 var item = new WaveItem(m, f);
-                if (!Prepare(item)) { failedPrepare = item; break; }
+                if (!Prepare(item, plan: wave.Count == 0)) { failedPrepare = item; break; }
                 wave.Add(item);
             }
             if (wave.Count > 0) RunWave(wave);
@@ -123,14 +125,14 @@ public sealed partial class IlCompiler
     bool Wavable(MethodDesc m, WasmFunction f)
     {
         if (_variantOf.ContainsKey(f)) return false;
-        if (s_why != null && m.ToString()!.Contains(s_why)) return false;
+        if (s_why != null && m.ToString()!.Contains(s_why) || s_dump != null && m.ToString()!.Contains(s_dump)) return false;
         if (_solver?.Peek(m) is not { ErrorBeforeImport: false, Il: not null, Error: null }) return false;
         return Facts.Substitutions.Method(m) == null;
     }
 
     /// <summary>CompileMethodCore up to the lowering, on the compiling thread in queue order: false when it failed as the
     /// serial loop's catch takes it (then <see cref="NotCompiled"/> is its end, after the wave before it).</summary>
-    bool Prepare(WaveItem item)
+    bool Prepare(WaveItem item, bool plan)
     {
         var (m, f) = (item.M, item.F);
         _compiling = m;
@@ -148,9 +150,11 @@ public sealed partial class IlCompiler
                 var body = u.TakeBody()!;
                 Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution);
                 Il2Wasm.IL.Ir.IfConversion.Run(body);
-                item.Plan = PlanMethod(m, body);
+                // (the wave's first method is planned here, after the waves before it were applied, as the serial loop plans it; the others on
+                // their wave thread: a plan's own requests (a preinitialization's literals and type ids, the inlined callees' facts) then go to the
+                // method's log or make it fall back, in queue order, instead of coming before the earlier methods' requests)
+                if (plan) item.Plan = PlanMethod(m, body);
                 item.Body = body;
-                if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
                 return true;
             }
             catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
@@ -188,6 +192,8 @@ public sealed partial class IlCompiler
         _waveStats.Waves++;
         _waveStats.Methods += n;
         var canon = CurrentCanonState;
+        // (the fixed point's fact view lowering reads, Dependencies.cs's FinalView: read only, set on each wave thread as on this one)
+        var view = Il2Wasm.IL.Reach.RoundFacts.Current;
         var logs = new SymbolLog[n];
         var snaps = new FunctionSnapshot[n];
         var index = new int[n];
@@ -203,16 +209,20 @@ public sealed partial class IlCompiler
             var item = wave[i];
             var log = logs[i];
             var old = WasmModule.Wave;
+            var oldView = Il2Wasm.IL.Reach.RoundFacts.Current;
             WasmModule.Wave = log;
+            Il2Wasm.IL.Reach.RoundFacts.Current = view;
             try
             {
                 using var cs = EnterCanonState(canon);
                 using var rn = RouteCanonNotes((set, key) => log.Note(NoteKind.CanonSpec, key, null, set));
+                if (s_waveForceFallback) throw new WaveSerialOnlyException("IL2WASM_WAVE_FORCE_FALLBACK");
                 BoxFromIdConstructed(item.M);
-                new FunctionLowering(this, item.Body!, item.Plan!, item.F).Run();
+                item.Plan ??= PlanMethod(item.M, item.Body!);
+                new FunctionLowering(this, item.Body!, item.Plan, item.F).Run();
             }
             catch (Exception e) { item.Failure = e; }
-            finally { WasmModule.Wave = old; }
+            finally { WasmModule.Wave = old; Il2Wasm.IL.Reach.RoundFacts.Current = oldView; }
         });
         // (in queue order: each log replayed and its body patched, or the method lowered again serially in its place)
         for (int i = 0; i < n; i++)
@@ -345,6 +355,12 @@ public sealed partial class IlCompiler
                 case NoteKind.CanonSpec: ApplyCanonNote(i, a!); break;
                 case NoteKind.IlLiteral: c._ilLiterals.Add((string)a!); break;
                 case NoteKind.CoreIndirect: c.CoreIndirect((MethodDesc)a!); break;
+                case NoteKind.InlinedFacts:
+                {
+                    var su = (MethodSummary)a!;
+                    c.Facts.Merge(su); c.Facts.AddDirectCallees(at, su.Direct);
+                    break;
+                }
                 default: throw Unrouted("note " + kind);
             }
         }

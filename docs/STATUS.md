@@ -290,7 +290,15 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   warning replayed from a wave has no LoweringPos (its line may be missing where the serial loop shows the caller's); (4) the
   makers guarded with WasmModule.SerialOnly only at their miss (a dictionary written before the guard on some path would race);
   (5) the many guarded makers may make most methods fall back: route the frequent ones (the stats name them).
-  IL2WASM_NO_PARALLEL_LOWERING=1: the serial loop.
+  IL2WASM_NO_PARALLEL_LOWERING=1: the serial loop. **Step 2 so far (lead, 2026-12-07):** hello is byte-identical with
+  IL2WASM_PARALLEL=2/4/8 and without (the same wave stats at each: 69 waves, 597 methods, 250 lowered again serially) after
+  three fixes: plans after a wave's first method are made on the wave threads (a plan's preinitialization made literals and
+  type ids before the earlier methods' requests); the wave threads read the fixed point's fact view (RoundFacts.Current); the
+  inliner's prototype cache (Ir/Inline.cs ProtoOf) is read under a lock, made only in queue order (a miss on a wave thread
+  falls back), and a failed make no longer leaves a null that stopped the callee being inlined anywhere after.
+  IL2WASM_WAVE_FORCE_FALLBACK=1 lowers every wave method again serially (a check of the fallback path: byte-identical too).
+  Open: the fallback rate (42% on hello: static addresses 66, functions 24, preinit 20, data blobs 8, prototypes): route the
+  frequent ones before measuring the speed.
 - **F1's cases, for testing (step 2; the persisted import cache, docs/design/SHIFT-1.md, design 005155 approved 010345).** The
   default suite off, cold (IL2WASM_CACHE=on, empty dir), warm (again) and verify, one shared IL2WASM_CACHE_DIR: byte-identical
   modules; IL2WASM_CACHE_STATS=1's hit counts; tools/compile-bench.mjs warm against off; the stale breakdown (RoundStats). New in the

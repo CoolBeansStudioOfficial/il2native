@@ -134,7 +134,11 @@ public sealed partial class IlCompiler : IReachHost
             if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them)
             foreach (var c in Inline.InlinedInto(plan))
-                if (Solution.Summary(c) is { } s) { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); }
+                if (Solution.Summary(c) is { } s)
+                {
+                    if (Wave is { } wave) wave.Note(Il2Wasm.IL.Cache.NoteKind.InlinedFacts, s); // (F2: replayed in queue order, ParallelLowering.cs)
+                    else { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); }
+                }
         }
         if (Pipeline.Verify) Verify.Check(ctx, plan);
         return plan;
@@ -147,6 +151,9 @@ public sealed partial class IlCompiler : IReachHost
     {
         if (Solution == null || !Solution.Covers(callee)) return null;
         var u = ImportMethod(callee);
+        // (F2: on a wave thread a failed import may be a request the wave cannot make: the method is lowered again serially, where the
+        // import gives the serial answer)
+        if (u.Error != null && InWave) u.Error.Throw();
         if (u.Body == null || u.Error != null) return null;
         var ctx = new PlanContext(callee, u.Body, Solution, variant) { FinalRound = FinalRound || Pipeline.NoFinalRoundGate };
         return (u.Body, Plan.Build(ctx));
