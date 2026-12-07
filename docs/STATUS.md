@@ -12,7 +12,7 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
 - [ ] **2. Run tests, fix the bugs step 1 introduced, clean up** <- NOW
   - [ ] 2a. Fix ci.yml failures on main forward. Done so far: f241 (ForeachList), B11d canon boxes (f177/f178/f193),
         import codec v4 (510/511), CacheChecks (501-504), replaced slot sets (770-787), c205 (refused preinit resumes the
-        engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes), c660 (universal templates constructed + UniversalConeHook), c712 (ShareConstants:{nl}        a callee's reordered columns left callers' call maps stale, a miscompile of shared generic instances). Open:{nl}        the other universal-canon cycle leaks if CI still shows them (c661/c905-c924), c208/c232 under IL2WASM_MEMSTATS, the remaining f-tests (reflection,
+        engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes), c660 (universal templates constructed + UniversalConeHook), c712 (ShareConstants:{nl}        a callee's reordered columns left callers' call maps stale, a miscompile of shared generic instances). Open:{nl}        the other universal-canon cycle leaks if CI still shows them (c661/c905-c924), the remaining f-tests (reflection,
         expressions, dynamic).
   - [ ] 2b. Write the "cases, for testing" blocks as tests
   - [ ] 2c. selfhost.yml and bench.yml against the GitHub baseline (items 15, 16)

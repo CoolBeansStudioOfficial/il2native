@@ -1400,6 +1400,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>IL2WASM_NO_SOLVED_PLACEMENT=1: a store through an address of unknown origin is unplaced (KeyWrittenThrough closes its
     /// keys' hubs wholesale), as before B9.</summary>
+    static readonly bool s_solvedStructFields = Environment.GetEnvironmentVariable("IL2WASM_SOLVED_STRUCT_FIELDS") == "1";
     public static readonly bool NoSolvedPlacement = Environment.GetEnvironmentVariable("IL2WASM_NO_SOLVED_PLACEMENT") == "1";
 
     /// <summary>B9 rule 2 (design-lead-5 005251): a solved address set Groups may place a store on: known and not empty, every key a
@@ -1413,6 +1414,9 @@ public sealed partial class ProgramSolution
             var key = Keys[k];
             if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return false;
             if (key.Kind == KeyKind.Elem && s_noElemEscapes) return false;
+            // (a field of a struct lives inside its containers (an [InlineArray]'s declared field: Unsafe.Add over Node.Slots' Four.E,
+            // c208), whose slot hubs only the unplaced store closes (Groups.LeafWrittenThrough). IL2WASM_SOLVED_STRUCT_FIELDS=1: qualifies)
+            if (key.Kind == KeyKind.Field && !s_solvedStructFields && key.Target is FieldDesc { OwningType.IsValueType: true }) return false;
             if (st.Escaped.Contains(VarId(st, new Var(VarKind.Key, null, 0, key)))) return false;
             any = true;
         }
