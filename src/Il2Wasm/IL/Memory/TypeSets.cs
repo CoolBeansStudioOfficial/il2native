@@ -1761,7 +1761,6 @@ public sealed partial class ProgramSolution
     // constructor's `this` starts empty (an object made without a site is not followed).
     static readonly int s_siteHeap = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SITE_HEAP"), out int sh) ? sh : 0;
     bool _inSiteStore;
-    MethodDesc? _siteReader;
 
     /// <summary>The set holds only site tokens of types with at most N sites.</summary>
     bool SitePrecise(IdSet? r)

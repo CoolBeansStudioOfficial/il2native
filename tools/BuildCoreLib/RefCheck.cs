@@ -6,7 +6,7 @@ using System.Reflection.PortableExecutable;
 
 /// <summary>Type names and signatures as text, the same whichever assembly a type is referenced through (a type's
 /// full name, nested types after '/'), so a MemberRef's signature compares with a MethodDef's.</summary>
-sealed class SigText(MetadataReader md) : ISignatureTypeProvider<string, object?>
+sealed class SigText : ISignatureTypeProvider<string, object?>
 {
     public string GetPrimitiveType(PrimitiveTypeCode t) => t switch
     {
@@ -71,13 +71,13 @@ static class Meta
     public static string MethodSig(MetadataReader r, BlobHandle b)
     {
         var br = r.GetBlobReader(b);
-        return Sig(new SignatureDecoder<string, object?>(new SigText(r), r, null).DecodeMethodSignature(ref br));
+        return Sig(new SignatureDecoder<string, object?>(new SigText(), r, null).DecodeMethodSignature(ref br));
     }
 
     public static string FieldSig(MetadataReader r, BlobHandle b)
     {
         var br = r.GetBlobReader(b);
-        return new SignatureDecoder<string, object?>(new SigText(r), r, null).DecodeFieldSignature(ref br);
+        return new SignatureDecoder<string, object?>(new SigText(), r, null).DecodeFieldSignature(ref br);
     }
 
     /// <summary>A MemberRef's parent type: (assembly, type name) for a TypeRef or a generic instantiation of one.</summary>
