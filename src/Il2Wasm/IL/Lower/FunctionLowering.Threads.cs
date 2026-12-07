@@ -93,7 +93,7 @@ sealed partial class FunctionLowering
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The objects a shared count at this site can be of are never a cycle group's member, a part or a part list
-    /// (SHIFT-3.md 2.4.2, IThreadFacts.CountWithoutLoop until piece handoff provides it): their count word is only ever a
+    /// (SHIFT-3.md 2.4.2, asked of the round's compiler, C.CountWithoutLoopAt): their count word is only ever a
     /// positive count, 0 (being destroyed by the thread that took the last reference) or -1 (immortal), so the count is one
     /// atomic add or sub after a read of the word (rt.retain_add, rt.release_sub, Threads.cs). The value's exact types when
     /// the type sets know them, else every cycle-capable and part type its static type admits. IL2WASM_NO_LOOPFREE_COUNTS=1:

@@ -17,6 +17,10 @@ namespace Il2Wasm.Runtime
         /// <summary>Copies elements of arrays of one element type, counting references (overlap allowed).</summary>
         [Intrinsic] internal static extern void CopyElements(Array src, int si, Array dst, int di, int length, int size);
         [Intrinsic] internal static extern void ClearElements(Array a, int index, int length, int size);
+        /// <summary>Stores the struct at `src` (its bytes, the element type's) into the element at `addr` when the array's elements are
+        /// slots a cycle can close through (a groups build, Lower/Groups.cs CopyAssignFn): each reference counted, linked as the store it is
+        /// and the old one unlinked (MEMORY-IR 5.3), then the other bytes. False, nothing done, for any other array: a plain copy is right.</summary>
+        [Intrinsic] internal static extern bool AssignElement(Array a, int addr, int src);
         /// <summary>Tells the compiler that elements are read as objects: every array's element type is boxed somewhere.</summary>
         [Intrinsic] internal static extern void BoxesElements();
 
@@ -141,6 +145,8 @@ namespace Il2Wasm.Runtime
                 if (info == 0) throw TypeInfo.NotYet("storing into an array of nullables");
                 int t = TypeInfo.GenericArgs(e) is int ga && Mem.LoadI32(ga) > 0 ? Mem.LoadI32(ga + 4) : throw TypeInfo.NotYet("storing into an array of nullables");
                 if (value != null && Rt.TypeId(value) != t) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
+                // (into slots a cycle can close through: the element's new bytes made aside, then stored as one linked struct store)
+                if (counted && LinkedStore(a, addr, size, value, info, t)) return;
                 // (the new contents are counted first: the value may be what the element holds)
                 if (value != null && counted) Rt.RetainContents(value);
                 if (counted) DropElement(e, addr, size);
@@ -150,11 +156,33 @@ namespace Il2Wasm.Runtime
                 Mem.StoreU8(addr + (info & 0xFFFF), 1);
                 return;
             }
-            if (value == null) { if (counted) DropElement(e, addr, size); new Span<byte>((void*)addr, size).Clear(); return; }
+            if (value == null)
+            {
+                if (counted && LinkedStore(a, addr, size, null, 0, 0)) return;
+                if (counted) DropElement(e, addr, size);
+                new Span<byte>((void*)addr, size).Clear();
+                return;
+            }
             int v = Rt.TypeId(value);
             if (v != e && ((TypeInfo.Flags(e) & 2) != 0 || PrimitiveKind(v) == 0 || PrimitiveKind(v) != PrimitiveKind(e))) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement); // (an enum element takes only a value of its own type)
+            // (into slots a cycle can close through: the box's bytes stored as one linked struct store, AssignElement)
+            if (counted && AssignElement(a, addr, Rt.AddressOf(value) + TypeInfo.BoxOffset(v))) return;
             if (counted) { Rt.RetainContents(value); DropElement(e, addr, size); }
             Mem.Copy(addr, Rt.AddressOf(value) + TypeInfo.BoxOffset(v), size);
+        }
+
+        /// <summary>SetBoxed's store of a null or of a Nullable's value (`info`, `t`: NullableInfo and the T of a value) into an element whose
+        /// references a cycle can close through: the element's new bytes made in a buffer, then AssignElement. False: not such an array.</summary>
+        static bool LinkedStore(Array a, int addr, int size, object? value, int info, int t)
+        {
+            byte* tmp = stackalloc byte[size];
+            new Span<byte>(tmp, size).Clear();
+            if (value != null)
+            {
+                Mem.Copy((int)tmp + (info >>> 16), Rt.AddressOf(value) + TypeInfo.BoxOffset(t), TypeInfo.Size(t));
+                Mem.StoreU8((int)tmp + (info & 0xFFFF), 1);
+            }
+            return AssignElement(a, addr, (int)tmp);
         }
 
         /// <summary>Lets go of what a struct element holds: a box of its bytes, which releases its references when it dies.</summary>

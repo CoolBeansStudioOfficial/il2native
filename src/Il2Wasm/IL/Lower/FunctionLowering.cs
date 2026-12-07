@@ -491,7 +491,8 @@ sealed partial class FunctionLowering
             case Opc.Rethrow:
             {
                 var h = Enclosing(b.Region, RegionKind.Catch) ?? throw new InvalidProgramException("rethrow outside a catch");
-                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw)
+                // (AppDomain.FirstChanceException is raised by a rethrow too, before its first pass, as Rt.OnThrow raises it for a throw.
+                // The same fact gates the summaries' throw edges, Memory/Summary.cs Edges: no edge exists that lowering does not make)
                 if (Ir.Constants.FirstChance && C.RaiseFirstChanceFn is { } fc) { E.Get(_handlerLocals[h].obj); E.Call(fc); }
                 // il-runtime: a rethrow's first pass (Filters.cs)
                 E.Get(_handlerLocals[h].obj); E.Call(C.FirstPass);
@@ -793,6 +794,7 @@ sealed partial class FunctionLowering
 
     /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
     partial void LowerUniversal(Node n, ref bool done);
+    partial void LowerUniversalArray(Node n, ref bool done);
     /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
     /// when it emitted the call itself.</summary>
     partial void MdNew(Node n, ArrayType mat, int rank, ref bool done);
@@ -807,6 +809,7 @@ sealed partial class FunctionLowering
     {
         if (_gcRegions.Count > 0) RegisterGcRegion(n);
         if (n.I != 0 && TryRdOp(n)) return;
+        { bool ua = false; LowerUniversalArray(n, ref ua); if (ua) return; } // (shift 4 piece C: an element of an array of a universal type argument)
         { bool ud = false; LowerUniversal(n, ref ud); if (ud) return; } // (shift 4: an operation over a universal value)
         if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null))
         {
