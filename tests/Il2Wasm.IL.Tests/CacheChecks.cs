@@ -23,16 +23,15 @@ static class CacheChecks
         Primitives(c);
         FieldCoverage(c);
 
-        // (501-504 run in a child process compiled in one round (IL2WASM_IL_ROUNDS=1, read once per process): the one
-        // compiler then holds the encoded module and every request it made, which the rounds' compilers let go)
+        // (501-504 run in a child process: the compiler that lowered holds the encoded module and every request it made)
         var fw = EndToEnd.FrameworkDir();
         if (fw == null) c.Info("no framework (node tools/build-corelib.mjs, or IL2WASM_FRAMEWORK): 501-504 skipped");
         else
         {
             c.Section("cache: hello's symbols and bodies (501, 503)");
-            Child(c, "program|hello|501|503", ("IL2WASM_IL_ROUNDS", "1"));
+            Child(c, "program|hello|501|503");
             c.Section("cache: the bench's symbols and bodies (502, 504)");
-            Child(c, "program|bench|502|504", ("IL2WASM_IL_ROUNDS", "1"));
+            Child(c, "program|bench|502|504");
         }
 
         var root = Path.Combine(Build.Dir, "cache-store");
