@@ -234,6 +234,15 @@ sealed class Manifest
             sb.AppendLine("substitute	method	System.RuntimeTypeHandle	System.RuntimeType GetTypeByName(System.String,System.Boolean,System.Boolean,System.Threading.StackCrawlMark&)	=>Il2Wasm.Runtime.TypeInfo.GetTypeByName");
             // C# declares no enums over float, double, char or nint (as for NativeAOT): no code for them
             sb.AppendLine("edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	#define RARE_ENUMS	#undef RARE_ENUMS");
+            // (B11b: the two callers that box a value type's data box it as a value type, not through Box's reference branch, which
+            // reads through the ref: the type sets cannot see that the branch never runs for them, and their addresses, a box's raw
+            // data and a frame variable's, are unknown there. Behaviour identical: RuntimeHelpers.BoxValueType)
+            sb.AppendLine("# B11b: Enum.InternalBoxEnum boxes an enum's underlying value: its callers pass an enum's handle (ToObject's ValidateRuntimeType, the");
+            sb.AppendLine("#   enum's own values), so Box's value branch alone runs for it: RuntimeHelpers.BoxValueType (behaviour identical)");
+            sb.AppendLine("edit\tsrc/libraries/System.Private.CoreLib/src/System/Enum.cs\treturn RuntimeHelpers.Box(ref MemoryMarshal.GetReference(rawData), type)!;\treturn RuntimeHelpers.BoxValueType(ref MemoryMarshal.GetReference(rawData), type);");
+            sb.AppendLine("# B11b: RuntimeType.AllocateValueType re-boxes a value type's data: Debug.Assert(type.IsValueType) and !IsByRefLike at its top, so Box's");
+            sb.AppendLine("#   value branch alone runs for it: RuntimeHelpers.BoxValueType (behaviour identical)");
+            sb.AppendLine("edit\tsrc/libraries/System.Private.CoreLib/src/System/RuntimeType.cs\treturn RuntimeHelpers.Box(ref RuntimeHelpers.GetRawData(value), type.TypeHandle)!;\treturn RuntimeHelpers.BoxValueType(ref RuntimeHelpers.GetRawData(value), type.TypeHandle);");
             // AppDomain.FirstChanceException: raised by the runtime's throw (Boundary/Runtime.cs, Rt.RaiseFirstChance)
             sb.AppendLine("edit	src/libraries/System.Private.CoreLib/src/System/AppContext.cs	private static void OnFirstChanceException(Exception e, object? sender)	internal static void OnFirstChanceException(Exception e, object? sender)");
             // environment variables are the host's (section 8): the block is read once, on the first read, from the host

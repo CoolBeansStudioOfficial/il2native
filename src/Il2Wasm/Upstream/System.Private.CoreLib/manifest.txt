@@ -43,6 +43,12 @@ substitute	method	System.Enum	System.Boolean AreSorted(TStorage[])	true
 substitute	method	System.RuntimeTypeHandle	System.RuntimeType GetTypeByName(System.String,System.Boolean,System.Boolean,System.Threading.StackCrawlMark&)	=>Il2Wasm.Runtime.TypeInfo.GetTypeByName
 edit	src/libraries/System.Private.CoreLib/src/System/Reflection/AssemblyName.cs	return GetAssemblyNameInternal(null, assemblyFile);	ArgumentNullException.ThrowIfNull(assemblyFile); throw new PlatformNotSupportedException(SR.PlatformNotSupported_AssemblyName_GetAssemblyName); /* il2wasm: no assembly files to read (the program is one module): NetWasm's answer */
 edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	#define RARE_ENUMS	#undef RARE_ENUMS
+# B11b: Enum.InternalBoxEnum boxes an enum's underlying value: its callers pass an enum's handle (ToObject's ValidateRuntimeType, the
+#   enum's own values), so Box's value branch alone runs for it: RuntimeHelpers.BoxValueType (behaviour identical)
+edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	return RuntimeHelpers.Box(ref MemoryMarshal.GetReference(rawData), type)!;	return RuntimeHelpers.BoxValueType(ref MemoryMarshal.GetReference(rawData), type);
+# B11b: RuntimeType.AllocateValueType re-boxes a value type's data: Debug.Assert(type.IsValueType) and !IsByRefLike at its top, so Box's
+#   value branch alone runs for it: RuntimeHelpers.BoxValueType (behaviour identical)
+edit	src/libraries/System.Private.CoreLib/src/System/RuntimeType.cs	return RuntimeHelpers.Box(ref RuntimeHelpers.GetRawData(value), type.TypeHandle)!;	return RuntimeHelpers.BoxValueType(ref RuntimeHelpers.GetRawData(value), type.TypeHandle);
 edit	src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/ConditionalWeakTable.cs	if (!_finalized)	if (false) /* il2wasm: a finalizer runs when the last reference has gone, once: nothing can reach the container any more */
 edit	src/libraries/System.Private.CoreLib/src/System/AppContext.cs	private static void OnFirstChanceException(Exception e, object? sender)	internal static void OnFirstChanceException(Exception e, object? sender)
 edit	src/libraries/System.Private.CoreLib/src/System/Environment.Variables.Unix.cs	return Utf8StringMarshaller.ConvertToManaged(Interop.Sys.GetEnv(variable));	EnsureEnvironmentCached();
