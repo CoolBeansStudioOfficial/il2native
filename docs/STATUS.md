@@ -131,6 +131,26 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     System.Linq instantiations; b4 already peaked at 12,349 MB. The fix (lead 210536): the sites rewritten as loops, and
     no new LINQ in src/Il2Wasm/IL/Memory and IL/Ir (a grep check in the tests). The real cause, generic virtual overrides
     instantiated for every iterator subclass, is backlog E6 `impl-6-gvm` in phase E.
+- **B11d's cases, for testing (step 3; work/shift-5-boxfromid, no test files: ROSTER section 1).** A box from a type id
+  (RuntimeHelpers.InternalBox's value branch, RuntimeType.CreateInstanceInternal, GetUninitializedObjectInternal) of a value type the
+  program never boxes itself trapped in the box's first virtual call (no dispatch case). Each passes as .NET's:
+  - Enum.ToObject(typeof(Color), 1) of an enum boxed nowhere else: ToString, GetHashCode() == 1, `is Color`, the cast back,
+    Equals against another such box, GetType().Name.
+  - Enum.ToObject of a [Flags] byte enum: ToString of 3, 7 and 0, GetHashCode as the byte's, Equals, a flag test after unboxing.
+  - RuntimeHelpers.Box(ref, type handle) through a generic BoxOf<T>: an int (later changes to the local don't reach the box) and a
+    struct overriding ToString (ToString, the unbox, Equals).
+  - Activator.CreateInstance of a struct with a string field: ToString, `is`, Equals and GetHashCode against another, the unbox
+    (it already passed before B11d, neither a trap nor NotYet: a guard).
+  - An enum used only as an attribute argument, read through GetCustomAttributesData: ConstructorArguments[0].Value's ToString,
+    GetType().Name, GetHashCode and Equals (Enum.ToObject in Il2WasmCustomAttributeData). With IL2WASM_BOXFROMID_DROP=<the enum>
+    it is the B11d compile error instead.
+  - Programs whose box-from-id candidates only lowering makes reflectable (CompilationRelaxations through attribute data,
+    StringComparison, CancellationToken, Index, StreamingContext, ...: 57 of a 130-program f sample, f120-f187 among them, before
+    the round step) compile and pass in default, checked and IL2WASM_NO_REFLECTABLE_TYPES modes, and the end-of-lowering check
+    never fires. IL2WASM_BOXFROMID_CHECK=warn prints the check's line per type instead of failing, to collect them in one pass.
+  - Once B11b lands: t689 (main and a worker box through RuntimeHelpers.Box's reference branch) with `escape: local Note`.
+  - Enum.ToObject's box stored in a static and read by a worker thread (t692's shape): with B11b the static saturates nothing
+    in both threads phases, and it saturates again under IL2WASM_NO_ROOT_TYPEIDS=1.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
