@@ -1648,6 +1648,7 @@ public sealed partial class IlCompiler
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
+            case "Rt.PreallocatedTypes": e.I32Addr(RtTableAddress); break;
             case "Rt.StaticsEnd": e.I32Addr(new LateAddr(() => _staticsEnd)); break;
             case "Rt.Unreachable": e.Op(WOp.Unreachable); break;
             case "Mem.RefI32": break;
@@ -2159,6 +2160,7 @@ public sealed partial class IlCompiler
         // the preinitialized objects and statics (Preinit/Emit.cs), then the blobs (field data, type tables), then their
         // addresses patched in
         BuildPreinitData();
+        BuildRtEntries(); // (typeof's type objects, RtPrealloc.cs)
         foreach (var b in _blobs)
         {
             Align(Math.Max(1, b.Align));

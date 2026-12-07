@@ -79,9 +79,27 @@ namespace System
                     s_retired = new RetiredTable(table, s_retired);
                     s_byId = table = bigger;
                 }
-                return table[id] ??= Immortal(new RuntimeType(id));
+                return table[id] ??= Preallocated(id) is var p && p != 0 ? Rt.Borrow<RuntimeType>(p) : Immortal(new RuntimeType(id));
             }
             finally { Atomic.Store32(ref s_lock, 0); }
+        }
+
+        // (E4b: the type objects the compiler laid out as data for the types typeof names, IlCompiler.RtPrealloc.cs: typeof(T)
+        // is the object's address, and the first FromId of the id puts that same object in the table, so an id has one
+        // object either way. Rt.PreallocatedTypes is the data's table, [count, then (id, address) pairs sorted by id], or 0
+        // (IL2WASM_NO_RT_PREALLOC, or no such type); each object's count is -1, as Immortal's)
+        static int Preallocated(int id)
+        {
+            int table = Rt.PreallocatedTypes();
+            if (table == 0) return 0;
+            int lo = 0, hi = Mem.LoadI32(table) - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >>> 1, at = table + 4 + 8 * mid, k = Mem.LoadI32(at);
+                if (k == id) return Mem.LoadI32(at + 4);
+                if (k < id) lo = mid + 1; else hi = mid - 1;
+            }
+            return 0;
         }
     }
 }
