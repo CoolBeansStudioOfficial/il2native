@@ -216,8 +216,12 @@ namespace System
             if (sv && dv)
             {
                 int sk = WidenKind(Il2Wasm.Runtime.Il2WasmArrays.PrimitiveKind(se)), dk = WidenKind(Il2Wasm.Runtime.Il2WasmArrays.PrimitiveKind(de));
+                // (a vector and a T[*] hold their elements at different offsets, and CopyElements takes both from the destination's type: such a
+                // copy of one primitive type widens element by element, WidenCopy, which reads each array's own)
+                bool oneLayout = Il2Wasm.Runtime.Il2WasmArrays.RankOf(sourceArray) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(destinationArray);
                 if (sk != 0 && dk != 0 && !reliable)
                 {
+                    if (SameBits(sk, dk) && !oneLayout) { WidenCopy(sourceArray, source_pos, sk, destinationArray, dest_pos, dk, length); return; }
                     if (SameBits(sk, dk))
                     {
                         Il2Wasm.Runtime.Il2WasmArrays.CopyElements(sourceArray, source_pos, destinationArray, dest_pos, length, Il2Wasm.Runtime.Il2WasmArrays.ElementSize(sourceArray));
@@ -225,7 +229,8 @@ namespace System
                     }
                     if (CanWiden(sk, dk)) { WidenCopy(sourceArray, source_pos, sk, destinationArray, dest_pos, dk, length); return; }
                 }
-                throw new ArrayTypeMismatchException(SR.ArrayTypeMismatch_CantAssignType);
+                // (one value type in a vector and a T[*]: .NET's Array.Copy asks only that the ranks and the element types match; element by element below)
+                if (se != de || oneLayout) throw new ArrayTypeMismatchException(SR.ArrayTypeMismatch_CantAssignType);
             }
             if (sv ? !Il2Wasm.Runtime.TypeInfo.IsAssignable(de, se)
                    : !dv && !Il2Wasm.Runtime.TypeInfo.IsAssignable(de, se) && !Il2Wasm.Runtime.TypeInfo.IsAssignable(se, de)

@@ -24,6 +24,9 @@ namespace Il2Wasm.IL.Lower;
 public sealed partial class IlCompiler
 {
     internal static readonly bool s_noUnivArrays = Environment.GetEnvironmentVariable("IL2WASM_NO_UNIVERSAL_ARRAYS") == "1";
+    /// <summary>IL2WASM_NO_UNIVERSAL_MD_ARRAYS=1: no universal md template (__UniversalCanon[*], [,], ...): a made md array of a value type throws
+    /// PlatformNotSupportedException, as before (lead shift-4-arrays 001337).</summary>
+    internal static readonly bool s_noUnivMdArrays = s_noUnivArrays || Environment.GetEnvironmentVariable("IL2WASM_NO_UNIVERSAL_MD_ARRAYS") == "1";
 
     ArrayType? _univArrayType;
     bool _univArrayFns;
@@ -46,7 +49,7 @@ public sealed partial class IlCompiler
         _univArrayType = _ctx.UniversalCanonType.MakeArrayType();
         TypeId(_ctx.UniversalCanonType); Reflectable(_ctx.UniversalCanonType);
         _ = UnivInfoTable;
-        foreach (var n in (string[])["UnivExactId", "UnivElemSize", "UnivCounted", "UnivCopy", "UnivClear", "UnivRetainContents", "UnivDestroy", "UnivArenaClear", "UnivArenaVisit", "UnivArenaIsSlot", "UnivAssign", "UnivNoteImpl", "UnivTypeElemSizeImpl"])
+        foreach (var n in (string[])["UnivExactId", "UnivElemSize", "UnivCounted", "UnivCopy", "UnivClear", "UnivRetainContents", "UnivDestroy", "UnivArenaClear", "UnivArenaVisit", "UnivArenaIsSlot", "UnivAssign", "UnivRankCode", "UnivNoteImpl", "UnivTypeElemSizeImpl"])
             FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", n));
     }
 
@@ -108,11 +111,28 @@ public sealed partial class IlCompiler
         return made || _univValueTypes.Count != before;
     }
 
-    /// <summary>Whether x is the program's universal array (a constructed __UniversalCanon[]).</summary>
-    internal bool IsUnivArray(TypeDesc x) => _univArrayType != null && x == _univArrayType;
+    /// <summary>Whether x is one of the program's universal arrays: __UniversalCanon[], or a universal md template (__UniversalCanon[*], [,], ...).
+    /// The run-time functions take either kind (DynArrays: the layout from the header).</summary>
+    internal bool IsUnivArray(TypeDesc x) => _univArrayFns && IsUnivArrayType(x);
 
-    /// <summary>Whether x is __UniversalCanon[] (whether or not the program made it).</summary>
-    internal static bool IsUnivArrayType(TypeDesc x) => x is ArrayType { IsSzArray: true } a && a.ElementType == a.Context.UniversalCanonType;
+    /// <summary>Whether x is an array of __UniversalCanon of any rank (whether or not the program made it).</summary>
+    internal static bool IsUnivArrayType(TypeDesc x) => x is ArrayType a && a.ElementType == a.Context.UniversalCanonType;
+
+    /// <summary>A round step (CanonicalArrays.cs RequestArrayTemplates): with the universal array made, the universal md templates of the ranks the
+    /// program's creators can ask for (every rank when one is not known); true: one was constructed.</summary>
+    bool UnivMdTemplatesFor(IEnumerable<int> ranks)
+    {
+        if (s_noUnivMdArrays || _univArrayType == null || !_typeIds.ContainsKey(_univArrayType)) return false;
+        bool made = false;
+        foreach (int r in ranks)
+        {
+            var at = _ctx.UniversalCanonType.MakeArrayType(r);
+            if (_constructed.Contains(at)) continue;
+            Constructed(at); Reflectable(at);
+            made = true;
+        }
+        return made;
+    }
 
     WasmFunction DynArraysFn(string name) => FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", name));
 
@@ -143,7 +163,7 @@ public sealed partial class IlCompiler
     {
         switch (kind)
         {
-            case "rank": e.I32(1); break;
+            case "rank": e.Get(0); e.Call(DynArraysFn("UnivRankCode")); break;
             case "elem_size": e.Get(0); e.Call(DynArraysFn("UnivElemSize")); break;
             case "counted": e.Get(0); e.Call(DynArraysFn("UnivCounted")); break;
             case "copy": for (int k = 0; k < 5; k++) e.Get(k); e.Call(DynArraysFn("UnivCopy")); break;

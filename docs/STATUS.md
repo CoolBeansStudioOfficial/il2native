@@ -188,8 +188,14 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
 13. **Shift 4's gaps (universal code, made types), from D1 and D4:**
     - arrays of a universal element: D2 step 2 (work/shift-4-arrays-values) makes vectors of the type argument (T[] over
       `__UniversalCanon[]`); the gate still refuses arrays only built over it (a U[][] element, a U[,], a Pair<U>[]);
-    - made md arrays of value types (`Pt[,]`, `Pt[*]` of a type named at run time): .NET creates them, il2wasm throws
-      PlatformNotSupportedException, our error: the piece after D2 step 2 (lead shift-4-arrays 215441);
+    - made md arrays of value types (`Pt[,]`, `Pt[*]` of a type named at run time) are made over the universal md templates
+      (work/shift-4-md-values); universal code's own `U[,]` (an md array over its type argument: newobj, Get, Set, Address) is still
+      refused by the gate (lead shift-4-arrays 001337);
+    - for (c), the md value arrays' cases (work/shift-4-md-values, no test written, roster 003556): Array.CreateInstance,
+      MakeArrayType(rank), CreateInstanceFromArrayType and Type.GetType("Pt[,]") of a struct with references, a numbers-only struct, an
+      enum and double, ranks 1 (lower bounds), 2, 3 and computed; names, bounds, GetValue/SetValue and .NET's errors; Copy within and
+      between arrays, a T[*] into a vector and back (struct and double), Clear, Clone; a cycle built only by SetValue into a Pt[,] and one
+      moved by Copy/Clear/Clone, every node finalized; a freed md value array's space reused by one of another element and rank.
     - universal code that calls a generic method (`List<T>`'s IList.Add calls ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>;
       `Array.Empty<T>`) throws PlatformNotSupportedException (c909);
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
