@@ -110,7 +110,6 @@ public sealed class ImportCache
     public ImportCache? ReadFrom;
 
     static readonly bool s_noReadDedup = Environment.GetEnvironmentVariable("IL2WASM_NO_READ_DEDUP") == "1";
-
     static void DedupReads(List<(char, object, int, string)> reads)
     {
         if (reads.Count < 2) return;
@@ -187,16 +186,17 @@ public sealed class ImportCache
     {
         Entry? e;
         lock (_lock) _entries.TryGetValue(m, out e);
-        return e != null && Same(e.Reads, facts) ? (e.Facts, e.Summary) : null;
+        // (the engine's imports answer lowering's view whatever its mode, as before the mode was a read: ProgramFacts.Import)
+        return e != null && Same(e.Reads, facts, anyMode: true) ? (e.Facts, e.Summary) : null;
     }
 
-    static bool Same(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts) => FirstStale(reads, facts) == '\0';
+    static bool Same(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts, bool anyMode = false) => FirstStale(reads, facts, anyMode) == '\0';
 
-    /// <summary>The kind of the first read the facts answer differently ('\0': none).</summary>
-    static char FirstStale(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts)
+    /// <summary>The kind of the first read the facts answer differently ('\0': none); anyMode: the view's mode ('o') not asked.</summary>
+    static char FirstStale(List<(char Kind, object Key, int Index, string Answer)> reads, RoundFacts facts, bool anyMode = false)
     {
         foreach (var (kind, key, index, answer) in reads)
-            if (!ImportCodec.AnswerMatches(answer, facts.Answer(kind, key, index))) return kind;
+            if (!(anyMode && kind == 'o') && !ImportCodec.AnswerMatches(answer, facts.Answer(kind, key, index))) return kind;
         return '\0';
     }
 

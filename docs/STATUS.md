@@ -19,7 +19,7 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
         (no SCCP fold of casts to canonical types), f598 (canonical slots' implementations), f200 (a derived template laid
         out as its exact twin), f467 (attribute fields), f670 (native heap exports CoreIndirect), c909 (expectations: now
         .NET's answers), t688 (late-requesters is a rounds check), f449 (a record's invoke thunk has unknown arguments: IL2WASM_NO_THUNK_ARGS).
-        Open: the cache job (parallel compiles' InvalidCastException, parallel and warm byte differences, stale verify reads), then whatever the next completed ci.yml run shows.
+        The cache job: parallel lowering plans one method at a time in queue order and makes new static, flag and thread-local blocks serially; FrozenMayAlias handles a frame variable's key; the import cache keeps each read once and records the view's mode (store hits need the same mode; lowering's in-memory reuse of the engine's imports ignores it). f120, f121, f129, f130, f158, f183, f200 pass every cache mode locally. Open: whatever the next completed ci.yml run shows.
   - [x] 2b. Write the "cases, for testing" blocks as tests: f920-f924, c927-c929 (shift 4's md value arrays and
         universal shapes, the made-instance guard, B11d, E4c, B9, the invoker gate, D5), each matching .NET locally;
         they found two bugs, fixed (a made value array of a struct named by a string; Array.Empty<T> in universal code).

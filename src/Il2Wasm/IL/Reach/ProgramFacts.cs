@@ -96,9 +96,10 @@ public sealed class ProgramFacts : ISccpOracle
             if (!NoIdioms) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
             return kept;
         }
-        // (the view's mode first: an optimistic view (the engine's live one) asks what a final one does not (HasReturn before a
-        // pure call's value), so an import kept under one is no answer for the other; the cache job's verify: lowering's import
-        // of a reflection thunk hit the engine's entry and read one fact less. IL2WASM_NO_MODE_READ=1: not recorded)
+        // (the view's mode is the first read: with the same answers an optimistic view (the engine's live one) and a final one
+        // (lowering's) can decide differently (no implementation yet: Top, or unknown), so a stored entry answers only a view
+        // of its mode; lowering's reuse of the engine's imports in memory (ImportCache.KeptInMemory) passes over it, as it
+        // always did. The cache job's verify: G.Pick<__Canon>'s branches. IL2WASM_NO_MODE_READ=1: not recorded)
         var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         if (log != null && !s_noModeRead) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
         var body = Imported(m, il);
