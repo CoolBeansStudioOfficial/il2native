@@ -1,14 +1,14 @@
 // live: 0
 // A program that reaches what universal code does not lower yet behaves as without it (lead 210408, 215326): never a wrong result and never a
 // stopped compiler, but today's PlatformNotSupportedException. List<T> made over value types named only by strings calls a generic method of
-// ThrowHelper from universal code (not lowered yet): it throws today's PlatformNotSupportedException, where .NET's own output differs. A call
+// ThrowHelper from universal code: lowered since method-level universal code (work/shift-4-univ), it gives .NET's answer. A call
 // through IGet<T> over a value type goes through its dispatch adapter (shift 4 piece B, the dispatch adapters) and gives .NET's answer, as
 // List<int>, the program's own instance, does. A made Box<Pair>'s method that makes and fills a T[] was refused by the gate until D2 step 2
 // (universal vectors of value types, Lower/UniversalArrays.cs); it is lowered now and gives .NET's answer.
 // A made Inner<Pt>'s methods name Thrower<KeyValuePair<T,int>>, a class whose size is known at run time only: its object and its field (an
 // address of a KeyValuePair<T,int>) are refused by the gate too, where they stopped the compiler.
-// expect: Pt PlatformNotSupportedException\n
-// expect: Pair PlatformNotSupportedException\n
+// expect: Pt 1 Pt\n
+// expect: Pair 1 Pair\n
 // expect: System.Int32 1 4\n
 // expect: adapter 5\n
 // expect: box 7 2\n
