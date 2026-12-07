@@ -44,11 +44,14 @@ public interface IDataflowHost : IReachHost
 }
 
 /// <summary>A static constructor run at compile time: each static's value as a fact (null: not one), whether a reference
-/// static is set (a later store makes the constructor run after all), and the objects it leaves with their field stores.</summary>
+/// static is set (a later store makes the constructor run after all), and the objects it leaves with their field stores.
+/// Refused: the compile refused it since (Lower/Preinit Refuse, by lowering between the engine's runs), so the constructor
+/// runs at run time after all; the objects and stores stay declared, so a resumed run keeps what it had.</summary>
 public sealed record PreinitStatics(
     IReadOnlyList<(FieldDesc Field, bool Counted)> Statics,
     IReadOnlyList<TypeDesc> Objects,
-    IReadOnlyList<(FieldDesc Field, Val Value)> Stores);
+    IReadOnlyList<(FieldDesc Field, Val Value)> Stores,
+    bool Refused = false);
 
 public sealed class MethodSource : IDependencySource, ISummarySource
 {
@@ -181,6 +184,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// <summary>An instance method no way in has passed a receiver to yet: its `this` cell is Top.</summary>
     internal static bool NoReceiver(MethodDesc m, IFactView facts) => !m.Signature.IsStatic && facts.Value(new Cell('a', m, 0)).State == Val.S.Top;
 
+    static readonly bool s_noReplacedReturns = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_RETURNS") == "1";
+
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
         // (an intrinsic is expanded where it is called; its own body is never lowered: as the worklist)
@@ -191,15 +196,18 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (NoReceiver(m, facts)) return;
         System.Threading.Interlocked.Increment(ref Imports);
         IReadOnlyCollection<MethodDesc> introduced;
+        IReadOnlyList<MethodDesc> replacedCalls;
         ImportedMethod? imported;
         ProgramFacts.TakeFirstSolve();
         FactGuarded.Begin();
         try { imported = _host.Import(m); }
-        finally { introduced = FactGuarded.End(); }
+        finally { introduced = FactGuarded.End(); replacedCalls = FactGuarded.EndReplaced(); }
         var first = ProgramFacts.TakeFirstSolve();
         // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
+        // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
+        foreach (var x in replacedCalls) if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
         Func<MethodDesc, bool>? executable = null, executableSlot = null;
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
@@ -278,6 +286,16 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (an intrinsic expanded where it is called is never a MethodNode: its return fact is Bottom, so a caller's code after
         // the call does not wait on a Top return forever)
         foreach (var x in s.Intrinsics) sink.Contribute(new Cell('r', x), Val.Bottom);
+        // (a delegate's Invoke is runtime-implemented and never a node either (a call of it calls whatever the delegate holds):
+        // its return fact is Bottom, as the rounds read a return no import gave; left Top, a caller that returns what the
+        // delegate returns would fold to its other returns, MethodBaseInvoker.InvokeWithNoArgs to null)
+        // (a call a fact-guarded rule replaced: its return is Bottom, as no node may have imported it while every call was replaced;
+        // left Top, the call that comes back once the guard fails would make the code after it not executable, a lost
+        // dependency, StreamWriter.Flush's after the console idiom's _isThrowException went 0 to 0..1; IL2WASM_NO_REPLACED_RETURNS=1: not)
+        if (!s_noReplacedReturns) foreach (var x in s.ReplacedCalls) sink.Contribute(new Cell('r', x), Val.Bottom);
+        foreach (var dt in s.DelegateInvokes)
+            foreach (var x in dt.GetMethods())
+                if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(x)) sink.Contribute(new Cell('r', x), Val.Bottom);
     }
 
     void Constructed(TypeDesc t, IDepSink sink)
@@ -343,9 +361,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             // always, so the dependencies only grow when a store below makes it run after all)
             foreach (var o in pre.Objects) sink.Static(new ConstructedNode(o), "preinitialized by " + mt);
             foreach (var (f, v) in pre.Stores) sink.Contribute(new Cell('f', f), v);
-            // (a reference static it sets that reached code also writes: it runs at run time after all)
-            bool written = false;
-            foreach (var (f, counted) in pre.Statics) if (counted && _view.Written(f)) { written = true; break; }
+            // (refused since, or a reference static it sets that reached code also writes: it runs at run time after all)
+            bool written = pre.Refused;
+            if (!written) foreach (var (f, counted) in pre.Statics) if (counted && _view.Written(f)) { written = true; break; }
             if (!written) return;
         }
         sink.Static(new MethodNode(cctor), "cctor");

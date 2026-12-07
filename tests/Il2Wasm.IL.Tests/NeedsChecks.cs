@@ -13,7 +13,11 @@ namespace Il2Wasm.IL.Tests;
 /// <item>762: a program whose memory plan needs the cycle groups' runtime: the plan's helpers are roots after the solve and the
 /// engine resumes (2.5); no miss, and the output is .NET's;</item>
 /// <item>763: a callee that never returns: its return is Top at the fixed point and lowering reads it as the engine did, so a
-/// branch on the returned value is decided by neither, and the code it guards is neither marked nor lowered.</item>
+/// branch on the returned value is decided by neither, and the code it guards is neither marked nor lowered;</item>
+/// <item>764: f794 (DynamicallyAccessedMembers places) lowered from the fixed point: reflection's sources are the engine's, so
+/// what reflection asks of a type and writes into a field is in the facts lowering reads, and the output is .NET's;</item>
+/// <item>765: a delegate's Invoke has a Bottom return: a method that returns null or what the delegate returns is not folded
+/// to null (MethodBaseInvoker.InvokeWithNoArgs, under 764).</item>
 /// </list></summary>
 static class NeedsChecks
 {
@@ -78,6 +82,19 @@ static class NeedsChecks
         }
         """;
 
+    const string DelegateReturn = """
+        using System;
+        using System.Runtime.CompilerServices;
+        static class P
+        {
+            static Func<object?> F = () => "made";
+            [MethodImpl(MethodImplOptions.NoInlining)] static object? Call(int n) { if (n > 5) return null; return F(); }
+            static void Main(string[] args) { Console.WriteLine(Call(args.Length) ?? "null"); }
+        }
+        """;
+
+    const string DamOut = "parameter: A1,B1 | A2,S2\nfield: A3=3,B3=three\ngeneric: Hello,Twice,get_Secret hello from G1 42\nwritten: five nine\nvalue: 2 22\n";
+
     public static void Run(Checks c)
     {
         c.Section("lowering's dependencies declared to the dataflow engine");
@@ -105,6 +122,14 @@ static class NeedsChecks
         var mine = string.Join(", ", funcs.Split('\n').Where(l => l.Contains("[n763]")).Select(l => l.Trim()));
         c.True($"763 a callee that never returns: the code a branch on its return guards is not lowered ({mine})", never != null && funcs.Contains("P.Fail(") && !funcs.Contains("OnlyAfterFail"));
         if (never != null) c.Eq("763 the program prints what .NET prints", EndToEnd.Run(never, "n763", false), "stop\n");
+
+        var (dam, _) = Compile(dir, "n764", File.ReadAllText(Build.Here("FrameworkPrograms/f794_dam_places.cs")), cm => { });
+        c.True("764 f794 lowered from the fixed point compiles", dam != null);
+        if (dam != null) c.Eq("764 f794 lowered from the fixed point prints what .NET prints", EndToEnd.Run(dam, "n764", false), DamOut);
+
+        var (del, _) = Compile(dir, "n765", DelegateReturn, cm => cm.DataflowCheck = "1");
+        c.True("765 a method returning null or a delegate's return compiles with the check", del != null);
+        if (del != null) c.Eq("765 the delegate's return is not folded to null", EndToEnd.Run(del, "n765", false), "made\n");
     }
 
     /// <summary>A program compiled against the framework with the dataflow engine (null: the compile failed, its error printed).</summary>

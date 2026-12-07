@@ -150,6 +150,9 @@ public sealed class MethodSummary
     public readonly List<(TypeDesc Delegate, MethodDesc Target, int Node, int TargetNode, TypeDesc? TargetType)> Delegates = [];
     /// <summary>The delegate types whose Invoke the body calls.</summary>
     public readonly List<TypeDesc> DelegateInvokes = [];
+    /// <summary>The calls a fact-guarded rule of the import replaced by its helper (the engine's MethodSource, FactGuarded):
+    /// their returns are Bottom, so that the call that comes back when the guard fails is not one whose return is still Top.</summary>
+    public readonly List<MethodDesc> ReplacedCalls = [];
     /// <summary>The body calls through a function pointer (calli).</summary>
     public bool CallsIndirect;
 
