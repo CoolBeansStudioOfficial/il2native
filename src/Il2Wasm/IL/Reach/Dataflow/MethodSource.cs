@@ -197,10 +197,18 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     static readonly bool s_noReplacedSlots = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_SLOTS") == "1";
     static readonly bool s_noReplacedSlotSets = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_SLOT_SETS") == "1";
 
+    static readonly bool s_noThunkArgs = System.Environment.GetEnvironmentVariable("IL2WASM_NO_THUNK_ARGS") == "1";
+
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
         // (an intrinsic is expanded where it is called; its own body is never lowered: as the worklist)
         if (_host.LoweredInline(m)) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        // (a record's invoke thunk is called only through its table slot, by RuntimeMethodInfo.InternalInvoke and its kin, with
+        // arguments no call holds: unknown, as a root's. Lowering makes the thunk for each listed member once the invoker is
+        // reached (MemberRecords.InvokerReached), so the member's body runs with whatever Invoke passes; f449: string.ToUpper,
+        // listed in string's record and invoked by the expression interpreter, had Top arguments and its ASCII path folded to
+        // unreachable. IL2WASM_NO_THUNK_ARGS=1: not)
+        if (!s_noThunkArgs && m is Il2Wasm.IL.Lower.ReflectionThunk) Unknown(m, sink);
         // (an instance method runs only on an object: while no way in has passed a receiver (`this` Top) its body cannot run, so
         // it is not imported; it is once the cell descends. A call on null passes Null and imports. DECISION shift-6-core 00:48:
         // ruling B taken at the callee; lowering lowers such a method as a trap, Result.NoReceiver.)

@@ -14,14 +14,20 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
         import codec v4 (510/511), CacheChecks (501-504), replaced slot sets (770-787), c205 (refused preinit resumes the
         engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes), c660 (universal templates
         constructed + UniversalConeHook), c712 (ShareConstants: a callee's reordered columns left callers' call maps stale),
-        f174 (lowered constructions root the engine), c208 (B9 rule 2 skips struct fields). Open: whatever the next
-        completed ci.yml run on main still shows (the universal-canon leaks c661/c905-c924, the f-tests).
+        f174 (lowered constructions root the engine), c208 (B9 rule 2 skips struct fields); from bad87e89's run:
+        f138/f900 (generated-code helpers resume the engine), f178 (canonical templates' reflected members), f596/t649
+        (no SCCP fold of casts to canonical types), f598 (canonical slots' implementations), f200 (a derived template laid
+        out as its exact twin), f467 (attribute fields), f670 (native heap exports CoreIndirect), c909 (expectations: now
+        .NET's answers), t688 (late-requesters is a rounds check), f449 (a record's invoke thunk has unknown arguments: IL2WASM_NO_THUNK_ARGS).
+        Open: the cache job (parallel compiles' InvalidCastException, parallel and warm byte differences, stale verify reads), then whatever the next completed ci.yml run shows.
   - [x] 2b. Write the "cases, for testing" blocks as tests: f920-f924, c927-c929 (shift 4's md value arrays and
         universal shapes, the made-instance guard, B11d, E4c, B9, the invoker gate, D5), each matching .NET locally;
         they found two bugs, fixed (a made value array of a struct named by a string; Array.Empty<T> in universal code).
         Item 15 checked (f794 has no Flush losses). F1/F2's checks (cache, parallel) and OnThrow's t-tests run in ci.yml.
   - [ ] 2c. selfhost.yml and bench.yml against the GitHub baseline (items 15, 16)
-  - [ ] 2d. Land the held branches: E5 step B, E4b's tests, the restart fix (if byte-identical)
+  - [ ] 2d. Land the held branches: E4b's tests (on main already) and the restart fix (landed 31e16efb, byte-identical
+        on t804/t809) are done; E5 step B (work/shift-6-parity-b, deletes the rounds) waits for a green ci.yml, since
+        IL2WASM_NO_DATAFLOW=1 is the bisect switch every 2a fix used
   - [ ] 2e. Cleanup: debug code, stale docs, dead switches
 - [ ] **3. Code the remaining items to meet the spec**
 - [ ] **4. Run tests, fix the bugs step 3 introduced, clean up**
