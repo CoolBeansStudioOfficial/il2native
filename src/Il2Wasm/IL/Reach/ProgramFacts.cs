@@ -37,7 +37,7 @@ public sealed class ProgramFacts : ISccpOracle
     public ProgramFacts() { Pure = new PureCalls(Substitutions); }
 
     /// <summary>The worklist's hook: a fact (kind 'a' argument or this, 'r' return, 'f' field, 'w' written static, 'x' reached
-    /// method) changed value, or got a first one (Lower/Worklist.cs requeues the imports that read it).</summary>
+    /// method) changed value, or got a first one (the removed Lower/Worklist.cs requeued the imports that read it; unset since E5 step B).</summary>
     public Action<char, object>? OnChange;
     /// <summary>The worklist applies the idioms (Lower/ConsoleIdiom.cs) once, after the facts settle: an idiom decided on facts
     /// that still change would give a body that is not a superset of the one before.</summary>
@@ -50,7 +50,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// fails the compile.</summary>
     public static readonly bool VerifyMonotone = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") is "1" or "log";
     /// <summary>IL2WASM_VERIFY_WORKLIST=log: every rise is logged (kind, key, old and new) and counted, the compile goes on, and
-    /// it fails at the end with the count (CompileWorklist), so one run shows all of them.</summary>
+    /// it fails at the end with the count, so one run shows all of them.</summary>
     public static readonly bool VerifyLog = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") == "log";
     static int s_rises;
     public static int Rises => s_rises;

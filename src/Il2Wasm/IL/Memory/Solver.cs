@@ -54,7 +54,7 @@ public sealed partial class Solver
     readonly List<MethodDesc> _externalRoots = [];
     bool _reaching;
 
-    /// <summary>The worklist's hooks (Lower/Worklist.cs): a method imported (again), a type constructed, a slot resolved on
+    /// <summary>Hooks (unset since E5 step B removed the worklist, Lower/Worklist.cs; 2e removes them): a method imported (again), a type constructed, a slot resolved on
     /// a type to an implementation, a method rooted other than by a direct call.</summary>
     public Action<MethodDesc, ImportedMethod?>? OnImported;
     public Action<TypeDesc>? OnConstructed;
