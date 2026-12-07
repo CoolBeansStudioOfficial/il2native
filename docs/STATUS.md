@@ -213,6 +213,16 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   - Expression.Compile's delegates: CanEmitObjectArrayDelegate now folds to false (NativeAOT's value, set in Features but
     never folded before): the f programs over System.Linq.Expressions pass as before.
   - A project whose runtimeconfig.json sets System.Linq.Enumerable.IsSizeOptimized=false gets the speed-optimized path.
+- **OnThrow precision's cases, for testing (step 3; work/onthrow-precise, backlog 230457, design-lead-3 010422).** A host
+  import marked [DeclaredEffects] takes its declared effects in place of Wild (IL2WASM_NO_DECLARED_IMPORTS=1: Wild as before);
+  Engine.StackDepth and the new Rt.TraceText are declared (docs/TRUST-BOUNDARY.md).
+  - IL2WASM_MEM_WHY=Rt.OnThrow says "not Wild" in a program without first-chance handlers; if it names another link, that
+    link gets the same reading (declared only where the contract holds by reading).
+  - The self-compile's "sig: Mods not Wild" line with and without IL2WASM_NO_DECLARED_IMPORTS=1.
+  - t804-t808 in both modes; t687, t688.
+  - Traces unchanged: Exception.StackTrace, Environment.StackTrace and System.Diagnostics.StackTrace give the same frames
+    (TraceText is a hidden Il2Wasm.Runtime frame, [NoInlining] so its boundary holds).
+  - Then (c) decides the throw edges' FirstChance gate (backlog 162817).
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 

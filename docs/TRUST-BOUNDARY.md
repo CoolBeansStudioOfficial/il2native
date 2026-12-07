@@ -11,12 +11,18 @@ The solver does not solve the body. It takes these effects instead:
 - writes only its own type's private memory: the heap's blocks, pages and records, a table of its own, or a dead or
   fresh object's words, and no program key;
 - may throw a fresh exception (out of memory, an overflow);
-- runs no program code and releases nothing.
+- runs no program code and releases nothing, except fresh objects it allocated itself that hold no reference and never
+  left it (a scratch buffer: freeing one can free no object anything else holds).
+
+A host import (`[Import]`, no body) marked this way is taken the same way: the solver uses its declared effects in place
+of "outside the solution" (Memory/Solver.cs `Callee`, Borrows; `IL2WASM_NO_DECLARED_IMPORTS=1` turns that off).
 
 | Method | File | Why the contract holds |
 |---|---|---|
 | `Rt.Alloc`, `Rt.AllocFirst`, `Rt.AllocObject`, `Rt.AllocArray`, `Rt.AllocArrayWithHeader`, `Rt.AllocString` | Runtime.cs | The allocator. It touches only the heap's own structures and the new block. |
 | `Rt.Free`, `Rt.FreeObject`, `Rt.FreeFixed` | Runtime.cs | They give a dead block back to the heap. |
+| `Engine.StackDepth` | Runtime.cs | A host import that counts the calling thread's visible frames: it reads the host's stack and writes no memory. |
+| `Rt.TraceText` | Runtime.cs | The calling thread's trace as a fresh string: a fresh `char[16384]` filled by the host's `capture_stack` (it writes only that buffer), copied into a fresh string by `StringOf`; the buffer, which holds no reference and never leaves the method, is released at its end. |
 | `RuntimeType.FromId`, `RuntimeType.ByRefOf` | Type.Il2Wasm.cs | They fill only `s_byId`, `s_byRef` and `s_retired`, the type's tables of immortal type objects. No code outside that file names these tables. A table replaced by a bigger one is kept, and an entry once set is never replaced. |
 
 ## `[Il2Wasm.Runtime.ImmortalInstances]`: classes whose every instance is immortal

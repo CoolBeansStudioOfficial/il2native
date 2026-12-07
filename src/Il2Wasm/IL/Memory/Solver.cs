@@ -1256,11 +1256,11 @@ public sealed partial class ProgramSolution
                 var e = IntrinsicEffects(this, m, im); wild |= e.Wild; foreach (int k in e.Keys.Items) keys.Add(k);
             }
             var callees = new List<int>();
-            foreach (var c in s.Calls) Callee(c, callees, ref wild, f);
+            foreach (var c in s.Calls) Callee(c, callees, keys, ref wild, f);
             // (a virtual call's targets over its receiver's type set, when the type sets know it)
-            foreach (var (slot, recv, nid) in s.SlotCalls) foreach (var c in (nid >= 0 ? CallTargetsOf(m, nid) : null) ?? Targets(slot, recv)) Callee(c, callees, ref wild, f);
+            foreach (var (slot, recv, nid) in s.SlotCalls) foreach (var c in (nid >= 0 ? CallTargetsOf(m, nid) : null) ?? Targets(slot, recv)) Callee(c, callees, keys, ref wild, f);
             // (the static constructors a use in the body may start run inside it: their effects are the method's)
-            foreach (var t in s.Initializes) if (t.GetStaticConstructor() is { } cctor) Callee(cctor, callees, ref wild, f);
+            foreach (var t in s.Initializes) if (t.GetStaticConstructor() is { } cctor) Callee(cctor, callees, keys, ref wild, f);
             f.Mods = wild ? KeySet.All : new KeySet(Pool.Of(keys), false);
             local[i] = f.Mods;
             {
@@ -1427,7 +1427,7 @@ public sealed partial class ProgramSolution
             else if (s.WildStores) why = "a store through a raw address";
             else if (s.CallsUnknown) why = "an indirect call (calli, a delegate's Invoke)";
             else foreach (var im in s.Intrinsics) if (IntrinsicEffects(this, m, im).Wild) { why = "the intrinsic " + im; break; }
-            if (why == null) foreach (var c in s!.Calls) if (MethodId(c) < 0) { why = "a call outside the solution: " + c; break; }
+            if (why == null) foreach (var c in s!.Calls) if (MethodId(c) < 0 && DeclaredImport(this, c) == null) { why = "a call outside the solution: " + c; break; }
             if (why != null)
             {
                 var chain = new List<string>();
@@ -1708,12 +1708,28 @@ public sealed partial class ProgramSolution
     /// <summary>The facts' solve time (IL2WASM_MEM_TRACE): release targets, graph, fixed point (ms), release nodes.</summary>
     internal (long Release, long Graph, long Solve, int ReleaseNodes) FactsTime;
 
-    void Callee(MethodDesc c, List<int> callees, ref bool wild, MethodFacts f)
+    void Callee(MethodDesc c, List<int> callees, List<int> keys, ref bool wild, MethodFacts f)
     {
         int j = Methods.IdOf(c);
         if (j >= 0) { callees.Add(j); return; }
+        // (a host import marked [DeclaredEffects]: its declared keys, as a declared method inside the solution has; it may
+        // throw a fresh exception, runs no program code and releases nothing. IL2WASM_NO_DECLARED_IMPORTS=1: outside the
+        // solution as any other.)
+        if (DeclaredImport(this, c) is { } declared) { foreach (int k in declared.Keys.Items) keys.Add(k); f.MayThrow = true; return; }
         // (a callee outside the solution: an import, a P/Invoke, a late import, a runtime helper)
         wild = true; f.MayThrow = true; f.ObservesLifetime = true;
+    }
+
+    /// <summary>IL2WASM_NO_DECLARED_IMPORTS=1: a host import's [DeclaredEffects] is not read (outside the solution: Wild).</summary>
+    static readonly bool s_noDeclaredImports = Environment.GetEnvironmentVariable("IL2WASM_NO_DECLARED_IMPORTS") == "1";
+
+    /// <summary>A callee outside the solution that is a host import ([Il2Wasm.Runtime.Import], no body) marked
+    /// [DeclaredEffects]: its declared effects (not Wild); else null.</summary>
+    internal static KeySet? DeclaredImport(ProgramSolution solution, MethodDesc c)
+    {
+        if (s_noDeclaredImports || c.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em
+            || !em.HasCustomAttribute("Il2Wasm.Runtime", "ImportAttribute")) return null;
+        return DeclaredEffects(solution, c) is { Wild: false } d ? d : null;
     }
 
     /// <summary>Tarjan's strongly connected components, each component after every component it reaches (callees
