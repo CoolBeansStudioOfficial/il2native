@@ -901,10 +901,46 @@ public sealed partial class ProgramSolution
         if (list.Count == 0) return false;
         var cr = ContainerOf(r); var cw = ContainerOf(w);
         var casts = _host.DispatchDefs;
+        // (each container's relation to every pair's two sides, as bit masks over the list, made once per container: the same answer as
+        // the loop below without its casts per pair of keys; IL2WASM_NO_REINTERPRET_INDEX=1: the loop)
+        if (!s_noReinterpretIndex)
+        {
+            var (rFrom, rTo) = RelMasks(cr, list, casts);
+            var (wFrom, wTo) = RelMasks(cw, list, casts);
+            for (int i = 0; i < rFrom.Length; i++)
+                if ((rFrom[i] & wTo[i]) != 0 || (rTo[i] & wFrom[i]) != 0) return true;
+            return false;
+        }
         bool Rel(TypeDesc? a, TypeDesc b) => a == null || casts.CanCast(a, b) || casts.CanCast(b, a);
         foreach (var (from, to) in list)
             if (Rel(cr, from) && Rel(cw, to) || Rel(cr, to) && Rel(cw, from)) return true;
         return false;
+    }
+
+    static readonly bool s_noReinterpretIndex = Environment.GetEnvironmentVariable("IL2WASM_NO_REINTERPRET_INDEX") == "1";
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, (ulong[] From, ulong[] To)> _relMasks = new();
+    (ulong[] From, ulong[] To)? _relAll;
+
+    /// <summary>For a container (null: any), the pairs of the reinterpretation list whose From (To) side it may be: Rel's answers as bits.</summary>
+    (ulong[] From, ulong[] To) RelMasks(TypeDesc? c, List<(TypeDesc From, TypeDesc To)> list, Il2Wasm.IL.Lower.DispatchIndex.Defs casts)
+    {
+        int words = (list.Count + 63) >> 6;
+        if (c == null)
+        {
+            if (_relAll is { } all) return all;
+            var a = new ulong[words];
+            for (int i = 0; i < list.Count; i++) a[i >> 6] |= 1UL << (i & 63);
+            return (_relAll = (a, a)).Value;
+        }
+        if (_relMasks.TryGetValue(c, out var known)) return known;
+        var from = new ulong[words]; var to = new ulong[words];
+        for (int i = 0; i < list.Count; i++)
+        {
+            var (f, t) = list[i];
+            if (casts.CanCast(c, f) || casts.CanCast(f, c)) from[i >> 6] |= 1UL << (i & 63);
+            if (casts.CanCast(c, t) || casts.CanCast(t, c)) to[i >> 6] |= 1UL << (i & 63);
+        }
+        return _relMasks[c] = (from, to);
     }
 
     bool KeysMayAlias0(MemKey r, MemKey w)
