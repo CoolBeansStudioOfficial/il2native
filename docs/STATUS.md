@@ -12,9 +12,14 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
 - [ ] **2. Run tests, fix the bugs step 1 introduced, clean up** <- NOW
   - [ ] 2a. Fix ci.yml failures on main forward. Done so far: f241 (ForeachList), B11d canon boxes (f177/f178/f193),
         import codec v4 (510/511), CacheChecks (501-504), replaced slot sets (770-787), c205 (refused preinit resumes the
-        engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes), c660 (universal templates constructed + UniversalConeHook), c712 (ShareConstants:{nl}        a callee's reordered columns left callers' call maps stale, a miscompile of shared generic instances). Open:{nl}        the other universal-canon cycle leaks if CI still shows them (c661/c905-c924), the remaining f-tests (reflection,
-        expressions, dynamic).
-  - [ ] 2b. Write the "cases, for testing" blocks as tests
+        engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes), c660 (universal templates
+        constructed + UniversalConeHook), c712 (ShareConstants: a callee's reordered columns left callers' call maps stale),
+        f174 (lowered constructions root the engine), c208 (B9 rule 2 skips struct fields). Open: whatever the next
+        completed ci.yml run on main still shows (the universal-canon leaks c661/c905-c924, the f-tests).
+  - [x] 2b. Write the "cases, for testing" blocks as tests: f920-f924, c927-c929 (shift 4's md value arrays and
+        universal shapes, the made-instance guard, B11d, E4c, B9, the invoker gate, D5), each matching .NET locally;
+        they found two bugs, fixed (a made value array of a struct named by a string; Array.Empty<T> in universal code).
+        Item 15 checked (f794 has no Flush losses). F1/F2's checks (cache, parallel) and OnThrow's t-tests run in ci.yml.
   - [ ] 2c. selfhost.yml and bench.yml against the GitHub baseline (items 15, 16)
   - [ ] 2d. Land the held branches: E5 step B, E4b's tests, the restart fix (if byte-identical)
   - [ ] 2e. Cleanup: debug code, stale docs, dead switches
@@ -121,6 +126,10 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 
 The bar is that every NetWasm case passes, apart from timing the spec allows. Open items, in the owner's order
 (correctness before new subsystems):
+
+- **For step 3 (found in step 2b):** RuntimeMethodHandle.GetFunctionPointer (and GetNativeCode) throw NotSupportedException
+  (a NotYet from before the shifts): a reflected method's function pointer for calli needs a table slot per reflectable
+  method body. Its test is the calli case STATUS 16 named for the invoker gate.
 
 1. **NetWasm failures (25 of 470).**
    - Three fail only because finalizers run inline (SPEC 4.4): DelegateInvocationGc, RuntimeCloneRootsGc and
