@@ -193,9 +193,14 @@ static class ShareConstants
                 foreach (var pl in all)
                 {
                     if (pl.Dead) continue;
+                    // (a change of the columns, not only of their number: a caller's call map (CallSlots) is read off its callee's
+                    // columns, and a callee whose columns changed order kept the count, so its callers passed their constants in
+                    // the wrong places (c712: a list's static-init table index and its s_emptyArray address swapped).
+                    // IL2WASM_SHARE_COUNT_ONLY=1: the count, as before)
                     int before = pl.Columns.Count;
+                    string? beforeKey = s_countOnly ? null : ColumnsKey(pl.Columns);
                     if (!Slots(pl, plans)) { pl.Dead = true; Died(pl, "slots"); changed = true; continue; }
-                    if (pl.Columns.Count != before) changed = true;
+                    if (pl.Columns.Count != before || !s_countOnly && ColumnsKey(pl.Columns) != beforeKey) changed = true;
                 }
             }
             bool died = false;
@@ -323,6 +328,20 @@ static class ShareConstants
 
     /// <summary>The group's slots: its differing constants, then for each differing call the callee group's slots in
     /// the callee member each member calls (one slot per distinct column of values). False: not shareable.</summary>
+    static readonly bool s_countOnly = Environment.GetEnvironmentVariable("IL2WASM_SHARE_COUNT_ONLY") == "1";
+
+    /// <summary>The columns' values, in order (as Slots keys them), to tell a change of the columns from none.</summary>
+    static string ColumnsKey(List<Instr[]> cols)
+    {
+        var sb = new StringBuilder();
+        foreach (var col in cols)
+        {
+            foreach (var c in col) sb.Append(c.Imm).Append(':').Append(c.Ref == null ? "" : Id(c.Ref)).Append('|');
+            sb.Append(';');
+        }
+        return sb.ToString();
+    }
+
     static bool Slots(Plan pl, Dictionary<WasmFunction, Plan> plans)
     {
         var g = pl.Members; var r = g[0];
