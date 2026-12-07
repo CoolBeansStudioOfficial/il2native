@@ -136,7 +136,9 @@ public sealed partial class IlCompiler : IReachHost
             foreach (var c in Inline.InlinedInto(plan))
                 if (Solution.Summary(c) is { } s)
                 {
-                    if (Wave is { } wave) wave.Note(Il2Wasm.IL.Cache.NoteKind.InlinedFacts, s); // (F2: replayed in queue order, ParallelLowering.cs)
+                    // (F2: merged here too when a wave's plans are made one at a time in queue order, as the serial loop merges them; else
+                    // replayed in queue order, ParallelLowering.cs)
+                    if (Wave is { } wave && !WavePlansInOrder) wave.Note(Il2Wasm.IL.Cache.NoteKind.InlinedFacts, s);
                     else { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); }
                 }
         }
