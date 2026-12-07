@@ -73,7 +73,8 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
 
 public sealed partial class IlCompiler
 {
-    /// <summary>The program reached and its facts by the dataflow engine, lowered once (IL2WASM_DATAFLOW=1); false: the rounds.</summary>
+    /// <summary>The program reached and its facts by the dataflow engine, lowered once (the default); false: the rounds
+    /// (IL2WASM_NO_DATAFLOW=1).</summary>
     public bool Dataflow = s_dataflow;
     /// <summary>Lowering's check against the fixed point (IL2WASM_DATAFLOW_CHECK): "1" a miss fails the compile, "trap" only the no-receiver traps report (misses counted), "log" lists the
     /// misses, null counts them.</summary>

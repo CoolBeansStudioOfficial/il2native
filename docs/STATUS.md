@@ -160,6 +160,9 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     slot never had its implementations declared, so NoWay prunes the rest of Flush for a round. A lost dependency the
     check doesn't accept. Ruled (a) (lead 003729): a replaced virtual call keeps its slot use declared (IL2WASM_NO_REPLACED_SLOTS=1:
     not), in E5's work/shift-6-parity, written without a run: check it under (c).
+15. **The dataflow engine is the default (E5 step A); its size is a known regression, for spec work (b):** hello42 was
+    136,064 B lowered from the fixed point against 88,646 B with the rounds (impl-6-needs 234335, before step A). The rounds
+    stay behind IL2WASM_NO_DATAFLOW=1 until testing (c) compares the two; E5 step B deletes them after that.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
