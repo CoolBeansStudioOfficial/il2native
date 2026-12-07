@@ -552,8 +552,14 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     void Invocable(MethodDesc m, string why, IDepSink sink)
     {
         if (HasSignatureVariables(m.Instantiation) || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
-        if (!m.IsAbstract) sink.Static(new MethodNode(m), why);
-        if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) sink.Static(new SlotUseNode(m), why);
+        // (a reflected member's body is called only through its record's invoke thunk, which RuntimeMethodInfo.InternalInvoke (a
+        // constructor's: RuntimeConstructorInfo.InternalInvoke) alone reads: MethodInfo.Invoke, CreateDelegate's binding and
+        // PropertyInfo.GetValue all go through it, and lowering makes the thunk only once it is reached (MemberRecords.InvokerReached).
+        // So the body and its slot are needed once the invoker is marked too; Activator keeps its own path. IL2WASM_NO_REFLECT_INVOKER_GATE=1: always)
+        var invoker = why == "Activator" ? null : InvokerOf(m.IsConstructor);
+        void Need(DepNode target) { if (invoker != null) sink.Conditional(invoker, target, why); else sink.Static(target, why); }
+        if (!m.IsAbstract) Need(new MethodNode(m));
+        if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) Need(new SlotUseNode(m));
         // (Invoke and CreateDelegate dispatch a virtual method: every implementation of its slot gets arguments no recorded call
         // holds, so the slot's dispatch facts are unknown: Cell('v', slot) Bottom, values' DispatchFacts.Unknown; design-lead-6
         // DECISION 2026-12-06 00:28)
@@ -569,6 +575,36 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         // (the value behind a value type's receiver, which a primitive's method reads: values' DispatchFacts.UnknownReceiver)
         if (!m.Signature.IsStatic && m.OwningType.IsValueType) sink.Contribute(new Cell('a', m, -1), Val.Bottom);
         Indirect(m, sink);
+    }
+
+    static readonly bool s_noInvokerGate = System.Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECT_INVOKER_GATE") == "1";
+    MethodNode? _methodInvoker, _ctorInvoker;
+    bool _invokersFound;
+    readonly object _invokersLock = new();
+
+    /// <summary>The node of the invoker that calls a reflected method's (a constructor's) thunk, or null: no gate (the switch, or
+    /// CoreLib has no such method).</summary>
+    MethodNode? InvokerOf(bool ctor)
+    {
+        if (s_noInvokerGate) return null;
+        lock (_invokersLock)
+        {
+            if (!_invokersFound)
+            {
+                _invokersFound = true;
+                _methodInvoker = Find("RuntimeMethodInfo"u8);
+                _ctorInvoker = Find("RuntimeConstructorInfo"u8);
+            }
+        }
+        return ctor ? _ctorInvoker : _methodInvoker;
+        MethodNode? Find(System.ReadOnlySpan<byte> type)
+        {
+            if (_ctx.SystemModule.GetType("System.Reflection"u8, type, throwIfNotFound: false) is not MetadataType t) return null;
+            MethodNode? found = null;
+            foreach (var x in t.GetMethods())
+                if (x.GetName() == "InternalInvoke") { if (found != null) return null; found = new MethodNode(x); }
+            return found;
+        }
     }
 
     static bool IsPublic(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em && (em.Attributes & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public;
