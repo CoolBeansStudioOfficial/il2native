@@ -673,7 +673,7 @@ public sealed class ThreadEscape : IThreadFacts
                         cause = "field " + f + " of " + (tc == ThreadClass.Shared ? "shared " : "sendable ") + _sol.TokenType(tok) + " " + _sol.TokenName(tok);
                         var key = new MemKey(KeyKind.Field, f);
                         var fh = _sol.TokSlotHolds(tok, key, out var sh) ? sh : _sol.TokFieldHolds(f);
-                        if (f.FieldType.IsString && s_trace && f.GetName() == "_message" && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") != null) Trace("slot " + f + " of " + _sol.TokenName(tok) + ": " + (fh == null ? "TOP" : fh.Value.Items.Length + " tokens") + (ReferenceEquals(sh, null) ? "" : " (site)"));
+                        if (f.FieldType.IsString && s_trace && f.GetName() == "_message" && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") != null) Trace("slot " + f + " of " + _sol.TokenName(tok) + ": " + (fh == null ? "TOP" : fh.Value.Items.Length + " tokens") + (sh == null ? "" : " (site)"));
                         if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t);
                         SlotSet(fh, f.FieldType, tc, tc == ThreadClass.Shared && _handoff != null && _handoff.IsHandoff(tok, key), f);
                     }

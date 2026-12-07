@@ -887,6 +887,7 @@ internal sealed record PassEv(Node Call, MethodDesc[] Callees, int Param, Node A
 /// iterated to its fixed point; made once per held body in the solve and once per plan for a consumer.</summary>
 internal sealed class BodyFlow
 {
+    static readonly bool s_noAddressedVarStores = Environment.GetEnvironmentVariable("IL2WASM_NO_ADDRESSED_VAR_STORES") == "1";
     readonly OwnerFacts F;
     readonly ProgramSolution S;
     public readonly MethodDesc M;
@@ -1057,8 +1058,12 @@ internal sealed class BodyFlow
             }
             case Opc.VarLd:
             {
-                if (_addressedVars.Contains((int)n.I)) return Prov.Top;
-                var r = Prov.Detached;
+                // (an address-taken variable may hold what a callee wrote through its address, and what the body stored, the
+                // parameter it started as included: f555, RuntimeFieldInfo.SetValue's value after CheckValue(ref value) is the
+                // caller's object, so the key it was read from is shared by the store SetValueInternal makes.
+                // IL2WASM_NO_ADDRESSED_VAR_STORES=1: unknown alone)
+                if (_addressedVars.Contains((int)n.I) && s_noAddressedVarStores) return Prov.Top;
+                var r = _addressedVars.Contains((int)n.I) ? Prov.Top : Prov.Detached;
                 if (_varStores.TryGetValue((int)n.I, out var l)) foreach (var a in l) if (Tracked(a)) r = r.Join(P(a), S.Pool);
                 return r;
             }

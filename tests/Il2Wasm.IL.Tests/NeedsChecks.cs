@@ -106,7 +106,7 @@ static class NeedsChecks
         if (shapes != null) c.Eq("760 the program prints what .NET prints", EndToEnd.Run(shapes, "n760", false), ShapesOut);
 
         var (_, nc) = Compile(dir, "n761", Shapes, cm => { cm.DataflowCheck = null; cm.DataflowNoNeeds = true; });
-        c.True($"761 with no lowering needs declared the check finds the requests ({nc?.DataflowPrimaryMisses} by marked code or generated parts)", nc != null && nc.DataflowPrimaryMisses > 0);
+        c.True($"761 with no lowering needs declared the check finds the requests ({nc?.DataflowRequests} by marked code or generated parts, in any lowering: the engine resumes from some)", nc != null && nc.DataflowRequests > 0);
 
         var (cycle, cc) = Compile(dir, "n762", Cycle, cm => cm.DataflowCheck = "1");
         c.True($"762 the plan's helpers are roots after the solve: the engine resumed ({cc?.DataflowResumes}) and nothing was missed", cycle != null && cc!.DataflowResumes >= 1 && cc.DataflowMisses == 0);

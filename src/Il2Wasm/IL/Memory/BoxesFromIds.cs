@@ -53,7 +53,12 @@ public sealed partial class Solver
         t.IsValueType && !t.IsByRef && !t.IsPointer && !t.IsFunctionPointer && !t.IsNullable && t is DefType { IsByRefLike: false }
         && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
         // (__UniversalCanon, a value type the universal array makes reflectable, is a placeholder of shared code: no object is of it)
-        && !t.Context.IsCanonicalDefinitionType(t, CanonicalFormKind.Any);
+        && !t.Context.IsCanonicalDefinitionType(t, CanonicalFormKind.Any)
+        // (and a value type over it, a universal template (t483: List<__UniversalCanon>.Enumerator, a type object of shared code):
+        // it has no layout of its own, a box of one is of a made instance, a type of its own at run time.
+        // IL2WASM_NO_BOXID_UNIVERSAL_SKIP=1: not)
+        && (s_noBoxIdUniversalSkip || !t.IsCanonicalSubtype(CanonicalFormKind.Universal));
+    static readonly bool s_noBoxIdUniversalSkip = Environment.GetEnvironmentVariable("IL2WASM_NO_BOXID_UNIVERSAL_SKIP") == "1";
 
     void AddTypeObject(TypeDesc t)
     {

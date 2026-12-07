@@ -84,6 +84,9 @@ public sealed partial class IlCompiler
     public int DataflowResumes { get; private set; }
     public int DataflowMisses { get; private set; }
     public int DataflowPrimaryMisses { get; private set; }
+    /// <summary>After a Dataflow compile: the primary misses of every lowering, the ones the engine resumed from included (761).</summary>
+    public int DataflowRequests { get; private set; }
+    int _earlierPrimaryMisses;
     /// <summary>A test's switch (761): no lowering needs are declared, so the check must find the requests.</summary>
     public bool DataflowNoNeeds;
     /// <summary>After a Dataflow compile: the methods lowered as a trap because no receiver reaches them (NoReceiver).</summary>
@@ -401,9 +404,14 @@ public sealed partial class IlCompiler
         if (trace) Report("fixed point");
         // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
         var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(sameCompile: true) { ReadFrom = engineCache, HasPlugins = engineCache.HasPlugins, PluginConfig = engineCache.PluginConfig } : null;
+        _earlierPrimaryMisses = 0;
+        IlCompiler? earlier = null;
         for (int resume = 0; ; resume++)
         {
+            // (an earlier lowering's primary misses, which the engine resumed from: counted for DataflowRequests)
+            if (earlier != null) foreach (var m in earlier.FlowMisses) if (m.Primary) _earlierPrimaryMisses++;
             var c = FreshRound(1 + resume, true);
+            earlier = c;
             c.Facts.Cache = lowerCache;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
@@ -555,7 +563,7 @@ public sealed partial class IlCompiler
         foreach (var m in misses) shown.Add((m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Replace('\t', ' ').Replace('\n', ' '));
         var listed = new List<string>(misses.Count);
         foreach (var m in misses) listed.Add($"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}");
-        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowTraps = c.DataflowTraps;
+        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowRequests = _earlierPrimaryMisses + misses.Count; DataflowTraps = c.DataflowTraps;
         if (s_requireLog != null)
             lock (s_requireLogLock)
                 System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
