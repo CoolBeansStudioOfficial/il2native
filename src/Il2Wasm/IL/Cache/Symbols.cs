@@ -126,52 +126,13 @@ internal enum NoteKind : byte
     StableStatic,
     /// <summary>a: the RcStats record (IlCompiler.RcStats, measuring mode only).</summary>
     RcStats,
-    /// <summary>shift 4's CanonicalSpecs thread-statics (s_fatSigs, s_rdOwners, s_staticOwners, s_canonKnown), if they stay
-    /// per-thread: a: the key, b: which set (NoteFatSig / NoteRdOwner).</summary>
+    /// <summary>shift 4's canon sets (CanonicalSpecs.NoteCanon, work/shift-4-dict 79ed69f): a: the key, i: the set (0 Known,
+    /// 1 FatSigs, 2 RdOwners, 3 StaticOwners); replayed through IlCompiler.ApplyCanonNote.</summary>
     CanonSpec,
+    /// <summary>A recorded side effect (SHIFT-1.md 4.2): an ldstr text the intern table emits (impl-3-tokens' IlLiteral,
+    /// Lower/InternTable.cs). a: the string. A plain set addition, replayed in queue order.</summary>
+    IlLiteral,
 }
 
 internal readonly record struct SymbolKey(SymbolKind Kind, TypeDesc? Type, MethodDesc? Method, string? Extra);
 
-/// <summary>A method's requests in order, for the lowering cache (replayed on a hit) and for parallel lowering (applied at
-/// the wave's end in queue order). Piece 3 implements it; the contract piece 5's waves rely on:
-/// <list type="bullet">
-/// <item>buffer false: every request goes to <c>inner</c> at once and is also recorded (the cache's log).</item>
-/// <item>buffer true: nothing reaches <c>inner</c>; a function request returns a stand-in WasmFunction per distinct key, a
-/// number request a stand-in (TypeId: a negative id; Position/InlineScope: a negative number; TableSlot: a negative
-/// slot), an address request a stand-in IAddress; OwnFunction returns its real, not yet added, function.</item>
-/// <item><see cref="ApplyTo"/>: replays the requests and notes to the target in the order they were made (making what
-/// is missing, as the serial loop would have at that point), and remembers each stand-in's answer.</item>
-/// <item><see cref="Patch"/>: rewrites a function the method's lowering filled (its own, and its OwnFunctions): each
-/// Instr.Ref stand-in to the real object, TypeIdRef of a stand-in id to the real id, Instr.Pos/Inl stand-ins, table slot
-/// immediates.</item>
-/// <item>Patch throws on a stand-in it cannot resolve, and on a negative TypeIdRef, table-slot immediate, Pos or Inl that is
-/// no stand-in of this log: a missed route is a failed compile, never a wrong module.</item>
-/// </list></summary>
-internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols
-{
-    readonly ISymbols _inner = inner;
-    readonly bool _buffer = buffer;
-    public MethodDesc? At => _inner.At;
-    public void ApplyTo(ISymbols target) => throw new NotImplementedException("piece 3");
-    public void Patch(WasmFunction f) => throw new NotImplementedException("piece 3");
-    public WasmFunction Function(MethodDesc m) => _inner.Function(m);
-    public WasmFunction Variant(MethodDesc m, Il2Wasm.IL.Memory.Variant v) => _inner.Variant(m, v);
-    public WasmFunction Dispatch(MethodDesc slot) => _inner.Dispatch(slot);
-    public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => _inner.GuardFallback(slot, tested);
-    public WasmFunction Generated(SymbolKey key) => _inner.Generated(key);
-    public WasmFunction OwnFunction(string name, FuncType type) => _inner.OwnFunction(name, type);
-    public int TypeId(TypeDesc t) => _inner.TypeId(t);
-    public void Constructed(TypeDesc t) => _inner.Constructed(t);
-    public IAddress Literal(string s) => _inner.Literal(s);
-    public IAddress StaticAddress(TypeDesc owner, int block) => _inner.StaticAddress(owner, block);
-    public IAddress? Data(SymbolKey key) => _inner.Data(key);
-    public WasmGlobal Global(SymbolKey key) => _inner.Global(key);
-    public int TableSlot(WasmFunction f) => _inner.TableSlot(f);
-    public IAddress LinkSite(string description) => _inner.LinkSite(description);
-    public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses) => _inner.EhSite(clauses);
-    public int Position(MethodDesc m, int ilOffset) => _inner.Position(m, ilOffset);
-    public int InlineScope(Il2Wasm.IL.Ir.InlineFrame? frame, MethodDesc bodyMethod) => _inner.InlineScope(frame, bodyMethod);
-    public void Note(NoteKind kind, object? a = null, object? b = null, int i = 0) => _inner.Note(kind, a, b, i);
-    public void Warn(string id, string message, MethodDesc? at, int ilOffset) => _inner.Warn(id, message, at, ilOffset);
-}
