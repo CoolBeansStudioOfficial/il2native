@@ -86,7 +86,7 @@ public static class IntrinsicSignatures
             + "Rt.CopySign Rt.SqrtF Rt.FloorF Rt.CeilingF Rt.TruncateF Rt.RoundEvenF Rt.AbsF Rt.MinF Rt.MaxF "
             + "Rt.I32Clz Rt.I32Ctz Rt.I32Popcnt Rt.I64Clz Rt.I64Ctz Rt.I64Popcnt Rt.I32Rotl Rt.I32Rotr Rt.I64Rotl Rt.I64Rotr"),
         // addresses, reinterpretation, type ids, layout constants (Rt.Take/Borrow: the address as T; Borrow retains)
-        (Pure, "Rt.AddressOf Rt.NullRef Rt.Take Rt.Borrow Rt.TypeId Rt.TypeIdOf Rt.MarkConstructed Rt.HeapBase Rt.StaticsEnd Rt.TypeName Rt.TypeNameById "
+        (Pure, "Rt.AddressOf Rt.NullRef Rt.Take Rt.Borrow Rt.TypeId Rt.TypeIdOf Rt.MarkConstructed Rt.HeapBase Rt.StaticsEnd Rt.PreallocatedTypes Rt.TypeName Rt.TypeNameById "
             + "Rt.IsInstanceOf Rt.SizeOf Rt.IsReference Rt.ContainsReferences Rt.BoxDataOffset Rt.PlaceLockWord Rt.ArenaIsSlot Rt.SccOf Rt.GroupLocalType "
             + "Rt.ArenaFinType Rt.ArenaSlots Rt.ArrayRankAt Rt.ArrayElementSizeAt Rt.TlsBase Rt.TlsSize Rt.ThreadId Rt.DelegateArity "
             + "Rt.DelegateMethodEntry Rt.FrameMethods Rt.ThrowSites Rt.WeakAny"),

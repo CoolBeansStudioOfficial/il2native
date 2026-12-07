@@ -164,7 +164,7 @@ static class EndToEnd
     public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false) => CompileOnFramework(dir, name, source, countObjects, out _);
 
     /// <summary>The same, with the module's types by header id and the program's own module (for the leak check).</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Wasm.IL.Memory.ThreadEscape? Escape) info)
+    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Wasm.IL.Memory.ThreadEscape? Escape, IReadOnlyDictionary<Internal.TypeSystem.MethodDesc, bool> TypeOfCalls) info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
@@ -194,7 +194,7 @@ static class EndToEnd
         try { bytes = Dump("fw." + name, comp.Compile(entry)); }
         finally { if (stress) Environment.SetEnvironmentVariable("IL2WASM_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Wasm.IL.Ir.Constants.MemStats = oldMemStats; }
         if (Environment.GetEnvironmentVariable("IL2WASM_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
-        info = (comp.FinalTypes, module, comp.FinalEscape);
+        info = (comp.FinalTypes, module, comp.FinalEscape, comp.FinalTypeOfCalls);
         comp.CopyNativeLibraries(Build.Dir); // (a framework library's native side module, beside the module the host runs: libSystem.IO.Compression.Native's Brotli)
         return bytes;
     }
@@ -428,6 +428,17 @@ static class EndToEnd
                         var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
                         bool wantNone = Il2Wasm.IL.Memory.ImmortalInstances.CountsOn || !Il2Wasm.IL.Memory.ImmortalInstances.AnyOn, some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
                         c.True($"{name}: {mn} has {(wantNone ? "no" : "some")} count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && some != wantNone);
+                    }
+                // ("// typeof-no-call: Program.Main, ...": methods of any module's types, by namespace (if any), type and name, every overload, whose
+                // lowering made no typeof a call of Type.FromId: each typeof is its type's preallocated object, Lower/RtPrealloc.cs, E4b; with
+                // IL2WASM_NO_RT_PREALLOC=1 one of them is, which shows the check sees them; the method must have a typeof)
+                foreach (var tl in lines.Where(l => l.StartsWith("// typeof-no-call: ")))
+                    foreach (var mn in tl[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        static string Full(Internal.TypeSystem.MethodDesc m) => m.OwningType is Internal.TypeSystem.MetadataType ot ? (ot.GetNamespace().Length > 0 ? ot.GetNamespace() + "." : "") + ot.GetName() + "." + m.GetName() : "";
+                        var ms = info.TypeOfCalls.Keys.Where(m => Full(m) == mn).ToList();
+                        bool wantNone = Environment.GetEnvironmentVariable("IL2WASM_NO_RT_PREALLOC") != "1", some = ms.Any(m => info.TypeOfCalls[m]);
+                        c.True($"{name}: {mn} makes {(wantNone ? "no" : "some")} typeof a call of Type.FromId (lowering says {(ms.Count == 0 ? "no such method with a typeof" : some ? "some" : "none")})", ms.Count > 0 && some != wantNone);
                     }
                 // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
                 // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late

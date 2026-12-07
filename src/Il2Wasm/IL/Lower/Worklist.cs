@@ -374,7 +374,7 @@ public sealed partial class IlCompiler
         last._solver?.CheckEncodable();
         var bytes = last.Emit(main!);
         Diagnostics.AddRange(last.Diagnostics);
-        FinalTypes = last.FinalTypeMap(); FinalEscape = last._escape; SourceMap = last.SourceMap;
+        FinalTypes = last.FinalTypeMap(); FinalEscape = last._escape; FinalTypeOfCalls = last._typeOfCalls; SourceMap = last.SourceMap;
         return bytes;
     }
 

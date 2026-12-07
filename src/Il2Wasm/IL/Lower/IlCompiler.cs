@@ -90,6 +90,8 @@ public sealed partial class IlCompiler
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
     /// <summary>The last round's thread escape (the tests ask which types may be shared); null when unsolved.</summary>
     public Il2Wasm.IL.Memory.ThreadEscape? FinalEscape { get; private set; }
+    /// <summary>The last round's methods whose lowering has a typeof, and whether one is a call of Type.FromId (RtPrealloc.cs; the tests' "// typeof-no-call:").</summary>
+    public IReadOnlyDictionary<MethodDesc, bool> FinalTypeOfCalls { get; private set; } = new Dictionary<MethodDesc, bool>();
     /// <summary>Keep the last round's thread escape for FinalEscape (it holds the round's solution until the compiler goes).</summary>
     public bool KeepEscape;
     Il2Wasm.IL.Memory.ThreadEscape? _escape;
@@ -206,7 +208,7 @@ public sealed partial class IlCompiler
         var only = Reach(entry);
         _solver?.CheckEncodable();
         var one = Emit(only);
-        FinalTypes = FinalTypeMap(); FinalEscape = _escape;
+        FinalTypes = FinalTypeMap(); FinalEscape = _escape; FinalTypeOfCalls = _typeOfCalls;
         return one;
     }
 
@@ -311,7 +313,7 @@ public sealed partial class IlCompiler
         c._solver?.CheckEncodable();
         var bytes = c.Emit(c._main);
         Diagnostics.AddRange(c.Diagnostics);
-        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
+        FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; FinalTypeOfCalls = c._typeOfCalls; SourceMap = c.SourceMap;
         return bytes;
     }
 
@@ -404,7 +406,7 @@ public sealed partial class IlCompiler
         Diagnostics.AddRange(last.Diagnostics);
         FinalTypes = last.FinalTypeMap();
         SourceMap = last.SourceMap;
-        FinalEscape = last._escape;
+        FinalEscape = last._escape; FinalTypeOfCalls = last._typeOfCalls;
         return bytes;
     }
 
@@ -1585,6 +1587,7 @@ public sealed partial class IlCompiler
             case "DynTypes.ExactTypeId": e.Call(Rt.NonNull); e.Call(ExactTidFn); break;
             case "Rt.TypeIdOf": Reflectable(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             case "Rt.HeapBase": e.I32Addr(new LateAddr(() => _heapBase)); break;
+            case "Rt.PreallocatedTypes": e.I32Addr(RtTableAddress); break;
             case "Rt.StaticsEnd": e.I32Addr(new LateAddr(() => _staticsEnd)); break;
             case "Rt.Unreachable": e.Op(WOp.Unreachable); break;
             case "Mem.RefI32": break;
@@ -2076,6 +2079,7 @@ public sealed partial class IlCompiler
         // the preinitialized objects and statics (Preinit/Emit.cs), then the blobs (field data, type tables), then their
         // addresses patched in
         BuildPreinitData();
+        BuildRtEntries(); // (typeof's type objects, RtPrealloc.cs)
         foreach (var b in _blobs)
         {
             Align(Math.Max(1, b.Align));

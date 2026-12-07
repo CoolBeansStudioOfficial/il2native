@@ -77,7 +77,7 @@ public sealed partial class IlCompiler
             var again = NewRestart(false);
             var bytes = again.Compile(entry);
             Diagnostics.AddRange(again.Diagnostics);
-            FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
+            FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; FinalTypeOfCalls = again.FinalTypeOfCalls; SourceMap = again.SourceMap;
             return bytes;
         }
         catch (GenerationsSeen seen) when (!_keepGenerations)
@@ -184,7 +184,7 @@ public sealed partial class IlCompiler
                 var again = NewRestart(true);
                 var bytes = again.Compile(entry);
                 Diagnostics.AddRange(again.Diagnostics);
-                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; FinalTypeOfCalls = again.FinalTypeOfCalls; SourceMap = again.SourceMap;
                 return bytes;
             }
             finally { Ir.Constants.Threads = false; }
