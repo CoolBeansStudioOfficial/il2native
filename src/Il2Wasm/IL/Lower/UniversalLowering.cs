@@ -118,6 +118,8 @@ public sealed partial class IlCompiler
         foreach (var f in ((MetadataType)t.GetTypeDefinition()).GetFields())
             if (!f.IsStatic || (!f.IsLiteral && !f.HasRva && !f.IsThreadStatic)) NoteFieldType(f.FieldType);
         if (UnivStatics(t).Count > 0) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress"));
+        // (the made vectors of value types its code or its fields' types make: Lower/UniversalArrays.cs)
+        RequestUnivArray(); UnivArraysOfMadeValues();
     }
 
     static readonly WellKnownType[] s_primitives =
@@ -651,16 +653,19 @@ sealed partial class FunctionLowering
     internal bool UniversalBodySkipped => _univTrapped;
 
     /// <summary>The gate (lead 215326): a universal template's body is lowered only if universal lowering handles every node of it. The first
-    /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. An array of a universal element (its element's
-    /// access, address or creation: D2 step 2, Boundary/DynArrays.cs) is the case refused today.</summary>
+    /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. A vector of the universal type itself (its
+    /// element's access, address or creation) is made by D2 step 2 (Lower/UniversalArrays.cs, Boundary/DynArrays.cs) unless
+    /// IL2WASM_NO_UNIVERSAL_ARRAYS is set; an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
     string? UniversalRefusal(TypeDesc u)
     {
-        static bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType);
+        bool made = !IlCompiler.s_noUnivArrays;
+        bool Made(TypeDesc? e) => made && e == u;
+        bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType) && !(at.IsSzArray && Made(at.ElementType));
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
                 switch (n.Op)
                 {
-                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt):
+                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt) && !Made(xt):
                         return "an element of an array of a type argument (universal arrays are not made yet)";
                     case Opc.NewArr when UnivArray(n.Type):
                         return "a new array of a type argument (universal arrays are not made yet)";

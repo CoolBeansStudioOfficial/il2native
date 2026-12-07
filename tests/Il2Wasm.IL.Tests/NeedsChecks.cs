@@ -1,0 +1,153 @@
+using Il2Wasm.IL.Lower;
+using Il2Wasm.IL.Types;
+
+namespace Il2Wasm.IL.Tests;
+
+/// <summary>Lowering's dependencies declared to the whole-program fixed point (docs/design/SHIFT-6.md 2.4, 2.5, 6.2; piece
+/// needs, tests 760-769), on programs compiled against the framework with IL2WASM_DATAFLOW's engine and its check:
+/// <list type="bullet">
+/// <item>760: a program whose lowering asks for every kind of helper the IR's shape picks (bounds, divide, overflow, casts,
+/// allocation, typeof, a static constructor's check, a P/Invoke's server, string from a span, an exception thrown and caught)
+/// compiles with the check as a hard error (no request outside the fixed point) and prints what .NET prints;</item>
+/// <item>761: with no lowering needs declared, the same program's requests are found by the check (the check is not empty);</item>
+/// <item>762: a program whose memory plan needs the cycle groups' runtime: the plan's helpers are roots after the solve and the
+/// engine resumes (2.5); no miss, and the output is .NET's;</item>
+/// <item>763: a callee that never returns: its return is Top at the fixed point and lowering reads it as the engine did, so a
+/// branch on the returned value is decided by neither, and the code it guards is neither marked nor lowered;</item>
+/// <item>764: f794 (DynamicallyAccessedMembers places) lowered from the fixed point: reflection's sources are the engine's, so
+/// what reflection asks of a type and writes into a field is in the facts lowering reads, and the output is .NET's;</item>
+/// <item>765: a delegate's Invoke has a Bottom return: a method that returns null or what the delegate returns is not folded
+/// to null (MethodBaseInvoker.InvokeWithNoArgs, under 764).</item>
+/// </list></summary>
+static class NeedsChecks
+{
+    const string Shapes = """
+        using System;
+        using System.Runtime.CompilerServices;
+        static class Holder { public static readonly int[] Table = MakeTable(); static int[] MakeTable() { var t = new int[4]; for (int i = 0; i < 4; i++) t[i] = i * i; return t; } }
+        static class P
+        {
+            [MethodImpl(MethodImplOptions.NoInlining)] static int Div(int a, int b) => a / b;
+            [MethodImpl(MethodImplOptions.NoInlining)] static int Add(int a, int b) => checked(a + b);
+            [MethodImpl(MethodImplOptions.NoInlining)] static object Pick(int i) => i == 0 ? "text" : (object)i;
+            [MethodImpl(MethodImplOptions.NoInlining)] static int At(int[] a, int i) => a[i];
+            static void Main(string[] args)
+            {
+                int n = args.Length + 7;
+                Console.WriteLine(Div(n, 2));
+                try { Console.WriteLine(Div(n, args.Length)); } catch (DivideByZeroException e) { Console.WriteLine(e.GetType().Name); }
+                try { Console.WriteLine(Add(int.MaxValue, n)); } catch (OverflowException e) { Console.WriteLine(e.GetType().Name); }
+                try { Console.WriteLine((string)Pick(1)); } catch (InvalidCastException e) { Console.WriteLine(e.GetType().Name); }
+                try { Console.WriteLine(At(new int[n], n)); } catch (IndexOutOfRangeException e) { Console.WriteLine(e.GetType().Name); }
+                Console.WriteLine(Holder.Table[3]);
+                Console.WriteLine(typeof(P).Name);
+                var chars = new char[] { 'a', 'b', 'c' };
+                Console.WriteLine(new ReadOnlySpan<char>(chars).ToString());
+                object boxed = chars[1];
+                Console.WriteLine(boxed);
+                string? s = args.Length > 5 ? "x" : null;
+                try { Console.WriteLine(s!.Length); } catch (NullReferenceException e) { Console.WriteLine(e.GetType().Name); }
+            }
+        }
+        """;
+    const string ShapesOut = "3\nDivideByZeroException\nOverflowException\nInvalidCastException\nIndexOutOfRangeException\n9\nP\nabc\nb\nNullReferenceException\n";
+
+    const string Cycle = """
+        using System;
+        sealed class Node { public Node? Next; public int V; }
+        static class P
+        {
+            static void Main()
+            {
+                int sum = 0;
+                for (int i = 0; i < 10; i++) { var a = new Node { V = i }; var b = new Node { V = 1, Next = a }; a.Next = b; sum += a.Next.V + b.Next!.V; }
+                Console.WriteLine(sum);
+            }
+        }
+        """;
+
+    const string Never = """
+        using System;
+        using System.Runtime.CompilerServices;
+        static class P
+        {
+            [MethodImpl(MethodImplOptions.NoInlining)] static int Fail(string s) => throw new InvalidOperationException(s);
+            [MethodImpl(MethodImplOptions.NoInlining)] static string OnlyAfterFail(int v) => "never " + v;
+            [MethodImpl(MethodImplOptions.NoInlining)] static void Run() { if (Fail("stop") == 1) Console.WriteLine(OnlyAfterFail(1)); }
+            static void Main()
+            {
+                try { Run(); }
+                catch (InvalidOperationException e) { Console.WriteLine(e.Message); }
+            }
+        }
+        """;
+
+    const string DelegateReturn = """
+        using System;
+        using System.Runtime.CompilerServices;
+        static class P
+        {
+            static Func<object?> F = () => "made";
+            [MethodImpl(MethodImplOptions.NoInlining)] static object? Call(int n) { if (n > 5) return null; return F(); }
+            static void Main(string[] args) { Console.WriteLine(Call(args.Length) ?? "null"); }
+        }
+        """;
+
+    const string DamOut = "parameter: A1,B1 | A2,S2\nfield: A3=3,B3=three\ngeneric: Hello,Twice,get_Secret hello from G1 42\nwritten: five nine\nvalue: 2 22\n";
+
+    public static void Run(Checks c)
+    {
+        c.Section("lowering's dependencies declared to the dataflow engine");
+        var dir = RuntimePrograms.Dir();
+        if (dir == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
+
+        var (shapes, sc) = Compile(dir, "n760", Shapes, cm => cm.DataflowCheck = "1");
+        c.True($"760 every helper the IR's shape asks for is declared ({sc?.DataflowPrimaryMisses} misses)", shapes != null && sc!.DataflowMisses == 0);
+        if (shapes != null) c.Eq("760 the program prints what .NET prints", EndToEnd.Run(shapes, "n760", false), ShapesOut);
+
+        var (_, nc) = Compile(dir, "n761", Shapes, cm => { cm.DataflowCheck = null; cm.DataflowNoNeeds = true; });
+        c.True($"761 with no lowering needs declared the check finds the requests ({nc?.DataflowPrimaryMisses} by marked code or generated parts)", nc != null && nc.DataflowPrimaryMisses > 0);
+
+        var (cycle, cc) = Compile(dir, "n762", Cycle, cm => cm.DataflowCheck = "1");
+        c.True($"762 the plan's helpers are roots after the solve: the engine resumed ({cc?.DataflowResumes}) and nothing was missed", cycle != null && cc!.DataflowResumes >= 1 && cc.DataflowMisses == 0);
+        if (cycle != null) c.Eq("762 the program prints what .NET prints", EndToEnd.Run(cycle, "n762", false), "55\n");
+
+        var list = Path.Combine(Build.Dir, "n763.funcs");
+        var old = Environment.GetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS");
+        Environment.SetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS", list);
+        byte[]? never;
+        try { (never, _) = Compile(dir, "n763", Never, cm => cm.DataflowCheck = "1"); }
+        finally { Environment.SetEnvironmentVariable("IL2WASM_IL_LIST_FUNCS", old); }
+        var funcs = File.Exists(list) ? File.ReadAllText(list) : "";
+        var mine = string.Join(", ", funcs.Split('\n').Where(l => l.Contains("[n763]")).Select(l => l.Trim()));
+        c.True($"763 a callee that never returns: the code a branch on its return guards is not lowered ({mine})", never != null && funcs.Contains("P.Fail(") && !funcs.Contains("OnlyAfterFail"));
+        if (never != null) c.Eq("763 the program prints what .NET prints", EndToEnd.Run(never, "n763", false), "stop\n");
+
+        var (dam, _) = Compile(dir, "n764", File.ReadAllText(Build.Here("FrameworkPrograms/f794_dam_places.cs")), cm => { });
+        c.True("764 f794 lowered from the fixed point compiles", dam != null);
+        if (dam != null) c.Eq("764 f794 lowered from the fixed point prints what .NET prints", EndToEnd.Run(dam, "n764", false), DamOut);
+
+        var (del, _) = Compile(dir, "n765", DelegateReturn, cm => cm.DataflowCheck = "1");
+        c.True("765 a method returning null or a delegate's return compiles with the check", del != null);
+        if (del != null) c.Eq("765 the delegate's return is not folded to null", EndToEnd.Run(del, "n765", false), "made\n");
+    }
+
+    /// <summary>A program compiled against the framework with the dataflow engine (null: the compile failed, its error printed).</summary>
+    static (byte[]? Wasm, IlCompiler? Compiler) Compile(string dir, string name, string source, Action<IlCompiler> set)
+    {
+        try
+        {
+            var refs = Directory.GetFiles(dir, "*.dll");
+            var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
+            var ctx = new IlContext();
+            ctx.AddAssemblies(refs.Append(dll));
+            ctx.SetCoreLib();
+            var entry = ctx.Load(name).EntryPoint!;
+            var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked, Dataflow = true };
+            if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
+            set(comp);
+            return (comp.Compile(entry), comp);
+        }
+        catch (Exception e) { Console.WriteLine("   " + name + ": " + e.Message.Split('\n').Take(12).Aggregate((a, b) => a + "\n   " + b)); return (null, null); }
+    }
+}

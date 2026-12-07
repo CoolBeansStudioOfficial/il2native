@@ -23,6 +23,10 @@ public sealed class ImportCache
     readonly Dictionary<MethodDesc, Entry> _entries = new();
     public int Hits, Misses;
 
+    /// <summary>A cache this one reads but never writes (CompileDataflow: lowering's own cache over the engine's, so that an import
+    /// lowering made, under its view of the final facts, is never an answer the engine takes when it resumes).</summary>
+    public ImportCache? ReadFrom;
+
     internal void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary)
     {
         // (one copy of each answer: a slot's implementations as text can be long, and many imports read the same)
@@ -42,10 +46,16 @@ public sealed class ImportCache
     /// <summary>The kept import, when the facts answer every read it made as before.</summary>
     internal (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary)? Hit(MethodDesc m, RoundFacts facts)
     {
-        if (!_entries.TryGetValue(m, out var e)) { Misses++; return null; }
+        var kept = Kept(m, facts) ?? ReadFrom?.Kept(m, facts);
+        if (kept == null) Misses++; else Hits++;
+        return kept;
+    }
+
+    (ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary)? Kept(MethodDesc m, RoundFacts facts)
+    {
+        if (!_entries.TryGetValue(m, out var e)) return null;
         foreach (var (kind, key, index, answer) in e.Reads)
-            if (facts.Answer(kind, key, index) != answer) { Misses++; return null; }
-        Hits++;
+            if (facts.Answer(kind, key, index) != answer) return null;
         return (e.Facts, e.Summary);
     }
 }

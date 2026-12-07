@@ -70,18 +70,21 @@ public sealed partial class IlCompiler : IReachHost
 
     bool IReachHost.LoweredInline(MethodDesc m)
     {
-        if (_inline.TryGetValue(m, out bool r)) return r;
-        return _inline[m] = LoweredInline(m);
+        // (called by imports on several threads at once, shift 1 piece 5: the answer is a function of m)
+        return _inline.GetOrAdd(m, LoweredInline);
     }
 
-    readonly Dictionary<MethodDesc, bool> _inline = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _inline = new();
 
     bool LoweredInline(MethodDesc m)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return false;
         if (em.HasCustomAttribute("Il2Wasm.Runtime", "IntrinsicAttribute")) return true;
         if (m.OwningType is not MetadataType ot || ot.Module != _ctx.SystemModule) return false;
-        if (IsUpstreamIntrinsic(m)) return true;
+        // (the engine's host: Interlocked's Exchange and CompareExchange are expanded only for byte and ushort (TryUpstreamIntrinsic);
+        // the other overloads are functions, whose bodies the engine must see. The rounds keep their rule: Dependencies.cs)
+        if (IsUpstreamIntrinsic(m)) return !_flowHost || !(ot.GetName() == "Interlocked" && m.GetName() is "Exchange" or "CompareExchange")
+            || m.Signature[1].Category is TypeFlags.Byte or TypeFlags.UInt16;
         // (Activation.cs's RuntimeType cases)
         return ot.GetName() == "RuntimeType" && ot.GetNamespace() == "System" && m.GetName() is "CreateInstanceOfT" or "CreateInstanceMono" or "CallDefaultStructConstructor";
     }

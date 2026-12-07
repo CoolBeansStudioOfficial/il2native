@@ -24,23 +24,26 @@ goals, so it is not chased directly: no piece exists only to move proof 3's numb
 self-hosted compiler stays a correctness check (SPEC 13: same output as the .NET build), so the self-host hang is fixed
 first.
 
-**Code-only until final QC (owner, 2026-12-06 20:15).** Shifts 1-6 are finished code-only: fast and fixable beats slow
-steps. Shift 7 is not a shift: it is part of final QC (phase G). Until phase G, this replaces section 5, AGENTS.md
-section 3's "verify in your container" and every "PIECE DONE measurements" and "VERIFY shards" step in this file:
+**Code first, no tests, until the shifts are done (owner, 2026-12-06 20:15, tightened 2026-12-07 00:35).** Every
+shift (1-6) is written code-only, with no tests at all: waiting hours for verification between shifts is what slowed
+the whole flow. Shift 7 is not a shift: it is part of final QC (phase G). The order is:
 
-1. **A piece is done when** it builds, its own tests pass (the range it owns or adds, shipped mode), and its design
-   lead approves the code. No full suites, no VERIFY shards, no bench-ab, frames-ab, threads-ab or byte lists.
-2. **What stays:** behaviour identical to .NET; no GC; RC at compile time; patch by pattern; determinism; an
-   `IL2WASM_NO_*` switch for each new transformation (it is what makes a later failure cheap to find); the design
-   review; tests for the piece's new cases.
-3. **Merging:** the integrator merges approved pieces to main as they come, in batches, with only a build and the
-   pieces' own tests. Main's GitHub runs (ci.yml: every suite in both modes; selfhost.yml; bench.yml) are the
-   verification. A failure there is a fix item for the piece's author (fix forward, no revert), and it does not stop
-   other pieces from landing.
-4. **Open VERIFY shards are cancelled.** A suite already running may finish if it has under 20 minutes left. Known
-   failures go into docs/STATUS.md's open items, with the merge that brought them.
-5. **Phase G (final QC)** runs the full verification and the gates skipped here (bench, frames, threads, proof
-   measurements, 2.8's gate), fixes every failure, and only then does shift 7's product work.
+1. **All shifts, code only.** A piece is done when it builds and its design lead approves the code. Nobody runs a
+   test, a suite, a self-compile, a benchmark or a measurement, and nobody writes new test programs. A bug someone
+   already knows of gets one line in docs/STATUS.md's open items (the repro in words), not a test.
+2. **Then the remaining spec work** the shifts make possible (size, speed, threads, memory: SPEC 1's goals), code
+   first in the same way.
+3. **Then testing**, which by then is fast (shift 1's caching and parallelism), and the introduced bugs are found
+   and fixed in one pass.
+4. **Then final QC (phase G):** every suite case passes on main, both modes; the gates skipped here (bench, frames,
+   threads, proof measurements, 2.8's gate); then shift 7's product work.
+
+Until step 3 this replaces section 5, AGENTS.md section 3's "verify in your container", and every test, PIECE DONE
+measurement and VERIFY step in this file. What stays: behaviour identical to .NET (as designed and reviewed); no GC;
+RC at compile time; patch by pattern; determinism; an `IL2WASM_NO_*` switch for each new transformation (it makes a
+later failure cheap to find); the design review; no new LINQ in src/Il2Wasm/IL (a build-time rule until E6). The
+integrator merges approved pieces as they come, with a build only, and doesn't wait on or report main's GitHub runs;
+their failures are collected for step 3.
 
 Phases overlap: a session with no piece in the active phases takes the next phase's first unclaimed piece. Up to three
 phases may be active at once (from 2026-12-06 18:50: B, C and D).

@@ -150,6 +150,9 @@ public sealed class MethodSummary
     public readonly List<(TypeDesc Delegate, MethodDesc Target, int Node, int TargetNode, TypeDesc? TargetType)> Delegates = [];
     /// <summary>The delegate types whose Invoke the body calls.</summary>
     public readonly List<TypeDesc> DelegateInvokes = [];
+    /// <summary>The calls a fact-guarded rule of the import replaced by its helper (the engine's MethodSource, FactGuarded):
+    /// their returns are Bottom, so that the call that comes back when the guard fails is not one whose return is still Top.</summary>
+    public readonly List<MethodDesc> ReplacedCalls = [];
     /// <summary>The body calls through a function pointer (calli).</summary>
     public bool CallsIndirect;
 
@@ -318,8 +321,11 @@ public sealed class MethodSummary
     void Edges(Body body, IReachHost host)
     {
         var owner = body.Method.OwningType;
+        bool throwSite = false, rethrowSite = false, implicitSite = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
+            {
+                if (!implicitSite && !CannotThrowByItself(n.Op)) implicitSite = true;
                 switch (n.Op)
                 {
                     case Opc.Call when n.X is MethodDesc m:
@@ -431,7 +437,7 @@ public sealed class MethodSummary
                         WildStores = true;
                         break;
                     case Opc.Throw: case Opc.Rethrow:
-                        MayThrow = true;
+                        MayThrow = true; if (n.Op == Opc.Throw) throwSite = true; else rethrowSite = true;
                         break;
                     case Opc.Ret:
                         MayReturn = true;
@@ -440,7 +446,54 @@ public sealed class MethodSummary
                         MayThrow = true;
                         break;
                 }
+            }
+        // (a throw is a call lowering adds, and so its effects are the method's, as a call's (backlog 162817, t804):
+        // - a throw: Rt.OnThrow (FunctionLowering's ThrowHook), and through it the program's FirstChanceException handlers when it can add
+        //   one (FirstChanceWanted folds);
+        // - a rethrow: Rt.RaiseFirstChance, only when lowering emits it (Ir.Constants.FirstChance); its first pass runs filters, whose
+        //   code is the methods' own (FilterMods for the frames up the stack);
+        // - a node that may throw by itself: the throw helpers lowering may call for it, every ThrowHelpers entry of LoweringCalls, each of
+        //   which throws through Rt.OnThrow. Coarse on purpose (design-lead-3 231208): every node but a local, a constant, a move or
+        //   control flow (CannotThrowByItself), not the opcodes that set MayThrow, which miss a division (DivideByZero), checked
+        //   arithmetic (Overflow), a null receiver (NullReference), an allocation (OutOfMemory) and a class constructor check
+        //   (TypeInitFailed); no list to keep in step with lowering's requesters (t809).
+        // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
+        // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
+        // OnThrow's own writes (class 1) are backlog A, with t805 and t808 as tests. design-lead-3 224417.
+        // IL2WASM_NO_THROW_EDGES=1: none, as before)
+        if (!NoThrowEdges && Ir.Constants.FirstChance && (throwSite || rethrowSite || implicitSite))
+        {
+            var te = ThrowEdgesOf(body.Method.Context);
+            if (throwSite && te.OnThrow != null) Calls.Add(te.OnThrow);
+            if (rethrowSite && te.RaiseFirstChance != null) Calls.Add(te.RaiseFirstChance);
+            if (implicitSite) foreach (var h in te.Helpers) Calls.Add(h);
+        }
     }
+
+    /// <summary>A node whose lowering can request no throw helper: a local, a constant, a move, a branch or a return
+    /// (Summary.Edges' implicit throw sites are every other node).</summary>
+    static bool CannotThrowByItself(Opc op) => op is Opc.Const or Opc.Arg or Opc.Phi or Opc.LdNull or Opc.VarLd or Opc.VarSt or Opc.LocA
+        or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Ret or Opc.Leave or Opc.EndFinally or Opc.EndFilter or Opc.Throw or Opc.Rethrow;
+
+    public static readonly bool NoThrowEdges = Environment.GetEnvironmentVariable("IL2WASM_NO_THROW_EDGES") == "1";
+    /// <summary>The methods a throw's lowering calls (Summary.Edges' throw edges), per type system context.</summary>
+    internal sealed record ThrowEdges(MethodDesc? OnThrow, MethodDesc? RaiseFirstChance, List<MethodDesc> Helpers);
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, ThrowEdges> s_throwEdges = new();
+    internal static ThrowEdges ThrowEdgesOf(TypeSystemContext ctx) => s_throwEdges.GetValue(ctx, static c =>
+    {
+        var sys = c.SystemModule;
+        var rt = sys.GetType("Il2Wasm.Runtime"u8, "Rt"u8, throwIfNotFound: false) as MetadataType;
+        var helpers = new List<MethodDesc>();
+        // (read from LoweringCalls, so a helper added there joins by itself: the entries of a type named ThrowHelpers or ThrowHelper, every overload)
+        foreach (var (ns, type, name) in LoweringCalls.All)
+        {
+            if (type is not ("ThrowHelpers" or "ThrowHelper")) continue;
+            if (sys.GetType(System.Text.Encoding.UTF8.GetBytes(ns), System.Text.Encoding.UTF8.GetBytes(type), throwIfNotFound: false) is not MetadataType ht) continue;
+            foreach (var m in ht.GetMethods()) if (m.GetName() == name && !m.HasInstantiation) helpers.Add(m);
+        }
+        helpers.Sort(static (a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
+        return new ThrowEdges(rt?.GetMethod("OnThrow"u8, null), rt?.GetMethod("RaiseFirstChance"u8, null), helpers);
+    });
 
     /// <summary>The default constructor Generics.New or NewOfNullableArg calls (the type named by its literal over the
     /// call's type arguments, as IlCompiler's lowering makes it), or null (no literal, no such type or constructor).</summary>

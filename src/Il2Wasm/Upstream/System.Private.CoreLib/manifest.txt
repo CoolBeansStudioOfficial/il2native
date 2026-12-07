@@ -45,7 +45,6 @@ edit	src/libraries/System.Private.CoreLib/src/System/Reflection/AssemblyName.cs	
 edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	#define RARE_ENUMS	#undef RARE_ENUMS
 edit	src/libraries/System.Private.CoreLib/src/System/Runtime/CompilerServices/ConditionalWeakTable.cs	if (!_finalized)	if (false) /* il2wasm: a finalizer runs when the last reference has gone, once: nothing can reach the container any more */
 edit	src/libraries/System.Private.CoreLib/src/System/AppContext.cs	private static void OnFirstChanceException(Exception e, object? sender)	internal static void OnFirstChanceException(Exception e, object? sender)
-edit	src/libraries/System.Private.CoreLib/src/System/Environment.Variables.Unix.cs	return Utf8StringMarshaller.ConvertToManaged(Interop.Sys.GetEnv(variable));	EnsureEnvironmentCached();
 edit	src/libraries/System.Private.CoreLib/src/System/Environment.Browser.cs	private static string? GetProcessPath() => null;	private static string? GetProcessPath() => Il2Wasm.Runtime.CommandLine.ProcessPath();
 substitute	method	System.Gen2GcCallback	System.Void Register(System.Func`2,System.Object)	
 substitute	method	System.Gen2GcCallback	System.Void Register(System.Func`1)	

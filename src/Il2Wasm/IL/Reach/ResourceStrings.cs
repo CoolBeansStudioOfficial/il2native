@@ -22,7 +22,8 @@ namespace Il2Wasm.IL.Reach;
 /// IL2WASM_NO_SR_FOLD=1 turns it off (IL2WASM_NO_SUBSTITUTIONS=1 too, since it reads the substitution).</summary>
 public static class ResourceStrings
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SR_FOLD") == "1";
+    /// <summary>IL2WASM_NO_SR_FOLD=1 (settable: the tests turn the rule off and on in one process).</summary>
+    public static bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SR_FOLD") == "1";
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, Substitutions> s_subs = new();
     static readonly Dictionary<EcmaModule, Dictionary<string, string>?> s_tables = new();
     static readonly object s_lock = new();
@@ -52,6 +53,8 @@ public static class ResourceStrings
     /// never take their keys-only paths.</summary>
     public static bool KeysOff(EcmaType sr)
     {
+        // (no substitutions, no stub: the keys may be on. Read before the memo, which is the substitutions' answer)
+        if (Substitutions.Off) return false;
         lock (s_lock)
         {
             if (s_keysOff.TryGetValue(sr.Module, out bool v)) return v;

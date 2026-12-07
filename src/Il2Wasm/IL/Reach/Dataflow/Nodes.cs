@@ -39,6 +39,8 @@ public enum GenKind : byte
 {
     Dispatch, Destroy, Retain, Release, Copy, DelegateInvoke, ReverseThunk, ReflectionRecord, Attribute, Marshal,
     Statics, Export, UnsafeAccessor, FrameMethod,
+    // (shift 4's generic code: an exact instantiation's dictionary, a universal-canonical descriptor and adapter; lead DECISION 2026-12-05)
+    Dictionary, UnivDescriptor, UnivAdapter,
 }
 
 /// <summary>A part lowering generates (keyed by a type, a method or a signature).</summary>

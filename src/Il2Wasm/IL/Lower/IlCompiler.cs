@@ -133,7 +133,7 @@ public sealed partial class IlCompiler
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
         var r = t.GetMethods().FirstOrDefault(m => m.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         // (the generated code calls it with arguments of its own)
-        Facts.MarkIndirect(r);
+        CoreIndirect(r);
         return r;
     }
 
@@ -142,7 +142,7 @@ public sealed partial class IlCompiler
         CheckLoweringCall(ns, type, name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
-        if (r != null) Facts.MarkIndirect(r);
+        if (r != null) CoreIndirect(r);
         return r;
     }
 
@@ -154,6 +154,27 @@ public sealed partial class IlCompiler
             throw new InvalidOperationException($"lowering calls {ns}.{type}.{name}, which Memory/LoweringCalls.cs does not list: add it there (a threaded build's analysis takes each listed method for a worker's root)");
     }
 
+    /// <summary>A core method the generated code may call with arguments of its own: reached other than by a seen call. In the
+    /// rounds a write (ProgramFacts.MarkIndirect). Lowering from the fixed point (IL2WASM_DATAFLOW) writes nothing: the lookup is
+    /// pure (many are only asked whether the method is reached), and FunctionFor checks it when the generated code calls it
+    /// (CoreCalled; design-lead-6, coord/shift-1-parallel 20261206-024633).</summary>
+    void CoreIndirect(MethodDesc r)
+    {
+        if (_flow == null) Facts.MarkIndirect(r);
+        else _coreAsked.Add(r);
+    }
+    readonly HashSet<MethodDesc> _coreAsked = [];
+    readonly HashSet<MethodDesc> _coreChecked = [];
+
+    /// <summary>Lowering from the fixed point: a core method the generated code calls (looked up by CoreMethod or TryCoreMethod,
+    /// called from no seen call) must be settled as needs declares a runtime helper, every argument and 'u' Bottom; else a miss.</summary>
+    void CoreCalled(MethodDesc m)
+    {
+        if (!_coreAsked.Contains(m) || _compiling != null && Facts.IsDirectCallee(_compiling, m) || !_coreChecked.Add(m)) return;
+        if (_flow!.Value(new Il2Wasm.IL.Reach.Dataflow.Cell('u', m)).State != Il2Wasm.IL.Reach.Val.S.Bottom)
+            Require(new Il2Wasm.IL.Reach.Dataflow.RuntimeHelperNode(m), "core method called with the generated code's arguments");
+    }
+
     // ------------------------------------------------------------------ the whole program
 
     byte[] CompileOnce(MethodDesc? entry)
@@ -161,9 +182,11 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) Facts.Cache = new Il2Wasm.IL.Reach.ImportCache();
+        if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Wasm.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
         // (the whole program to a fixed point, Reach/Rounds.cs: each round reaches the program with what the round
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
+        // (IL2WASM_DATAFLOW=1, shift 6's prototype: the engine reaches the program beside the rounds, which still make the module)
+        if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -210,6 +233,14 @@ public sealed partial class IlCompiler
         return one;
     }
 
+    /// <summary>Shift 4's instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls
+    /// compile to nothing): a function's generic family, so that ShareConstants can share instances' constants.</summary>
+    static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix);
+
+    /// <summary>Shift 4's dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
+    /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
+    partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);
+
     // Shift 4 piece B's universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
     // answer stays false: coord/shift-6/20261206-013531, confirmed by impl-4-univ 01:38)
     /// <summary>The intrinsic DynLayout.Info: the universal layouts' table.</summary>
@@ -228,9 +259,15 @@ public sealed partial class IlCompiler
     /// IsEnum) or its exact id (Implements, whose generic definition argument is still on the stack); sets done when it lowered the call.</summary>
     partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done);
 
+    /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
+    /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
+    partial void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache);
+
     /// <summary>An intrinsic another shift lowers in a file of its own (shift 3: Rt.LocalLock in Lower/MonitorElision.cs), after the
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
+
+    static readonly bool s_dataflow = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW") == "1";
 
     /// <summary>The rounds made past the cap (IL2WASM_IL_ROUNDS) while the last one needs another.</summary>
     const int ExtraRounds = 4;
@@ -685,9 +722,11 @@ public sealed partial class IlCompiler
     {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (_flow != null) CoreCalled(m);
         if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
         NoteAsker(m);
         if (_functions.TryGetValue(m, out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "function");
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
         // delegate's Invoke)
@@ -699,6 +738,8 @@ public sealed partial class IlCompiler
             _functions[m] = f;
             return f;
         }
+        // (the dataflow engine: a marked instance method no receiver reaches cannot run: a trap, declaring nothing, Dependencies.cs)
+        if (_flow != null && NoReceiver(m)) return _functions[m] = NoReceiverTrap(m);
         // (CountObjects: the runtime's allocation and free of objects counted, il2wasm_live reads the count)
         if (CountObjects && m.OwningType is MetadataType { Name: var _ } rtt && rtt.GetName() == "Rt" && rtt.GetNamespace() == "Il2Wasm.Runtime"
             && m.GetName() is "AllocObject" or "FreeObject" or "FreeFixed" or "FreeObjectArena" && !_countWrapping)
@@ -741,6 +782,7 @@ public sealed partial class IlCompiler
         }
         f = Module.AddFunction(m.ToString(), Sig(m));
         SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
+        SetFamilyHook(f, m, "");
         _functions[m] = f;
         LateRequest(m);
         _queue.Enqueue((m, f));
@@ -764,6 +806,7 @@ public sealed partial class IlCompiler
         if (v.Kind == Il2Wasm.IL.Memory.VariantKind.Entry) return FunctionFor(m);
         NoteAsker(m);
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
+        Require(new Il2Wasm.IL.Reach.Dataflow.MethodNode(m), "variant");
         // (only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import,
         // a P/Invoke, an internal call, the counted allocator)
         var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
@@ -773,8 +816,10 @@ public sealed partial class IlCompiler
         if (Il2Wasm.IL.Memory.Pipeline.Verify && Solution != null && Solution.Covers(m) && !Il2Wasm.IL.Memory.Signatures.VariantsOf(Solution, m).Contains(v))
             throw new Il2Wasm.IL.Memory.PlanVerifyException($"{m}: the variant {v.Suffix} is not one Signatures.VariantsOf makes");
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+        if (_flow != null) CoreCalled(m);
         f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
         SetFrame(f, m);
+        SetFamilyHook(f, m, v.Suffix);
         _variantFns[(m, v)] = f;
         _variantOf[f] = v;
         LateRequest(m);
@@ -967,9 +1012,12 @@ public sealed partial class IlCompiler
     {
         TypeId(t);
         Needs.Type(t, _compiling);
+        Require(new Il2Wasm.IL.Reach.Dataflow.ConstructedNode(t), "constructed");
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
+        // (the universal array: no box of __UniversalCanon; the run time its cases call, Lower/UniversalArrays.cs)
+        if (IsUnivArrayType(t)) { UnivArrayConstructed(); return; }
         if (t is ArrayType { ElementType.IsValueType: true } vt) Constructed(vt.ElementType);
     }
 
@@ -985,6 +1033,8 @@ public sealed partial class IlCompiler
     internal WasmFunction DispatchFor(MethodDesc slot)
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
+        // (an instantiated generic virtual slot is the engine's GvmUseNode, as MethodSource declares it)
+        Require(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Wasm.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Wasm.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
         // override of the method's definition on the receiver's type, instantiated as called: NativeAOT's resolution)
         f = Module.AddFunction("dispatch " + slot, Sig(slot));
@@ -1487,6 +1537,7 @@ public sealed partial class IlCompiler
             case "Il2WasmArrays.HasCountedElements": e.Call(ArrayFn("counted")); break;
             case "Il2WasmArrays.CopyElements": e.Call(ArrayFn("copy")); break;
             case "Il2WasmArrays.ClearElements": e.Call(ArrayFn("clear")); break;
+            case "Il2WasmArrays.AssignElement": e.Call(ArrayFn("assign")); break;
             case "Il2WasmArrays.BoxesElements": _boxesElements = true; break;
             case "TextScan.Eq16":
             {
@@ -1561,6 +1612,9 @@ public sealed partial class IlCompiler
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynLayout.Info": { bool d = false; UniversalInfoHook(e, ref d); if (!d) throw new NotSupportedException("DynLayout.Info without universal templates"); break; }
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
+            case "DynTypes.UnivTypeElemSize": e.Call(UnivStubFn(0)); break; // (Lower/UniversalArrays.cs)
+            case "DynTypes.UnivNote": e.Call(UnivStubFn(1)); break;
+            case "DynTypes.UnivMadeDesc": e.Call(UnivStubFn(2)); break;
             case "DynTypes.SetCtx": e.GSet(CanonCtxGlobal()); break;
             case "DynTypes.InitEnter":
                 if (ThreadBuild) e.Call(CctorEnterFn);
@@ -1788,12 +1842,27 @@ public sealed partial class IlCompiler
             var e = new Emitter(f);
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
-            // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs)
+            // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs;
+            // shift 4's DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
+            var candidates = new List<(TypeDesc type, MethodDesc impl)>();
+            foreach (var p in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null))
+                candidates.Add((p.x, p.impl!));
+            IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? hooked = null;
+            DispatchCasesHook(slot, candidates, ref hooked);
             var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
-            foreach (var g in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null).GroupBy(p => p.impl!))
+            if (hooked != null)
+                foreach (var (ids, fn, box) in hooked)
+                    cases.Add((ids, () =>
+                    {
+                        // (a struct's method on its box: this is the value, after the header)
+                        for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && box) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
+                        e.Call(fn);
+                        e.Op(WOp.Return);
+                    }));
+            else foreach (var g in candidates.GroupBy(p => p.impl))
             {
                 var impl = g.Key;
-                cases.Add((g.Select(p => Final(p.x)).ToList(), () =>
+                cases.Add((g.Select(p => Final(p.type)).ToList(), () =>
                 {
                     // (a struct's method on its box: this is the value, after the header)
                     for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); } }
@@ -1906,7 +1975,9 @@ public sealed partial class IlCompiler
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
                 EmitFinalizeStep(e, x);
-                if (x is ArrayType at)
+                // (the universal array: its elements by their descriptor, Lower/UniversalArrays.cs)
+                if (IsUnivArray(x)) EmitUnivArrayDestroy(e);
+                else if (x is ArrayType at)
                 {
                     int es = Kinds.SizeOf(at.ElementType);
                     // (a rank-generic template's offset of element 0 from its rank: CanonicalArrays.cs)
@@ -1960,6 +2031,7 @@ public sealed partial class IlCompiler
             var cases = new List<(TypeDesc, int, Action)>();
             foreach (var x in _constructedOrder)
             {
+                if (IsUnivArray(x)) { cases.Add((x, Final(x), () => EmitUnivArrayRetainContents(e))); continue; }
                 if (x is ArrayType at)
                 {
                     if (!Kinds.Counted(at.ElementType)) continue;
@@ -2017,6 +2089,7 @@ public sealed partial class IlCompiler
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
         EmitArrayFns(Final);
+        EmitUnivArrayStubs();
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
         EmitPartsLate(Final, _types.Count + 2);

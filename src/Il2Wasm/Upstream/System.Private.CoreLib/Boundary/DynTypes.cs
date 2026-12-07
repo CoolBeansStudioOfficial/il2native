@@ -173,7 +173,8 @@ namespace Il2Wasm.Runtime
                 case 3:
                 {
                     int e = Eval(ref p, args, margs);
-                    return e < 0 ? -1 : TypeInfo.ArrayOf(e);
+                    // (the program's vector of the element, or a made one: DynArrays.ArrayFor, shift 4 piece C step 2)
+                    return e < 0 ? -1 : ArrayFor(e);
                 }
                 case 6: { int rank = Mem.LoadI32(p); p += 4; int e = Eval(ref p, args, margs); return e < 0 ? -1 : ArrayForRank(e, rank); }
                 default: return -1;
@@ -208,8 +209,8 @@ namespace Il2Wasm.Runtime
                     for (int k = 0; k < args.Length && same; k++) same = Mem.LoadI32(r + RFixed + 4 * k) == args[k];
                     if (same) return Base + i;
                 }
-                int template = IsArrayDef(def) ? ArrayTemplateFor(def, args[0]) : TemplateFor(def, args);
-                if (IsArrayDef(def) && template < 0) return -1;
+                int template = IsArrayDef(def) ? ArrayTemplateFor(def, args[0]) : IsPointerDef(def) ? PointerTemplate() : TemplateFor(def, args);
+                if ((IsArrayDef(def) || IsPointerDef(def)) && template < 0) return -1;
                 if (template < 0 && SpecOf(def) == 0 && (TypeInfo.Flags(def) & 8) == 0 && !metadataOnly) return -1;
                 for (int k = 0; k < args.Length; k++) if (args[k] < 0) return -1;
                 if (!create) return -1;
@@ -769,11 +770,17 @@ namespace Il2Wasm.Runtime
             return b;
         }
 
-        /// <summary>A kind's answer (the compiler's numbers: 0 name, 1 base, 2 interfaces, 3 generic arguments, 4 variance, 5 flags2).</summary>
+        /// <summary>A kind's answer (the compiler's numbers: 0 name, 1 base, 2 interfaces, 3 generic arguments, 4 variance, 5 flags2, 6 short name, 7 element,
+        /// 8 namespace, 9 array_of, 10 pointer_of, 11 assembly).</summary>
         public static int Entry(int kind, int id)
         {
             if (!IsDynamic(id)) return 0;
             int r = Rec(id), def = Mem.LoadI32(r + RDef);
+            if (IsPointerDef(def)) return PointerEntry(kind, id, r);
+            // (pointer_of: a made type has no pointer type of the program's; assembly: a made instance's or array's is its template's, as before
+            // the kind was answered here: DynPointers.cs)
+            if (kind == 10) return -1;
+            if (kind == 11) return TypeInfo.AssemblyOf(Forward(id));
             if (IsArrayDef(def)) return ArrayEntry(kind, id, r);
             switch (kind)
             {

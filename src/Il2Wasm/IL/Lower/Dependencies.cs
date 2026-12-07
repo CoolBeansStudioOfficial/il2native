@@ -1,0 +1,486 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using Il2Wasm.IL.Reach;
+using Il2Wasm.IL.Reach.Dataflow;
+using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
+
+// What lowering needs, declared to the whole-program fixed point (docs/design/SHIFT-6.md 2.4, 2.5, 3.3, 6.2), after
+// NativeAOT's scanner/codegen split (dotnet/runtime src/coreclr/tools/aot/ILCompiler: ILScanner declares every dependency
+// codegen will have, and codegen's requests are checked against the scanner's result; MIT, (c) .NET Foundation and
+// Contributors). il2wasm's code, written to that design:
+// - LoweringNeedsSource: an IDependencySource beside the import's own (MethodSource; the engine runs every source that
+//   handles a node) that adds, per node, what lowering of that node will ask for that the IR does not show (generated
+//   parts, runtime helpers, the memory plan's helpers);
+// - ShapeFacet: an IImportFacet that adds, per import, the runtime helpers its IR's shape makes lowering call;
+// - IlCompiler.Require: every request lowering makes (a function, a variant, a constructed type, a dispatch stub) is
+//   checked against the result; a request for an unmarked node is a compiler bug: IL2WASM_DATAFLOW_CHECK=1 fails the
+//   compile naming it and its requester, a shipped compile serves it soundly (imported with every fact it reads at Bottom:
+//   the final view reads Top as Bottom) and counts it;
+// - IlCompiler.CompileDataflow: the engine to its fixed point, then lowering once over its final facts; after the memory
+//   solve, what lowering had to import late becomes roots of the same engine, which resumes (2.5).
+namespace Il2Wasm.IL.Lower;
+
+/// <summary>The engine's final facts as lowering reads them: a cell still Top for want of a contribution (an argument of a method
+/// no seen call reached, the return of a method never imported) is read as Bottom, as a finished round's facts are, so what
+/// lowering imports outside the marked set is sound. A return that is Top for a method that was imported is its fixed-point value
+/// (no return of it runs) and is read as the engine read it.</summary>
+sealed class FinalView(Result r) : IFactView
+{
+    static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1";
+    public Val Value(Cell c)
+    {
+        var v = r.Value(c);
+        // (a return that is Top for a method that was imported: no return of it can run (it always throws), as the engine read it)
+        if (v.State == Val.S.Top && c.Kind == 'r' && c.Key is MethodDesc rm && r.Value(new Cell('h', rm)).State != Val.S.Top) return v;
+        if (v.State == Val.S.Top && c.Kind is 'a' or 'r')
+        {
+            if (s_trace && r.IsMarked(c.Key is MethodDesc m ? new MethodNode(m) : new KeyNode("-"))) Console.Error.WriteLine($"dataflow: lowering reads Top as Bottom: {c}");
+            return Val.Bottom;
+        }
+        return v;
+    }
+    public TypeSet Types(Cell c) { var t = r.Types(c); return t.IsTop ? TypeSet.Bottom : t; }
+    public IReadOnlyCollection<object> Set(Cell c) => r.Set(c);
+    public bool IsMarked(DepNode n) => r.IsMarked(n);
+}
+
+/// <summary>What each node's lowering will ask for that the IR's summaries do not show (docs/design/SHIFT-6.md 2.4), beside
+/// the import's own source (the engine runs both for the node kinds both handle).</summary>
+sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
+{
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode;
+    public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
+}
+
+/// <summary>The runtime helpers an import's IR shape makes lowering call (the facet of docs/design/SHIFT-6.md 3.1 for needs):
+/// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
+/// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
+sealed class ShapeFacet(IlCompiler c) : IImportFacet
+{
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode Node, string Why)>> _seen = new();
+    public void Imported(MethodDesc m, Il2Wasm.IL.Memory.ImportedMethod u, Il2Wasm.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink)
+    {
+        if (c.DataflowNoNeeds || u.Body == null) return;
+        var add = c.ShapeNeeds(u.Body);
+        var all = _seen.AddOrUpdate(m, add, (_, old) => { var r = new List<(DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
+        foreach (var (node, why) in all) sink.Static(node, why);
+    }
+}
+
+public sealed partial class IlCompiler
+{
+    /// <summary>The program reached and its facts by the dataflow engine, lowered once (IL2WASM_DATAFLOW=1); false: the rounds.</summary>
+    public bool Dataflow = s_dataflow;
+    /// <summary>Lowering's check against the fixed point (IL2WASM_DATAFLOW_CHECK): "1" a miss fails the compile, "trap" only the no-receiver traps report (misses counted), "log" lists the
+    /// misses, null counts them.</summary>
+    public string? DataflowCheck = s_flowCheck;
+    /// <summary>After a Dataflow compile: the engine's resumes after the memory solve (2.5), and lowering's requests outside the
+    /// fixed point (all, and those asked by marked code or generated parts).</summary>
+    public int DataflowResumes { get; private set; }
+    public int DataflowMisses { get; private set; }
+    public int DataflowPrimaryMisses { get; private set; }
+    /// <summary>A test's switch (761): no lowering needs are declared, so the check must find the requests.</summary>
+    public bool DataflowNoNeeds;
+    /// <summary>After a Dataflow compile: the methods lowered as a trap because no receiver reaches them (NoReceiver).</summary>
+    public int DataflowTraps;
+
+    /// <summary>The fixed point lowering is checked against (IL2WASM_DATAFLOW=1); null: the rounds.</summary>
+    Result? _flow;
+    /// <summary>The requests lowering made for nodes the fixed point did not mark, each once, with its requester.</summary>
+    internal readonly List<(DepNode Node, MethodDesc? By, string What, bool Primary)> FlowMisses = [];
+    readonly HashSet<DepNode> _flowMissed = [];
+    static readonly string? s_flowCheck = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_CHECK");
+    static readonly string? s_requireLog = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_REQUIRE_LOG") is { Length: > 0 } rl ? rl : null;
+
+    /// <summary>Lowering's check (docs/design/SHIFT-6.md 2.4, 3.3): the node a request maps to must be marked.</summary>
+    internal void Require(DepNode n, string what)
+    {
+        if (_flow == null || _flow.IsMarked(n) || !_flowMissed.Add(n)) return;
+        // (primary: asked by marked code or by the generated parts; else it follows from a miss before it)
+        // (a dispatch's implementation is primary only when its slot is used and its type constructed in the fixed point: else the
+        // slot's use or the type's construction is the miss before it)
+        bool primary = _dispatchWhy.slot != null
+            ? _flow.IsMarked(_dispatchWhy.slot.HasInstantiation && !_dispatchWhy.slot.IsGenericMethodDefinition ? new GvmUseNode(_dispatchWhy.slot.GetMethodDefinition(), _dispatchWhy.slot.Instantiation) : new SlotUseNode(_dispatchWhy.slot)) && _flow.IsMarked(new ConstructedNode(_dispatchWhy.type))
+            : _compiling == null || _flow.IsMarked(new MethodNode(_compiling));
+        FlowMisses.Add((n, _compiling, _compiling != null ? what : what + " " + Asker(), primary));
+    }
+
+    /// <summary>For a request no method's lowering made: the compiler's methods that made it, innermost first.</summary>
+    static string Asker()
+    {
+        var names = new List<string>();
+        foreach (var fr in new StackTrace(2, false).GetFrames())
+        {
+            var mb = fr.GetMethod();
+            if (mb == null || mb.Name is "FunctionFor" or "VariantFor" or "Constructed" or "DispatchFor" or "Require" or "CoreMethod" or "TryCoreMethod") continue;
+            names.Add(mb.DeclaringType?.Name + "." + mb.Name);
+            if (names.Count == 3) break;
+        }
+        return "(gen " + string.Join(" < ", names) + ")";
+    }
+
+    /// <summary>What lowering of a node will ask for that the IR does not show (docs/design/SHIFT-6.md 2.4). The node's
+    /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
+    internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
+    {
+        if (DataflowNoNeeds && n is not RuntimeHelperNode) return;
+        // (a constructed type's finalizer: the generated destroy runs it on a dying object, through no recorded call
+        // (RequestFinalizers, Finalizers.cs), so its argument is unknown)
+        if (n is ConstructedNode { Type: var ft } && FinalizerOf(ft) is { } fin)
+        {
+            sink.Static(new MethodNode(fin), "finalizer");
+            Unknown(fin, sink);
+            // (the finalizer runs as the finalizer thread: FinalizerThread.Enter, Escaped when it throws, Leave; EmitFinalizerCall)
+            if (HelperMethod("Il2Wasm.Runtime", "FinalizerThread", "Enter") != null)
+                foreach (var name in new[] { "Enter", "Leave", "Escaped" }) Helper(sink, "Il2Wasm.Runtime", "FinalizerThread", name, "the finalizer thread");
+        }
+        switch (n)
+        {
+            case RootNode:
+                // (the runtime's entry points the generated code always calls: Finish, MainExport, the throw hook and catch, Filters.cs, DebugInfo.cs)
+                Helper(sink, "Il2Wasm.Runtime", "Rt", "FreeObject", "destroy's free (Finish)");
+                Helper(sink, "Il2Wasm.Runtime", "ThrowHelpers", "NullReference", "rt.non_null (Finish)");
+                Helper(sink, "Il2Wasm.Runtime", "Rt", "OnThrow", "rt.throw_hook (Finish)");
+                Helper(sink, "Il2Wasm.Runtime", "Rt", "OnCatch", "rt.on_catch (Finish)");
+                if (_flowEntry != null)
+                {
+                    Helper(sink, "Il2Wasm.Runtime", "Rt", "ReportUnhandled", "main export");
+                    if (!_flowEntry.Signature.ReturnType.IsWellKnownType(WellKnownType.Int32)) Helper(sink, "System", "Environment", "get_ExitCode", "main export");
+                    if (_flowEntry.Signature.Length == 1) Helper(sink, "Il2Wasm.Runtime", "CommandLine", "MainArgs", "main export's args");
+                }
+                if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2wasm_live");
+                if (Ir.Constants.MemStats) Helper(sink, "Il2Wasm.Runtime", "Rt", "MemStatsReport", "il2wasm_memstats");
+                if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
+                break;
+            case RuntimeHelperNode { Helper: var h }:
+                // (the generated code calls it with arguments of its own)
+                sink.Static(new MethodNode(h), "helper");
+                Unknown(h, sink);
+                break;
+            case KeyNode { Key: PlanGroups }:
+                // (the memory plan has cycle groups: the group fallback's runtime, Groups.cs RequestGroupRuntime and the arena stores)
+                foreach (var name in s_arenaHelpers) Helper(sink, "Il2Wasm.Runtime", "Rt", name, "the plan's groups");
+                break;
+            case KeyNode { Key: PlanKeepers }:
+                // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
+                foreach (var name in new[] { "Hold", "HoldFrom", "Take" }) Helper(sink, "Il2Wasm.Runtime", "Rt+ReturnKeepers", name, "the plan's keepers");
+                break;
+            case ConstructedNode { Type: ArrayType { ElementType.IsValueType: true } at }:
+                // (a value element's box is made by the runtime: Constructed's rule)
+                sink.Static(new ConstructedNode(at.ElementType), "element box");
+                break;
+            case ConstructedNode { Type: var dt } when dt.IsDelegate && !s_noDelegateLists && !dt.IsGenericDefinition
+                && !dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !dt.IsCanonicalSubtype(CanonicalFormKind.Any)
+                && TryCoreMethod("System", "Delegate", "NewList") is not null:
+                // (a delegate type's invocation lists are arrays of the type itself: RequestArrayTypes, Assemblies.cs)
+                sink.Static(new ConstructedNode(dt.MakeArrayType()), "invocation list");
+                break;
+            case MethodNode { Method: var m }:
+            {
+                // (once an object can be marked, the destroy and finalize hooks of the marks, and the weak handles' clear for a group:
+                // RequestFinalizers; conservative for the group's two, which a program without groups leaves unused)
+                if (m.Equals(HelperMethod("Il2Wasm.Runtime", "ObjectMarks", "SetAt")))
+                    foreach (var name in new[] { "OnDestroy", "OnFinalize", "Any", "WeakDying" }) Helper(sink, "Il2Wasm.Runtime", "ObjectMarks", name, "the marks' hooks");
+                if (m.GetTypicalMethodDefinition() is EcmaMethod em)
+                {
+                    // (a P/Invoke or an internal call: the runtime's method that serves it, FunctionFor's NativeFunction)
+                    if ((em.IsPInvoke || em.IsInternalCall) && NativeMethod(m) is { } server) RuntimeHelper(sink, server, "native server");
+                }
+                break;
+            }
+        }
+    }
+
+    /// <summary>A marked instance method whose receiver is Top at the fixed point: no way in passes a value for `this`
+    /// (a call on null passes Null, a callvirt on null throws in its caller), so its body cannot run (DECISION 20261206-004830,
+    /// with core's half: MethodSource imports it only once `this` descends).</summary>
+    bool NoReceiver(MethodDesc m) => s_noReceiverTrap && _flow != null && !m.Signature.IsStatic && _flow.IsMarked(new MethodNode(m))
+        && _flow.Value(new Cell('a', m, 0)).State == Val.S.Top;
+    /// <summary>Off until core's half is in (every way in contributes `this`, Result.NoReceiver): read from the cell alone it is
+    /// unsound, a method reached by reflection, a thunk or canonical code having its `this` Top (7,530 traps, 40 more failures
+    /// in the default suite). IL2WASM_DATAFLOW_NORECEIVER=1 turns it on.</summary>
+    static readonly bool s_noReceiverTrap = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_NORECEIVER") == "1";
+
+    /// <summary>The body of a method no receiver reaches: unreachable, and with IL2WASM_DATAFLOW_CHECK=1 a report first
+    /// (Environment.FailFast, declared at the root under the check), counted in DataflowTraps.</summary>
+    Il2Wasm.Wasm.WasmFunction NoReceiverTrap(MethodDesc m)
+    {
+        DataflowTraps++;
+        var f = Module.AddFunction(m.ToString()!, Sig(m));
+        var e = new Il2Wasm.Wasm.Emitter(f);
+        if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff)
+        {
+            e.I32Addr(StringLiteral("dataflow: method with no receiver entered: " + m));
+            e.Call(FunctionFor(ff));
+        }
+        e.Op(Il2Wasm.Wasm.Op.Unreachable);
+        return f;
+    }
+
+    MethodDesc? FailFastMethod()
+    {
+        if (_ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is not MetadataType env) return null;
+        foreach (var x in env.GetMethods()) if (x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) return x;
+        return null;
+    }
+
+    /// <summary>The type's constructor without parameters, or null.</summary>
+    static MethodDesc? DefaultConstructor(DefType t)
+    {
+        foreach (var x in t.GetMethods()) if (x.IsConstructor && x.Signature.Length == 0) return x;
+        return null;
+    }
+
+    internal const string PlanGroups = "plan: groups", PlanKeepers = "plan: keepers";
+    static readonly string[] s_arenaHelpers = ["ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement",
+        "ArenaArrayCopy", "ArenaArrayClear", "ArenaLink", "ArenaUnlink", "ArenaLinkAt", "ArenaUnlinkAt", "ArenaPin", "ArenaPinElements", "ArenaLinkFresh",
+        "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent", "ArenaRetainSlow", "ArenaReleaseSlow", "LinkSite"];
+
+    /// <summary>The plan's helper families the solve picked (docs/design/SHIFT-6.md 2.5): roots of the engine after the solve.</summary>
+    IEnumerable<DepNode> PlanKeys()
+    {
+        if (Groups.Any) yield return new KeyNode(PlanGroups);
+        if (Il2Wasm.IL.Memory.Pipeline.Planned) yield return new KeyNode(PlanKeepers);
+    }
+
+    /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
+    MethodDesc? _flowEntry;
+    /// <summary>This compiler is the dataflow engine's host (its imports are the engine's): LoweredInline's narrower rule.</summary>
+    bool _flowHost;
+
+    static void Unknown(MethodDesc m, IDepSink sink)
+    {
+        int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
+        for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
+    }
+
+    void RuntimeHelper(IDepSink sink, MethodDesc m, string why) => sink.Static(new RuntimeHelperNode(m), why);
+
+    void Helper(IDepSink sink, string ns, string type, string name, string why)
+    {
+        if (HelperMethod(ns, type, name) is { } m) sink.Static(new RuntimeHelperNode(m), why);
+    }
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string, string), MethodDesc?> _helpers = new();
+
+    /// <summary>A CoreLib method by namespace, type ("Outer+Nested") and name, as CoreMethod finds it (without its indirect mark).</summary>
+    MethodDesc? HelperMethod(string ns, string type, string name) => _helpers.GetOrAdd((ns, type, name), k =>
+    {
+        var parts = k.Item2.Split('+');
+        MetadataType? t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(k.Item1), System.Text.Encoding.UTF8.GetBytes(parts[0]), throwIfNotFound: false) as MetadataType;
+        for (int i = 1; i < parts.Length && t != null; i++) t = t.GetNestedType(System.Text.Encoding.UTF8.GetBytes(parts[i]));
+        if (t != null) foreach (var m in t.GetMethods()) if (m.GetName() == k.Item3) return m;
+        return null;
+    });
+
+    /// <summary>What an import's IR shape makes lowering ask for (the facet of docs/design/SHIFT-6.md 3.1 for needs): the runtime
+    /// helpers FunctionLowering and the rt.* parts call for its operations. Conservative where lowering's choice depends on a
+    /// fact it reads later (a null or bounds check lowering may drop): declaring more costs size, never soundness.</summary>
+    internal List<(DepNode, string)> ShapeNeeds(Il2Wasm.IL.Ir.Body b)
+    {
+        var r = new List<(DepNode, string)>();
+        var seen = new HashSet<DepNode>();
+        void H(string ns, string type, string name, string why)
+        {
+            if (HelperMethod(ns, type, name) is { } m && seen.Add(new RuntimeHelperNode(m))) r.Add((new RuntimeHelperNode(m), why));
+        }
+        foreach (var bl in b.Blocks)
+            foreach (var n in bl.Code)
+                switch (n.Op)
+                {
+                    case Il2Wasm.IL.Ir.Opc.LdElem or Il2Wasm.IL.Ir.Opc.LdElemA or Il2Wasm.IL.Ir.Opc.StElem:
+                        H("Il2Wasm.Runtime", "ThrowHelpers", "IndexOutOfRange", "rt.elem_addr");
+                        if (n.Op == Il2Wasm.IL.Ir.Opc.StElem && n.A.Length > 2 && n.A[2].Kind == Il2Wasm.IL.Ir.VK.Ref) H("Il2Wasm.Runtime", "Rt", "StoreCheck", "stelem.ref");
+                        if (n.Op == Il2Wasm.IL.Ir.Opc.LdElemA) H("System", "ThrowHelper", "ThrowArrayTypeMismatchException", "ldelema");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.Bin when n.Kind is Il2Wasm.IL.Ir.VK.I32 or Il2Wasm.IL.Ir.VK.I64 or Il2Wasm.IL.Ir.VK.Ptr:
+                        if ((Il2Wasm.IL.Ir.BinOp)n.Sub is Il2Wasm.IL.Ir.BinOp.Div or Il2Wasm.IL.Ir.BinOp.DivUn or Il2Wasm.IL.Ir.BinOp.Rem or Il2Wasm.IL.Ir.BinOp.RemUn)
+                        { H("Il2Wasm.Runtime", "ThrowHelpers", "DivideByZero", "rt.checked"); H("Il2Wasm.Runtime", "ThrowHelpers", "Overflow", "rt.checked"); }
+                        if (n.Ovf) H("Il2Wasm.Runtime", "ThrowHelpers", "Overflow", "rt.checked");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.Conv when n.Ovf:
+                        H("Il2Wasm.Runtime", "ThrowHelpers", "Overflow", "rt.conv_ovf");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.NewArr:
+                        H("Il2Wasm.Runtime", "Rt", "AllocArray", "newarr");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.NewObj or Il2Wasm.IL.Ir.Opc.Box:
+                        H("Il2Wasm.Runtime", "Rt", "AllocObject", "allocation");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.TypeOf:
+                        H("System", "Type", "FromId", "typeof");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.CastClass or Il2Wasm.IL.Ir.Opc.UnboxAny or Il2Wasm.IL.Ir.Opc.Unbox:
+                        H("Il2Wasm.Runtime", "ThrowHelpers", "InvalidCast", "cast");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.RefAnyVal:
+                        // (rt.throw_new InvalidCastException, Runtime2.ThrowNew: the exception made and its constructor called by
+                        // generated code, so the constructor's receiver is unknown)
+                        if (_ctx.SystemModule.GetType("System"u8, "InvalidCastException"u8, throwIfNotFound: false) is DefType ice
+                            && DefaultConstructor(ice) is { } icec && seen.Add(new RuntimeHelperNode(icec)))
+                        {
+                            r.Add((new ConstructedNode(ice), "rt.throw_new"));
+                            r.Add((new RuntimeHelperNode(icec), "rt.throw_new"));
+                        }
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.LdSFld or Il2Wasm.IL.Ir.Opc.StSFld or Il2Wasm.IL.Ir.Opc.LdSFldA when n.X is FieldDesc { OwningType: MetadataType { HasStaticConstructor: true } }:
+                        H("Il2Wasm.Runtime", "ThrowHelpers", "TypeInitFailed", "static constructor check (Statics.cs)");
+                        break;
+                    case Il2Wasm.IL.Ir.Opc.Call or Il2Wasm.IL.Ir.Opc.NewObj when n.X is MethodDesc { OwningType: MetadataType { HasStaticConstructor: true } } cm && cm.Signature.IsStatic || n.Op == Il2Wasm.IL.Ir.Opc.NewObj:
+                        H("Il2Wasm.Runtime", "ThrowHelpers", "TypeInitFailed", "static constructor check (Statics.cs)");
+                        break;
+                }
+        return r;
+    }
+
+    /// <summary>IL2WASM_DATAFLOW=1: the program reached by the dataflow engine (Reach/Dataflow), lowered once over its final
+    /// facts; the memory solve's late needs resume the engine (docs/design/SHIFT-6.md 2.5).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    byte[] CompileDataflow(MethodDesc? entry)
+    {
+        var sw = Stopwatch.StartNew();
+        // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
+        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        CarryOver(x);
+        x._pluginState = _pluginState;
+        x.DataflowNoNeeds = DataflowNoNeeds;
+        x.DataflowCheck = DataflowCheck;
+        x._flowEntry = entry;
+        x._flowHost = true;
+        IDataflowHost h = x;
+        var roots = new List<MethodDesc>();
+        var rootSet = new HashSet<MethodDesc>();
+        foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
+        if (ImportCache.On) x.Facts.Cache ??= Facts.Cache ?? new ImportCache();
+        var src = new MethodSource(h, roots);
+        var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
+        // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
+        if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
+        src.Facets.Add(new ShapeFacet(x));
+        var sources = new List<IDependencySource> { src, new LoweringNeedsSource(x) };
+        // (reflection's sources and facet, SHIFT-6.md 6.5: what reflection asks of a type is part of the fixed point lowering reads;
+        // IL2WASM_NO_DATAFLOW_REFLECTION=1: not)
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_DATAFLOW_REFLECTION") != "1")
+        {
+            var rf = new ReflectionSource(h, h.TypeSystem);
+            src.Facets.Add(rf);
+            sources.AddRange(rf.Sources);
+        }
+        var e = new Engine(sources, o);
+        e.Root(new RootNode("program"), "roots");
+        var r = e.Run();
+        bool trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
+        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
+        if (trace) Report("fixed point");
+        // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
+        var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache { ReadFrom = engineCache } : null;
+        for (int resume = 0; ; resume++)
+        {
+            var c = FreshRound(1 + resume, true);
+            c.Facts.Cache = lowerCache;
+            c._flow = r;
+            c.Facts.NoIdioms = x.Facts.NoIdioms;
+            // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
+            c.Facts.Previous = new RoundFacts([], new(), [], new(), new()) { EngineMode = true, PreinitValue = c.Facts.PreinitStatic };
+            // (the solve covers every live method and constructed type: lowering takes their imports from it)
+            c._seedMethods = [];
+            c._seedTypes = [];
+            foreach (var n in r.LiveNodes)
+                if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
+                else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
+            var before = RoundFacts.Current;
+            RoundFacts.Current = new FinalView(r);
+            try
+            {
+                c.ReachPhase(entry);
+                c.SolvePhase();
+                // (the helpers the solve's plan picks are roots of the same engine, which resumes; the solve runs again only when
+                // the marked set changed, 2.5)
+                var keys = new List<DepNode>();
+                foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
+                if (keys.Count > 0 && resume < MaxResumes)
+                {
+                    int marked = e.NodeCount;
+                    foreach (var k in keys) e.Root(k, "the memory plan");
+                    r = e.Run();
+                    if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)})");
+                    if (e.NodeCount != marked) continue;
+                }
+                c._main = c.LowerPhase(entry);
+                c._solver!.Report();
+                // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
+                // that its solve covers it, unless no more resumes are left)
+                if (c._solver?.NeedsAnotherRound == true && resume < MaxResumes)
+                {
+                    int marked = e.NodeCount;
+                    foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
+                    r = e.Run();
+                    if (trace) Report($"resume {resume + 1} (late imports)");
+                    if (e.NodeCount != marked) continue;
+                }
+                c.WriteLinkSites();
+                c._solver?.CheckEncodable();
+                var bytes = c.Emit(c._main);
+                DataflowResumes = resume;
+                ReportMisses(c, entry);
+                Diagnostics.AddRange(c.Diagnostics);
+                FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
+                if (trace) Report($"lowered after {resume} resumes, {c._functions.Count} functions");
+                // (IL2WASM_DATAFLOW_READS=text: each node whose name contains text, its arguments' cells and its last reads, as MethodSource.Probe)
+                if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_READS") is { Length: > 0 } rt)
+                    foreach (var n in r.Nodes)
+                        if (n.ToString()!.Contains(rt, StringComparison.Ordinal))
+                        {
+                            var argTexts = new List<string>();
+                            if (n is MethodNode { Method: var mm })
+                                for (int i = 0; i < mm.Signature.Length + (mm.Signature.IsStatic ? 0 : 1); i++) argTexts.Add(r.Value(new Cell('a', mm, i)).ToString());
+                            var args = string.Join(", ", argTexts);
+                            Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
+                        }
+                if (Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_GRAPH") is { Length: > 0 } g) { using var w = new System.IO.StreamWriter(g); r.WriteGraph(w); }
+                return bytes;
+            }
+            finally { RoundFacts.Current = before; }
+        }
+    }
+
+    /// <summary>The engine's resumes after the memory solve (docs/design/SHIFT-6.md 2.5: zero or one expected).</summary>
+    const int MaxResumes = 4;
+
+    /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2WASM_DATAFLOW_CHECK=1, listed with
+    /// =log; counted on stderr and in IL2WASM_DATAFLOW_REQUIRE_LOG (one line per compile).</summary>
+    void ReportMisses(IlCompiler c, MethodDesc? entry)
+    {
+        var all = c.FlowMisses;
+        var misses = new List<(DepNode Node, MethodDesc? By, string What, bool Primary)>();
+        foreach (var m in all) if (m.Primary) misses.Add(m);
+        var shown = new List<string>(misses.Count);
+        foreach (var m in misses) shown.Add((m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Replace('\t', ' ').Replace('\n', ' '));
+        var listed = new List<string>(misses.Count);
+        foreach (var m in misses) listed.Add($"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}");
+        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowTraps = c.DataflowTraps;
+        if (s_requireLog != null)
+            lock (s_requireLogLock)
+                System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
+                    string.Join(" | ", shown) + $"\t{c.DataflowTraps}"]);
+        if (all.Count == 0) return;
+        var text = string.Join("\n", listed);
+        if (DataflowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts; docs/design/SHIFT-6.md 2.4):\n{text}");
+        Console.Error.WriteLine($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark, {misses.Count} by marked code or generated parts{(DataflowCheck == "log" ? ":\n" + text : "")}");
+    }
+
+    /// <summary>How many of the nodes are a T.</summary>
+    static int CountOf<T>(IEnumerable<DepNode> nodes) where T : DepNode
+    {
+        int k = 0;
+        foreach (var n in nodes) if (n is T) k++;
+        return k;
+    }
+
+    static readonly object s_requireLogLock = new();
+    static string Program(MethodDesc? entry) => entry?.OwningType.GetTypeDefinition() is MetadataType t ? t.Module.ToString() ?? "-" : "-";
+}

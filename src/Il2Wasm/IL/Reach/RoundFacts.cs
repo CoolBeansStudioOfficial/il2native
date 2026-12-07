@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Internal.TypeSystem;
+using Il2Wasm.IL.Reach.Dataflow;
 
 namespace Il2Wasm.IL.Reach;
 
@@ -56,6 +57,28 @@ public sealed class RoundFacts
     /// made of is Top, a slot with no implementation yet is the empty set, an instance method's this with no constructed
     /// subtype is Top. Only the worklist's own facts are optimistic: a finished round's are read as before.</summary>
     public bool Optimistic;
+
+    /// <summary>The dataflow engine's view (docs/design/SHIFT-6.md 3.2, IL2WASM_DATAFLOW=1): every fact is a cell of the engine,
+    /// read through the view of the node being processed on this thread (<see cref="Current"/>), which records the read. The
+    /// answers are the live view's (Optimistic: Top is the optimistic end). Nothing is written on read: no memo, no shared
+    /// log (the import cache's log is per thread), so imports can run on several threads at once.</summary>
+    public bool EngineMode;
+    /// <summary>The view of the node the engine is processing on this thread (EngineMode).</summary>
+    [ThreadStatic] internal static IFactView? Current;
+    [ThreadStatic] static List<(char Kind, object Key, int Index, string Answer)>? t_log;
+
+    static IFactView View => Current ?? throw new InvalidOperationException("dataflow: a fact read outside the engine's processing");
+    /// <summary>The types Unsafe.As reinterprets (a set cell of the engine).</summary>
+    internal static readonly Cell AliasedCell = new('x', "aliased");
+
+    /// <summary>The log the import cache records reads into: the round's, or in EngineMode this thread's.</summary>
+    List<(char Kind, object Key, int Index, string Answer)>? CurLog => EngineMode ? t_log : Log;
+
+    /// <summary>Starts (a list) or stops (null) recording the reads of an import for the import cache.</summary>
+    internal void SetLog(List<(char, object, int, string)>? log) { if (EngineMode) t_log = log; else Log = log; }
+
+    /// <summary>A read recorded for the import cache (one ProgramFacts makes itself: a preinitialized static's value).</summary>
+    internal void LogRead(char kind, object key, int index, string answer) => CurLog?.Add((kind, key, index, answer));
     /// <summary>The live view's implementations per slot (their lists, appended as types are constructed).</summary>
     public Dictionary<MethodDesc, List<MethodDesc>>? LiveImpls;
     readonly Dictionary<MethodDesc, MethodDesc[]> _liveImplArrays = new();
@@ -107,7 +130,9 @@ public sealed class RoundFacts
         'p' => PreinitValue?.Invoke((FieldDesc)key)?.ToString() ?? "-",
         'x' => ReachedCore((MethodDesc)key) ? "1" : "0",
         'c' => string.Join(";", ConstructedCore((TypeDesc)key).Select(t => t.ToString())),
-        'i' => ImplsTextOf((MethodDesc)key),
+        'i' => EngineMode ? ImplsText(ImplsCore((MethodDesc)key)) : ImplsTextOf((MethodDesc)key),
+        'j' => EngineMode ? (View.Implements((((MethodDesc, MethodDesc))key).Item1, (((MethodDesc, MethodDesc))key).Item2) ? "1" : "0") : throw new InvalidOperationException("read j"),
+        'h' => HasReturnCore((MethodDesc)key) ? "1" : "0",
         _ => throw new InvalidOperationException("read " + kind),
     };
 
@@ -160,12 +185,13 @@ public sealed class RoundFacts
     {
         var v = ArgCore(m, i);
         if (Verify) CheckVal('a', m, i, v);
-        Log?.Add(('a', m, i, v.ToString()));
+        CurLog?.Add(('a', m, i, v.ToString()));
         return v;
     }
 
     Val ArgCore(MethodDesc m, int i)
     {
+        if (EngineMode) return EngineArg(m, i);
         // (an instance method's this: an object of a type the round before constructed, a subtype of the method's own;
         // when there is one such type, it is that type exactly, however the method is called)
         if (Optimistic && i == 0)
@@ -191,12 +217,42 @@ public sealed class RoundFacts
         return a[i].State == Val.S.Top && !Optimistic ? Val.Bottom : a[i];
     }
 
+    /// <summary>EngineMode's argument: as the live view's (an instance method's this from the classes constructed under its
+    /// owner, read coarsely: none, the one, or many), then the argument's cell (Top: no call seen yet).</summary>
+    Val EngineArg(MethodDesc m, int i)
+    {
+        var v = View;
+        if (i == 0 && !NoExactThis && !m.Signature.IsStatic && m.OwningType is MetadataType owner && !owner.IsValueType && !owner.IsInterface && !owner.IsCanonicalSubtype(CanonicalFormKind.Any)
+            && !(owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String"))
+        {
+            if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner))) return Val.NonNull;
+            var one = v.Ask(new Cell('c', owner), static s =>
+            {
+                // (the first two reference types that are not arrays: enough for none, one or many)
+                var two = new List<object>(2);
+                foreach (var t in s) if (t is MetadataType { IsValueType: false } && !((TypeDesc)t).IsArray) { two.Add(t); if (two.Count == 2) break; }
+                return Coarse.Single(two);
+            });
+            if (one.Count == 0) return Val.Top;
+            if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o))) return Val.Exact(o);
+            return Val.NonNull;
+        }
+        // (a native server's arguments are the P/Invoke calls' (MethodSource contributes them), as ProgramFacts.Close's rule with native facts)
+        if (NoConstantArgs || RuntimeOwned(m) && !(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Wasm.Runtime.Natives" && !ProgramFacts.NoNativeFactsAtAll)) return Val.Bottom;
+        if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
+        return v.Arg(m, i);
+    }
+
+    /// <summary>A method of il2wasm's runtime: the generated code calls it with arguments of its own (ProgramFacts.Close's rule).</summary>
+    internal static bool RuntimeOwned(MethodDesc m) => m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal)
+        || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal));
+
     /// <summary>A method's value at every return (IL2WASM_NO_RETURN_VALUES=1: none), or Bottom.</summary>
     public Val Return(MethodDesc m)
     {
         var v = ReturnCore(m);
         if (Verify) CheckVal('r', m, 0, v);
-        Log?.Add(('r', m, 0, v.ToString()));
+        CurLog?.Add(('r', m, 0, v.ToString()));
         return v;
     }
 
@@ -205,12 +261,20 @@ public sealed class RoundFacts
     {
         var v = ImplsCore(slot);
         if (Verify) CheckSet('i', slot, v ?? []);
-        if (Log != null) Log.Add(('i', slot, 0, Optimistic ? "" : ImplsTextOf(slot)));
+        if (CurLog is { } log) log.Add(('i', slot, 0, EngineMode ? ImplsText(v) : Optimistic ? "" : ImplsTextOf(slot)));
         return v;
     }
 
     MethodDesc[]? ImplsCore(MethodDesc slot)
     {
+        if (EngineMode)
+        {
+            var set = View.Set(new Cell('i', slot));
+            var impls = new MethodDesc[set.Count];
+            int k = 0;
+            foreach (var x in set) impls[k++] = (MethodDesc)x;
+            return impls;
+        }
         if (Optimistic)
         {
             if (!LiveImpls!.TryGetValue(slot, out var l)) return [];
@@ -222,6 +286,7 @@ public sealed class RoundFacts
 
     Val ReturnCore(MethodDesc m)
     {
+        if (EngineMode && !NoReturnValues) { var ev = View.Return(m); return ev.State is Val.S.Const or Val.S.NonNull or Val.S.Typed or Val.S.Range or Val.S.Top ? ev : Val.Bottom; }
         if (NoReturnValues) return Val.Bottom;
         if (!Returns.TryGetValue(m, out var v)) return Optimistic ? Val.Top : Val.Bottom;
         return v.State is Val.S.Const or Val.S.NonNull or Val.S.Typed or Val.S.Range || Optimistic && v.State == Val.S.Top ? v : Val.Bottom;
@@ -244,7 +309,7 @@ public sealed class RoundFacts
     {
         var v = FieldCore(f);
         if (Verify) CheckVal('f', f, 0, v);
-        Log?.Add(('f', f, 0, v.ToString()));
+        CurLog?.Add(('f', f, 0, v.ToString()));
         return v;
     }
 
@@ -253,11 +318,12 @@ public sealed class RoundFacts
         if (NoFieldValues || f.IsStatic || !FieldTracked(f)) return Val.Bottom;
         // (only a field of a class some made object is: a class no object is made of is only ever a view of other
         // objects, Unsafe.As<RawArrayData>(array), whose memory stfld never wrote; nor of a class Unsafe.As names)
-        if (Aliased.Contains(f.OwningType)) return Val.Bottom;
-        if (!ConstructedClasses.Contains(f.OwningType)) return Optimistic ? Val.Top : Val.Bottom;
+        if (EngineMode ? View.Ask(AliasedCell, s => Coarse.Contains(s, f.OwningType)) : Aliased.Contains(f.OwningType)) return Val.Bottom;
+        if (EngineMode ? !View.Ask(new Cell('c', f.OwningType), s => new Coarse.YesNo(s.Count > 0)) : !ConstructedClasses.Contains(f.OwningType)) return Optimistic ? Val.Top : Val.Bottom;
         var k = Il2Wasm.IL.Ir.Kinds.Of(f.FieldType);
         var d = k == Il2Wasm.IL.Ir.VK.Ref ? Val.Null : k is Il2Wasm.IL.Ir.VK.I32 or Il2Wasm.IL.Ir.VK.I64 or Il2Wasm.IL.Ir.VK.Ptr ? Val.Of(0) : Val.Bottom;
         if (d.State == Val.S.Bottom) return d;
+        if (EngineMode) return Val.Meet(d, View.Value(new Cell('f', f)));
         return Fields.TryGetValue(f, out var v) ? Val.Meet(d, v) : d;
     }
 
@@ -277,30 +343,57 @@ public sealed class RoundFacts
     {
         var v = ConstructedCore(b);
         if (Verify) CheckSet('c', b, v);
-        Log?.Add(('c', b, 0, string.Join(";", v.Select(t => t.ToString()))));
+        CurLog?.Add(('c', b, 0, string.Join(";", v.Select(t => t.ToString()))));
         return v;
     }
 
-    TypeDesc[] ConstructedCore(TypeDesc b) => Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
+    TypeDesc[] ConstructedCore(TypeDesc b)
+    {
+        if (!EngineMode) return Constructed.Where(t => !t.IsArray && Derives(t, b)).OrderBy(t => t.ToString(), StringComparer.Ordinal).ToArray();
+        // (the engine's cell, not arrays, by name: a stable sort, so equal names keep the cell's order as OrderBy keeps them)
+        var keyed = new List<(string Name, int Pos, TypeDesc T)>();
+        foreach (var x in View.Set(new Cell('c', b))) if ((TypeDesc)x is var t && !t.IsArray) keyed.Add((t.ToString()!, keyed.Count, t));
+        keyed.Sort(static (p, q) => string.CompareOrdinal(p.Name, q.Name) is var c && c != 0 ? c : p.Pos.CompareTo(q.Pos));
+        var types = new TypeDesc[keyed.Count];
+        for (int i = 0; i < types.Length; i++) types[i] = keyed[i].T;
+        return types;
+    }
 
     /// <summary>Whether the round reached a method (by any way: a call, a dispatch, a function pointer, reflection).</summary>
     /// <summary>The method has a return fact (it was imported and returns a value).</summary>
-    public bool HasReturn(MethodDesc m) => Returns.ContainsKey(m);
+    public bool HasReturn(MethodDesc m)
+    {
+        bool v = HasReturnCore(m);
+        if (EngineMode) CurLog?.Add(('h', m, 0, v ? "1" : "0"));
+        return v;
+    }
+
+    bool HasReturnCore(MethodDesc m) => EngineMode ? View.Value(new Cell('h', m)).State != Val.S.Top : Returns.ContainsKey(m);
+
+    /// <summary>The slot has this implementation (the coarse read, docs/design/SHIFT-6.md 3.1: in EngineMode only the answer
+    /// is recorded, so a slot's growing set does not redo the import unless the answer changes).</summary>
+    public bool Implements(MethodDesc slot, MethodDesc impl)
+    {
+        if (!EngineMode) return Array.IndexOf(Impls(slot) ?? [], impl) >= 0;
+        bool v = View.Implements(slot, impl);
+        CurLog?.Add(('j', (slot, impl), 0, v ? "1" : "0"));
+        return v;
+    }
 
     public bool Reached(MethodDesc m)
     {
         bool v = ReachedCore(m);
         if (Verify) CheckFlag('x', m, v);
-        Log?.Add(('x', m, 0, v ? "1" : "0"));
+        CurLog?.Add(('x', m, 0, v ? "1" : "0"));
         return v;
     }
 
-    bool ReachedCore(MethodDesc m) => ReachedMethods.Contains(m);
+    bool ReachedCore(MethodDesc m) => EngineMode ? View.IsMarked(new MethodNode(m)) : ReachedMethods.Contains(m);
 
     // (IL2WASM_VERIFY_WORKLIST=1: what the live view answers must only descend, fact by fact: a value goes to one that
     // is the same or lower in the lattice, a set grows, a flag goes false to true; a change that is not one fails the
     // compile, whatever the kind, and a swap between two values of one level too)
-    bool Verify => Optimistic && ProgramFacts.VerifyMonotone;
+    bool Verify => Optimistic && !EngineMode && ProgramFacts.VerifyMonotone;
     readonly Dictionary<(char, object, int), object> _verified = new();
 
     void CheckVal(char kind, object key, int i, Val v)
@@ -327,11 +420,12 @@ public sealed class RoundFacts
     public bool Written(FieldDesc f)
     {
         bool v = WrittenCore(f);
-        if (ProgramFacts.FieldTrace != null && Log != null && f.ToString()!.Contains(ProgramFacts.FieldTrace)) Console.Error.WriteLine($"written? {f} = {v}: {Environment.StackTrace}");
+        if (ProgramFacts.FieldTrace != null && CurLog != null && f.ToString()!.Contains(ProgramFacts.FieldTrace)) Console.Error.WriteLine($"written? {f} = {v}: {Environment.StackTrace}");
         if (Verify) CheckFlag('w', f, v);
-        Log?.Add(('w', f, 0, v ? "1" : "0"));
+        CurLog?.Add(('w', f, 0, v ? "1" : "0"));
         return v;
     }
 
-    bool WrittenCore(FieldDesc f) => NoUnwrittenStatics || WrittenStatics.Contains(f.GetTypicalFieldDefinition()) || WrittenStatics.Contains(f);
+    bool WrittenCore(FieldDesc f) => NoUnwrittenStatics || EngineMode && (View.Written(f.GetTypicalFieldDefinition()) || View.Written(f)) ||
+        !EngineMode && ( WrittenStatics.Contains(f.GetTypicalFieldDefinition()) || WrittenStatics.Contains(f));
 }

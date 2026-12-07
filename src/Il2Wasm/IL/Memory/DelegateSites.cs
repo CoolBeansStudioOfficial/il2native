@@ -21,15 +21,16 @@ namespace Il2Wasm.IL.Memory;
 /// KeyTypes, FieldHolds, ElementsHold) see it. So the solve's projected sets are today's, set for set: only a reader of the
 /// raw sets (Groups.cs HoldsIds) sees a difference.</para>
 /// <para>Groups.cs reads the raw sets, and before hook E it drops an id outside the declared type's cone, which would lose the D
-/// of a pseudo-type: so the pseudo-types are made only when <see cref="DelegatePseudoOn"/> (IL2WASM_DELEGATE_PSEUDO=1 until hook E
-/// is merged; then on by default, IL2WASM_DELEGATE_PSEUDO=0 off). Never in the site-token solve.</para></summary>
+/// of a pseudo-type: so the pseudo-types are made only when <see cref="DelegatePseudoOn"/> (on by default now that hook E is merged;
+/// IL2WASM_DELEGATE_PSEUDO=0 off). Never in the site-token solve.</para></summary>
 public sealed partial class ProgramSolution
 {
     /// <summary>Whether delegate sets hold pseudo ids in place of D's own id (D's own id keeps meaning "a D whose target is
-    /// not known"). Off until hook E (Groups.cs reads the raw sets and projects pseudo ids to their nodes) merges; the commit
-    /// that merges hook E turns it on. IL2WASM_DELEGATE_PSEUDO=1 turns it on for tests.</summary>
+    /// not known"). On: hook E (Groups.cs reads the raw sets and projects pseudo ids to their nodes, 6ef3079f) is in, merged
+    /// into work/shift-5 by cf7e286c, which was to turn this on and did not; this is that step. IL2WASM_DELEGATE_PSEUDO=0
+    /// turns it off (D's own id at every creation, as before).</summary>
     public static bool DelegatePseudoOn => s_delegatePseudo;
-    static readonly bool s_delegatePseudo = Environment.GetEnvironmentVariable("IL2WASM_DELEGATE_PSEUDO") == "1";
+    static readonly bool s_delegatePseudo = Environment.GetEnvironmentVariable("IL2WASM_DELEGATE_PSEUDO") != "0";
     /// <summary>The most pseudo-types of one delegate type one set holds; past it, the set holds D (any target).</summary>
     internal const int PerDelegateCap = 32;
 
