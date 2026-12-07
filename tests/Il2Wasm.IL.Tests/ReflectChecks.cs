@@ -30,7 +30,11 @@ static class ReflectChecks
     static Reached Reach(string fw, string name, string? asName = null)
     {
         asName ??= name + "_reflect";
-        var src = File.ReadAllText(Build.Here("FrameworkPrograms/" + name + ".cs"));
+        return ReachText(fw, File.ReadAllText(Build.Here("FrameworkPrograms/" + name + ".cs")), asName);
+    }
+
+    static Reached ReachText(string fw, string src, string asName)
+    {
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(asName, [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         var ctx = new IlContext();
@@ -124,6 +128,18 @@ static class ReflectChecks
         }
 
         c.True("798 no node of the reflect kinds lost a dependency when processed again" + (mine.Count > 0 ? ": " + string.Join("; ", mine.Take(5)) : ""), mine.Count == 0);
+
+        {
+            // (typeof's FromId argument is Range[0, Meta.ByRef-1]: with Sccp's mask fold the by-ref test in FromId folds, so a program
+            // that only takes typeof never reaches ByRefOf; IL2WASM_NO_MASK_FOLD=1 gives the branch back)
+            var x = ReachText(fw, "static class Program { static int Main() => typeof(Program).Name.Length + typeof(int).Name.Length; }", "r798b");
+            var rt = x.Ctx.SystemModule.GetType("System"u8, "RuntimeType"u8)!;
+            var fromId = M(rt, "FromId");
+            var arg = x.R.Value(new Cell('a', fromId, 0));
+            c.True($"798 typeof's FromId argument is a range below Meta.ByRef ({arg})", arg.ToString() == "0..1073741823");
+            bool maskFold = Environment.GetEnvironmentVariable("IL2WASM_NO_MASK_FOLD") != "1";
+            c.True($"798 its by-ref branch folds: ByRefOf is {(Marked(x, M(rt, "ByRefOf")) ? "" : "not ")}marked", Marked(x, M(rt, "ByRefOf")) != maskFold);
+        }
 
         {
             var x = Reach(fw, "f797_make_generic_type_flow", "f797_again");
