@@ -757,3 +757,13 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
     phase B's done-condition.
   - Backlog: a read through a frame variable's key that gives that local's stored set would make B11a's read exact for
     every Box caller. It is broader than B11.
+- 20261207 (coord/integration/20261207-004615): B11d landed on main 44ecc811 (work/shift-5-boxfromid d6a3a6c5), on a
+  build under the owner's no-tests rule (roster 003556). Its test cases are STATUS lines for step (c).
+  - Lowering answers dispatch, casts and guarded-devirt fallbacks from its own _constructedOrder, so a type only
+    lowering constructed is covered there.
+  - In a round with no round after it (Rounds == 1, a final IL2WASM_IL_SOLVE_ROUNDS round), the memory analyses'
+    callee lists for a Top receiver lack such a type's overrides. B11b adds a B11d error for a missing type that
+    overrides a virtual method (design-lead-5 004433). The same pre-existing gap for every late-constructed type is a
+    STATUS line.
+  - E5 step A adds B11d's root in CompileDataflow's resume loop (impl-6-parity 004329), since B11d landed first.
+  - The end-of-lowering check stays a hard error until (c). IL2WASM_BOXFROMID_CHECK=warn lets (c) run a suite past a gap.
