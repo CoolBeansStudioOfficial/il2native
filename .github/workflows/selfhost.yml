@@ -75,7 +75,7 @@ jobs:
           timeout -s KILL "${NAOT_BUILD_S}s" bash tools/peak-rss.sh dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
             -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework > "$RUNNER_TEMP/selfbuild.txt" 2>&1
           code=$?
-          if [ $code = 137 ]; then echo "self-compile: slower than NativeAOT-LLVM's build of il2wasm ($NAOT_BUILD_S s): stopped" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
+          if [ $code = 124 ] || [ $code = 137 ]; then echo "self-compile: slower than NativeAOT-LLVM's build of il2wasm ($NAOT_BUILD_S s): stopped" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
           { echo "self-compile: exit $code, $(grep '^\[peak-rss\]' "$RUNNER_TEMP/selfbuild.txt"), $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm" 2>/dev/null) bytes"
             echo '```'; grep -E '^(groups|mem):' "$RUNNER_TEMP/selfbuild.txt" | head -40; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           exit $code

@@ -1054,8 +1054,13 @@ public sealed partial class ProgramSolution
             var of = OwnerFacts.Of(this);
             if (OwnerFacts.KeepLast) OwnerFacts.Last = of;
         }
-        // (ThreadEscape.Freeze(), shift 3's, comes here once it lands: design-lead-3's DECISION, impl-3-handoff)
+        // (the thread escape analysis (ThreadEscape.Freeze, shift 3), here: it reads the bodies the solve holds, and lowering takes a method's
+        // body when it lowers it, so made on first use it missed the methods lowered before (an escape it did not see: a plain count where a
+        // shared one is needed), and F2's waves, which make it before the first wave, gave another module (the cache job's parallel mode,
+        // t282). IL2WASM_NO_ESCAPE_AT_FREEZE=1: on first use)
+        if (Threaded && !s_noEscapeAtFreeze) _ = ThreadEscape;
     }
+    static readonly bool s_noEscapeAtFreeze = Environment.GetEnvironmentVariable("IL2WASM_NO_ESCAPE_AT_FREEZE") == "1";
 
     bool _ids;
 

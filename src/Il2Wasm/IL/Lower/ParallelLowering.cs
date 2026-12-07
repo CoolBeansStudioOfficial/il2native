@@ -47,6 +47,9 @@ public sealed partial class IlCompiler
     /// <summary>IL2WASM_WAVE_FORCE_FALLBACK=1 (a check of the fallback path): every wave method is lowered again serially.</summary>
     static readonly bool s_waveForceFallback = Environment.GetEnvironmentVariable("IL2WASM_WAVE_FORCE_FALLBACK") == "1";
     static readonly bool s_waveParallelPlans = Environment.GetEnvironmentVariable("IL2WASM_WAVE_PARALLEL_PLANS") == "1";
+    /// <summary>A wave's plans are made one at a time in queue order (not IL2WASM_WAVE_PARALLEL_PLANS=1): a plan on a wave thread
+    /// may then make what only the serial order may make (the inliner's prototypes, Ir/Inline.cs).</summary>
+    internal static bool WavePlansInOrder => !s_waveParallelPlans;
     /// <summary>The most methods in one wave (a bound on the memory the plans of a wave hold at once).</summary>
     const int MaxWave = 256;
 
@@ -117,6 +120,10 @@ public sealed partial class IlCompiler
         public readonly MethodDesc M = m;
         public readonly WasmFunction F = f;
         public Il2Wasm.IL.Ir.Body? Body;
+        /// <summary>The body as the reach phase held it (a copy made when it was taken), for <see cref="LowerAgain"/>.</summary>
+        public Il2Wasm.IL.Ir.Body? Held;
+        /// <summary>Not planned: an earlier method's plan ended the wave (RunWave runs it in the next).</summary>
+        public bool Deferred;
         public MethodPlan? Plan;
         public Exception? Failure;
     }
@@ -140,22 +147,23 @@ public sealed partial class IlCompiler
         try
         {
             PhaseLog.Lowered++;
-            var u = _solver!.Take(m)!;
+            // (the body is taken at the method's planning turn, not here: until then the reach phase holds it, as the serial loop
+            // leaves it held until the method's turn (the inliner copies a held body, Ir/Inline.cs, and imports a taken one again))
+            var u = _solver!.Peek(m)!;
             _askers.Remove(m, out _); _askers[m] = null;
             var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
             if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
             if (typical?.IsNoInlining == true) f.NoInline = true;
             try
             {
-                if (u.Summary != null) Facts.Merge(u.Summary);
-                var body = u.TakeBody()!;
-                Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution);
-                Il2Wasm.IL.Ir.IfConversion.Run(body);
+                // (the method's facts are merged at its planning turn (TakeShaped), as the serial loop merges them, between the plans before
+                // it and its own, and its inlined callees' facts in its plan: the facts' sets then fill in the serial order (the reflectable
+                // closure walks them, f16). With the plans made concurrently, here)
+                if (u.Summary != null && s_waveParallelPlans) Facts.Merge(u.Summary);
                 // (the wave's first method is planned here, after the waves before it were applied, as the serial loop plans it; the others on
                 // their wave thread: a plan's own requests (a preinitialization's literals and type ids, the inlined callees' facts) then go to the
                 // method's log or make it fall back, in queue order, instead of coming before the earlier methods' requests)
-                if (plan) item.Plan = PlanMethod(m, body);
-                item.Body = body;
+                if (plan) { item.Body = TakeShaped(item); item.Plan = PlanMethod(m, item.Body); }
                 return true;
             }
             catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
@@ -165,6 +173,20 @@ public sealed partial class IlCompiler
             }
         }
         finally { _compiling = null; }
+    }
+
+    /// <summary>A wave method's body, taken from the reach phase at its planning turn (in queue order), with what CompileMethodCore
+    /// does to it before the plan.</summary>
+    Il2Wasm.IL.Ir.Body TakeShaped(WaveItem item)
+    {
+        var u = _solver!.Take(item.M)!;
+        if (u.Summary != null && !s_waveParallelPlans) Facts.Merge(u.Summary);
+        var body = u.TakeBody()!;
+        // (a copy of it as the reach phase held it: the method lowered again serially lowers that, as the serial loop would)
+        item.Held = Il2Wasm.IL.Ir.BodyCopy.Of(body);
+        Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution);
+        Il2Wasm.IL.Ir.IfConversion.Run(body);
+        return body;
     }
 
     /// <summary>The serial loop's catch: a method that cannot be compiled (lenient: a trap and a warning).</summary>
@@ -212,6 +234,10 @@ public sealed partial class IlCompiler
         // waits only on items already running. IL2WASM_WAVE_PARALLEL_PLANS=1: planned concurrently)
         int turn = 0;
         var gate = new object();
+        // (a plan that cannot be made on a wave thread (a request only the serial order may make) ends the wave after its method: that
+        // method is lowered again serially in its place, and must be planned before the plans after it, as the serial loop plans it (its
+        // inlined callees' facts, f16). The methods after it not planned yet are planned in a wave of their own after this one's)
+        int stop = n;
         _waveExecutor!.Run(index, i =>
         {
             var item = wave[i];
@@ -228,9 +254,15 @@ public sealed partial class IlCompiler
                 if (!s_waveParallelPlans) { lock (gate) { while (turn != i) System.Threading.Monitor.Wait(gate); } myTurn = true; }
                 try
                 {
-                    if (s_waveForceFallback) throw new WaveSerialOnlyException("IL2WASM_WAVE_FORCE_FALLBACK");
-                    BoxFromIdConstructed(item.M);
-                    item.Plan ??= PlanMethod(item.M, item.Body!);
+                    if (myTurn && i >= stop) { item.Deferred = true; return; }
+                    try
+                    {
+                        item.Body ??= TakeShaped(item);
+                        if (s_waveForceFallback) throw new WaveSerialOnlyException("IL2WASM_WAVE_FORCE_FALLBACK");
+                        BoxFromIdConstructed(item.M);
+                        item.Plan ??= PlanMethod(item.M, item.Body);
+                    }
+                    catch when (myTurn) { stop = i + 1; throw; }
                 }
                 finally { if (myTurn) lock (gate) { turn++; System.Threading.Monitor.PulseAll(gate); } }
                 new FunctionLowering(this, item.Body!, item.Plan, item.F).Run();
@@ -239,10 +271,13 @@ public sealed partial class IlCompiler
             finally { WasmModule.Wave = old; Il2Wasm.IL.Reach.RoundFacts.Current = oldView; }
         });
         // (in queue order: each log replayed and its body patched, or the method lowered again serially in its place)
+        List<WaveItem>? deferred = null;
         for (int i = 0; i < n; i++)
         {
             var item = wave[i];
+            if (item.Deferred) { item.Deferred = false; (deferred ??= []).Add(item); continue; }
             item.Body = null; item.Plan = null;
+            if (item.Failure == null) item.Held = null;
             if (item.Failure == null)
             {
                 _compiling = item.M;
@@ -258,13 +293,16 @@ public sealed partial class IlCompiler
             if (s_waveStats) Console.Error.WriteLine($"waves: {item.M} lowered again serially: {item.Failure.Message}");
             snaps[i].Restore(item.F);
             item.Failure = null;
-            LowerAgain(item.M, item.F);
+            LowerAgain(item.M, item.F, item.Held);
+            item.Held = null;
         }
+        if (deferred != null) RunWave(deferred);
     }
 
-    /// <summary>A wave's method lowered serially in its place: imported and planned afresh (the wave's lowering may have changed
-    /// its body), then lowered as CompileMethodCore lowers it, with its catch.</summary>
-    void LowerAgain(MethodDesc m, WasmFunction f)
+    /// <summary>A wave's method lowered serially in its place: the body the reach phase held (a copy: the wave's lowering may have
+    /// changed the body), or imported afresh when it was never taken, planned again, then lowered as CompileMethodCore lowers it,
+    /// with its catch.</summary>
+    void LowerAgain(MethodDesc m, WasmFunction f, Il2Wasm.IL.Ir.Body? held)
     {
         _compiling = m;
         try
@@ -272,9 +310,14 @@ public sealed partial class IlCompiler
             BoxFromIdConstructed(m);
             try
             {
-                var u = ImportMethod(m);
-                u.Error?.Throw();
-                var body = u.TakeBody()!;
+                Il2Wasm.IL.Ir.Body body;
+                if (held != null) body = held;
+                else
+                {
+                    var u = ImportMethod(m);
+                    u.Error?.Throw();
+                    body = u.TakeBody()!;
+                }
                 Il2Wasm.IL.Ir.GuardedDevirt.Run(body, Solution);
                 Il2Wasm.IL.Ir.IfConversion.Run(body);
                 var plan = PlanMethod(m, body);
@@ -371,6 +414,7 @@ public sealed partial class IlCompiler
                 case NoteKind.IlLiteral: c._ilLiterals.Add((string)a!); break;
                 case NoteKind.CoreIndirect: c.CoreIndirect((MethodDesc)a!); break;
                 case NoteKind.RtEntry: c.RtEntry((TypeDesc)a!); break;
+                case NoteKind.UnivArena: c.RequestUniversalArena(); break;
                 case NoteKind.InlinedFacts:
                 {
                     var su = (MethodSummary)a!;

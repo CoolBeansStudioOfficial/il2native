@@ -360,10 +360,11 @@ public static class Inline
         var cache = s_protos.GetValue(sol, _ => new());
         Proto? p;
         lock (cache) if (cache.TryGetValue(m, out p)) return p;
-        // (F2's lowering waves: a prototype is made only in queue order, on the compiling thread; a wave thread that needs one not made yet
-        // makes its method lowered again serially in its place, Lower/ParallelLowering.cs. Which prototypes exist when a method is planned,
-        // and how each was made, are the serial loop's)
-        Il2Wasm.Wasm.WasmModule.SerialOnly("an inlining prototype");
+        // (F2's lowering waves: a prototype is made only in queue order: on the compiling thread, or by a wave's plan, which are made one at
+        // a time in queue order with the bodies held as the serial loop holds them (Lower/ParallelLowering.cs). With the wave's plans made
+        // concurrently (IL2WASM_WAVE_PARALLEL_PLANS=1) a wave thread that needs one not made yet makes its method lowered again serially in its
+        // place. Which prototypes exist when a method is planned, and how each was made, are the serial loop's)
+        if (!Il2Wasm.IL.Lower.IlCompiler.WavePlansInOrder) Il2Wasm.Wasm.WasmModule.SerialOnly("an inlining prototype");
         s_asked++;
         // (while it is made, a recursive request gets none: recursion is never inlined)
         cache[m] = null;

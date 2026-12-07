@@ -341,6 +341,8 @@ public sealed partial class IlCompiler
     internal void RequestUniversalArena()
     {
         if (_univArenaAsked) return;
+        // (F2: in a lowering wave, replayed in queue order; the flag is not the wave thread's to set, ParallelLowering.cs)
+        if (Wave is { } wave) { wave.Note(Il2Wasm.IL.Cache.NoteKind.UnivArena); return; }
         _univArenaAsked = true;
         foreach (var n in (string[])["ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields", "InstanceSize"]) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", n));
     }

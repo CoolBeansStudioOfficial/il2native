@@ -1,0 +1,110 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+
+namespace Il2Wasm.IL.Ir;
+
+/// <summary>An exact copy of a body: every block, node, region and variable with its id and fields, the same graph. F2's lowering
+/// waves (Lower/ParallelLowering.cs) keep one of each wave method's body as the reach phase held it, so that a method lowered
+/// again serially lowers that body, as the serial loop does, and not a new import (whose facts are later ones).
+/// The copy names every field of the IR's classes; a field added to one and not here is a compile-time error of the first copy
+/// (the field counts are checked once), not a silent difference.</summary>
+public static class BodyCopy
+{
+    static bool s_checked;
+
+    public static Body Of(Body src)
+    {
+        if (!s_checked) { Check(); s_checked = true; }
+        var vmap = new Dictionary<Var, Var>(ReferenceEqualityComparer.Instance);
+        var rmap = new Dictionary<Region, Region>(ReferenceEqualityComparer.Instance);
+        var bmap = new Dictionary<Block, Block>(ReferenceEqualityComparer.Instance);
+        var nmap = new Dictionary<Node, Node>(ReferenceEqualityComparer.Instance);
+        var dst = new Body { Method = src.Method, UsesLocAlloc = src.UsesLocAlloc, FiltersOnePass = src.FiltersOnePass };
+        foreach (var v in src.Vars) { var c = new Var { Kind = v.Kind, Type = v.Type, InFrame = v.InFrame, ArgIndex = v.ArgIndex, Offset = v.Offset }; vmap[v] = c; dst.Vars.Add(c); }
+        Region R(Region r)
+        {
+            if (rmap.TryGetValue(r, out var c)) return c;
+            rmap[r] = c = new Region { Kind = r.Kind, CatchType = r.CatchType, Start = r.Start, End = r.End };
+            return c;
+        }
+        Region? RN(Region? r) => r == null ? null : R(r);
+        // (every block and node a reference reaches is copied, also one no longer in Blocks (a region's entry or a node's block that
+        // a pass left): copied lazily, their references filled from a work list)
+        var blocks = new List<Block>();
+        var nodes = new List<Node>();
+        Block B(Block b)
+        {
+            if (bmap.TryGetValue(b, out var c)) return c;
+            bmap[b] = c = new Block { Id = b.Id, ILStart = b.ILStart, NoBranchFact = b.NoBranchFact };
+            blocks.Add(b);
+            return c;
+        }
+        Node N(Node n)
+        {
+            if (nmap.TryGetValue(n, out var c)) return c;
+            nmap[n] = c = NodeOf(n);
+            nodes.Add(n);
+            return c;
+        }
+        foreach (var r in src.Regions) R(r);
+        R(src.Root);
+        foreach (var b in src.Blocks) dst.Blocks.Add(B(b));
+        var args = new Node[src.Args.Length];
+        for (int i = 0; i < args.Length; i++) args[i] = N(src.Args[i]);
+        dst.Args = args;
+        for (int bi = 0, ni = 0, ri = 0; bi < blocks.Count || ni < nodes.Count || ri < rmap.Count;)
+        {
+            for (; bi < blocks.Count; bi++)
+            {
+                var b = blocks[bi]; var c = bmap[b];
+                c.Region = b.Region == null ? null! : R(b.Region);
+                foreach (var n in b.Phis) c.Phis.Add(N(n));
+                foreach (var n in b.Code) c.Code.Add(N(n));
+                foreach (var x in b.Succs) c.Succs.Add(B(x));
+                foreach (var x in b.Preds) c.Preds.Add(B(x));
+            }
+            for (; ni < nodes.Count; ni++)
+            {
+                var o = nodes[ni]; var c = nmap[o];
+                var a = new Node[o.A.Length];
+                for (int i = 0; i < a.Length; i++) a[i] = N(o.A[i]);
+                c.A = a;
+                if (o.Block != null) c.Block = B(o.Block);
+            }
+            // (regions are made by R as they are named; each one's references filled once)
+            var regions = new List<Region>(rmap.Keys);
+            for (; ri < regions.Count; ri++)
+            {
+                var o = regions[ri]; var c = rmap[o];
+                c.Parent = RN(o.Parent);
+                if (o.Entry != null) c.Entry = B(o.Entry);
+                foreach (var h in o.Handlers) c.Handlers.Add(R(h));
+                c.Try = RN(o.Try);
+                c.Filter = RN(o.Filter);
+                foreach (var ch in o.Children) c.Children.Add(R(ch));
+                foreach (var x in o.Blocks) c.Blocks.Add(B(x));
+            }
+        }
+        dst.Root = R(src.Root);
+        foreach (var r in src.Regions) dst.Regions.Add(R(r));
+        dst.SetNextId(src.ValueCount);
+        return dst;
+    }
+
+    static Node NodeOf(Node n) => new()
+    {
+        Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Ovf = n.Ovf, Unsigned = n.Unsigned,
+        Small = n.Small, Volatile = n.Volatile, NonNullThis = n.NonNullThis, Id = n.Id, ILOffset = n.ILOffset, Inl = n.Inl, Moves = n.Moves,
+    };
+
+    /// <summary>The IR's classes have the fields this copy names (with the hash and, for Body, the id counter).</summary>
+    static void Check()
+    {
+        static int Count(Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
+        // (Node: 19 named + the hash; Block: 8 + the hash; Region: 11; Var: 5; Body: 8 + the id counter)
+        if (Count(typeof(Node)) != 20 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 11 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 9)
+            throw new InvalidOperationException($"BodyCopy: the IR's fields changed (Node {Count(typeof(Node))}, Block {Count(typeof(Block))}, Region {Count(typeof(Region))}, Var {Count(typeof(Var))}, Body {Count(typeof(Body))}): copy the new ones");
+    }
+}

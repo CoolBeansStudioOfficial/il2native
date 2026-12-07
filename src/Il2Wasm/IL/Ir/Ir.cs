@@ -164,6 +164,8 @@ public sealed class Body
     public bool FiltersOnePass;
     int _nextId;
     public int NextId() => _nextId++;
+    /// <summary>(BodyCopy) the next id a copy gives, its source's.</summary>
+    internal void SetNextId(int next) => _nextId = next;
     public int ValueCount => _nextId;
 
     public string Dump()
