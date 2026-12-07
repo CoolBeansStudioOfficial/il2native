@@ -802,7 +802,7 @@ sealed partial class FunctionLowering
     partial void LowerUniversalArray(Node n, ref bool done);
     /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
     /// when it emitted the call itself.</summary>
-    partial void MdNew(Node n, ArrayType mat, int rank, ref bool done);
+    partial void MdNew(Node n, ArrayType mat, int argCount, ref bool done);
     /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): sets put when the store at site is a handoff's put, so
     /// that an initializing store goes through StoreRefLocked's exchange too. Without an implementation nothing changes.</summary>
     partial void HandoffPut(Node site, ref bool put);
