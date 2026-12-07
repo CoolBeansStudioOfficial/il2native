@@ -359,6 +359,15 @@ public sealed partial class ProgramSolution
 
         readonly Dictionary<TypeDesc, int[]> _coneIds = new();
 
+        /// <summary>The leaf box types (Memory/LeafTop.cs) a declared type admits, as a set.</summary>
+        IdSet LeafCone(TypeDesc declared)
+        {
+            var cone = new HashSet<int>(ConeIds(declared));
+            var keep = new List<int>();
+            foreach (int x in S.LeafIds.Items) if (cone.Contains(x)) keep.Add(x);
+            return S.Pool.OfSorted([.. keep]);
+        }
+
         /// <summary>The constructed types a static type admits (a reference slot of the type can hold any of them, a
         /// boxed struct too).</summary>
         int[] ConeIds(TypeDesc t)
@@ -382,6 +391,9 @@ public sealed partial class ProgramSolution
                 var cone = new HashSet<int>(ConeIds(declared));
                 return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x))));
             }
+            // (unknown but LeafTop, a box of a leaf value type: only the leaf types the slot admits, none of which has an edge out;
+            // Memory/LeafTop.cs)
+            if (!Groups.NoTypeSetHubs && S.KeyLeafTop(k)) return SetNode(LeafCone(declared));   // leaf-top: no edge out of it
             return ConeNode(declared);
         }
 

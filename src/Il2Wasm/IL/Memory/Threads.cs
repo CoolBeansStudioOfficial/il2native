@@ -415,13 +415,22 @@ public sealed class ThreadEscape : IThreadFacts
                 // (static types are truthful: a slot of declared type D holds only what casts to D, as a read of it filters)
                 foreach (var t in exact) if (declared == null || t.CanCastTo(declared)) Share(t);
             }
+            // (a field's holds: unknown and LeafTop, boxes of leaf value types, reach nothing: those boxes are shared, nothing
+            // saturates; Memory/LeafTop.cs)
+            void ShareField(FieldDesc f)
+            {
+                via = f.ToString();
+                var holds = _sol.FieldHolds(f);
+                if (holds == null && _sol.FieldLeafTop(f)) { foreach (var t in _sol.LeafBoxesUnder(f.FieldType)) Share(t); return; }   // leaf-top: what it reaches
+                ShareAll(holds, f.FieldType);
+            }
             void ShareStruct(TypeDesc st)
             {
                 if (!_sharedStructs.Add(st.GetTypeDefinition())) return;
                 foreach (var f in st.GetFields())
                 {
                     if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                    if (Kinds.Of(f.FieldType) == VK.Ref) { via = f.ToString(); ShareAll(_sol.FieldHolds(f), f.FieldType); }
+                    if (Kinds.Of(f.FieldType) == VK.Ref) ShareField(f);
                     else ShareStruct(f.FieldType);
                 }
             }
@@ -447,7 +456,7 @@ public sealed class ThreadEscape : IThreadFacts
                     foreach (var t in _sol.FieldHolds(f) ?? Cone(f.FieldType)) if (_shared.Add(t)) { _open.Add(t); if (s_trace) _why[t] = "empty array of " + f; }
                     continue;
                 }
-                if (Kinds.Of(f.FieldType) == VK.Ref) { via = f.ToString(); ShareAll(_sol.FieldHolds(f), f.FieldType); }
+                if (Kinds.Of(f.FieldType) == VK.Ref) ShareField(f);
                 else ShareStruct(f.FieldType);
             }
             while (work.Count > 0)
@@ -481,7 +490,7 @@ public sealed class ThreadEscape : IThreadFacts
                     foreach (var f in c.GetFields())
                     {
                         if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                        if (Kinds.Of(f.FieldType) == VK.Ref) { via = f.ToString(); ShareAll(_sol.FieldHolds(f), f.FieldType); }
+                        if (Kinds.Of(f.FieldType) == VK.Ref) ShareField(f);
                         else ShareStruct(f.FieldType);
                     }
                 }
@@ -564,16 +573,22 @@ public sealed class ThreadEscape : IThreadFacts
             return true;
         }
         bool Share(int t) => Raise(t, ThreadClass.Shared);
-        void ShareSet(IdSet? set, TypeDesc? declared)
+        void ShareSet(IdSet? set, TypeDesc? declared, FieldDesc? holder = null)
         {
-            if (set is not { } ids) { if (declared != null) foreach (int c in _sol.TokenCone(declared)) Share(c); return; }
+            if (set is not { } ids)
+            {
+                if (declared == null) return;
+                if (holder != null && _sol.FieldLeafTop(holder)) { foreach (int c in _sol.LeafTokensUnder(declared)) Share(c); return; }   // leaf-top: what it reaches
+                foreach (int c in _sol.TokenCone(declared)) Share(c);
+                return;
+            }
             foreach (int i in ids.Items) if (declared == null || _sol.TokenType(i).CanCastTo(declared)) Share(i);
         }
         // (what a slot holds: Shared in a Shared container's ordinary slot; in a handoff slot, or in a Sendable container's slot, a
         // token whose every store is unique is Sendable, any other Shared)
-        void SlotSet(IdSet? set, TypeDesc? declared, ThreadClass container, bool handoff)
+        void SlotSet(IdSet? set, TypeDesc? declared, ThreadClass container, bool handoff, FieldDesc? holder = null)
         {
-            if (_handoff == null || container == ThreadClass.Shared && !handoff || set is not { } ids) { ShareSet(set, declared); return; }
+            if (_handoff == null || container == ThreadClass.Shared && !handoff || set is not { } ids) { ShareSet(set, declared, holder); return; }
             foreach (int i in ids.Items)
                 if (declared == null || _sol.TokenType(i).CanCastTo(declared))
                     Raise(i, _handoff.UniquelyStored(i) ? ThreadClass.Sendable : ThreadClass.Shared);
@@ -586,7 +601,7 @@ public sealed class ThreadEscape : IThreadFacts
             foreach (var f in st.GetFields())
             {
                 if (f.IsStatic || !Kinds.Counted(f.FieldType)) continue;
-                if (Kinds.Of(f.FieldType) == VK.Ref) SlotSet(_sol.TokFieldHolds(f), f.FieldType, container, false);
+                if (Kinds.Of(f.FieldType) == VK.Ref) SlotSet(_sol.TokFieldHolds(f), f.FieldType, container, false, f);
                 else ShareStruct(f.FieldType, container);
             }
         }
@@ -609,7 +624,7 @@ public sealed class ThreadEscape : IThreadFacts
                 continue;
             }
             cause = "worker static " + f;
-            if (Kinds.Of(f.FieldType) == VK.Ref) ShareSet(_sol.TokFieldHolds(f), f.FieldType);
+            if (Kinds.Of(f.FieldType) == VK.Ref) ShareSet(_sol.TokFieldHolds(f), f.FieldType, f);
             else ShareStruct(f.FieldType);
         }
         while (work.Count > 0)
@@ -657,7 +672,7 @@ public sealed class ThreadEscape : IThreadFacts
                         var fh = _sol.TokSlotHolds(tok, key, out var sh) ? sh : _sol.TokFieldHolds(f);
                         if (f.FieldType.IsString && s_trace && f.GetName() == "_message" && Environment.GetEnvironmentVariable("IL2WASM_SHARE_WHY") != null) Trace("slot " + f + " of " + _sol.TokenName(tok) + ": " + (fh == null ? "TOP" : fh.Value.Items.Length + " tokens") + (ReferenceEquals(sh, null) ? "" : " (site)"));
                         if (f.FieldType.IsString && s_trace && (fh == null || fh.Value.Items.ToArray().Any(i => !_sol.IsSiteToken(i) && _sol.TokenType(i).IsString))) Trace((fh == null ? "Top" : "unknown-string") + " field " + f + " of shared " + t);
-                        SlotSet(fh, f.FieldType, tc, tc == ThreadClass.Shared && _handoff != null && _handoff.IsHandoff(tok, key));
+                        SlotSet(fh, f.FieldType, tc, tc == ThreadClass.Shared && _handoff != null && _handoff.IsHandoff(tok, key), f);
                     }
                     else ShareStruct(f.FieldType, tc);
                 }
