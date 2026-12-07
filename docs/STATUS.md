@@ -155,7 +155,16 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
       `Array.Empty<T>`) throws PlatformNotSupportedException (c909);
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
     - generic virtual methods on a universal template, and IDynamicInterfaceCastable receivers (lead 231230);
-    - an array of pointers that is not a vector (T*[,]) still throws (D4).
+    - an array of pointers that is not a vector (T*[,]) still throws (D4);
+    - a made instance no template serves (`Thr2<KeyValuePair<C,int>>` or `List<KeyValuePair<T,int>>` named by `__Canon` code over a
+      class C made by name, where no universal template serves it either): DynTypes.Allocate throws PlatformNotSupportedException (the
+      guard, lead 003125). Running the exact canonical type (`Thr2<KeyValuePair<__Canon,int>>`) as the made instance's code is the gap;
+    - a static of a generic type that is not a template, named by shared code (`List<KeyValuePair<T,int>>.s_emptyArray`): today's
+      shared-code PlatformNotSupportedException;
+    - for testing (roster step 3), the guard's case: H<C> made over a class named by a string, whose methods make `Thr2<T>`,
+      `Thr2<List<T>>`, `Thr2<KeyValuePair<T,int>>` and `List<KeyValuePair<T,int>>` and read a field or Count: each gives .NET's
+      answer or PlatformNotSupportedException, and nothing is left unreachable at exit (before the guard: a 0-byte block written past,
+      the made id's byte in the object's count, "Thr2`1[T] count 4" at exit). Checked builds trap at an object allocated below its header.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
