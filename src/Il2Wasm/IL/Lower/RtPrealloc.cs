@@ -51,6 +51,18 @@ public sealed partial class IlCompiler
         !s_noRtPrealloc && !t.IsByRef && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && t != t.Context.UniversalCanonType
         && (t.IsGenericDefinition || !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) && RtLayout() != null;
 
+    static readonly bool s_noPreinitTypeof = Environment.GetEnvironmentVariable("IL2WASM_NO_PREINIT_TYPEOF") == "1";
+
+    /// <summary>E4c: a Type object a static constructor leaves in the data (a typeof constant, Preinit's PTypeObj) is accepted when
+    /// typeof(T) is a preallocated object: the static holds that object, so it is the one typeof, GetType and FromId give. The
+    /// reach's walks (Worklist, Host) and the layout's (Preinit/Emit.cs) ask this one predicate, from T alone.
+    /// IL2WASM_NO_PREINIT_TYPEOF=1 (or IL2WASM_NO_RT_PREALLOC=1): refused, the type stays lazy as before.</summary>
+    internal bool PreinitTypeObject(TypeDesc t) => !s_noPreinitTypeof && PreallocatedType(t);
+
+    /// <summary>RuntimeType, which a preinitialized Type object is an object of (constructed for the reach: its virtual calls
+    /// dispatch to it); null where CoreLib has no layout for it.</summary>
+    internal MetadataType? RuntimeTypeOfPreinit => RtLayout()?.Type;
+
     /// <summary>typeof(T)'s object: its address, laid out with the data (the type noted as an entry).</summary>
     internal IAddress RtEntry(TypeDesc t)
     {

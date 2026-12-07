@@ -160,7 +160,7 @@ public sealed partial class IlCompiler
                         found.Add(o);
                         switch (o)
                         {
-                            case PTypeObj: bad = true; break;
+                            case PTypeObj to: if (!_w.PreinitTypeObject(to.T)) bad = true; break;
                             case PCls c: foreach (var x in c.F.Values) Walk(x); break;
                             case PArr a: foreach (var x in a.E) Walk(x); break;
                             case PBox b: Walk(b.V); break;
@@ -181,6 +181,7 @@ public sealed partial class IlCompiler
                             if (RoundFacts.FieldTracked(f) && _w.PreMgr.ValOf(v, f.FieldType) is { } fv) P.NotePreinitStore(f, fv);
                         break;
                     case PArr a: Sv.SeedConstructed(a.Type); break;
+                    case PTypeObj when _w.RuntimeTypeOfPreinit is { } rtt: Sv.SeedConstructed(rtt); break;
                 }
             return true;
         }

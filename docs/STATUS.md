@@ -25,7 +25,7 @@ What is left of step 1 (writing the shifts), with the branch each piece is on:
 - **Made md arrays of value types** (shift 4): work/shift-4-md-values 079abb52 is done and approved, not merged.
 - **B9** (shift 5, C3's address stores as one class): design only, ruled at coord shift-5 005251. Two rules, with the
   switches IL2WASM_NO_ELEM_ESCAPES and IL2WASM_NO_SOLVED_PLACEMENT. The conditions are in docs/design/SHIFT-5.md.
-- **E4c** (preinit accepts typeof constants): design only, at coord shift-6 004952; it builds on E4b's PreallocatedType.
+- **E4c** (preinit accepts typeof constants): written and on main (lead, 2026-12-07); cases under "E4c's cases" below.
 - **The made-instance gap** (STATUS item 13, DynTypes.Allocate's guard): not started.
 - Held for testing: E4b's tests (work/shift-6-rtprealloc f5f8854c), and the restart fix (work/round-memory-rf 3221e5e1:
   it lands only if the self-compile's module is byte-identical with it).
@@ -262,6 +262,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     - The reflection invoker gate (IL2WASM_NO_REFLECT_INVOKER_GATE): a reflected body is needed only once InternalInvoke is marked.
       Step 2 checks a reflected method reached only through MethodHandle.GetFunctionPointer + calli, or a delegate made by
       CreateDelegate with no Invoke anywhere: the body must exist (.NET's answer), not a trap.
+- **E4c's cases, for testing (step 2; preinit accepts typeof constants, IL2WASM_NO_PREINIT_TYPEOF).** A static constructor that
+  leaves `static readonly Type s_t = typeof(X)` or a Type[] of typeofs is preinitialized; the static holds typeof(X)'s preallocated
+  object (E4b). Cases: ReferenceEquals(s_t, typeof(X)) and against new X().GetType() and Type.GetType("X"), true; s_t.GetHashCode()
+  equal to typeof(X)'s; s_t.Name and a virtual call on it (RuntimeType constructed by the reach); a Type[] static's elements; a
+  generic X<int>; IL2WASM_PREINIT_STATS=1 shows the type preinitialized; with the switch, the module as before.
 - **E6's cases, for testing (step 2; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
   System.Linq.Enumerable.IsSizeOptimized is true (WasmFeatures.props) and [FeatureSwitchDefinition] getters fold from the
   feature switches (IL2WASM_NO_FEATURE_SWITCH_DEFS=1: not folded, the speed-optimized path as before).

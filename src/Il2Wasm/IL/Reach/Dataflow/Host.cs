@@ -17,7 +17,7 @@ public sealed partial class IlCompiler : IDataflowHost
     TypeSystemContext IDataflowHost.TypeSystem => _ctx;
 
     /// <summary>The compile-time run of a static constructor, as the worklist took it (Lower/Worklist.cs TryPreinit): null when
-    /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object.</summary>
+    /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object that is not a preallocated one (E4c).</summary>
     PreinitStatics? IDataflowHost.Preinit(MetadataType mt)
     {
         var now = PreinitNow(mt);
@@ -54,7 +54,7 @@ public sealed partial class IlCompiler : IDataflowHost
                     found.Add(o);
                     switch (o)
                     {
-                        case PTypeObj: bad = true; break;
+                        case PTypeObj to: if (!PreinitTypeObject(to.T)) bad = true; break;
                         case PCls c: foreach (var x in c.F.Values) Walk(x); break;
                         case PArr a: foreach (var x in a.E) Walk(x); break;
                         case PBox b: Walk(b.V); break;
@@ -77,6 +77,8 @@ public sealed partial class IlCompiler : IDataflowHost
                         if (RoundFacts.FieldTracked(f) && PreMgr.ValOf(v, f.FieldType) is { } fv) stores.Add((f, fv));
                     break;
                 case PArr a: objects.Add(a.Type); break;
+                // (E4c: a Type object in the data is a RuntimeType: constructed, so that its virtual calls dispatch)
+                case PTypeObj when RuntimeTypeOfPreinit is { } rtt: objects.Add(rtt); break;
             }
         return new PreinitStatics(statics, objects, stores);
     }

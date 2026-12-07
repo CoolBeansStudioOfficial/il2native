@@ -85,7 +85,7 @@ public sealed partial class IlCompiler
                     found.Add(o);
                     switch (o)
                     {
-                        case PTypeObj: why = "a Type object in the data"; break;
+                        case PTypeObj to: if (!PreinitTypeObject(to.T)) why = "a Type object in the data"; break;
                         case PCls c: foreach (var x in c.F.Values) Walk(x); break;
                         case PArr a: foreach (var x in a.E) Walk(x); break;
                         case PBox b: Walk(b.V); break;
@@ -119,10 +119,13 @@ public sealed partial class IlCompiler
                 }
         }
         if (why != null) { PreMgr.Refuse(t, why); return null; }
-        _preOwned[t] = found.Where(o => o is not PStr { Literal: true }).ToList();
+        _preOwned[t] = found.Where(o => o is not (PStr { Literal: true } or PTypeObj)).ToList();
         foreach (var o in found)
         {
             _preSeen.Add(o);
+            // (E4c: a Type object is typeof(T)'s preallocated object (RtPrealloc.cs), noted as an entry now, before the layout as
+            // RtEntry requires; no blob of its own, and immortal like every typeof value, so the count trigger leaves it out)
+            if (o is PTypeObj pto) { NoteTypeOf(pto.T); Reflectable(pto.T); RtEntry(pto.T); continue; }
             // (a string literal is the module's own, one per text)
             if (o is PStr { Literal: true } ls) { IlLiteral(ls.S); continue; } // (string.Intern's pool holds it: InternTable.cs)
             _preObjects.Add(o);
@@ -210,7 +213,12 @@ public sealed partial class IlCompiler
         _ => throw new InvalidOperationException(),
     };
 
-    IAddress PreAddress(PObj o) => o is PStr { Literal: true } s ? StringLiteral(s.S) : _preBlobs[o];
+    IAddress PreAddress(PObj o) => o switch
+    {
+        PStr { Literal: true } s => StringLiteral(s.S),
+        PTypeObj to => RtEntry(to.T),
+        _ => _preBlobs[o],
+    };
 
     /// <summary>A value of the type at an offset of a blob (a field, an element, a static): its bytes, and a relocation
     /// for each reference.</summary>
