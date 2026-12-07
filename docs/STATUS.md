@@ -24,9 +24,11 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
         universal shapes, the made-instance guard, B11d, E4c, B9, the invoker gate, D5), each matching .NET locally;
         they found two bugs, fixed (a made value array of a struct named by a string; Array.Empty<T> in universal code).
         Item 15 checked (f794 has no Flush losses). F1/F2's checks (cache, parallel) and OnThrow's t-tests run in ci.yml.
-  - [ ] 2c. selfhost.yml and bench.yml against the GitHub baseline (items 15, 16). bench.yml on a63fad29: time geomean
-        1.02x NativeAOT, the baseline's. Item 15: f794 reports no losses. selfhost.yml: the self-compile timed out at 45 minutes
-        on 51ba16d8 and again on 45480871 with no output (1,917 s at 12.8 GB before); a traced compile-only run on 6de67fa8 says where the time goes. Item 16 (size) is a step 3 item.
+  - [x] 2c. selfhost.yml and bench.yml against the GitHub baseline (items 15, 16). bench.yml on a63fad29: time geomean
+        1.02x NativeAOT, the baseline's. Item 15: f794 reports no losses. selfhost.yml is pass/fail against NativeAOT-LLVM
+        (the owner, 2026-12-07: faster or it fails, how much slower is never measured): it times NativeAOT-LLVM's build of
+        il2wasm (73 s on 61210474) and stops the self-compile there, and selfhost-naot.mjs stops the self-hosted compiler at
+        NativeAOT-LLVM's time per sample. On 61210474 the self-compile is stopped at 73 s: compile time is a step 3 item. Item 16 (size) is a step 3 item.
   - [ ] 2d. Land the held branches: E4b's tests (on main already) and the restart fix (landed 31e16efb, byte-identical
         on t804/t809) are done; E5 step B (work/shift-6-parity-b, deletes the rounds) waits for a green ci.yml, since
         IL2WASM_NO_DATAFLOW=1 is the bisect switch every 2a fix used
