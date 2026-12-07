@@ -130,9 +130,14 @@ internal sealed class PreinitManager
     public void Refuse(MetadataType t, string why)
     {
         if (!_results.TryGetValue(t, out var r)) return;
+        if (r.Ok) lock (Refusals) Refusals.Add(t);
         r.Ok = false; r.Why = why; r.Statics = null;
         Trace(t, r);
     }
+
+    /// <summary>The types a later check refused after their scan succeeded, in the order refused: the dataflow engine may
+    /// have taken them as preinitialized, and resumes with their constructors (Lower/Dependencies.cs).</summary>
+    public readonly List<MetadataType> Refusals = [];
 
     readonly HashSet<TypeDesc> _traced = [];
 

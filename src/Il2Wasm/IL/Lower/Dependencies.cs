@@ -338,6 +338,26 @@ public sealed partial class IlCompiler
         return r;
     }
 
+    static readonly bool s_noRefusedResume = Environment.GetEnvironmentVariable("IL2WASM_NO_REFUSED_PREINIT_RESUME") == "1";
+
+    /// <summary>The static constructors of the types the engine's host answered as preinitialized and the preinit manager
+    /// refused since, which the engine has not marked; sorted by name (lowering's refusals may come from parallel waves).</summary>
+    static List<MethodDesc> RefusedCctors(IlCompiler host, Result r)
+    {
+        var list = new List<MethodDesc>();
+        if (host.PreinitOff) return list;
+        List<MetadataType> refusals;
+        lock (host.PreMgr.Refusals) refusals = new List<MetadataType>(host.PreMgr.Refusals);
+        foreach (var t in refusals)
+        {
+            bool seen;
+            lock (host._preinitSeen) seen = host._preinitSeen.TryGetValue(t, out var pre) && pre != null;
+            if (seen && t.GetStaticConstructor() is { } cc && !r.IsMarked(new MethodNode(cc))) list.Add(cc);
+        }
+        list.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
+        return list;
+    }
+
     /// <summary>IL2WASM_DATAFLOW=1: the program reached by the dataflow engine (Reach/Dataflow), lowered once over its final
     /// facts; the memory solve's late needs resume the engine (docs/design/SHIFT-6.md 2.5).</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -419,6 +439,18 @@ public sealed partial class IlCompiler
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
+                // (a type the engine took as preinitialized that lowering's checks refused (Lower/Preinit/Emit.cs: a cycle-capable
+                // object, a written reference static) keeps its constructor, which writes its statics: the engine resumes from the
+                // constructors, so that no fact reads them as unwritten defaults (c205: Array.Empty<Node>() lowered as null).
+                // IL2WASM_NO_REFUSED_PREINIT_RESUME=1: not)
+                if (!s_noRefusedResume && resume < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
+                {
+                    int marked = e.NodeCount;
+                    foreach (var cc in refused) e.Root(new MethodNode(cc), "lowering: preinit refused");
+                    r = e.Run();
+                    if (trace) Report($"resume {resume + 1} (preinit refused: {refused.Count} types)");
+                    if (e.NodeCount != marked) continue;
+                }
                 // (B11d's round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
                 // nothing constructed are constructed, and are roots below)
                 c.BoxFromIdRound();
