@@ -110,7 +110,7 @@ engine's flags (a browser gives none), so the output has to fit them.
   class, its freed-block list then its bump pointer, a ring of pages with freed blocks) was left as it is.
 - Not built: the Dictionary probe loop's lazy comparer read (FindValue is cache-miss bound).
 
-## Compile speed: the monotone worklist (shelved behind `IL2WASM_IL_WORKLIST=1`)
+## Compile speed: the monotone worklist (removed 2026-12-07; the dataflow engine, Reach/Dataflow, took its place)
 
 The idea, from NativeAOT's dependency graph: reach the program once to a fixed point of facts that only descend from
 an optimistic Top, then lower once, instead of 8 rounds that each lower everything (Lower/Worklist.cs, Lower/Need.cs;

@@ -74,7 +74,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (the engine's view of the facts: every read a cell of the engine, through the node being processed)
         _view = new RoundFacts([], new(), [], new(), new()) { Optimistic = true, EngineMode = true, PreinitValue = p.PreinitStatic };
         p.Previous = _view;
-        p.OnChange = null;
         // (the idioms run in the engine: their fact-guarded rules are monotone and declare their helpers as replacements)
         p.NoIdioms = false;
     }

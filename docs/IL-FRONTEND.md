@@ -42,9 +42,8 @@ SHIFT-6.md 4.1 step 4): `IlCompiler.Compile` makes rounds over the whole program
 what the round before proved of it (constant arguments and returns, type flow, which fields hold what), and stops when nothing more is proved;
 the last round's module is the one encoded. By default there are at most 8 rounds (`IL2WASM_IL_ROUNDS`, in
 `Reach/RoundFacts.cs`) and a few more when the last solve was too optimistic (`Solver.NeedsAnotherRound`). Passes that
-only shape the encoded module run in the last round alone (`PlanContext.FinalRound`). `IL2WASM_IL_WORKLIST=1` replaces
-the rounds by one monotone worklist (`Lower/Worklist.cs`), and `IL2WASM_IL_SOLVE_ROUNDS=1|2` makes the early rounds
-solve-only; both are experiments. `IL2WASM_IL_ROUNDS_TRACE=1` prints each round.
+only shape the encoded module run in the last round alone (`PlanContext.FinalRound`). `IL2WASM_IL_SOLVE_ROUNDS=1|2` makes the early rounds
+solve-only (an experiment; the monotone worklist, `IL2WASM_IL_WORKLIST`, was removed 2026-12-07: the dataflow engine replaced it). `IL2WASM_IL_ROUNDS_TRACE=1` prints each round.
 
 A round has three phases (`Lower/IlCompiler.cs`, with `ImportMethod` and `PlanMethod` in `Lower/Phases.cs`;
 docs/MEMORY-IR.md 1.2):
@@ -78,7 +77,7 @@ Environment variables the compiler reads. The ones that change behaviour are mea
 | `IL2WASM_IL_NO_OPT=1` | Skip the back end's passes. |
 | `IL2WASM_IL_BODY=name` | Print the WASM bodies of the functions whose name contains `name`. |
 | `IL2WASM_NO_DATAFLOW=1` | The round loop instead of the dataflow engine (section 2). |
-| `IL2WASM_IL_ROUNDS`, `IL2WASM_IL_ROUNDS_TRACE`, `IL2WASM_IL_WORKLIST`, `IL2WASM_IL_SOLVE_ROUNDS` | The round loop, as in section 2 (with `IL2WASM_NO_DATAFLOW=1`). |
+| `IL2WASM_IL_ROUNDS`, `IL2WASM_IL_ROUNDS_TRACE`, `IL2WASM_IL_SOLVE_ROUNDS` | The round loop, as in section 2 (with `IL2WASM_NO_DATAFLOW=1`). |
 | `IL2WASM_PREINIT_ONLY=text` | Preinitialize only the types whose name contains `text` (docs/PREINIT.md). |
 
 Each Memory pass has its own `IL2WASM_NO_*` switch, named where the pass is (`Memory/Signatures.cs`,

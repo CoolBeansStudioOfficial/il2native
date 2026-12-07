@@ -192,8 +192,6 @@ public sealed partial class IlCompiler
         // before proved of it, until nothing more is proved; the last round's module is the one encoded)
         // (the dataflow engine, the default: the program to its fixed point, lowered once; IL2WASM_NO_DATAFLOW=1: the rounds below)
         if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
-        if (s_worklist && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
-            return CompileWorklist(entry);
         if (s_solveRounds && Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
             return CompileSolveRounds(entry);
         if (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && _round == 0)
@@ -658,11 +656,9 @@ public sealed partial class IlCompiler
     }
 
 
-    static string Worklist_Alive() => $"{s_weakWl?.IsAlive}/{s_weakHost?.IsAlive}";
-
     byte[] Emit(WasmFunction? main)
     {
-        if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, worklist alive {Worklist_Alive()}, impl cache {_impl.Count}, preinit scans {(_ctx.PreinitState is Il2Wasm.IL.Lower.Preinit.PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
+        if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, impl cache {_impl.Count}, preinit scans {(_ctx.PreinitState is Il2Wasm.IL.Lower.Preinit.PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2WASM_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
         // (IL2WASM_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
         // analysis does not cover: the lowered functions outside the solution's call graph, and the late seeds the analysis took in)
         if (ThreadBuild && Environment.GetEnvironmentVariable("IL2WASM_THREADS_COMPARE") == "1" && Solution is { } cs)

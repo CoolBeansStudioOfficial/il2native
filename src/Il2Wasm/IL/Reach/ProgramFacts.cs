@@ -36,42 +36,12 @@ public sealed class ProgramFacts : ISccpOracle
 
     public ProgramFacts() { Pure = new PureCalls(Substitutions); }
 
-    /// <summary>The worklist's hook: a fact (kind 'a' argument or this, 'r' return, 'f' field, 'w' written static, 'x' reached
-    /// method) changed value, or got a first one (Lower/Worklist.cs requeues the imports that read it).</summary>
-    public Action<char, object>? OnChange;
-    /// <summary>The worklist applies the idioms (Lower/ConsoleIdiom.cs) once, after the facts settle: an idiom decided on facts
-    /// that still change would give a body that is not a superset of the one before.</summary>
+    /// <summary>The idioms (Lower/ConsoleIdiom.cs) are not applied (IdiomDataflowChecks: the same program with and without them).</summary>
     public bool NoIdioms;
     static readonly string? s_argTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at ? at : null;
     MethodDesc? _curSummary;
     internal static string? FieldTrace => s_fieldTrace;
     static readonly string? s_fieldTrace = Environment.GetEnvironmentVariable("IL2WASM_IL_FIELD_TRACE") is { Length: > 0 } ft ? ft : null;
-    /// <summary>IL2WASM_VERIFY_WORKLIST=1: a fact that rises (a return value or argument more precise than the one before)
-    /// fails the compile.</summary>
-    public static readonly bool VerifyMonotone = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") is "1" or "log";
-    /// <summary>IL2WASM_VERIFY_WORKLIST=log: every rise is logged (kind, key, old and new) and counted, the compile goes on, and
-    /// it fails at the end with the count (CompileWorklist), so one run shows all of them.</summary>
-    public static readonly bool VerifyLog = Environment.GetEnvironmentVariable("IL2WASM_VERIFY_WORKLIST") == "log";
-    static int s_rises;
-    public static int Rises => s_rises;
-    public static void ResetRises() => s_rises = 0;
-    /// <summary>A fact that did not descend: fails the compile, or in log mode is logged and counted.</summary>
-    public static void Violation(string what)
-    {
-        if (!VerifyLog) throw new InvalidOperationException(what);
-        s_rises++;
-        Console.Error.WriteLine("rise: " + what);
-    }
-
-    /// <summary>The facts as they stand, for reading while the program is reached (RoundFacts.Optimistic).</summary>
-    public RoundFacts MakeLiveView() => new RoundFacts(_written, _args, _indirect, new(), _returns)
-    {
-        Optimistic = true, Fields = _fields, PreinitValue = PreinitStatic, Aliased = _aliased, LiveImpls = new(),
-        ConstructedClasses = new(), Constructed = new(), ReachedMethods = new(),
-    };
-
-    /// <summary>The live view's slots with their implementations, as Close takes them.</summary>
-    public static Dictionary<MethodDesc, MethodDesc[]> LiveImplementations(RoundFacts v) => v.LiveImpls!.ToDictionary(p => p.Key, p => p.Value.ToArray());
 
     /// <summary>A method imported: the importer, the constant propagation with these facts, and when it decided a
     /// branch or a call, the import again with them. Nothing of this round's facts is written here: the summary
@@ -153,12 +123,10 @@ public sealed class ProgramFacts : ISccpOracle
             var nv = address ? Val.Bottom : had ? Val.Meet(fv, v) : v;
             if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"store {f} in {m}: {v}{(address ? " (address)" : "")} -> {nv}");
             _fields[f] = nv;
-            if (OnChange != null && (!had || !fv.Equals(nv))) OnChange('f', f);
         }
         foreach (var f in sum.StaticsWritten)
         {
             bool a1 = _written.Add(f), a2 = _written.Add(f.GetTypicalFieldDefinition());
-            if (OnChange != null && (a1 || a2)) { OnChange('w', f); OnChange('w', f.GetTypicalFieldDefinition()); }
         }
         foreach (var t in sum.TypeObjects) TypeObjects.Add(t);
         foreach (var fm in sum.FunctionPointers) MarkIndirect(fm);
@@ -173,24 +141,9 @@ public sealed class ProgramFacts : ISccpOracle
         AttributeQueryUnknownType |= sum.AttributeQueryUnknownType;
         if (sum.Flow != null) { Flow.Add(sum.Flow); foreach (var nt in sum.Flow.NamedTypes) { TypeObjects.Add(nt); NamedTypes.Add(nt); } }
         foreach (var (c, args) in sum.ArgMeets) Meet(c, args);
-        foreach (var t in sum.Aliased) if (_aliased.Add(t)) OnChange?.Invoke('l', t);
+        foreach (var t in sum.Aliased) _aliased.Add(t);
         var rv = sum.Return;
-        if (rv == null && OnChange != null && Previous is { Optimistic: true }) rv = Val.Bottom;
-        if (rv is { } ret)
-        {
-            var hadR = _returns.TryGetValue(m, out var oldR);
-            // (the worklist: a return is the meet of what it was and what the import gives now, never the new value alone: an import under
-            // more facts can give a value that is not below the one before (Typed X, then NonNull: two values neither of which is below
-            // the other), and the fact then goes to the point below both, so it only descends)
-            if (OnChange != null && hadR)
-            {
-                var met = Val.Meet(oldR, ret);
-                if (VerifyLog && !met.Equals(ret)) Console.Error.WriteLine($"join: the return of {m} met {oldR} and {ret} to {met}");
-                ret = met;
-            }
-            _returns[m] = ret;
-            if (OnChange != null && (!hadR || !oldR.Equals(ret))) OnChange('r', m);
-        }
+        if (rv is { } ret) _returns[m] = ret;
     }
 
     readonly Dictionary<MethodDesc, Val> _returns = new();
@@ -277,10 +230,9 @@ public sealed class ProgramFacts : ISccpOracle
     {
         if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"meet args of {m}: {string.Join(", ", args)} (in {_curSummary})");
         // (a copy: the summary's own array stays as the import made it, so a summary can be used again: ImportCache)
-        if (!_args.TryGetValue(m, out var a)) { _args[m] = (Val[])args.Clone(); OnChange?.Invoke('a', m); return; }
+        if (!_args.TryGetValue(m, out var a)) { _args[m] = (Val[])args.Clone(); return; }
         bool changed = false;
         for (int i = 0; i < a.Length && i < args.Length; i++) { var nv = Val.Meet(a[i], args[i]); if (!nv.Equals(a[i])) { a[i] = nv; changed = true; } }
-        if (changed) OnChange?.Invoke('a', m);
     }
 
     public bool IsDirectCallee(MethodDesc caller, MethodDesc m) => _directCallees.TryGetValue(caller, out var d) && d.Contains(m);
@@ -290,10 +242,9 @@ public sealed class ProgramFacts : ISccpOracle
     {
         if (_returns.TryGetValue(m, out var old) && old.Equals(Val.Bottom)) return;
         _returns[m] = Val.Bottom;
-        OnChange?.Invoke('r', m);
     }
 
-    public void MarkIndirect(MethodDesc m) { if (_indirect.Add(m)) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); OnChange?.Invoke('a', m); } }
+    public void MarkIndirect(MethodDesc m) { if (_indirect.Add(m)) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); } }
 
     /// <summary>The IR inliner put a callee's body into the caller: the callee's own direct calls are the caller's now
     /// (their argument meets are in the callee's summary, merged too), so lowering them in the caller does not make
@@ -461,7 +412,6 @@ public sealed class ProgramFacts : ISccpOracle
         var nv = had ? Val.Meet(o, v) : v;
         if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"preinit store {f}: {v} -> {nv}");
         _fields[f] = nv;
-        if (OnChange != null && (!had || !o.Equals(nv))) OnChange('f', f);
     }
 
     public Val StaticField(Node load)

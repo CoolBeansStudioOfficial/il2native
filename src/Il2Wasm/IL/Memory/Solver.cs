@@ -54,12 +54,6 @@ public sealed partial class Solver
     readonly List<MethodDesc> _externalRoots = [];
     bool _reaching;
 
-    /// <summary>The worklist's hooks (Lower/Worklist.cs): a method imported (again), a type constructed, a slot resolved on
-    /// a type to an implementation, a method rooted other than by a direct call.</summary>
-    public Action<MethodDesc, ImportedMethod?>? OnImported;
-    public Action<TypeDesc>? OnConstructed;
-    public Action<MethodDesc, MethodDesc>? OnResolved;
-    public Action<MethodDesc>? OnIndirectRoot;
     /// <summary>The method whose summary is being walked (diagnostics).</summary>
     public MethodDesc? Importing;
     /// <summary>A type whose static constructor a method may start: returns true when the hook decided (a preinitialized type's constructor is not reached).</summary>
@@ -79,7 +73,6 @@ public sealed partial class Solver
     public void Root(MethodDesc m, bool direct)
     {
         if (!_reaching) _externalRoots.Add(m);
-        if (!direct) OnIndirectRoot?.Invoke(m);
         if (_units.ContainsKey(m)) return;
         _units[m] = null;
         _order.Add(m);
@@ -108,17 +101,9 @@ public sealed partial class Solver
                 _pending.Remove(m);
                 var u = _host.Import(m);
                 _units[m] = u;
-                OnImported?.Invoke(m, u);
                 if (u?.Summary is not { } s) continue;
                 Importing = m;
-                if (OnImported != null && Environment.GetEnvironmentVariable("IL2WASM_IL_ARG_TRACE") is { Length: > 0 } at2) foreach (var c in s.Calls) if (c.ToString()!.Contains(at2)) Console.Error.WriteLine($"calls of {m}: {c} direct {s.Direct.Contains(c)}, direct count {s.Direct.Count}, calls {s.Calls.Count}, ctor-like {c.IsConstructor}");
-                foreach (var c in s.Calls)
-                {
-                    // (the worklist: an edge of a call counts once its block is executable under the facts the import read; the
-                    // summary has every call of the body, the facts only some of them)
-                    if (OnImported != null && s.CallTargets.Contains(c) && !s.Direct.Contains(c) && !s.FunctionPointers.Contains(c)) continue;
-                    Root(c, OnImported != null && s.Direct.Contains(c));
-                }
+                foreach (var c in s.Calls) Root(c, false);
                 foreach (var t in s.Initializes) if (_initialized.Add(t) && !(OnInitialize?.Invoke(t) ?? false) && t.GetStaticConstructor() is { } cctor) Root(cctor);
                 foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
                 foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
@@ -152,7 +137,6 @@ public sealed partial class Solver
     {
         if (!_constructedSet.Add(t)) return;
         _constructed.Add(t);
-        OnConstructed?.Invoke(t);
         foreach (var m in _host.TypeEdges(t)) Root(m);
         // (a finalizer runs between FinalizerThread.Enter and Leave, and an exception that escapes it goes to Escaped:
         // Lower/Finalizers.cs, generated code, which no IR edge shows)
@@ -178,7 +162,6 @@ public sealed partial class Solver
             foreach (int i in _index.Candidates(_constructed, slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
                 foreach (var impl in CanonDispatch.Impls(_host, _constructed[i], slot))
                 {
-                    OnResolved?.Invoke(slot, impl);
                     if (!_units.ContainsKey(impl)) { Root(impl); any = true; }
                 }
             _resolvedUpTo[slot] = n;
