@@ -327,8 +327,15 @@ public sealed class RoundFacts
         return Fields.TryGetValue(f, out var v) ? Val.Meet(d, v) : d;
     }
 
+    // (System.Delegate and System.MulticastDelegate are not IsDelegate, but their fields are a delegate's, which the compiler's
+    // generated construction writes (_target, _fn) where no import sees a store: never a fact. IL2WASM_NO_DELEGATE_BASE_FIELDS=1:
+    // tracked as before)
     public static bool FieldTracked(FieldDesc f) => f.OwningType is MetadataType { IsValueType: false, IsDelegate: false, IsString: false } ot && !ot.IsArray
-        && !ot.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) && f.FieldType.Category is not TypeFlags.Single and not TypeFlags.Double;
+        && !ot.GetNamespace().StartsWith("Il2Wasm.Runtime", StringComparison.Ordinal) && f.FieldType.Category is not TypeFlags.Single and not TypeFlags.Double
+        && (s_noDelegateBaseFields || !IsDelegateBase(ot));
+
+    static readonly bool s_noDelegateBaseFields = Environment.GetEnvironmentVariable("IL2WASM_NO_DELEGATE_BASE_FIELDS") == "1";
+    static bool IsDelegateBase(MetadataType t) => t.GetName() is "Delegate" or "MulticastDelegate" && t.GetNamespace() == "System" && t.Module == t.Context.SystemModule;
 
     static readonly string? s_argsOnly = Environment.GetEnvironmentVariable("IL2WASM_IL_ARGS_ONLY") is { Length: > 0 } ao ? ao : null;
 
