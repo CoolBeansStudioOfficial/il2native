@@ -1386,7 +1386,7 @@ sealed class ProgramBorrows
     KeySet Of(MethodDesc t)
     {
         if (_calls.TryGetValue(t, out var r)) return r;
-        if (!_s.Covers(t)) r = KeySet.All;
+        if (!_s.Covers(t)) r = ProgramSolution.DeclaredImport(_s, t) ?? KeySet.All;   // (a declared host import: its keys, Solver.Callee)
         else
         {
             var f = _s.Facts(t);
@@ -1400,7 +1400,7 @@ sealed class ProgramBorrows
     KeySet OfReturn(MethodDesc t)
     {
         if (_returns.TryGetValue(t, out var r)) return r;
-        if (!_s.Covers(t)) r = KeySet.All;
+        if (!_s.Covers(t)) r = ProgramSolution.DeclaredImport(_s, t) ?? KeySet.All;
         else if (_s.Summary(t) is { MayReturn: false } && ProgramSolution.DeclaredEffects(_s, t) == null) r = KeySet.Empty;
         else r = _s.ReturnMods(t);
         _returns[t] = r;

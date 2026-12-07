@@ -14,7 +14,9 @@ namespace Il2Wasm.Runtime
     /// <summary>On a method: the memory model takes its effects as declared instead of solving its body (docs/TRUST-BOUNDARY.md
     /// lists every such method). Declared: it writes only its type's private memory (the heap's
     /// blocks, pages and records, a table of its own, or a dead or fresh object's words: no program key), may throw (a
-    /// fresh exception: out of memory, an overflow), runs no program code and releases nothing.</summary>
+    /// fresh exception: out of memory, an overflow), runs no program code and releases nothing but fresh objects it allocated
+    /// itself that hold no reference and never left it (a scratch buffer). On a host import ([Import]) too: the solver takes
+    /// the declared effects in place of "outside the solution".</summary>
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class DeclaredEffectsAttribute : Attribute { }
 
@@ -114,7 +116,9 @@ namespace Il2Wasm.Runtime
         /// into the buffer as UTF-16 and returns its length in chars (at most capacity).
         /// </summary>
         [Import("il2wasm", "capture_stack")] public static extern int CaptureStack(int bufPtr, int capacityChars);
-        /// <summary>The number of visible C# frames on the calling thread's stack.</summary>
+        /// <summary>The number of visible C# frames on the calling thread's stack ([DeclaredEffects]: it reads the host's stack
+        /// and writes no memory; docs/TRUST-BOUNDARY.md).</summary>
+        [DeclaredEffects]
         [Import("il2wasm", "stack_depth")] public static extern int StackDepth();
         /// <summary>A seed for System.Random's default constructor (the engine makes it match across peers).</summary>
         [Import("il2wasm", "random_seed")] public static extern int RandomSeed();
@@ -7560,21 +7564,27 @@ namespace Il2Wasm.Runtime
 
         static void CaptureTrace(Exception e)
         {
+            e._fullTrace = TraceText();
+            e._stackTraceString = e._fullTrace;
+        }
+
+        /// <summary>The calling thread's trace as the host writes it, a fresh string (null when it is empty). [DeclaredEffects]
+        /// (docs/TRUST-BOUNDARY.md): it writes only a fresh buffer, through the host's capture_stack, and a fresh string, and
+        /// releases only that buffer, which holds no reference and never leaves it. The boundary is here and not at
+        /// Engine.CaptureStack, whose raw address only this method can vouch for.</summary>
+        [DeclaredEffects]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static string? TraceText()
+        {
             var buf = new char[16384];
             int n = Engine.CaptureStack(ArrayData(buf), buf.Length);
-            e._fullTrace = n > 0 ? StringOf(buf, n) : null;
-            e._stackTraceString = e._fullTrace;
+            return n > 0 ? StringOf(buf, n) : null;
         }
 
         /// <summary>The stack of the calling code as an exception's trace has it, innermost frame first (for
         /// System.Diagnostics.StackTrace and StackFrame).</summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        public static string CurrentTrace()
-        {
-            var buf = new char[16384];
-            int n = Engine.CaptureStack(ArrayData(buf), buf.Length);
-            return n > 0 ? StringOf(buf, n) : "";
-        }
+        public static string CurrentTrace() => TraceText() ?? "";
 
         /// <summary>A catch clause took the exception: its trace runs from the throw to the catching frame, as in .NET.</summary>
         public static void OnCatch(object ex) => CutTrace(ex, 1);

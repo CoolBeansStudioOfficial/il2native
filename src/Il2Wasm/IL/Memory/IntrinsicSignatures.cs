@@ -291,7 +291,9 @@ public static class IntrinsicSignatures
     /// <summary>A method marked [Il2Wasm.Runtime.DeclaredEffects] (Boundary/Runtime.cs: the heap's entry points): the
     /// solver takes its effects as declared and does not solve its body. It writes only its type's private memory
     /// (<see cref="MemKey.Private"/> of the outermost type), may throw a fresh exception (control flow, not a program
-    /// write), runs no program code and releases nothing. Null: not declared.</summary>
+    /// write), runs no program code and releases nothing but fresh objects it allocated itself that hold no reference and
+    /// never left it (a scratch buffer). A host import may be declared too (ProgramSolution.DeclaredImport). Null: not
+    /// declared.</summary>
     public static KeySet? DeclaredEffects(ProgramSolution solution, MethodDesc m)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em || !em.HasCustomAttribute("Il2Wasm.Runtime", "DeclaredEffectsAttribute")) return null;
