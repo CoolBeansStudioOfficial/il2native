@@ -48,6 +48,11 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 | 2026-12-06 | batch b8 (work/integrate-b8), code-only rules: work/shift-5 31725ede (B5a StaticLoads' pre list from the instruction's slot; B6 PreinitManager via ImplementationOn; B8 delegate targets and lists, IL2WASM_DELEGATE_PSEUDO=0, IL2WASM_NO_DELEGATE_VIRT, IL2WASM_NO_DELEGATE_LIST_FACTS, c840-c844; B9a exact element reads, IL2WASM_NO_EXACT_READS, c880-c884; sv, ViewOfExactElements keeps a Slot key; B11a InternalBox reads through the ref, t689); D4 (work/shift-4-pointers f55ba335: Type.MakePointerType, the program's pointer type or a made one, IL2WASM_NO_MADE_POINTERS=1, f695). | Build clean, linq 1/1. Shipped: cycles 450/450, groups 25, dataflow 10, f12x 22, f17x 20, f18x 22, types 35, f65x 18, f67x 14, f68x 16, f69x 14, t689 4; f695 shipped and checked. f501 is measured on b9. |
 | 2026-12-06 | batch b9 (work/integrate-b9), code-only rules: D1 (work/shift-4-univ b9fd669a, impl-4-univ, lead 233725): universal canonical code, with the gate (UniversalRefusal: a body over arrays of a universal element throws PlatformNotSupportedException at entry until D2 step 2), the audit's conservative lines (PureCalls' GenericsTest no longer folds IsNullable over a universal T), the dispatch adapters (one universal case per template; three null folds ask Kinds.BoxMayBeNull, f665). | Build clean, linq 1/1. Shipped: cycles c905-c909, c910-c913, c920-c924 57/57; f660, f661, f662, f663, f664, f665, t660, t661, t662; D2's f65x 18, f67x 14, f68x 16, f69x 14; f695. |
 | 2026-12-07 | batch b10 (work/integrate-b10), code-only rules, phase E alone (lead 230823): E1 (work/shift-6-merged f5c10f9e, impl-6-core: shift 6's engine core, values and idioms; thirteen IL2WASM_NO_* switches; hello42 88,646 B against 215,164 B; default output changes by design, so the tests check behaviour); E2 (work/shift-6-values-e2 be0ccd1c, impl-6-values: DispatchFacts' receiver rise, Sccp.Bin's absorbing operands and mask fold, f779); E3 (work/shift-6-needs-e3 97a48b7a, impl-6-needs: needs; default output unchanged, f794's violations under IL2WASM_DATAFLOW=1 are a follow-up); E4 (work/shift-6-reflect-e4 b4a29fd6, impl-6-reflect: reflect). Conflicts with D1 resolved by the integrator: BoxFolds.BoxNeverNull (D1's line, equivalent), IlCompiler's hook declarations (both), Sccp's Box case (Kinds.BoxMayBeNull plus E1's exact box). | Build clean, linq 1/1. Shipped, with and without IL2WASM_DATAFLOW=1: dataflow 104, dataflow-values 69, dataflow-idioms 67, needs 7, reflect 26. Shipped by name: f750, f760, f761, f770, f772, f774, f776-f779, f794-f797, f579, f564, f694, f129, f586, f587, f660, f663, f665; f12x 22, f17x 20, f65x 18. f501 alone: 7,307 MB on b9, 7,801 MB on b10 (limit 8 GB). |
+| 2026-12-07 | batch b11 (work/integrate-b11), landed on a build alone (roster 003556: code first, no tests): SetValue links (work/shift-5-setvalue-links c7de8c18, impl-5-retain: the run-time linked assign and the groups site for [RawStores("modeled")] calls; c925, c926); hidden effects (work/hidden-effects 1f59cd55, impl-3-sync: a throw's lowering calls are call edges in the summaries when FirstChance, IL2WASM_NO_THROW_EDGES=1; t804-t809); D2 step 2 (work/shift-4-arrays-values 5788d6df, impl-5-retain: made vectors of value types over __UniversalCanon[], IL2WASM_NO_UNIVERSAL_ARRAYS); the round memory (work/round-memory 7a7a12f4, impl-bisect: the CountWithoutLoop static removed, so an abandoned round's state is no longer kept). | Build clean (compiler, tests, CoreLib). No tests run, by the owner's rule; main's GitHub runs are collected for testing (roster step 3). |
+| 2026-12-07 | E4's follow-up (work/shift-6-reflect-e4 84f18f05, impl-6-reflect, lead 003729): f794's violations under IL2WASM_DATAFLOW=1 (ed5d80ea) and the ByRef fold test (84f18f05), on a build. | Build clean. |
+| 2026-12-07 | the allocation guard, fast lane (work/shift-4-alloc-guard f8f0bbee, impl-4-univ, lead 003125): DynTypes.Allocate no longer writes past a block, no switch. | Build clean (compiler, CoreLib). |
+| 2026-12-07 | B11d (work/shift-5-boxfromid d6a3a6c5, impl-5-tags, design-lead-5 004435): a box from a type id of a value type the program never boxes gets its dispatch cases; CheckEncodable keeps a round's two reasons apart. Its cases are in open items, for testing. | Build clean (compiler, CoreLib). |
+| 2026-12-07 | D1 part C (work/shift-4-univ f6009067, impl-4-univ, lead 004842): universal templates that universal code names (new X<T>(), X<T>'s statics, EqualityComparer<T>.Default, Comparer<T>.Default). | Build clean (compiler, CoreLib). |
 | 2026-12-06 | batch b5 (work/integrate-b5), the first under the code-only rules (ROSTER 1, owner 20:15: a build and the pieces' own tests; main's GitHub runs are the verification): C6, shift 2's merge to main (work/shift-2-main d821520b: hubs and address sites, wire with core and C1 part 2, C4); B13 (work/shift-5-immortal e8f0410d: lowering's own counts of immortal-only values pass the plan's mark; a marked class can have no subclass). | Build clean. The pieces' own tests, shipped: f550-f581 and f564 pass except f579 (known, open item 11); t564, t570, t686, t686n, t686s, t687 pass; cycles 383/383 (c591-c598, c801 among them); groups 25/25 (LocalGroupChecks). |
 | 2026-12-06 | batch b4 (work/integrate-b4): shift 5 step 1 (work/shift-5 4e90aa54: split, holder, reflect, delegates, roots; B4, c707; B7-cwt/C2, c835-c838; B12's tests c870, c871; B10, RootKind.Next, c860-c862, t681), on main 39a9f7c7. B7a/B7b, B8, B5a, B9, B11, B12's code, B13 and functargets are step 2. | Shift 5's own runs (design-lead-5 173330; ROSTER 5.4, trusted): default 1044 passed, 2 failed in both modes (f449 and f451, the heavy pair under the 3 GB shard cap) on 53d5b833, B10's branch 1036/2 in both modes; cycles 362/362 and threads 412/412 in both modes on 4e90aa54. After the merge with main, what main's commits can change: threads 421/421 in both modes (design-lead-5, backlog 173451-173502); t687, t688, t800 checked 3 times each: pass. selfhost.yml not a gate for b4 (lead 181733): main's own self-hosted compiler has hung on hello since b2 (open item 10). bench-ab against main 39a9f7c7, 3 interleaved runs of 5 rounds: every benchmark's median at or below main's except linq 1.012x, within the rounds' spread (geomean of medians 0.968x, of bests 0.983x). frames-ab, 2 interleaved runs: medians within the spread, no new spike; tree's p99.9 2.1-2.4 ms against 2.6 ms. Size: bench -1,751 B, frames -1,761 B. f501 shipped alone at 8 GB, one run each, back to back: main 7.1 GB, b4 5.7 GB; its peak varies between about 5.7 and 7.1 GB from run to run of the same tree (backlog 172350). |
 | 2026-12-06 | work/gc-tests-stable 89c73e99, with t800's landing: f155 and t292 print only what .NET guarantees about GC.GetGeneration (each generation between 0 and GC.MaxGeneration); .NET's own side varied from run to run (lead 162651, design-lead-5's review). | f155 and t292, 3 runs each, both modes: pass. |
@@ -139,14 +144,50 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
       `impl-6-gvm` lands (lead 212200).
     - The self-compile still runs out of memory (impl-bisect 215440: 12,662 MB on the branch). The remaining 3.2 GB
       over b4 is C6's analysis state kept into the second round. impl-bisect is measuring it.
-    - mix's timeout (item 10) is checked after it.
+    - The round memory fix landed with b11 (impl-bisect 230935: about 5 GB of an abandoned round kept through a static
+      delegate). Whether the self-compile now fits, mix's timeout (item 10) and f501's peak are checked in testing
+      (roster step 3).
     - f501's compile peaks near its 8 GB limit: 7,986 MB on b7, 7,307 MB on b9, 7,801 MB on b10 (up from 5.7-7.1 GB).
       The limit stays, so it is about to fail. It is the round-1 memory fix's second measure (lead 215645): likely the same retained analysis state.
 13. **Shift 4's gaps (universal code, made types), from D1 and D4:**
-    - arrays of a universal element: the gate throws PlatformNotSupportedException until D2 step 2 removes it;
+    - arrays of a universal element: D2 step 2 (work/shift-4-arrays-values) makes vectors of the type argument (T[] over
+      `__UniversalCanon[]`); the gate still refuses arrays only built over it (a U[][] element, a U[,], a Pair<U>[]);
+    - made md arrays of value types (`Pt[,]`, `Pt[*]` of a type named at run time): .NET creates them, il2wasm throws
+      PlatformNotSupportedException, our error: the piece after D2 step 2 (lead shift-4-arrays 215441);
+    - universal code that calls a generic method (`List<T>`'s IList.Add calls ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>;
+      `Array.Empty<T>`) throws PlatformNotSupportedException (c909);
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
     - generic virtual methods on a universal template, and IDynamicInterfaceCastable receivers (lead 231230);
-    - an array of pointers that is not a vector (T*[,]) still throws (D4).
+    - an array of pointers that is not a vector (T*[,]) still throws (D4);
+    - a made instance no template serves (`Thr2<KeyValuePair<C,int>>` or `List<KeyValuePair<T,int>>` named by `__Canon` code over a
+      class C made by name, where no universal template serves it either): DynTypes.Allocate throws PlatformNotSupportedException (the
+      guard, lead 003125). Running the exact canonical type (`Thr2<KeyValuePair<__Canon,int>>`) as the made instance's code is the gap;
+    - a static of a generic type that is not a template, named by shared code (`List<KeyValuePair<T,int>>.s_emptyArray`): today's
+      shared-code PlatformNotSupportedException;
+    - for testing (roster step 3), the guard's case: H<C> made over a class named by a string, whose methods make `Thr2<T>`,
+      `Thr2<List<T>>`, `Thr2<KeyValuePair<T,int>>` and `List<KeyValuePair<T,int>>` and read a field or Count: each gives .NET's
+      answer or PlatformNotSupportedException, and nothing is left unreachable at exit (before the guard: a 0-byte block written past,
+      the made id's byte in the object's count, "Thr2`1[T] count 4" at exit). Checked builds trap at an object allocated below its header.
+- **B11d's cases, for testing (step 3; work/shift-5-boxfromid, no test files: ROSTER section 1).** A box from a type id
+  (RuntimeHelpers.InternalBox's value branch, RuntimeType.CreateInstanceInternal, GetUninitializedObjectInternal) of a value type the
+  program never boxes itself trapped in the box's first virtual call (no dispatch case). Each passes as .NET's:
+  - Enum.ToObject(typeof(Color), 1) of an enum boxed nowhere else: ToString, GetHashCode() == 1, `is Color`, the cast back,
+    Equals against another such box, GetType().Name.
+  - Enum.ToObject of a [Flags] byte enum: ToString of 3, 7 and 0, GetHashCode as the byte's, Equals, a flag test after unboxing.
+  - RuntimeHelpers.Box(ref, type handle) through a generic BoxOf<T>: an int (later changes to the local don't reach the box) and a
+    struct overriding ToString (ToString, the unbox, Equals).
+  - Activator.CreateInstance of a struct with a string field: ToString, `is`, Equals and GetHashCode against another, the unbox
+    (it already passed before B11d, neither a trap nor NotYet: a guard).
+  - An enum used only as an attribute argument, read through GetCustomAttributesData: ConstructorArguments[0].Value's ToString,
+    GetType().Name, GetHashCode and Equals (Enum.ToObject in Il2WasmCustomAttributeData). With IL2WASM_BOXFROMID_DROP=<the enum>
+    it is the B11d compile error instead.
+  - Programs whose box-from-id candidates only lowering makes reflectable (CompilationRelaxations through attribute data,
+    StringComparison, CancellationToken, Index, StreamingContext, ...: 57 of a 130-program f sample, f120-f187 among them, before
+    the round step) compile and pass in default, checked and IL2WASM_NO_REFLECTABLE_TYPES modes, and the end-of-lowering check
+    never fires. IL2WASM_BOXFROMID_CHECK=warn prints the check's line per type instead of failing, to collect them in one pass.
+  - Once B11b lands: t689 (main and a worker box through RuntimeHelpers.Box's reference branch) with `escape: local Note`.
+  - Enum.ToObject's box stored in a static and read by a worker thread (t692's shape): with B11b the static saturates nothing
+    in both threads phases, and it saturates again under IL2WASM_NO_ROOT_TYPEIDS=1.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 

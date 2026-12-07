@@ -361,15 +361,27 @@ public sealed partial class IlCompiler
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         src.Facets.Add(new ShapeFacet(x));
-        var e = new Engine([src, new LoweringNeedsSource(x)], o);
+        var sources = new List<IDependencySource> { src, new LoweringNeedsSource(x) };
+        // (reflection's sources and facet, SHIFT-6.md 6.5: what reflection asks of a type is part of the fixed point lowering reads;
+        // IL2WASM_NO_DATAFLOW_REFLECTION=1: not)
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_DATAFLOW_REFLECTION") != "1")
+        {
+            var rf = new ReflectionSource(h, h.TypeSystem);
+            src.Facets.Add(rf);
+            sources.AddRange(rf.Sources);
+        }
+        var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         bool trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1";
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
+        // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
+        var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache { ReadFrom = engineCache } : null;
         for (int resume = 0; ; resume++)
         {
             var c = FreshRound(1 + resume, true);
+            c.Facts.Cache = lowerCache;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)

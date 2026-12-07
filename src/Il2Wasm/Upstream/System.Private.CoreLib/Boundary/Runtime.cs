@@ -2348,6 +2348,9 @@ namespace Il2Wasm.Runtime
         [DeclaredEffects]
         public static int AllocObject(int size, int typeId)
         {
+            // (checked: a block smaller than an object's header is a size from a header with no layout (DynTypes.Allocate's made instance
+            // without a template, which wrote past its block): it traps here, where it is made, not where the heap is found broken)
+            if (Checked() && size < 8) { ChkSay("il2wasm checked: an object of type id " + typeId + " allocated in " + size + " bytes, less than its header"); Unreachable(); }
             // (a program that asks GC.GetGeneration: the object's birth is recorded, GenTable.cs; folded away for any other)
             if (GenTrack() && GenState.Busy == 0) { GenState.Busy = 1; int g = AllocObject(size, typeId); GenState.Busy = 0; GenStamp(g, GenCollections()); return g; }
             s_allocated += size;
@@ -2842,6 +2845,9 @@ namespace Il2Wasm.Runtime
         /// sends AllocObject here for such a type).</summary>
         public static int AllocObjectArena(int size, int typeId)
         {
+            // (checked: a block smaller than an object's header is a size from a header with no layout (DynTypes.Allocate's made instance
+            // without a template, which wrote past its block): it traps here, where it is made, not where the heap is found broken)
+            if (Checked() && size < 8) { ChkSay("il2wasm checked: an object of type id " + typeId + " allocated in " + size + " bytes, less than its header"); Unreachable(); }
             if (GenTrack() && GenState.Busy == 0) { GenState.Busy = 1; int g = AllocObjectArena(size, typeId); GenState.Busy = 0; GenStamp(g, GenCollections()); return g; }
             s_allocated += size;
             if (GcStress()) CountAllocation();

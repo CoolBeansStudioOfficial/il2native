@@ -482,6 +482,7 @@ public sealed partial class IlCompiler
         ReachPhase(entry);
         SolvePhase();
         var main = LowerPhase(entry);
+        BoxFromIdRound(); // (B11d: Runtime2.cs)
         _solver!.Report();
         return main;
     }
@@ -914,6 +915,9 @@ public sealed partial class IlCompiler
     {
         _compiling = m;
         PhaseLog.Lowered++;
+        // (B11d, Memory/BoxesFromIds.cs: a site that makes an object of a type given as a type object makes the value types the
+        // reach constructed for it; lowering's dispatch and destroy cover what it constructs)
+        if (_solver != null && Il2Wasm.IL.Memory.Solver.IsBoxFromIdSite(m)) foreach (var bt in _solver.BoxFromIdTypes) Constructed(bt);
         // (IL2WASM_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
         if (s_why != null && m.ToString()!.Contains(s_why))
             Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
@@ -1004,6 +1008,11 @@ public sealed partial class IlCompiler
         id = _types.Count;
         _typeIds[t] = id;
         _types.Add(t);
+        // (a universal template that universal code names, new Thrower<T>() or EqualityComparer<T>.Default, joins as one OpenGenerics made)
+        // (only while lowering runs: what NoteUniversalTemplate asks for must still be compiled, and a type id given after the last compile is
+        // the tables', which universal code did not name)
+        if (IlContext.UniversalActive && !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t) && t.GetTypeDefinition() is MetadataType { IsValueType: false } ud && UniversalParametersOk(ud))
+            NoteUniversalTemplate(t);
         return id;
     }
 
@@ -1016,6 +1025,8 @@ public sealed partial class IlCompiler
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
         // that box must be a constructed type too, or an unbox or a cast to the element type cannot find it
+        // (the universal array: no box of __UniversalCanon; the run time its cases call, Lower/UniversalArrays.cs)
+        if (IsUnivArrayType(t)) { UnivArrayConstructed(); return; }
         if (t is ArrayType { ElementType.IsValueType: true } vt) Constructed(vt.ElementType);
     }
 
@@ -1463,7 +1474,7 @@ public sealed partial class IlCompiler
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
             case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
-            case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" when m.Instantiation[0].IsCanonicalSubtype(CanonicalFormKind.Universal):
+            case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" or "Generics.New" or "Generics.NewOfNullableArg" when AnyUniversalArgument(m):
             {
                 // (shift 4 piece B: T is known only at run time, so the answer comes from its descriptor or its exact id)
                 bool done = false;
@@ -1535,6 +1546,7 @@ public sealed partial class IlCompiler
             case "Il2WasmArrays.HasCountedElements": e.Call(ArrayFn("counted")); break;
             case "Il2WasmArrays.CopyElements": e.Call(ArrayFn("copy")); break;
             case "Il2WasmArrays.ClearElements": e.Call(ArrayFn("clear")); break;
+            case "Il2WasmArrays.AssignElement": e.Call(ArrayFn("assign")); break;
             case "Il2WasmArrays.BoxesElements": _boxesElements = true; break;
             case "TextScan.Eq16":
             {
@@ -1609,6 +1621,9 @@ public sealed partial class IlCompiler
             case "DynTypes.Info": e.I32Addr(CanonInfoTable); break;
             case "DynLayout.Info": { bool d = false; UniversalInfoHook(e, ref d); if (!d) throw new NotSupportedException("DynLayout.Info without universal templates"); break; }
             case "DynTypes.RunCctor": e.Call(RunCctorFn); break;
+            case "DynTypes.UnivTypeElemSize": e.Call(UnivStubFn(0)); break; // (Lower/UniversalArrays.cs)
+            case "DynTypes.UnivNote": e.Call(UnivStubFn(1)); break;
+            case "DynTypes.UnivMadeDesc": e.Call(UnivStubFn(2)); break;
             case "DynTypes.SetCtx": e.GSet(CanonCtxGlobal()); break;
             case "DynTypes.InitEnter":
                 if (ThreadBuild) e.Call(CctorEnterFn);
@@ -1808,6 +1823,7 @@ public sealed partial class IlCompiler
         RcStats?.EmitLate();
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
+        CheckBoxesFromIds();
         foreach (var t in _types.ToList()) if (IsReflectable(t)) StringLiteral(TypeName(t));
         var order = new List<TypeDesc>();
         var children = new Dictionary<TypeDesc, List<TypeDesc>>();
@@ -1969,7 +1985,9 @@ public sealed partial class IlCompiler
             {
                 if (SealedTail(x) is { } tail) { EmitSealedTailDestroy(e, x, tail); return; }
                 EmitFinalizeStep(e, x);
-                if (x is ArrayType at)
+                // (the universal array: its elements by their descriptor, Lower/UniversalArrays.cs)
+                if (IsUnivArray(x)) EmitUnivArrayDestroy(e);
+                else if (x is ArrayType at)
                 {
                     int es = Kinds.SizeOf(at.ElementType);
                     // (a rank-generic template's offset of element 0 from its rank: CanonicalArrays.cs)
@@ -2023,6 +2041,7 @@ public sealed partial class IlCompiler
             var cases = new List<(TypeDesc, int, Action)>();
             foreach (var x in _constructedOrder)
             {
+                if (IsUnivArray(x)) { cases.Add((x, Final(x), () => EmitUnivArrayRetainContents(e))); continue; }
                 if (x is ArrayType at)
                 {
                     if (!Kinds.Counted(at.ElementType)) continue;
@@ -2080,6 +2099,7 @@ public sealed partial class IlCompiler
         EmitTypeTables(Final, _types.Count + 2, byFinal);
         EmitFieldPlans(Final);
         EmitArrayFns(Final);
+        EmitUnivArrayStubs();
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
         EmitPartsLate(Final, _types.Count + 2);

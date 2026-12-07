@@ -120,7 +120,7 @@ public static class IntrinsicSignatures
         (Waits, "Atomic.Wait32 Rt.StateSafePoint Rt.StateWorkerEnter Rt.StateWorkerExit"),
         // ---- Il2WasmArrays (6): copies and clears release the old elements of an array of any element type
         (Pure, "Il2WasmArrays.RankOf Il2WasmArrays.ElementSize Il2WasmArrays.HasCountedElements Il2WasmArrays.BoxesElements"),
-        (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements Rt.MoveStructs"),
+        (RawRelease, "Il2WasmArrays.CopyElements Il2WasmArrays.ClearElements Il2WasmArrays.AssignElement Rt.MoveStructs"),
         // ---- Generics (6): folded by the instantiation. New allocates and runs the default constructor of a type
         // named by a literal: the constructor is a call edge of the caller's summary (Summary.cs), so the allocation
         // itself writes nothing
@@ -134,8 +134,8 @@ public static class IntrinsicSignatures
             + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames "
             + "TypeInfo.ManifestResources TypeInfo.DeclaringId TypeInfo.Rank TypeInfo.Attributes TypeInfo.CorElementType TypeInfo.Size "
             + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Variance Rt.GenTrack TypeInfo.Interfaces "
-            + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.Nested TypeInfo.Instances TypeInfo.AttributeData DynTypes.Info DynLayout.Info DynTypes.ExactTypeId"),
-        (Raw, "TypeInfo.ResourceInit TypeInfo.ResourceUnpack"),
+            + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.Nested TypeInfo.Instances TypeInfo.AttributeData DynTypes.Info DynLayout.Info DynTypes.ExactTypeId DynTypes.UnivTypeElemSize DynTypes.UnivMadeDesc"),
+        (Raw, "TypeInfo.ResourceInit TypeInfo.ResourceUnpack DynTypes.UnivNote"),
         (RunsCode, "TypeInfo.Invoke"),
         // ---- System.Delegate (1): the target object, retained
         (Pure, "Delegate.TargetOf"));

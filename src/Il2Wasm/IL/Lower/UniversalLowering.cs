@@ -118,6 +118,8 @@ public sealed partial class IlCompiler
         foreach (var f in ((MetadataType)t.GetTypeDefinition()).GetFields())
             if (!f.IsStatic || (!f.IsLiteral && !f.HasRva && !f.IsThreadStatic)) NoteFieldType(f.FieldType);
         if (UnivStatics(t).Count > 0) FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "StaticAddress"));
+        // (the made vectors of value types its code or its fields' types make: Lower/UniversalArrays.cs)
+        RequestUnivArray(); UnivArraysOfMadeValues();
     }
 
     static readonly WellKnownType[] s_primitives =
@@ -458,9 +460,22 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, Blob> _univImplements = [];
     WasmFunction? _univIdAnswer;
 
+    /// <summary>A Generics intrinsic over a type argument known at run time only (shift 4 piece B): the hook answers it.</summary>
+    static bool AnyUniversalArgument(MethodDesc m)
+    {
+        for (int i = 0; i < m.Instantiation.Length; i++) if (m.Instantiation[i].IsCanonicalSubtype(CanonicalFormKind.Universal)) return true;
+        return false;
+    }
+
     partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done)
     {
         var t = m.Instantiation[0];
+        if (key is "Generics.New" or "Generics.NewOfNullableArg")
+        {
+            UniversalGenericsNew(fl, key, m, n, e);
+            done = true;
+            return;
+        }
         if (key == "Generics.Implements")
         {
             // (the generic definition is a constant; the answer is T's exact id's, from the table FillUnivInfo writes for this definition)
@@ -475,6 +490,40 @@ public sealed partial class IlCompiler
         e.I32(key == "Generics.IsNullable" ? 4 : 8); e.Op(WOp.I32And);
         e.I32(0); e.Op(WOp.I32Ne);
         done = true;
+    }
+
+    /// <summary>Generics.New&lt;T&gt;("Open`1") over a universal T (EqualityComparer&lt;T&gt;.Default's GenericEqualityComparer&lt;T&gt;): the made
+    /// instance of the definition over T's exact type (over T's underlying type for NewOfNullableArg), DynLayout.MadeInstanceFor, an object of it
+    /// (DynTypes.Allocate) and the universal template's parameterless constructor on it. The template joins the program here (TypeId). A
+    /// definition of several parameters, one without a universal template or without that constructor, and an exact type that is the program's
+    /// own instance throw PlatformNotSupportedException, as today.</summary>
+    void UniversalGenericsNew(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e)
+    {
+        e.Op(WOp.Drop);
+        var gd = GenericDefinition(n.A[0]);
+        var univ = _ctx.UniversalCanonType;
+        DefType? template = null;
+        if (m.Instantiation.Length == 1 && gd.Instantiation.Length == 1)
+            try { template = (DefType)gd.MakeInstantiatedType(univ); } catch (TypeSystemException) { }
+        bool ok = template != null && IlContext.IsUniversalTemplate(template) && template.GetTypeDefinition() is MetadataType { IsValueType: false } td
+            && UniversalParametersOk(td) && template.GetDefaultConstructor() != null;
+        if (!ok)
+        {
+            e.I32Addr(StringLiteral(key + " of " + gd + " over a type argument"));
+            e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Unsupported")));
+            e.Op(WOp.Unreachable);
+            return;
+        }
+        TypeId(template!); // (the template joins, NoteUniversalTemplate: its definition's layout entry, which MadeInstanceFor's template needs)
+        Constructed(template!);
+        TypeId(gd); Reflectable(gd);
+        int o = e.AddLocal(ValType.I32);
+        e.Tid(TypeId(gd)); fl.PushUniversalDescriptor(m.Instantiation[0]); e.I32(key == "Generics.NewOfNullableArg" ? 1 : 0);
+        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "MadeInstanceFor")));
+        e.Call(FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynTypes", "Allocate")));
+        e.Tee(o);
+        e.Call(FunctionFor(template!.GetDefaultConstructor()!));
+        e.Get(o);
     }
 
     /// <summary>rt.univ_id_answer(table, id): the answer the table [n, (id, answer) * n] gives an id; an id it lacks (a value type no universal
@@ -651,19 +700,30 @@ sealed partial class FunctionLowering
     internal bool UniversalBodySkipped => _univTrapped;
 
     /// <summary>The gate (lead 215326): a universal template's body is lowered only if universal lowering handles every node of it. The first
-    /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. An array of a universal element (its element's
-    /// access, address or creation: D2 step 2, Boundary/DynArrays.cs) is the case refused today.</summary>
+    /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. A vector of the universal type itself (its
+    /// element's access, address or creation) is made by D2 step 2 (Lower/UniversalArrays.cs, Boundary/DynArrays.cs) unless
+    /// IL2WASM_NO_UNIVERSAL_ARRAYS is set; an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
     string? UniversalRefusal(TypeDesc u)
     {
-        static bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType);
+        bool made = !IlCompiler.s_noUnivArrays;
+        bool Made(TypeDesc? e) => made && e == u;
+        bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType) && !(at.IsSzArray && Made(at.ElementType));
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
                 switch (n.Op)
                 {
-                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt):
+                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt) && !Made(xt):
                         return "an element of an array of a type argument (universal arrays are not made yet)";
                     case Opc.NewArr when UnivArray(n.Type):
                         return "a new array of a type argument (universal arrays are not made yet)";
+                    // (a field of another type made over the argument, Thrower<KeyValuePair<T,int>>.V: its offset is known at run time only, and
+                    // only a universal template's own fields are laid out by DynLayout)
+                    case Opc.LdFld or Opc.StFld or Opc.LdFldA when n.X is FieldDesc f && !f.IsStatic && !UniversalField(f) && f.Offset.IsIndeterminate:
+                        return "a field of a type made over a type argument";
+                    // (an object of another class made over the argument whose size is known at run time only, Thrower<KeyValuePair<T,int>>)
+                    case Opc.NewObj when n.X is MethodDesc c && c.OwningType is DefType { IsValueType: false } ct && !IlContext.IsUniversalTemplate(ct)
+                        && ct.InstanceByteCount.IsIndeterminate:
+                        return "an object of a type made over a type argument";
                 }
         return null;
     }
@@ -726,12 +786,17 @@ sealed partial class FunctionLowering
         if (arity != 1) { UniversalTrap("a universal template of several universal arguments"); return; }
         // (a value whose type holds the argument inside another type (KeyValuePair<T,int>, T?) needs that type's made descriptor: not yet)
         var u = owner.Context.UniversalCanonType;
-        bool Inner(TypeDesc? nt) => nt != null && nt != u && Kinds.IsUniversal(nt);
+        // (an address or a pointer of one too: ldflda of a KeyValuePair<T,int> field; and a node's type operand, initobj or sizeof of one)
+        bool Inner(TypeDesc? nt)
+        {
+            while (nt is ByRefType or PointerType) nt = ((ParameterizedType)nt).ParameterType;
+            return nt != null && nt != u && Kinds.IsUniversal(nt);
+        }
         bool inner = false;
         foreach (var b in _body.Blocks)
         {
             foreach (var n in b.Phis) if (Inner(n.Type)) inner = true;
-            foreach (var n in b.Code) if (Inner(n.Type)) inner = true;
+            foreach (var n in b.Code) if (Inner(n.Type) || n.X is TypeDesc xt && Inner(xt)) inner = true;
         }
         foreach (var v in _body.Vars) if (Inner(v.Type)) inner = true;
         if (inner)

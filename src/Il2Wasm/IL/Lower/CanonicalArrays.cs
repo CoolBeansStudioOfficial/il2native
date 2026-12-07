@@ -45,6 +45,7 @@ public sealed partial class IlCompiler
         foreach (var (cat, es) in CanonArrayTemplates())
             cases.Add((cat, final(cat), () =>
             {
+                if (IsUnivArray(cat)) { EmitUnivArrayExactTid(e); return; }
                 if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
                 // (a rank-generic template: the exact id at 16 + 8 rank)
                 else if (RankGeneric(cat)) { e.Get(0); e.Get(tid); EmitTemplateRankOfId(e); e.I32(3); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
@@ -340,7 +341,9 @@ public sealed partial class IlCompiler
     bool RequestArrayTemplates(IEnumerable<TypeDesc> elements)
     {
         if (s_traceCreatorSites) Console.Error.WriteLine("RequestArrayTemplates");
-        if (s_noMdTemplates) return false;
+        // (a vector of a value type the program makes no array of: a made one over the universal array, Lower/UniversalArrays.cs)
+        bool univ = UnivArraysForCreators();
+        if (s_noMdTemplates) return univ;
         var (ranks, any) = ReflectedArrayRanks();
         bool made = false;
         void Make(TypeDesc at)
@@ -349,7 +352,7 @@ public sealed partial class IlCompiler
             Constructed(at); Reflectable(at);
             made = true;
         }
-        if (ranks.Count == 0 && !any) return false;
+        if (ranks.Count == 0 && !any) return univ;
         bool canon = CanonActive;
         // (a made array of a reference element: every rank the program can ask for)
         if (canon)
@@ -366,7 +369,7 @@ public sealed partial class IlCompiler
             if (canon && !t.IsValueType) continue;
             foreach (int r in exact) Make(t.MakeArrayType(r));
         }
-        return made;
+        return made || univ;
     }
 
     /// <summary>newobj of an array that is not a vector in shared code (`new T[n, m]`, the canonical form __Canon[,]): the constructor's arguments, then

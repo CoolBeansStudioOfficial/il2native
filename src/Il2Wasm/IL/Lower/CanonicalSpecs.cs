@@ -638,6 +638,8 @@ public sealed partial class IlCompiler
     IEnumerable<(ArrayType At, int Size)> CanonArrayTemplates()
     {
         if (_canonArrayType is ArrayType ca && _typeIds.ContainsKey(ca)) yield return (ca, 4);
+        // (the universal array: its element size is the descriptor's, Lower/UniversalArrays.cs)
+        if (_univArrayType is ArrayType ua && _typeIds.ContainsKey(ua)) yield return (ua, 0);
         foreach (var at in _canonStructArrays) if (_typeIds.ContainsKey(at)) yield return (at, SizeOfAny(at.ElementType));
         var md = new List<ArrayType>();
         MdTemplatesHook(md);
