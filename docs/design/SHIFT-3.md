@@ -493,3 +493,26 @@ threads 409/409, cycles 209/209, default 987/2 (f448 and f451, OutOfMemory under
   family.
 - **Borrows.cs** belongs to shift 2 from b3's landing (lead, coord shift-2-core 131534). Proof 2 (the token proof)
   is shift 3's design, so hunks that touch it go to design-lead-3 first.
+- **Batch b11, main 609c7f40 (coord integration 20261207-003852).** Two shift-3 follow-ups landed, merged on a build
+  alone (roster 003556):
+  - Hidden effects of lowering's throw calls (impl-3-sync, work/hidden-effects 1f59cd55; design-lead-3 224417,
+    231208, 000909; lead 224452). A throw's lowering calls are summary call edges: Rt.OnThrow,
+    Rt.RaiseFirstChance, and every ThrowHelpers entry of LoweringCalls for any node but a local, a constant, a move or
+    control flow (CannotThrowByItself). FilterMods joins OnThrow's effects.
+    - The edges exist only when Ir.Constants.FirstChance holds, the fact lowering's first-chance calls fold from.
+      With a first-chance handler, the code run at every throw is program code, so Wild is the true answer there.
+      Without one, the self-compile's summaries are unchanged.
+    - IL2WASM_NO_THROW_EDGES=1 restores the old summaries.
+    - Tests: t804 and t809 fail without the edges; t805-t808 guard them.
+    - Backlog: OnThrow's own writes made precise (precision, phase E; t805, t808). MayThrow is narrower than what
+      lowering throws (Inline.cs's readers; test-first, coord backlog 001825).
+  - The CountWithoutLoop static removed (impl-bisect, work/round-memory 7a7a12f4; design-lead-3 231006).
+    - ThreadEscape.CountWithoutLoopHook held each round's compiler from a static. The self-compile kept about 5 GB of
+      an abandoned round alive through it (live heap at B's round-1 reach 7,448 MB to 2,006 MB, impl-bisect 230935).
+      It was also a cross-compilation hazard in the test binary.
+    - The hook, its assignment and IThreadFacts.CountWithoutLoop are deleted. Lowering asks the round's compiler
+      (C.CountWithoutLoopAt), so the answers are unchanged and there is no switch.
+    - Rule from here on: no static in src/Il2Wasm/IL may hold a compilation's objects. Per-context state uses a
+      ConditionalWeakTable keyed by the type system context, as Summary.ThrowEdgesOf does.
+    - Open (step 3, testing): the self-hosted hello is past 20 minutes on selfhost.yml (at least 6x slower than
+      e76becf9). Separate from this change, which deletes an unread static.
