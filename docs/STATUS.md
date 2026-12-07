@@ -185,6 +185,14 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     StringComparison, CancellationToken, Index, StreamingContext, ...: 57 of a 130-program f sample, f120-f187 among them, before
     the round step) compile and pass in default, checked and IL2WASM_NO_REFLECTABLE_TYPES modes, and the end-of-lowering check
     never fires. IL2WASM_BOXFROMID_CHECK=warn prints the check's line per type instead of failing, to collect them in one pass.
+  - The single round (IL2WASM_IL_ROUNDS=1): a struct S overriding ToString that only lowering makes reflectable (S is the type
+    of a field the program reaches only by reflection, typeof(C).GetField("f").FieldType), then Activator.CreateInstance of that
+    type and ToString: the B11d gap error ("declares virtual methods the solve never saw"), a warning under
+    IL2WASM_BOXFROMID_CHECK=warn. With rounds (the default) S is constructed and it prints as .NET.
+  - Not B11d's (pre-existing, coord/shift-5 004433): a type lowering constructs late (Array.GetValue's boxes, MemberRecords.cs's
+    Constructed of an attribute's type) in a round with no round after it is missing from the memory analyses' callee lists for a
+    Top receiver (TargetsOver over the solve's types: Owners, Borrows, Handoff, Groups, Plan, Threads), so a method it declares
+    has no effects there: a value-type element of an array a single-round build boxes, whose ToString override stores a reference.
   - Once B11b lands: t689 (main and a worker box through RuntimeHelpers.Box's reference branch) with `escape: local Note`.
   - Enum.ToObject's box stored in a static and read by a worker thread (t692's shape): with B11b the static saturates nothing
     in both threads phases, and it saturates again under IL2WASM_NO_ROOT_TYPEIDS=1.
