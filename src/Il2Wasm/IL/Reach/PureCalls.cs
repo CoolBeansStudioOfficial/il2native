@@ -121,6 +121,9 @@ public sealed class PureCalls
         if (_subs.Method(m) is { } stub) return (true, stub.HasValue ? Val.Of(stub.Value) : Val.Bottom);
         var body = BodyOf(m);
         if (body == null || body.Regions.Count != 1 || body.Vars.Count != 0 || body.UsesLocAlloc) return (false, Val.Bottom);
+        // (a node no constants make allowed, in a block that runs whatever the arguments: the answer below is "not pure" for
+        // every call, so the propagation (and the evaluations of the calls it meets) is not run. IL2WASM_NO_PURE_ENTRY_CHECK=1: it is)
+        if (!s_noEntryCheck && _entryForbidden.GetOrAdd(body, EntryForbidden)) return (false, Val.Bottom);
         var s = Sccp.Solve(body, new Bound(this, args));
         var ret = Val.Top;
         bool anyRet = false;
@@ -134,6 +137,32 @@ public sealed class PureCalls
         if (m.Signature.ReturnType.IsVoid) return (true, Val.Bottom);
         return ret.IsConst ? (true, ret) : (false, Val.Bottom);
     }
+
+    static readonly bool s_noEntryCheck = Environment.GetEnvironmentVariable("IL2WASM_NO_PURE_ENTRY_CHECK") == "1";
+    readonly System.Collections.Concurrent.ConcurrentDictionary<Body, bool> _entryForbidden = new();
+
+    /// <summary>Whether the blocks that always run (the entry, and on from it while a block's only way on is unconditional) hold
+    /// a node Allowed refuses under any constants.</summary>
+    static bool EntryForbidden(Body body)
+    {
+        var seen = new HashSet<Block>();
+        for (Block? b = body.Blocks[0]; b != null && seen.Add(b);)
+        {
+            foreach (var n in b.Code) if (NeverAllowed(n)) return true;
+            Block? next = null;
+            if (b.Succs.Count == 1 && (b.Term == null || b.Term.Op == Opc.Br)) next = b.Succs[0];
+            b = next;
+        }
+        return false;
+    }
+
+    /// <summary>A node Allowed refuses whatever the constants are.</summary>
+    static bool NeverAllowed(Node n) => n.Op switch
+    {
+        Opc.Arg or Opc.Const or Opc.LdNull or Opc.Cmp or Opc.Un or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Ret or Opc.Bin or Opc.Call => false,
+        Opc.Conv => n.A[0].Kind is not (VK.I32 or VK.I64 or VK.Ptr),
+        _ => true,
+    };
 
     static bool Allowed(Node n, Sccp s)
     {

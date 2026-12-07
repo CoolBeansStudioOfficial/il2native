@@ -15,16 +15,35 @@ namespace System.Reflection
         {
             // (the handle is the field's record entry, which the compiler keeps for each field the code takes the handle of)
             int entry = (int)field_handle;
-            if (type_handle != IntPtr.Zero && Il2Wasm.Runtime.TypeInfo.Type((int)type_handle) is { } rt && rt != Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(entry, 4)))
+            if (type_handle != IntPtr.Zero && Il2Wasm.Runtime.TypeInfo.Type((int)type_handle) is { } rt && Il2Wasm.Runtime.Meta.TypeAt(Il2Wasm.Runtime.Meta.I(entry, 4)) is var declared && rt != declared)
+            {
+                // (CoreCLR's RuntimeType.GetFieldInfo: the type handle must be the field's declaring type, or an instance of the same
+                // generic type with the same shared (canonical) form: a type derived from it is refused too)
+                if (!SameCanonical(rt, declared)) throw new ArgumentException(SR.Format(SR.Argument_ResolveFieldHandle, rt, declared));
                 return new System.Reflection.RuntimeFieldInfo(entry, rt);
+            }
             return Il2Wasm.Runtime.Meta.FieldFromEntry(entry);
+        }
+
+        /// <summary>Two instances of one generic type whose arguments are equal or both reference types (one canonical form).</summary>
+        static bool SameCanonical(Type a, Type b)
+        {
+            if (!a.IsGenericType || !b.IsGenericType || a.IsGenericTypeDefinition || b.IsGenericTypeDefinition || a.GetGenericTypeDefinition() != b.GetGenericTypeDefinition()) return false;
+            Type[] x = a.GetGenericArguments(), y = b.GetGenericArguments();
+            for (int i = 0; i < x.Length; i++)
+                if (x[i] != y[i] && (x[i].IsValueType || y[i].IsValueType || x[i].IsPointer || y[i].IsPointer)) return false;
+            return true;
         }
 
         public static FieldInfo GetFieldFromHandle(RuntimeFieldHandle handle)
         {
             if (handle.IsNullHandle())
                 throw new ArgumentException(SR.Argument_InvalidHandle);
-            return internal_from_handle_type(handle.Value, IntPtr.Zero);
+            FieldInfo f = internal_from_handle_type(handle.Value, IntPtr.Zero);
+            Type? declaringType = f.DeclaringType;
+            if (declaringType != null && declaringType.IsGenericType)
+                throw new ArgumentException(SR.Format(SR.Argument_FieldDeclaringTypeGeneric, f.Name, declaringType.GetGenericTypeDefinition()));
+            return f;
         }
 
         public static FieldInfo GetFieldFromHandle(RuntimeFieldHandle handle, RuntimeTypeHandle declaringType)

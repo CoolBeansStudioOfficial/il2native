@@ -130,12 +130,51 @@ public sealed class RoundFacts
         'p' => PreinitValue?.Invoke((FieldDesc)key)?.ToString() ?? "-",
         'x' => ReachedCore((MethodDesc)key) ? "1" : "0",
         'c' => string.Join(";", ConstructedCore((TypeDesc)key).Select(t => t.ToString())),
-        'i' => EngineMode ? ImplsText(ImplsCore((MethodDesc)key)) : ImplsTextOf((MethodDesc)key),
+        'i' => EngineMode ? EngineImplsText((MethodDesc)key) : ImplsTextOf((MethodDesc)key),
         'j' => EngineMode ? (View.Implements((((MethodDesc, MethodDesc))key).Item1, (((MethodDesc, MethodDesc))key).Item2) ? "1" : "0") : throw new InvalidOperationException("read j"),
         'h' => HasReturnCore((MethodDesc)key) ? "1" : "0",
         'o' => Optimistic ? "1" : "0",
         _ => throw new InvalidOperationException("read " + kind),
     };
+
+    /// <summary>The engine's implementations of a slot, as an array and as the import cache's text, made once per size of the
+    /// slot's set: the engine's sets only grow, in order (Engine.SetOf, an append-only list; its own reads record the count),
+    /// so a set of the same list and count is the same set, and a larger one extends the text of a smaller one. Before
+    /// (IL2WASM_NO_IMPLS_MEMO=1) every read made a new array, and every recorded read the whole text: a third of the
+    /// self-compile's reach went to joining the names of a large slot's implementations.</summary>
+    sealed class EngineImplsMemo { public IReadOnlyCollection<object>? List; public int N; public MethodDesc[] Arr = []; public string? Text; public int TextN; }
+    readonly Dictionary<MethodDesc, EngineImplsMemo> _engineImpls = new();
+    static readonly bool s_noImplsMemo = Environment.GetEnvironmentVariable("IL2WASM_NO_IMPLS_MEMO") == "1";
+
+    EngineImplsMemo EngineImpls(MethodDesc slot, IReadOnlyCollection<object> set)
+    {
+        lock (_engineImpls)
+        {
+            if (!_engineImpls.TryGetValue(slot, out var c)) _engineImpls[slot] = c = new EngineImplsMemo();
+            if (ReferenceEquals(c.List, set) && c.N == set.Count) return c;
+            var arr = new MethodDesc[set.Count];
+            int k = 0;
+            foreach (var x in set) { if (k == arr.Length) break; arr[k++] = (MethodDesc)x; }
+            if (!ReferenceEquals(c.List, set)) { c.Text = null; c.TextN = 0; }
+            c.List = set; c.N = arr.Length; c.Arr = arr;
+            return c;
+        }
+    }
+
+    /// <summary>ImplsText of the engine's implementations of a slot (the memo's text, extended by the names added since).</summary>
+    string EngineImplsText(MethodDesc slot)
+    {
+        if (s_noImplsMemo) return ImplsText(ImplsCore(slot));
+        var c = EngineImpls(slot, View.Set(new Cell('i', slot)));
+        lock (_engineImpls)
+        {
+            if (c.Text != null && c.TextN == c.N) return c.Text;
+            var sb = new System.Text.StringBuilder(c.Text ?? "");
+            for (int i = c.Text == null ? 0 : c.TextN; i < c.N; i++) { if (i > 0) sb.Append(';'); sb.Append(c.Arr[i].ToString()); }
+            c.Text = sb.ToString(); c.TextN = c.N;
+            return c.Text;
+        }
+    }
 
     static string ImplsText(MethodDesc[]? impls) => impls == null ? "-" : string.Join(";", impls.Select(x => x.ToString()));
 
@@ -226,16 +265,16 @@ public sealed class RoundFacts
         if (i == 0 && !NoExactThis && !m.Signature.IsStatic && m.OwningType is MetadataType owner && !owner.IsValueType && !owner.IsInterface && !owner.IsCanonicalSubtype(CanonicalFormKind.Any)
             && !(owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String"))
         {
-            if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner))) return Val.NonNull;
+            if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.NonNull;
             var one = v.Ask(new Cell('c', owner), static s =>
             {
                 // (the first two reference types that are not arrays: enough for none, one or many)
                 var two = new List<object>(2);
                 foreach (var t in s) if (t is MetadataType { IsValueType: false } && !((TypeDesc)t).IsArray) { two.Add(t); if (two.Count == 2) break; }
                 return Coarse.Single(two);
-            });
+            }, AskHint.Single);
             if (one.Count == 0) return Val.Top;
-            if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o))) return Val.Exact(o);
+            if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o), AskHint.Contains(o))) return Val.Exact(o);
             return Val.NonNull;
         }
         // (a native server's arguments are the P/Invoke calls' (MethodSource contributes them), as ProgramFacts.Close's rule with native facts)
@@ -262,7 +301,7 @@ public sealed class RoundFacts
     {
         var v = ImplsCore(slot);
         if (Verify) CheckSet('i', slot, v ?? []);
-        if (CurLog is { } log) log.Add(('i', slot, 0, EngineMode ? ImplsText(v) : Optimistic ? "" : ImplsTextOf(slot)));
+        if (CurLog is { } log) log.Add(('i', slot, 0, EngineMode ? EngineImplsText(slot) : Optimistic ? "" : ImplsTextOf(slot)));
         return v;
     }
 
@@ -271,10 +310,14 @@ public sealed class RoundFacts
         if (EngineMode)
         {
             var set = View.Set(new Cell('i', slot));
-            var impls = new MethodDesc[set.Count];
-            int k = 0;
-            foreach (var x in set) impls[k++] = (MethodDesc)x;
-            return impls;
+            if (s_noImplsMemo)
+            {
+                var impls = new MethodDesc[set.Count];
+                int k = 0;
+                foreach (var x in set) impls[k++] = (MethodDesc)x;
+                return impls;
+            }
+            return EngineImpls(slot, set).Arr;
         }
         if (Optimistic)
         {
@@ -319,8 +362,8 @@ public sealed class RoundFacts
         if (NoFieldValues || f.IsStatic || !FieldTracked(f)) return Val.Bottom;
         // (only a field of a class some made object is: a class no object is made of is only ever a view of other
         // objects, Unsafe.As<RawArrayData>(array), whose memory stfld never wrote; nor of a class Unsafe.As names)
-        if (EngineMode ? View.Ask(AliasedCell, s => Coarse.Contains(s, f.OwningType)) : Aliased.Contains(f.OwningType)) return Val.Bottom;
-        if (EngineMode ? !View.Ask(new Cell('c', f.OwningType), s => new Coarse.YesNo(s.Count > 0)) : !ConstructedClasses.Contains(f.OwningType)) return Optimistic ? Val.Top : Val.Bottom;
+        if (EngineMode ? View.Ask(AliasedCell, s => Coarse.Contains(s, f.OwningType), AskHint.Contains(f.OwningType)) : Aliased.Contains(f.OwningType)) return Val.Bottom;
+        if (EngineMode ? !View.Ask(new Cell('c', f.OwningType), s => new Coarse.YesNo(s.Count > 0), AskHint.YesStays) : !ConstructedClasses.Contains(f.OwningType)) return Optimistic ? Val.Top : Val.Bottom;
         var k = Il2Wasm.IL.Ir.Kinds.Of(f.FieldType);
         var d = k == Il2Wasm.IL.Ir.VK.Ref ? Val.Null : k is Il2Wasm.IL.Ir.VK.I32 or Il2Wasm.IL.Ir.VK.I64 or Il2Wasm.IL.Ir.VK.Ptr ? Val.Of(0) : Val.Bottom;
         if (d.State == Val.S.Bottom) return d;

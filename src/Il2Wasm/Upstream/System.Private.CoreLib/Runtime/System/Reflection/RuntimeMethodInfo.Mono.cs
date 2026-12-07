@@ -299,6 +299,29 @@ namespace System.Reflection
             return GetMethodBodyInternal(handle);
         }
 
+        /// <summary>il2wasm: the method of entry h (a constructor's: h + 1) as a member of another instance `on` of its generic type
+        /// definition, by its metadata token, with `reflected` as its reflected type; null when the records do not list it there.</summary>
+        static MethodBase? Rebound(int h, Type on, Type reflected)
+        {
+            const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+            MethodBase original = (h & 1) != 0 ? new RuntimeConstructorInfo(h, on) : new RuntimeMethodInfo(h, Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(h, 0)), on);
+            int token = original.MetadataToken;
+            if ((h & 1) != 0)
+            {
+                foreach (var c in on.GetConstructors(all))
+                    if (c.MetadataToken == token && c is RuntimeConstructorInfo rc) return new RuntimeConstructorInfo((int)rc.MethodHandle.Value, reflected);
+                return null;
+            }
+            foreach (var m in on.GetMethods(all))
+            {
+                if (m.MetadataToken != token || m is not RuntimeMethodInfo rm) continue;
+                MethodInfo r = new RuntimeMethodInfo((int)rm.MethodHandle.Value, m.Name, reflected);
+                if (original.IsGenericMethod && !original.IsGenericMethodDefinition && r.IsGenericMethodDefinition) r = r.MakeGenericMethod(original.GetGenericArguments());
+                return r;
+            }
+            return null;
+        }
+
         internal static MethodBase GetMethodFromHandleInternalType(IntPtr method_handle, IntPtr type_handle)
         {
             return GetMethodFromHandleInternalType_native(method_handle, type_handle, true);
@@ -309,6 +332,20 @@ namespace System.Reflection
             int h = (int)method_handle;
             var declaring = MonoMethodInfo.GetDeclaringType(method_handle);
             Type reflected = type_handle != IntPtr.Zero ? Il2Wasm.Runtime.TypeInfo.Type((int)type_handle) : declaring;
+            // (CoreCLR's RuntimeType.GetMethodBase: a type handle that is not the declaring type or derived from it is refused, but
+            // for a generic declaring type the instance of its definition among the type's bases is taken, the method bound to it)
+            if (genericCheck && reflected != declaring && !reflected.IsSubclassOf(declaring))
+            {
+                if (declaring.IsGenericType)
+                {
+                    var def = declaring.GetGenericTypeDefinition();
+                    Type? b = reflected;
+                    while (b != null && !(b == def || b.IsGenericType && !b.IsGenericTypeDefinition && b.GetGenericTypeDefinition() == def)) b = b.BaseType;
+                    if (b == null) throw new ArgumentException(SR.Format(SR.Argument_ResolveMethodHandle, reflected, declaring));
+                    if (b != declaring && Rebound(h, b, reflected) is { } rb) return rb;
+                }
+                else if (!declaring.IsAssignableFrom(reflected)) throw new ArgumentException(SR.Format(SR.Argument_ResolveMethodHandle, reflected, declaring));
+            }
             if ((h & 1) != 0) return new RuntimeConstructorInfo(h, reflected);
             return new RuntimeMethodInfo(h, Il2Wasm.Runtime.Meta.S(Il2Wasm.Runtime.Meta.I(h, 0)), reflected);
         }

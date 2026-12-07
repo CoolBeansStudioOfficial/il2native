@@ -629,7 +629,9 @@ public sealed partial class IlCompiler
         _ => 0,
     };
 
-    /// <summary>A method a record can list: its types have ids (no pointers: a by-ref parameter has its element's id with a bit).</summary>
+    /// <summary>A method a record can list: its types have ids (a by-ref parameter has its element's id with a bit; a pointer type
+    /// has an id of its own, as MakePointerType's; no function pointers). IL2WASM_NO_POINTER_MEMBERS=1: no pointers either.</summary>
+    static readonly bool s_noPointerMembers = Environment.GetEnvironmentVariable("IL2WASM_NO_POINTER_MEMBERS") == "1";
     static bool Listable(MethodDesc m)
     {
         if (!NotCanon(m.OwningType)) return false;
@@ -638,6 +640,7 @@ public sealed partial class IlCompiler
         bool Ok(TypeDesc p)
         {
             if (p.IsByRef) p = ((ByRefType)p).ParameterType;
+            if (!s_noPointerMembers) while (p is PointerType pt) p = pt.ParameterType;
             return !(p.IsPointer || p.IsFunctionPointer || !def && p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || p.IsByRef);
         }
         foreach (var p in m.Signature) if (!Ok(p)) return false;

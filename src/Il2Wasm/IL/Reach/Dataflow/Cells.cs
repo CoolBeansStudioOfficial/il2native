@@ -90,14 +90,17 @@ public interface IFactView
     /// The question must be a function of the set's members alone, and its answer compared by Equals.</summary>
     T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question) => question(Set(c));
 
+    /// <summary>Ask, with what the engine may know of the question (AskHint): the answer is the same.</summary>
+    T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question, AskHint hint) => Ask(c, question);
+
     /// <summary>The slot's one implementation so far, or null (none, or more than one): answer "one X", "none", "many".</summary>
-    MethodDesc? SingleImplementation(MethodDesc slot) => Ask(new Cell('i', slot), Coarse.Single) is { One: MethodDesc m } ? m : null;
+    MethodDesc? SingleImplementation(MethodDesc slot) => Ask(new Cell('i', slot), Coarse.Single, AskHint.Single) is { One: MethodDesc m } ? m : null;
     /// <summary>The slot has this implementation: "yes" / "no".</summary>
-    bool Implements(MethodDesc slot, MethodDesc impl) => Ask(new Cell('i', slot), s => Coarse.Contains(s, impl));
+    bool Implements(MethodDesc slot, MethodDesc impl) => Ask(new Cell('i', slot), s => Coarse.Contains(s, impl), AskHint.Contains(impl));
     /// <summary>The one type constructed under a base so far, or null (none, or more than one): "one X", "none", "many".</summary>
-    TypeDesc? SingleConstructed(TypeDesc baseType) => Ask(new Cell('c', baseType), Coarse.Single) is { One: TypeDesc t } ? t : null;
+    TypeDesc? SingleConstructed(TypeDesc baseType) => Ask(new Cell('c', baseType), Coarse.Single, AskHint.Single) is { One: TypeDesc t } ? t : null;
     /// <summary>Objects of the type exist: "yes" / "no".</summary>
-    bool IsConstructed(TypeDesc t) => Ask(new Cell('c', t), s => Coarse.Contains(s, t));
+    bool IsConstructed(TypeDesc t) => Ask(new Cell('c', t), s => Coarse.Contains(s, t), AskHint.Contains(t));
 
     // (the facts RoundFacts answers today, by name; each is one of the reads above)
     Val Arg(MethodDesc m, int i) => Value(new Cell('a', m, i));
@@ -159,6 +162,19 @@ public interface IDependencySource
 }
 
 /// <summary>The answers of the coarse reads (IFactView.Ask): small values compared by Equals, whose text is the read's answer.</summary>
+/// <summary>What a question of a set cell is, for the engine (sets only grow): Key, the question is Coarse.Contains of that
+/// member, whose answer can change only when the member is added; Final, an answer no growth of the set can change. The engine
+/// then wakes only the askers an addition can concern (IL2WASM_NO_ASK_HINTS=1: every asker of the cell is asked again at each
+/// addition, as before); the answer and when a reader is processed again are the same.</summary>
+public sealed record AskHint(object? Key, Func<object?, bool>? Final)
+{
+    public static AskHint Contains(object member) => new(member, null);
+    /// <summary>Coarse.Single's shape (none, one, many): "many" stays many.</summary>
+    public static readonly AskHint Single = new(null, a => a is Coarse.SingleAnswer { Count: 2 });
+    /// <summary>A yes/no question whose yes stays yes as members are added (the set is not empty, some member is of a kind).</summary>
+    public static readonly AskHint YesStays = new(null, a => a is Coarse.YesNo { Value: true });
+}
+
 public static class Coarse
 {
     /// <summary>A set's one member: Count 0 (none), 1 (One), 2 (many).</summary>

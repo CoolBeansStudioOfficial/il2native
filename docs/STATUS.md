@@ -137,6 +137,22 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 The bar is that every NetWasm case passes, apart from timing the spec allows. Open items, in the owner's order
 (correctness before new subsystems):
 
+- **Step 3, compile time (in progress, 2026-12-07).** The self-compile is stopped at NativeAOT-LLVM's build time (110 s on
+  the runner) before lowering starts: all of it is the reach, the dataflow fixed point, which alone ran past 15 minutes
+  locally. Measured with dotnet-trace (sampled) and IL2WASM_DATAFLOW_TRACE=1 IL2WASM_DATAFLOW_TRACE_EVERY=10 (each batch's
+  time, imports so far, nodes marked). Fixed so far, each with its switch and none changing the fixed point (the batch
+  trajectory is the same with and without): the import cache's read log joined every implementation's name of a slot on
+  each read (now memoized per set size, IL2WASM_NO_IMPLS_MEMO); PureCalls ran the constant propagation of callees whose
+  always-run blocks hold a node it never allows (IL2WASM_NO_PURE_ENTRY_CHECK); the engine asked every asker of a set cell
+  again at each addition (now a Contains asker wakes only when its member is added, and a saturated answer is not asked
+  again: AskHint, IL2WASM_NO_ASK_HINTS); Sccp's tables are sized once. Batch 130 of the self-compile: 143 s, then 73 s.
+  Next: the remaining profile (Sccp in imports, re-imports: imports run about twice the methods marked), then lowering.
+  The engine's executor seam (SHIFT-6.md 3.7) is not wired: with ParallelImportExecutor the reach was not deterministic
+  and only 1.2x faster on 4 workers, so it stays serial.
+- **Step 3, also done:** MethodBase.GetMethodFromHandle and FieldInfo.GetFieldFromHandle check the declaring type as CoreCLR
+  does (an unrelated type, a generic field without its type, a derived type for a field: ArgumentException; a method of
+  another instance of its generic type is bound to it), and methods with pointer parameters are listed in the records
+  (IL2WASM_NO_POINTER_MEMBERS=1: not). Test f926 (NetWasm's rtti.member-handles scenarios, written anew).
 - **Step 3, done:** RuntimeMethodHandle.GetFunctionPointer and GetNativeCode give the method's own function (its table slot, as
   ldftn does): rt.method_pointer maps a record entry to it (Lower/MethodPointers.cs), and the reach needs a reflected body once
   either is marked, as with the invoker. A made generic instance's, a shared generic, abstract or delegate method still throws

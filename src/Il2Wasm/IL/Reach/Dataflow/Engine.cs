@@ -33,6 +33,8 @@ public sealed class EngineOptions
     public int RangeWidening = 3;
     /// <summary>IL2WASM_DATAFLOW_TRACE=1: each batch, each resume, the totals.</summary>
     public bool Trace = Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE") == "1";
+    /// <summary>IL2WASM_DATAFLOW_TRACE_EVERY=n: the batch line every n batches (50).</summary>
+    internal static readonly int TraceEvery = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_DATAFLOW_TRACE_EVERY"), out var te) && te > 0 ? te : 50;
     /// <summary>Who runs a batch's MethodNodes (shift 1 piece 5 supplies a parallel one); null: one after the other.</summary>
     public IImportExecutor? Executor;
     /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
@@ -85,6 +87,10 @@ public sealed class Engine
     readonly Dictionary<Cell, int> _descents = new();
     readonly Dictionary<Cell, HashSet<int>> _readers = new();
     readonly Dictionary<Cell, Dictionary<int, List<Asked>>> _askers = new();
+    /// <summary>The askers of Contains(key) answered no, by cell and key (AskHint), and each asker's (cell, key)s.</summary>
+    readonly Dictionary<Cell, Dictionary<object, List<int>>> _keyed = new();
+    readonly Dictionary<int, List<(Cell, object)>> _keyedOf = new();
+    internal static readonly bool s_noAskHints = Environment.GetEnvironmentVariable("IL2WASM_NO_ASK_HINTS") == "1";
     readonly Dictionary<int, List<Cell>> _readCells = new();
     readonly Dictionary<int, Read[]> _readsOf = new();
     // (with the check: each node's reads in the processing before its last, and the targets its last processing declared
@@ -102,6 +108,7 @@ public sealed class Engine
     // the queue: node ids to process; a node is in it at most once
     readonly SortedSet<int> _queue = new();
     public int Processed, Redone, Batches, Resumes, Cutoffs, Violations;
+    long _importsDone;
     /// <summary>The value or type contributions that rose downstream of a lost replacement, accepted (DECISION shift-6-core
     /// 01:22, SHIFT-6.md 2.2 "value rises"): counted, and listed under CheckLog.</summary>
     public int ValueRises;
@@ -191,7 +198,8 @@ public sealed class Engine
         // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
         for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
         for (int k = 0; k < ids.Length; k++) Replay(ids[k], ctxs[k]);
-        if (_o.Trace && Batches % 50 == 0) Console.Error.WriteLine($"dataflow: batch {Batches}: {ids.Length} nodes ({methods.Count} imports), {_nodes.Count} marked, {_queue.Count} queued");
+        _importsDone += methods.Count;
+        if (_o.Trace && Batches % EngineOptions.TraceEvery == 0) Console.Error.WriteLine($"dataflow: batch {Batches} at {Il2Wasm.IL.Lower.PhaseLog.Stamp} s: {ids.Length} nodes ({methods.Count} imports, {_importsDone} in all), {_nodes.Count} marked, {_queue.Count} queued");
     }
 
     /// <summary>Every source that handles the node, in source order, run against the cells as they stand with one context
@@ -215,6 +223,9 @@ public sealed class Engine
                 if (_readers.TryGetValue(c, out var rs)) rs.Remove(id);
                 if (_askers.TryGetValue(c, out var a)) a.Remove(id);
             }
+        if (_keyedOf.Remove(id, out var keyedOld))
+            foreach (var (c, key) in keyedOld)
+                if (_keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
         var cells = new List<Cell>();
         var seen = new HashSet<Cell>();
         foreach (var r in ctx.Reads)
@@ -224,6 +235,19 @@ public sealed class Engine
             {
                 if (!_readers.TryGetValue(r.Cell, out var rs)) _readers[r.Cell] = rs = [];
                 rs.Add(id);
+            }
+            else if (r.Hint is { } h && (h.Final?.Invoke(r.Answer) == true || h.Key != null && r.Answer is Coarse.YesNo { Value: true }))
+            {
+                // (an answer the set's growth cannot change: nothing to ask again)
+            }
+            else if (r.Hint is { Key: { } key })
+            {
+                // (no to Contains(key): only the addition of key can change it)
+                if (!_keyed.TryGetValue(r.Cell, out var byKey)) _keyed[r.Cell] = byKey = new();
+                if (!byKey.TryGetValue(key, out var ids)) byKey[key] = ids = [];
+                ids.Add(id);
+                if (!_keyedOf.TryGetValue(id, out var ko)) _keyedOf[id] = ko = [];
+                ko.Add((r.Cell, key));
             }
             else
             {
@@ -395,6 +419,9 @@ public sealed class Engine
     {
         if (_readers.TryGetValue(c, out var rs))
             foreach (var r in rs) if (_queue.Add(r)) Redone++;
+        // (the askers of Contains(x) for the member just added: AddTo calls this after each addition)
+        if (_keyed.TryGetValue(c, out var byKey) && _setOrder.TryGetValue(c, out var order) && order.Count > 0 && byKey.Remove(order[^1], out var woken))
+            foreach (var r in woken) if (_queue.Add(r)) Redone++;
         if (_askers.TryGetValue(c, out var a) && a.Count > 0)
         {
             var set = SetOf(c);
@@ -531,7 +558,7 @@ public sealed class Engine
 
     enum ReadKind : byte { Value, Types, Set, Marked, Ask }
 
-    readonly record struct Read(Cell Cell, ReadKind Kind, object? Answer, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null);
+    readonly record struct Read(Cell Cell, ReadKind Kind, object? Answer, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null, AskHint? Hint = null);
 
     /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
     /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
@@ -549,6 +576,12 @@ public sealed class Engine
         {
             var a = question(e.SetOf(c));
             Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s)));
+            return a;
+        }
+        public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question, AskHint hint)
+        {
+            var a = question(e.SetOf(c));
+            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s), s_noAskHints ? null : hint));
             return a;
         }
 

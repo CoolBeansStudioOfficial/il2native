@@ -94,15 +94,15 @@ public sealed class Sccp
     static readonly bool s_canonCasts = System.Environment.GetEnvironmentVariable("IL2WASM_SCCP_CANON_CASTS") == "1";
     readonly Body _body;
     readonly ISccpOracle _oracle;
-    readonly Dictionary<Node, Val> _val = new();
-    readonly Dictionary<Node, List<Node>> _uses = new();
+    readonly Dictionary<Node, Val> _val;
+    readonly Dictionary<Node, List<Node>> _uses;
     readonly HashSet<Block> _exec = [];
     readonly HashSet<(Block, Block)> _edges = [];
     readonly Queue<(Block?, Block)> _cfg = new();
     readonly Queue<Node> _ssa = new();
     readonly Dictionary<Block, List<Block>> _handlersOf = new();
     readonly HashSet<Node> _removable = [];
-    readonly Dictionary<Node, Block> _blockOf = new();
+    readonly Dictionary<Node, Block> _blockOf;
     readonly Dictionary<Node, int> _widened = new();
     /// <summary>Each variable's loads (VarLd), and the stores that can run (VarSt), by slot: a load's value is every
     /// store's met, with the zero a local starts with (flow-insensitive: an exception may leave a protected region
@@ -115,7 +115,14 @@ public sealed class Sccp
 
     static readonly bool s_noExactBox = Environment.GetEnvironmentVariable("IL2WASM_NO_EXACT_BOX") == "1";
 
-    Sccp(Body body, ISccpOracle oracle) { _body = body; _oracle = oracle; }
+    Sccp(Body body, ISccpOracle oracle)
+    {
+        _body = body; _oracle = oracle;
+        // (sized for the body's nodes at once: growing them was a tenth of the pure calls' evaluations)
+        int n = 0;
+        foreach (var b in body.Blocks) n += b.Phis.Count + b.Code.Count;
+        _val = new(n); _uses = new(n); _blockOf = new(n);
+    }
 
     public static Sccp Solve(Body body, ISccpOracle oracle)
     {
