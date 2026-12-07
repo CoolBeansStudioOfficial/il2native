@@ -71,6 +71,9 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int Variance(int id);
         /// <summary>Calls a reflection thunk or attribute factory by its table index + 1.</summary>
         [Intrinsic] public static extern object? Invoke(int thunk, object? target, object?[]? args);
+        /// <summary>A method handle (a record entry; a constructor's with 1 added) to its function's table slot + 1 (MethodHandle.GetFunctionPointer);
+        /// 0 when it has none (Lower/MethodPointers.cs).</summary>
+        [Intrinsic] public static extern int MethodPointer(int handle);
         /// <summary>[count, ids...]: all the interfaces the type implements.</summary>
         [Intrinsic] public static extern int Interfaces(int id);
         /// <summary>[count, (full name, type id)...]: the program's and CoreLib's named types (Type.GetType); a name made

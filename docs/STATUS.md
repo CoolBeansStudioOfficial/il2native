@@ -137,9 +137,10 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 The bar is that every NetWasm case passes, apart from timing the spec allows. Open items, in the owner's order
 (correctness before new subsystems):
 
-- **For step 3 (found in step 2b):** RuntimeMethodHandle.GetFunctionPointer (and GetNativeCode) throw NotSupportedException
-  (a NotYet from before the shifts): a reflected method's function pointer for calli needs a table slot per reflectable
-  method body. Its test is the calli case STATUS 16 named for the invoker gate.
+- **Step 3, done:** RuntimeMethodHandle.GetFunctionPointer and GetNativeCode give the method's own function (its table slot, as
+  ldftn does): rt.method_pointer maps a record entry to it (Lower/MethodPointers.cs), and the reach needs a reflected body once
+  either is marked, as with the invoker. A made generic instance's, a shared generic, abstract or delegate method still throws
+  NotSupportedException. Test f925; IL2WASM_NO_METHOD_POINTERS=1 restores the throw.
 
 1. **NetWasm failures (25 of 470).**
    - Three fail only because finalizers run inline (SPEC 4.4): DelegateInvocationGc, RuntimeCloneRootsGc and

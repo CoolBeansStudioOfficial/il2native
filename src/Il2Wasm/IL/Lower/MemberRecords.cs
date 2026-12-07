@@ -709,6 +709,7 @@ public sealed partial class IlCompiler
             if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
         ParamAttributes(em, pi);
+        NotePointerTarget(m);
         return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
@@ -729,6 +730,7 @@ public sealed partial class IlCompiler
             }
         }
         ParamAttributes(em, pi);
+        NotePointerTarget(c);
         return new CtorRecord(c, pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 

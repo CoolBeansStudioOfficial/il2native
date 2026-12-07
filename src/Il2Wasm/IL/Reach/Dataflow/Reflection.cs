@@ -569,6 +569,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         var invoker = why == "Activator" ? null : InvokerOf(m.IsConstructor);
         void Need(DepNode target) { if (invoker != null) sink.Conditional(invoker, target, why); else sink.Static(target, why); }
         if (!m.IsAbstract) Need(new MethodNode(m));
+        // (MethodHandle.GetFunctionPointer gives the method's own function, for a calli: the body is needed once it is marked too, Lower/MethodPointers.cs)
+        if (!m.IsAbstract && invoker != null) foreach (var p in PointerGetters()) sink.Conditional(p, new MethodNode(m), why + " (its function pointer)");
         if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) Need(new SlotUseNode(m));
         // (Invoke and CreateDelegate dispatch a virtual method: every implementation of its slot gets arguments no recorded call
         // holds, so the slot's dispatch facts are unknown: Cell('v', slot) Bottom, values' DispatchFacts.Unknown; design-lead-6
@@ -591,6 +593,22 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     static readonly bool s_noInvokerGate = System.Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECT_INVOKER_GATE") == "1";
     MethodNode? _methodInvoker, _ctorInvoker;
     bool _invokersFound;
+    List<MethodNode>? _pointerGetters;
+
+    /// <summary>CoreLib's RuntimeMethodHandle.GetFunctionPointer and GetNativeCode (the static ones that read a handle).</summary>
+    List<MethodNode> PointerGetters()
+    {
+        lock (_invokersLock)
+        {
+            if (_pointerGetters != null) return _pointerGetters;
+            var l = new List<MethodNode>();
+            if (System.Environment.GetEnvironmentVariable("IL2WASM_NO_METHOD_POINTERS") != "1"
+                && _ctx.SystemModule.GetType("System"u8, "RuntimeMethodHandle"u8, throwIfNotFound: false) is MetadataType t)
+                foreach (var x in t.GetMethods())
+                    if (x.Signature.IsStatic && x.GetName() is "GetFunctionPointer" or "GetNativeCode") l.Add(new MethodNode(x));
+            return _pointerGetters = l;
+        }
+    }
     readonly object _invokersLock = new();
 
     /// <summary>The node of the invoker that calls a reflected method's (a constructor's) thunk, or null: no gate (the switch, or

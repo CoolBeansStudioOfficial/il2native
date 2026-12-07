@@ -1467,6 +1467,7 @@ public sealed partial class IlCompiler
                 e.I32Addr(new LateAddr(() => _fieldPlans!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.ResourceInit": e.Call(ResourceInitFn); return true;
             case "TypeInfo.ResourceUnpack": e.Call(ResourceUnpackFn); return true;
+            case "TypeInfo.MethodPointer": e.Call(MethodPointerFn); fl.SetResult(n); return true;
             case "TypeInfo.Invoke":
             {
                 // (thunk + 1, target, args): the thunk's call through the table
@@ -2169,6 +2170,7 @@ public sealed partial class IlCompiler
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         EmitDelegateSupport();
         EmitDelegateMethods();
+        EmitMethodPointers(); // (MethodHandle.GetFunctionPointer: MethodPointers.cs)
         EmitFrameTables();
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);

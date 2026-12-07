@@ -30,14 +30,14 @@ namespace System
             throw new PlatformNotSupportedException();
         }
 
-                private static IntPtr GetFunctionPointer(IntPtr m) => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's GetFunctionPointer): il2wasm's reflection reads the compiler's metadata");
+                private static IntPtr GetFunctionPointer(IntPtr m) => Il2Wasm.Runtime.TypeInfo.MethodPointer((int)m) is var p && p != 0 ? (IntPtr)(p - 1) : throw Il2Wasm.Runtime.TypeInfo.NotYet("a function pointer to this method (a method of a made generic instance, a shared generic method or an abstract one)");
 
         public IntPtr GetFunctionPointer()
         {
             return GetFunctionPointer(value);
         }
 
-                private static IntPtr GetNativeCode(IntPtr m) => throw Il2Wasm.Runtime.TypeInfo.NotYet("reflection (Mono's GetNativeCode): il2wasm's reflection reads the compiler's metadata");
+                private static IntPtr GetNativeCode(IntPtr m) => GetFunctionPointer(m);
 
         internal static IntPtr GetNativeCodeInternal(IntPtr methodHandleValue)
         {
