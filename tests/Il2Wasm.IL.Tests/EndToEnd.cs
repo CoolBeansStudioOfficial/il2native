@@ -13,6 +13,9 @@ static class EndToEnd
     {
         get
         {
+            // (IL2WASM_REPO=dir: the repository, for a test build outside the tree, dotnet build -o elsewhere)
+            if (Environment.GetEnvironmentVariable("IL2WASM_REPO") is { Length: > 0 } repo)
+                return File.Exists(Path.Combine(repo, "host", "run.mjs")) ? Path.GetFullPath(repo) : throw new Exception("IL2WASM_REPO=" + repo + " has no host/run.mjs");
             for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
                 if (File.Exists(Path.Combine(d.FullName, "host", "run.mjs"))) return d.FullName;
             throw new Exception("the repository's host/run.mjs is not found above " + AppContext.BaseDirectory);
