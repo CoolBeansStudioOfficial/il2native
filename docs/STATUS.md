@@ -29,10 +29,10 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
         (the owner, 2026-12-07: faster or it fails, how much slower is never measured): it times NativeAOT-LLVM's build of
         il2wasm (73 s on 61210474) and stops the self-compile there, and selfhost-naot.mjs stops the self-hosted compiler at
         NativeAOT-LLVM's time per sample. On 61210474 the self-compile is stopped at 73 s: compile time is a step 3 item. Item 16 (size) is a step 3 item.
-  - [ ] 2d. Land the held branches: E4b's tests (on main already) and the restart fix (landed 31e16efb, byte-identical
-        on t804/t809) are done; E5 step B (work/shift-6-parity-b, deletes the rounds) waits for a green ci.yml, since
-        IL2WASM_NO_DATAFLOW=1 is the bisect switch every 2a fix used
-  - [ ] 2e. Cleanup: debug code, stale docs, dead switches
+  - [x] 2d. Land the held branches: E4b's tests (on main already), the restart fix (31e16efb) and E5 step B (merged
+        3da75aa9: the round loop and IL2WASM_NO_DATAFLOW are gone, the dataflow engine is the only reach; byte-identical)
+  - [ ] 2e. Cleanup: debug code, stale docs, dead switches. Done so far: the monotone worklist (IL2WASM_IL_WORKLIST) and
+        its hooks (3f52f004)
 - [ ] **3. Code the remaining items to meet the spec**
 - [ ] **4. Run tests, fix the bugs step 3 introduced, clean up**
 - [ ] **5. Discuss QC with the owner, then work on it together** (stop and wait)
