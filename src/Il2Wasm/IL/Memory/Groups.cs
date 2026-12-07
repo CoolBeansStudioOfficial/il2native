@@ -254,6 +254,7 @@ public sealed partial class ProgramSolution
     {
         if (_ts is not { } st) return true;
         if (st.RawRefStore) return true;
+        if (unplaced) SettleSolvedPlacement(st);
         int id = VarId(st, new Var(VarKind.Key, null, 0, k));
         var set = unplaced ? st.UnplacedWrittenThrough : st.WrittenThrough;
         if (set.Contains(id)) return true;
@@ -742,6 +743,9 @@ public sealed partial class ProgramSolution
             /// (it closes nothing itself, and is lowered as an unproven store). Call: such a call, standing for the store the
             /// callee makes with this call's receiver and argument (it has no store kind: its node is the call).</summary>
             public bool Delegated, Call;
+            /// <summary>B9 rule 2: a store the solve placed (no base): the containers its keys are in (a field's owning type, an
+            /// element key's array type). An Owned proof holds only when the value can't be one of them.</summary>
+            public TypeDesc[]? SolvedContainers;
         }
 
         readonly List<Site> _sites = [];
@@ -858,7 +862,7 @@ public sealed partial class ProgramSolution
 
         /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a
         /// frame variable (no heap store), or nothing the analysis can place.</summary>
-        readonly record struct Origin(int Kind, Hub[] Hubs, Node? Base)
+        readonly record struct Origin(int Kind, Hub[] Hubs, Node? Base, TypeDesc[]? Containers = null)
         {
             public const int Heap = 0, Frame = 1, Unknown = 2;
             public static readonly Origin None = new(Unknown, [], null);
@@ -881,8 +885,43 @@ public sealed partial class ProgramSolution
                     foreach (var (_, ha) in site.Heap) foreach (var h in HeapOrigin(ha).Hubs) if (!hubs.Contains(h)) hubs.Add(h);
                     return new Origin(Origin.Heap, [.. hubs], null);
                 }
+                // (B9 rule 2: an address the IR doesn't place whose solved set is unescaped fields and elements: their hubs, no base; the
+                // containers the Owned proofs must rule out, Containers. IL2WASM_NO_SOLVED_PLACEMENT=1: unplaced)
+                case AddrKind.Unknown when m != null && S.SolvedAddressKeys(a) is { } keys:
+                {
+                    var hubs = new List<Hub>();
+                    var containers = new List<TypeDesc>();
+                    foreach (var k in keys)
+                    {
+                        Hub[] hs;
+                        TypeDesc container;
+                        if (k.Kind == KeyKind.Field) { var f = (FieldDesc)k.Target!; hs = FieldHubs(f, f.OwningType); container = f.OwningType; }
+                        else { var e = (TypeDesc)k.Target!; container = e.Context.GetArrayType(e); hs = ElemHubsOf(container); }
+                        foreach (var h in hs) if (!hubs.Contains(h)) hubs.Add(h);
+                        if (!containers.Contains(container)) containers.Add(container);
+                    }
+                    System.Threading.Interlocked.Increment(ref _solvePlacedStores);
+                    return new Origin(Origin.Heap, [.. hubs], null, [.. containers]);
+                }
                 default: return Origin.None;
             }
+        }
+        int _solvePlacedStores;
+
+        /// <summary>B9 rule 2's limit: the value may be one of a solve-placed store's containers (its exact types, or, unknown, its static
+        /// type's cone: a type related to a container either way, an interface or object).</summary>
+        internal bool MayBeContainer(MethodDesc m, Node v, TypeDesc[] containers)
+        {
+            if (S.ExactTypes(m, v) is { } exact)
+            {
+                foreach (var t in exact)
+                    foreach (var c in containers) if (t.CanCastTo(c)) return true;
+                return false;
+            }
+            var vt = v.Type;
+            if (vt == null || vt.IsObject || vt.IsInterface || vt.IsGenericParameter) return true;
+            foreach (var c in containers) if (c.CanCastTo(vt) || vt.CanCastTo(c)) return true;
+            return false;
         }
 
         /// <summary>(trace) A store through a parameter's address: placed on a frame, on its callers' heap slots, or why not.</summary>
@@ -1490,7 +1529,7 @@ public sealed partial class ProgramSolution
                 if (Groups.Trace != null) G.CountAddressSite(M, addr);
                 var o = G.OriginOf(addr, M);
                 if (o.Kind == Origin.Frame) return;
-                if (o.Kind == Origin.Heap) { Add(n, Shape.Address, o.Hubs, o.Base, value, vt); return; }
+                if (o.Kind == Origin.Heap) { Add(n, Shape.Address, o.Hubs, o.Base, value, vt).SolvedContainers = o.Containers; return; }
                 // (a store nothing places: the type sets record a reference's (KeyWrittenThrough); a struct's, here)
                 G._unknownAddressStores++;
                 if (structType != null && value != null) { G._wildStructStores++; G._wildStructTypes.Add(structType); }
@@ -1591,8 +1630,13 @@ public sealed partial class ProgramSolution
                     // (IL2WASM_SETTER_SITES_BREAK=1: every setter call taken as proven, so a setter's cycles close nothing: the negative tests'
                     // leak)
                     if (s.Call && Groups.SetterSitesBreak) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
+                    // (B9 rule 2's limit, design-lead-5 005251 Q1: a solve-placed store has no base, so a detached value stored into its own
+                    // field or element through the ref (x.f = x) is a self-cycle nothing excludes: the Owned proofs (detached, and the
+                    // steps below) count only when the value can't be one of the containers. Null and Persistent stay; FreshBelow, Down
+                    // and Reversal need a base, which these stores don't have)
+                    bool ownedOk = s.SolvedContainers is not { } sc || v == null || !G.MayBeContainer(M, v, sc);
                     // (the Owned store's detached cases, Memory/OwnedStores.cs: the container, then an isolated value)
-                    if (OwnedDetached(s, bo, v, self, atSite) is var by and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by; continue; }
+                    if (ownedOk && OwnedDetached(s, bo, v, self, atSite) is var by and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by; continue; }
                     if (v == null) continue;
                     if (!Groups.NoPersistent && PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
                     if (bo != null && s.N.Op == Opc.StFld && v.Kind == VK.Ref && !Groups.NoReversal && IsReversal(s, bo, v)) { s.Reason = StoreReason.Reversal; continue; }
@@ -1606,7 +1650,7 @@ public sealed partial class ProgramSolution
                     }
                     // (the Owned store's cases that read the ownership facts, Memory/OwnedStores.cs: a builder's isolated result,
                     // the detached root, the depth)
-                    if (OwnedSteps(s, bo, v, atSite) is var by2 and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by2; continue; }
+                    if (ownedOk && OwnedSteps(s, bo, v, atSite) is var by2 and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by2; continue; }
                 }
             }
 
@@ -3503,6 +3547,7 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: in capable components {inCap.Count} sites: {string.Join(", ", inCap.GroupBy(s => s.Reason).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count()))}\n");
             sb.Append(UpReport);
             sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates ({_unsealed} unsealed: their arrays were on a capable component)\n");
+            sb.Append($"groups: {_solvePlacedStores} stores through addresses of unknown origin placed by the solve (B9 rule 2)\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
             sb.Append($"groups: address sites: stores through parameters: {string.Join(", ", _addrSiteCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + " " + kv.Value))}; reference-slot writers' own stores left to their calls: {_addrRefSlotBodies}{(ProgramSolution.NoAddressSites ? " (off)" : ProgramSolution.AddressSitesBreak ? " (break: every origin a frame)" : "")}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");

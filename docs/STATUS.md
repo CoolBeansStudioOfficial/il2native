@@ -23,8 +23,7 @@ What is left of step 1 (writing the shifts), with the branch each piece is on:
 - **Generic methods over T from universal code** (shift 4, design approved coord shift-4 010555): work/shift-4-univ
   04e98d07 is written and unreviewed.
 - **Made md arrays of value types** (shift 4): work/shift-4-md-values 079abb52 is done and approved, not merged.
-- **B9** (shift 5, C3's address stores as one class): design only, ruled at coord shift-5 005251. Two rules, with the
-  switches IL2WASM_NO_ELEM_ESCAPES and IL2WASM_NO_SOLVED_PLACEMENT. The conditions are in docs/design/SHIFT-5.md.
+- **B9** (shift 5): written and on main (lead, 2026-12-07); cases under "B9's cases" below.
 - **E4c** (preinit accepts typeof constants): written and on main (lead, 2026-12-07); cases under "E4c's cases" below.
 - **The made-instance gap** (STATUS item 13, DynTypes.Allocate's guard): not started.
 - Held for testing: E4b's tests (work/shift-6-rtprealloc f5f8854c), and the restart fix (work/round-memory-rf 3221e5e1:
@@ -267,6 +266,16 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   object (E4b). Cases: ReferenceEquals(s_t, typeof(X)) and against new X().GetType() and Type.GetType("X"), true; s_t.GetHashCode()
   equal to typeof(X)'s; s_t.Name and a virtual call on it (RuntimeType constructed by the reach); a Type[] static's elements; a
   generic X<int>; IL2WASM_PREINIT_STATS=1 shows the type preinitialized; with the switch, the module as before.
+- **B9's cases, for testing (step 2; shift 5, C3's address stores, design-lead-5 005251).** Rule 1 (IL2WASM_NO_ELEM_ESCAPES): an
+  unescaped element key no longer aliases Slot writes. Rule 2 (IL2WASM_NO_SOLVED_PLACEMENT): a store through an address of unknown
+  origin whose solved set is unescaped fields and elements is placed on their hubs with no base; an Owned proof counts only when the
+  value can't be a container (Groups.MayBeContainer). Cases: an object[] element cycle beside an unrelated `ref object` store (closes
+  only its own hub); a Span over the array (still closes); GetValueRefOrAddDefault storing null and storing a fresh isolated object
+  (proven, no close); the same storing the container's back-reference (unproven, closes); a self-store x.f = x through a ref a call
+  returned (must close). Groups' trace counts "placed by the solve" apart from "nothing places".
+  - The address sites' existing no-base case (a store through a placed parameter, Origin.Base null) runs OwnedDetached without that
+    limit: the same self-cycle shape (a detached x stored through the parameter into x's own field). Check it in step 2; fix by the
+    same MayBeContainer test if it shows.
 - **E6's cases, for testing (step 2; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
   System.Linq.Enumerable.IsSizeOptimized is true (WasmFeatures.props) and [FeatureSwitchDefinition] getters fold from the
   feature switches (IL2WASM_NO_FEATURE_SWITCH_DEFS=1: not folded, the speed-optimized path as before).

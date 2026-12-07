@@ -233,6 +233,11 @@ public sealed partial class ProgramSolution
         /// callers' stores, which Groups closes or links at the store through the callers' hubs. Its readers are the hub
         /// closings (Groups.ScanBodies' "a store through an address", LeafWrittenThrough).</summary>
         public readonly HashSet<int> UnplacedWrittenThrough = [];
+        /// <summary>B9 rule 2: each store through an address ClassifyAddress calls Unknown, by its address node, with the address set of
+        /// its last evaluation (sets only grow, so the last one holds every earlier one). Its keys are written as always but not
+        /// unplaced; SettleSolvedPlacement adds them to UnplacedWrittenThrough after the solve when the set doesn't qualify.</summary>
+        public readonly Dictionary<Node, IdSet> SolvedThrough = new(ReferenceEqualityComparer.Instance);
+        public bool SolvedSettled;
     }
 
     State? _ts;
@@ -1393,6 +1398,49 @@ public sealed partial class ProgramSolution
         return addr.Type is ByRefType br ? ReadKey(st, MemKey.Slot(br.ParameterType), staticType, m) : null;
     }
 
+    /// <summary>IL2WASM_NO_SOLVED_PLACEMENT=1: a store through an address of unknown origin is unplaced (KeyWrittenThrough closes its
+    /// keys' hubs wholesale), as before B9.</summary>
+    public static readonly bool NoSolvedPlacement = Environment.GetEnvironmentVariable("IL2WASM_NO_SOLVED_PLACEMENT") == "1";
+
+    /// <summary>B9 rule 2 (design-lead-5 005251): a solved address set Groups may place a store on: known and not empty, every key a
+    /// field or an element key whose address never escaped (no Slot, no static, no frame or per-local key).</summary>
+    bool SolvedQualifies(State st, IdSet keys)
+    {
+        bool any = false;
+        foreach (int k in keys.Items)
+        {
+            if (k == LocalKey) return false;
+            var key = Keys[k];
+            if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return false;
+            if (key.Kind == KeyKind.Elem && s_noElemEscapes) return false;
+            if (st.Escaped.Contains(VarId(st, new Var(VarKind.Key, null, 0, key)))) return false;
+            any = true;
+        }
+        return any;
+    }
+
+    /// <summary>After the solve, once: the solve-placed candidates whose set doesn't qualify are unplaced after all.</summary>
+    void SettleSolvedPlacement(State st)
+    {
+        if (st.SolvedSettled) return;
+        st.SolvedSettled = true;
+        foreach (var (_, keys) in st.SolvedThrough)
+            if (!SolvedQualifies(st, keys))
+                foreach (int k in keys.Items) if (k != LocalKey) st.UnplacedWrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k])));
+    }
+
+    /// <summary>B9 rule 2: the keys a store through this address (of unknown origin) writes, when the solve places it (Groups puts it
+    /// on their hubs); null when it is unplaced.</summary>
+    internal List<MemKey>? SolvedAddressKeys(Node addr)
+    {
+        if (NoSolvedPlacement || !TypeSetsSolved || _ts is not { } st) return null;
+        SettleSolvedPlacement(st);
+        if (!st.SolvedThrough.TryGetValue(addr, out var keys) || !SolvedQualifies(st, keys)) return null;
+        var l = new List<MemKey>();
+        foreach (int k in keys.Items) l.Add(Keys[k]);
+        return l;
+    }
+
     /// <summary>A store of a reference through an address wrote key variable id (placed: through a parameter address sites
     /// place, whose stores the callers' hubs take).</summary>
     static void AddWrittenThrough(State st, int id, bool placed)
@@ -1409,7 +1457,11 @@ public sealed partial class ProgramSolution
         {
             // (shift 2, address sites: a store through a placed parameter is its callers' store, which Groups closes or links
             // at the store through their hubs; its keys are written as always, and written through, but not unplaced)
-            bool placed = ClassifyAddress(addr) is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
+            var cls = ClassifyAddress(addr);
+            bool placed = cls is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
+            // (B9 rule 2: an address of unknown origin whose solved set Groups can place: not unplaced until SettleSolvedPlacement says
+            // the final set doesn't qualify)
+            if (!placed && !NoSolvedPlacement && cls.Kind == AddrKind.Unknown) { st.SolvedThrough[addr] = keys; placed = true; }
             foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); AddWrittenThrough(st, VarId(st, new Var(VarKind.Key, null, 0, Keys[k])), placed); }
             return;
         }
