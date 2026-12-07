@@ -109,9 +109,26 @@ public sealed class ImportCache
     /// lowering made, under its view of the final facts, is never an answer the engine takes when it resumes).</summary>
     public ImportCache? ReadFrom;
 
+    static readonly bool s_noReadDedup = Environment.GetEnvironmentVariable("IL2WASM_NO_READ_DEDUP") == "1";
+
+    static void DedupReads(List<(char, object, int, string)> reads)
+    {
+        if (reads.Count < 2) return;
+        var seen = new HashSet<(char, object, int)>(reads.Count);
+        int k = 0;
+        for (int i = 0; i < reads.Count; i++)
+            if (seen.Add((reads[i].Item1, reads[i].Item2, reads[i].Item3))) reads[k++] = reads[i];
+        if (k < reads.Count) reads.RemoveRange(k, reads.Count - k);
+    }
+
     internal void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary)
     {
         (byte[] Bytes, Tier Tier)? pending = null;
+        // (a read asked again in one import has the same answer: only its first is kept. Whether an import asks it again
+        // depends on memos earlier imports filled (a slot's implementations, a return), so the list would differ between
+        // compiles that import the same method the same way: the cache job's verify, HasCustomFormatter's 'i' reads twice
+        // each in one compile and once in the next. IL2WASM_NO_READ_DEDUP=1: every read kept)
+        if (!s_noReadDedup) DedupReads(reads);
         lock (_lock)
         {
             // (one copy of each answer: a slot's implementations as text can be long, and many imports read the same)
@@ -507,7 +524,22 @@ public sealed class ImportCache
                 if (pending is { } p)
                 {
                     if (ImportCodec.FirstDifference(bytes, p.Bytes, trace) is { } diff)
+                    {
+                        // (IL2WASM_CACHE_VERIFY_DIFF=1: both entries' reads, the stored one decoded)
+                        if (Environment.GetEnvironmentVariable("IL2WASM_CACHE_VERIFY_DIFF") == "1")
+                        {
+                            Console.Error.WriteLine($"verify diff {m}: fresh reads:");
+                            foreach (var x in reads) Console.Error.WriteLine($"  {x.Item1}|{x.Item2}|{x.Item3}|{x.Item4}");
+                            try
+                            {
+                                var rr = new CacheReader(p.Bytes.AsSpan(1));
+                                Console.Error.WriteLine("  stored reads:");
+                                foreach (var x in _codec.ReadReads(ref rr)) Console.Error.WriteLine($"  {x.Kind}|{x.Key}|{x.Index}|{x.Answer}");
+                            }
+                            catch (Exception ex) { Console.Error.WriteLine("  stored reads do not decode: " + ex.Message); }
+                        }
                         throw new InvalidOperationException($"import cache verify: the stored import of {m} differs from a fresh one at {diff}");
+                    }
                     Interlocked.Increment(ref owner.StoreVerified);
                     return;
                 }

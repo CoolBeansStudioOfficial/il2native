@@ -133,6 +133,7 @@ public sealed class RoundFacts
         'i' => EngineMode ? ImplsText(ImplsCore((MethodDesc)key)) : ImplsTextOf((MethodDesc)key),
         'j' => EngineMode ? (View.Implements((((MethodDesc, MethodDesc))key).Item1, (((MethodDesc, MethodDesc))key).Item2) ? "1" : "0") : throw new InvalidOperationException("read j"),
         'h' => HasReturnCore((MethodDesc)key) ? "1" : "0",
+        'o' => Optimistic ? "1" : "0",
         _ => throw new InvalidOperationException("read " + kind),
     };
 

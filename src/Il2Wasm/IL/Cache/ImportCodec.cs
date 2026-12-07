@@ -23,7 +23,7 @@ namespace Il2Wasm.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 4;
+    public const byte Version = 5;
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;

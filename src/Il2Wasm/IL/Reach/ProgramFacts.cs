@@ -20,6 +20,7 @@ public sealed class ProgramFacts : ISccpOracle
     [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
     internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SCCP") == "1";
+    static readonly bool s_noModeRead = Environment.GetEnvironmentVariable("IL2WASM_NO_MODE_READ") == "1";
     public readonly Substitutions Substitutions = new();
     public readonly PureCalls Pure;
     /// <summary>The round before's facts (null in the first round).</summary>
@@ -95,7 +96,11 @@ public sealed class ProgramFacts : ISccpOracle
             if (!NoIdioms) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
             return kept;
         }
+        // (the view's mode first: an optimistic view (the engine's live one) asks what a final one does not (HasReturn before a
+        // pure call's value), so an import kept under one is no answer for the other; the cache job's verify: lowering's import
+        // of a reflection thunk hit the engine's entry and read one fact less. IL2WASM_NO_MODE_READ=1: not recorded)
         var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
+        if (log != null && !s_noModeRead) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
         var body = Imported(m, il);
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
