@@ -130,6 +130,10 @@ static class ForeachList
         var region = h.Region;
         Block NewBlock() { var nb = new Block { Id = body.Blocks.Count, ILStart = -1, Region = region }; body.Blocks.Add(nb); return nb; }
         var bThrow = NewBlock(); var bChk = NewBlock(); var bNext = NewBlock();
+        // (the header keeps the IL start of the block that branched on MoveNext, but now branches on the version check: what the
+        // constant propagation finds of the new branches is no fact for the next import's IL branch (ImportFacts.BranchTo). As a
+        // fact, the version check's Top became NoWay on MoveNext's branch and the loop and all after it were pruned: f241)
+        h.NoBranchFact = bThrow.NoBranchFact = bChk.NoBranchFact = bNext.NoBranchFact = true;
         h.Code.Clear();
         {
             var a1 = VarLd(h, verSlot); var a2 = Field(h, fVer, list); var ne = Cmp(h, CmpOp.Ne, a1, a2);
