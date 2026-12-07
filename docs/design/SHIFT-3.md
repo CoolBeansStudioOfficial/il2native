@@ -458,3 +458,61 @@ Follow-ups (backlog items, coord/backlog 02:32, unless noted):
 - **pchurn1's remaining gap** (1.33x with every churn count plain): per born particle, the release of WParticle.Tag's
   old value and the destroy's Tag release are atomic only because of immortal literals. They are fixed by the
   `counts: true` callers in piece counts. The rest is the allocation call.
+
+### Landed, and what stays open (2026-12-06)
+
+Shift 3 is on main with batch b3 (main a766bf3f; work/shift-3 e57b58e9). The integrator's runs, 4 shards, both modes:
+threads 409/409, cycles 209/209, default 987/2 (f448 and f451, OutOfMemory under the 3 GB shard cap; they pass alone at
+8 GB). Open items, each with an owner:
+- **t800, thread escape missed lowering-made calls** (main open item 10; owner impl-5-b7, main's fast lane; review
+  design-lead-3, coord shift-3 134949):
+  - Lowering turns typeof, Object.GetType, the synchronized wrapper's GetTypeFromHandle and the canonical lookups into
+    calls of Type.FromId, which no summary records.
+  - So ThreadEscape never made RuntimeType.Make a worker's method. The type tables were counted with plain counts, and
+    a lost increment after Make's unlock freed the table under s_byId.
+  - The fix puts lowering-made calls into Solve's existing calledBy/anywhere table.
+  - Follow-up: a Summary field for lowering-made calls that every walker reads (threads, reach, effects), so the next
+    callee of this class isn't missed. The fix's audit lists those callees.
+  - **Landed** in main's fast lane, main 39a9f7c7 (work/t800-lowering-roots 5d6e14d0, reviewed by design-lead-3).
+    - The fix is a closed list, not a table edit. Memory/LoweringCalls.cs names every core method lowering calls by
+      itself (127 names), and IlCompiler.CoreMethod/TryCoreMethod refuse a name it does not list. So a new
+      lowering-made call cannot be added without being classified.
+    - ThreadEscape gives Type.FromId an edge from each requester (a typeof or ldtoken, Object.GetType, an indirect call
+      that may run an attribute's factory), and makes the other listed methods a worker's roots.
+      IL2WASM_NO_LOWERING_ROOTS=1 restores the old behaviour.
+    - Late imports record every requester, not only the first (IlCompiler.NoteAsker; t688 fails without it).
+    - Checks: "// worker-statics:", "// atomic-counts:", "// worker-runs:", "// late-requesters:". t687 fails 3 checks
+      without the change; t688 fails 1. Threads 418/418, then 421/421 both modes with b4.
+  - Still open: impl-3-sync's follow-up tests (t682, t683, t685, t689, reserved), reviewed by design-lead-3. The Summary
+    field above stays a follow-up: LoweringCalls.cs closes the list for ThreadEscape, while reach and effects still read
+    it through their own paths.
+- **t680, the C3 determinism defect** (t622's merged-group count varied 6-8 between runs): owned by shift 5's C3
+  fixer (SHIFT-5.md 2.9). t622 now counts only what is the same on every run (live-uncounted).
+- **B13, immortal-instance classes** (shift 5, impl-5-b7): RuntimeType values are counted and cycle-capable in the IL
+  pipeline, against Type.Il2Wasm.cs's comment (it cites the old compiler's rule). Not t800's cause, but the same
+  family.
+- **Borrows.cs** belongs to shift 2 from b3's landing (lead, coord shift-2-core 131534). Proof 2 (the token proof)
+  is shift 3's design, so hunks that touch it go to design-lead-3 first.
+- **Batch b11, main 609c7f40 (coord integration 20261207-003852).** Two shift-3 follow-ups landed, merged on a build
+  alone (roster 003556):
+  - Hidden effects of lowering's throw calls (impl-3-sync, work/hidden-effects 1f59cd55; design-lead-3 224417,
+    231208, 000909; lead 224452). A throw's lowering calls are summary call edges: Rt.OnThrow,
+    Rt.RaiseFirstChance, and every ThrowHelpers entry of LoweringCalls for any node but a local, a constant, a move or
+    control flow (CannotThrowByItself). FilterMods joins OnThrow's effects.
+    - The edges exist only when Ir.Constants.FirstChance holds, the fact lowering's first-chance calls fold from.
+      With a first-chance handler, the code run at every throw is program code, so Wild is the true answer there.
+      Without one, the self-compile's summaries are unchanged.
+    - IL2WASM_NO_THROW_EDGES=1 restores the old summaries.
+    - Tests: t804 and t809 fail without the edges; t805-t808 guard them.
+    - Backlog: OnThrow's own writes made precise (precision, phase E; t805, t808). MayThrow is narrower than what
+      lowering throws (Inline.cs's readers; test-first, coord backlog 001825).
+  - The CountWithoutLoop static removed (impl-bisect, work/round-memory 7a7a12f4; design-lead-3 231006).
+    - ThreadEscape.CountWithoutLoopHook held each round's compiler from a static. The self-compile kept about 5 GB of
+      an abandoned round alive through it (live heap at B's round-1 reach 7,448 MB to 2,006 MB, impl-bisect 230935).
+      It was also a cross-compilation hazard in the test binary.
+    - The hook, its assignment and IThreadFacts.CountWithoutLoop are deleted. Lowering asks the round's compiler
+      (C.CountWithoutLoopAt), so the answers are unchanged and there is no switch.
+    - Rule from here on: no static in src/Il2Wasm/IL may hold a compilation's objects. Per-context state uses a
+      ConditionalWeakTable keyed by the type system context, as Summary.ThrowEdgesOf does.
+    - Open (step 3, testing): the self-hosted hello is past 20 minutes on selfhost.yml (at least 6x slower than
+      e76becf9). Separate from this change, which deletes an unread static.

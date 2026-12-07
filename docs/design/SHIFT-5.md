@@ -757,3 +757,30 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
     phase B's done-condition.
   - Backlog: a read through a frame variable's key that gives that local's stored set would make B11a's read exact for
     every Box caller. It is broader than B11.
+- 20261207 (coord/integration/20261207-004615): B11d landed on main 44ecc811 (work/shift-5-boxfromid d6a3a6c5), on a
+  build under the owner's no-tests rule (roster 003556). Its test cases are STATUS lines for step (c).
+  - Lowering answers dispatch, casts and guarded-devirt fallbacks from its own _constructedOrder, so a type only
+    lowering constructed is covered there.
+  - In a round with no round after it (Rounds == 1, a final IL2WASM_IL_SOLVE_ROUNDS round), the memory analyses'
+    callee lists for a Top receiver lack such a type's overrides. B11b adds a B11d error for a missing type that
+    overrides a virtual method (design-lead-5 004433). The same pre-existing gap for every late-constructed type is a
+    STATUS line.
+  - E5 step A adds B11d's root in CompileDataflow's resume loop (impl-6-parity 004329), since B11d landed first.
+  - The end-of-lowering check stays a hard error until (c). IL2WASM_BOXFROMID_CHECK=warn lets (c) run a suite past a gap.
+- 20261207 (coord/integration/20261207-005329): B11b landed on main e3880152 (work/shift-5-leaftop a9085af6). B11 is done:
+  B11a, B11d and B11b are on main, and B11c is parked (no RuntimeType value model).
+  - LeafTop is one bit beside Top. Write clears it whenever a non-leaf value joins, and KeyLeafTop requires every alias
+    to be leaf too.
+  - Three consumers name it, each with "// leaf-top:": Threads ShareField (type phase), Threads ShareSet (token phase,
+    through the type solve's FieldLeafTop) and Groups TargetsNode.
+  - InternalBoxValue holds InternalBox's value branch. BoxValueType is called by Enum.InternalBoxEnum and
+    RuntimeType.AllocateValueType through two manifest edits. Switch: IL2WASM_NO_ROOT_TYPEIDS.
+  - Backlog: a read through a frame variable's key that gives that local's stored set (the general form of B11a/B11b's
+    per-caller edits).
+- 20261207 (B9 ruled, coord/shift-5/20261207-005251; impl-5-addrs). Two commits:
+  - Rule 1: Elem keys escape as field keys do (IL2WASM_NO_ELEM_ESCAPES). KeysMayAlias(Elem read, Slot write) is false
+    unless the element key escaped.
+  - Rule 2: a store through an address ClassifyAddress can't place, whose solved address set holds only unescaped
+    Field/Elem keys, is placed on those keys' hubs (IL2WASM_NO_SOLVED_PLACEMENT). Owned-detached proves such a
+    store only when the value can't be the container, since there is no base to compare.
+  - Phase B's structural pieces left: B9 only. 2.8 waits for phase G's gate.
