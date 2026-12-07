@@ -9,7 +9,7 @@ docs/SPEC.md (read-only: change it only with the owner's say-so).
 The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stops and waits for the owner.
 
 - [x] **1. Code all architectural shifts** (done 2026-12-07)
-- [ ] **2. Run tests, fix the bugs step 1 introduced, clean up** <- NOW
+- [ ] **2. Run tests, fix the bugs step 1 introduced, clean up** (paused for 2.5; open: the ci.yml run on 5fbd4357, f448)
   - [ ] 2a. Fix ci.yml failures on main forward. Done so far: f241 (ForeachList), B11d canon boxes (f177/f178/f193),
         import codec v4 (510/511), CacheChecks (501-504), replaced slot sets (770-787), c205 (refused preinit resumes the
         engine), f120 (Delegate base fields), f125 (late imports rooted with box resumes), c660 (universal templates
@@ -33,6 +33,9 @@ The owner's five steps. Steps 1-4 run without check-ins; at step 5 the lead stop
         3da75aa9: the round loop and IL2WASM_NO_DATAFLOW are gone, the dataflow engine is the only reach; byte-identical)
   - [ ] 2e. Cleanup: debug code, stale docs, dead switches. Done so far: the monotone worklist (IL2WASM_IL_WORKLIST) and
         its hooks (3f52f004)
+- [ ] **2.5. Compile speed** <- NOW (owner, 2026-12-07: CI took ~107 min, the cache job compiles 835 programs 5 times and 17
+      expression/dynamic programs take 1-3 min each). Done when f449 compiles in under 20 s and a ci.yml run takes about 20 min.
+      Correctness is not chased meanwhile: each change keeps a few programs byte-identical locally, no full CI.
 - [ ] **3. Code the remaining items to meet the spec**
 - [ ] **4. Run tests, fix the bugs step 3 introduced, clean up**
 - [ ] **5. Discuss QC with the owner, then work on it together** (stop and wait)
