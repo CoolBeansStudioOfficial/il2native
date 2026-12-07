@@ -79,7 +79,7 @@ public sealed partial class IlCompiler
             if (t is MetadataType { IsValueType: true, IsByRefLike: false } && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !_boxedValues.Contains(t)) { Boxed(t); Reflectable(t); any = true; }
         if (!_boxesElements) return any;
         foreach (var t in _constructedOrder.ToList())
-            if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
+            if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !IsUnivArrayType(at) && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
             {
                 Boxed(et);
                 Reflectable(et);
