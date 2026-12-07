@@ -21,7 +21,7 @@ namespace Il2Wasm.IL.Memory;
 /// helpers the generated code calls, string's constructors, a type's activation) is imported then: a late import,
 /// counted in <see cref="LateImports"/>, and outside the solution (<see cref="ProgramSolution.Covers"/> is false for it:
 /// a plan treats such a callee as unknown).</para></summary>
-public sealed class Solver
+public sealed partial class Solver
 {
     readonly IReachHost _host;
     readonly Dictionary<MethodDesc, ImportedMethod?> _units = new();
@@ -115,7 +115,7 @@ public sealed class Solver
                 foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
                 foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
             }
-            if (!Dispatch() && !MarksReached()) break;
+            if (!Dispatch() && !MarksReached() && !BoxesFromIds()) break;
         }
         if (s_trace) Console.Error.WriteLine($"mem: reached {_units.Count} methods ({_units.Count(u => u.Value?.Summary != null)} imported), {_slots.Count} slots, {_constructed.Count} constructed types; {_clock.ElapsedMilliseconds} ms, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
     }
@@ -254,9 +254,14 @@ public sealed class Solver
     /// happen (ObjectMarks' [ReleasesDependents]). The round loop goes on (IlCompiler.Compile).</summary>
     public bool NeedsAnotherRound { get; private set; }
 
+    /// <summary>Lowering asks for another round, for the reason given (B11d: IlCompiler.BoxFromIdRound).</summary>
+    public void RequestRound(string why) { NeedsAnotherRound = true; _roundWhy ??= why; }
+    string? _roundWhy;
+
     /// <summary>Before a round's module is encoded: a hard error when it needed another round and none is left.</summary>
     public void CheckEncodable()
     {
+        if (NeedsAnotherRound && _roundWhy != null) { BoxFromIdGap(_roundWhy); return; }
         if (NeedsAnotherRound)
             throw new InvalidOperationException("release effects: a dependent handle's setter was imported late in the last round, after its solve left dependents' releases out (raise IL2WASM_IL_ROUNDS)");
     }

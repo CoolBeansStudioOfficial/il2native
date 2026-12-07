@@ -427,6 +427,7 @@ public sealed partial class IlCompiler
         ReachPhase(entry);
         SolvePhase();
         var main = LowerPhase(entry);
+        BoxFromIdRound(); // (B11d: Runtime2.cs)
         _solver!.Report();
         return main;
     }
@@ -851,6 +852,9 @@ public sealed partial class IlCompiler
     {
         _compiling = m;
         PhaseLog.Lowered++;
+        // (B11d, Memory/BoxesFromIds.cs: a site that makes an object of a type given as a type object makes the value types the
+        // reach constructed for it; lowering's dispatch and destroy cover what it constructs)
+        if (_solver != null && Il2Wasm.IL.Memory.Solver.IsBoxFromIdSite(m)) foreach (var bt in _solver.BoxFromIdTypes) Constructed(bt);
         // (IL2WASM_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
         if (s_why != null && m.ToString()!.Contains(s_why))
             Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
@@ -1732,6 +1736,7 @@ public sealed partial class IlCompiler
         RcStats?.EmitLate();
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
+        CheckBoxesFromIds();
         foreach (var t in _types.ToList()) if (IsReflectable(t)) StringLiteral(TypeName(t));
         var order = new List<TypeDesc>();
         var children = new Dictionary<TypeDesc, List<TypeDesc>>();
