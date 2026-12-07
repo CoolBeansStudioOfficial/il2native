@@ -75,7 +75,8 @@ public sealed partial class ProgramSolution
     readonly struct TokScope : IDisposable
     {
         readonly ProgramSolution _s;
-        public TokScope(ProgramSolution s) { _s = s; s.SwapStore(s._tokStore!); s._tokMode = true; }
+        // (the swap changes what every thread reads: in a lowering wave the method is lowered serially instead, t644)
+        public TokScope(ProgramSolution s) { Il2Wasm.Wasm.WasmModule.SerialOnly("the site tokens' store"); _s = s; s.SwapStore(s._tokStore!); s._tokMode = true; }
         public void Dispose() { _s._tokMode = false; _s.SwapStore(_s._tokStore!); }
     }
 
@@ -321,6 +322,7 @@ public sealed partial class ProgramSolution
     internal void SolveSiteTokens(IReadOnlyCollection<MethodDesc> externalRoots)
     {
         SiteTokensSolved = false;
+        _tokFieldMemo.Clear(); _tokElemExactMemo.Clear(); _tokElemMemo.Clear();
         if (s_noSiteTokens || !Threaded && !SiteGroupsRequested || !TypeSetsSolved || s_noTypeSets) return;
         var clock = Stopwatch.StartNew();
         long allocated0 = s_siteTrace ? GC.GetTotalAllocatedBytes() : 0;
@@ -347,6 +349,7 @@ public sealed partial class ProgramSolution
             finally { _tokMode = false; }
             SwapStore(store);
             _tokStore = store;
+            _tokFieldMemo.Clear(); _tokElemExactMemo.Clear(); _tokElemMemo.Clear();
             evaluations += TypeSetsTime.Evaluations;
             // (a clone whose roots reach what the solve reads by type is turned off, and the solve runs again: CloneTokens.AuditClones)
             SiteTokensSolved = true;
@@ -428,25 +431,32 @@ public sealed partial class ProgramSolution
     internal IdSet? TokFieldHolds(FieldDesc f)
     {
         if (!SiteTokensSolved) return null;
+        if (_tokFieldMemo.TryGetValue(f, out var known)) return known;
         using var _ = new TokScope(this);
-        return HoldsSet(FKey(f));
+        return _tokFieldMemo[f] = HoldsSet(FKey(f));
     }
 
     /// <summary>What the elements of arrays of this element type hold (the exact arrays' own key and the wider views of it).</summary>
     internal IdSet? TokElementsHoldExact(TypeDesc e)
     {
         if (!SiteTokensSolved) return null;
+        if (_tokElemExactMemo.TryGetValue(e, out var known)) return known;
         using var _ = new TokScope(this);
-        return ElementsHoldExactSet(e);
+        return _tokElemExactMemo[e] = ElementsHoldExactSet(e);
     }
 
     /// <summary>What the elements of any array of this element type may hold (every view of the key).</summary>
     internal IdSet? TokElementsHold(TypeDesc e)
     {
         if (!SiteTokensSolved) return null;
+        if (_tokElemMemo.TryGetValue(e, out var known)) return known;
         using var _ = new TokScope(this);
-        return HoldsSet(MemKey.Elem(e));
+        return _tokElemMemo[e] = HoldsSet(MemKey.Elem(e));
     }
+
+    // (the answers above once the token solve is done: asked in lowering, where a token scope is serial-only; cleared by SolveSiteTokens)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, IdSet?> _tokFieldMemo = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, IdSet?> _tokElemExactMemo = new(), _tokElemMemo = new();
 
     /// <summary>The site tokens of a type's definition (every constructed instance of it), for the report.</summary>
     internal (int Total, int[] Ids) SiteTokensOfDefinition(TypeDesc def)

@@ -49,6 +49,7 @@ public sealed partial class IlCompiler
         if (!Ir.Constants.Frames || m.GetTypicalMethodDefinition() is not EcmaMethod em) return 0;
         var def = (MethodDesc)em;
         if (_throwSiteNotes.TryGetValue(def, out int note)) return note;
+        WasmModule.SerialOnly("a throw site's note"); // numbered in lowering order (f547)
         bool hidden = HasHidden(em);
         for (var t = (MetadataType?)em.OwningType; t != null; t = t.ContainingType)
         {

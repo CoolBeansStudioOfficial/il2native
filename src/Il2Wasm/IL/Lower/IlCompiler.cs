@@ -1460,7 +1460,9 @@ public sealed partial class IlCompiler
             case "TypeInfo.FieldPlans":
                 if (!_fieldPlansWanted)
                 {
-                    // (the value types boxed so far; later ones are planned as they are boxed: Boxed)
+                    // (the value types boxed so far; later ones are planned as they are boxed: Boxed. In a lowering wave the methods
+                    // before it in the wave have not noted their boxes yet: lowered again serially in its place, t494)
+                    WasmModule.SerialOnly("the field plans' first request");
                     _fieldPlansWanted = true;
                     foreach (var c in _boxedValues.ToList()) PlanOf(c);
                 }
