@@ -147,6 +147,10 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
     - generic virtual methods on a universal template, and IDynamicInterfaceCastable receivers (lead 231230);
     - an array of pointers that is not a vector (T*[,]) still throws (D4).
+14. **Dataflow mode, for testing (c):** with IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_CHECK=log, f794 reports StreamWriter.Flush
+    losing Span.Slice, op_Implicit and slot Stream.Flush when the console idiom is given up. The replaced Encoder.GetBytes
+    slot never had its implementations declared, so NoWay prunes the rest of Flush for a round. A lost dependency the
+    check doesn't accept. A ruling is pending (impl-6-reflect 003139; ed5d80ea fixed the other three).
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
