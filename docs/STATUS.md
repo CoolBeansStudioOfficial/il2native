@@ -157,8 +157,13 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
       `__UniversalCanon[]`); the gate still refuses arrays only built over it (a U[][] element, a U[,], a Pair<U>[]);
     - made md arrays of value types (`Pt[,]`, `Pt[*]` of a type named at run time): .NET creates them, il2wasm throws
       PlatformNotSupportedException, our error: the piece after D2 step 2 (lead shift-4-arrays 215441);
-    - universal code that calls a generic method (`List<T>`'s IList.Add calls ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>;
-      `Array.Empty<T>`) throws PlatformNotSupportedException (c909);
+    - universal code that calls a generic method over its own type argument (`Array.Empty<T>`, ThrowHelper.IfNullAndNullsAreIllegalThenThrow<U>):
+      M<__UniversalCanon> of an exact owner is method-level universal code (work/shift-4-univ, lead 010555, IL2WASM_NO_UNIVERSAL_METHODS,
+      built, not reviewed: the fleet stopped). Still refused with PlatformNotSupportedException: a method instantiation of more than one
+      argument or one built over U (M<KeyValuePair<U,int>>), a generic method of a universal template over its own universal argument when
+      its body holds a universal value, and a generic virtual call over U from universal code;
+    - for testing (roster step 3), c909's shapes: List<T>.IList.Add over a struct T made by name, string interpolation of a T,
+      Array.Empty<T>().Length, a nested M<T> calling M2<T>, and each refused case above giving PlatformNotSupportedException;
     - multi-parameter templates, KeyValuePair<T,int> and T?, statics of universal instances (impl-4-univ's next design takes the first);
     - generic virtual methods on a universal template, and IDynamicInterfaceCastable receivers (lead 231230);
     - an array of pointers that is not a vector (T*[,]) still throws (D4);
