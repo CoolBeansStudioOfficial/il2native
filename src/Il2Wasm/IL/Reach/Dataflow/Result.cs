@@ -31,6 +31,17 @@ public sealed class Result : IFactView
     /// <summary>The live nodes, in id order.</summary>
     public IEnumerable<DepNode> LiveNodes { get { _live ??= _e.Live(); var nodes = _e.MarkedNodes; for (int i = 0; i < nodes.Count; i++) if (_live.Contains(i)) yield return nodes[i]; } }
 
+    /// <summary>The live edges: the roots' (From null), then each live node's last dependencies whose condition is live.</summary>
+    public IEnumerable<(DepNode? From, DepNode To, string Reason)> LiveEdges
+    {
+        get
+        {
+            _live ??= _e.Live();
+            var nodes = _e.MarkedNodes;
+            foreach (var (f, t, why) in _e.LiveEdges(_live)) if (t >= 0) yield return (f < 0 ? null : nodes[f], nodes[t], why);
+        }
+    }
+
     /// <summary>A marked instance method whose `this` is Top at the fixed point: no way in passes a receiver, so its body cannot
     /// run and was not imported. Lowering lowers it as a trap that declares nothing (DECISION shift-6-core 00:48).</summary>
     public bool NoReceiver(MethodDesc m) => IsMarked(new MethodNode(m)) && MethodSource.NoReceiver(m, this);

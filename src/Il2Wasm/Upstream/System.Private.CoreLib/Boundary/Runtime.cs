@@ -141,6 +141,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int TypeIdOf<T>();
         [Intrinsic] public static extern int MarkConstructed<T>();
         [Intrinsic] public static extern int HeapBase();
+        /// <summary>The table of the type objects laid out as data (RuntimeType.Preallocated, IlCompiler.RtPrealloc.cs), or 0.</summary>
+        [Intrinsic] public static extern int PreallocatedTypes();
         [Intrinsic] public static extern void Retain(object o);
         [Intrinsic] public static extern void Release(object o);
         [Intrinsic] public static extern string TypeName(object o);

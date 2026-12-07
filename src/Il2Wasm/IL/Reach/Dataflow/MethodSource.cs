@@ -182,6 +182,14 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     }
 
     /// <summary>An instance method no way in has passed a receiver to yet: its `this` cell is Top.</summary>
+    /// <summary>An edge of this source to a method that the memory solver's own reach also makes (Memory/Solver.cs Reach): a call of
+    /// a summary (Calls), a constructed type's edges (Construct), a slot's implementation (Dispatch), a type's initializer (Initializes),
+    /// the object marks' hooks (MarksReached). Every other reason (roots, replacements, reflection, lowering's needs, the native
+    /// servers, preinit) is a caller the solver doesn't see: CompileDataflow keeps its target an external root of lowering's solve.
+    /// The reasons are the literals below; a new edge kind of the solver's reach that is added here must be one it makes too.</summary>
+    internal static bool ReachFinds(string reason) => reason is "call" or "call the facts introduced" or "type edge" or "cctor" or "object marks"
+        || reason.StartsWith("implementation on ", System.StringComparison.Ordinal);
+
     internal static bool NoReceiver(MethodDesc m, IFactView facts) => !m.Signature.IsStatic && facts.Value(new Cell('a', m, 0)).State == Val.S.Top;
 
     static readonly bool s_noReplacedReturns = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_RETURNS") == "1";

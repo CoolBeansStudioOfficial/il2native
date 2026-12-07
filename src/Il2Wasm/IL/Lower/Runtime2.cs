@@ -562,7 +562,8 @@ public sealed partial class IlCompiler
     /// _seedTypes, the worklist's and the solve rounds' seed types, which are lowering's constructed types the solve did not
     /// have), and another round is asked for (Solver.RequestRound). Both sets only grow, so it ends. With no round after this
     /// one (the single round, a final solve round) lowering's construction alone covers them: dispatch and destroy are made
-    /// from the constructed types after lowering. What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
+    /// from the constructed types after lowering; a type that declares virtual methods of its own is the gap error there instead
+    /// (the memory analyses' callee lists are the solve's, coord/shift-5 004433). What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
     void BoxFromIdRound()
     {
         if (_solver == null) return;
@@ -574,18 +575,45 @@ public sealed partial class IlCompiler
             if (Il2Wasm.IL.Memory.Solver.IsBoxableFromId(t) && !_constructed.Contains(t) && Il2Wasm.IL.Memory.Solver.BoxFromIdSeedable(t)) missing.Add(t);
         if (missing.Count == 0) return;
         missing.Sort((a, b) => string.CompareOrdinal(Il2Wasm.IL.Memory.StableKey.Of(a), Il2Wasm.IL.Memory.StableKey.Of(b)));
-        if (s_boxFromIdTrace) foreach (var t in missing) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
-        foreach (var t in missing) Constructed(t);
-        // (the dataflow path roots them and resumes, CompileDataflow: E5, lead 005148)
-        BoxFromIdSeeds = missing;
-        if (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off)
+        // (a round after this one: the default rounds and the worklist's, IL2WASM_IL_SOLVE_ROUNDS' round 0; not the single round,
+        // nor a whole round of the solve rounds after their fixed point. On the dataflow path, a resume left (CompileDataflow sets
+        // _resumeLeft before LowerPhase): the engine resumes from the types constructed here, design-lead-5 005930)
+        bool roundAfter = _resumeLeft ?? (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off && !(s_solveRounds && _round > 0));
+        foreach (var t in missing)
+        {
+            // (no round after this one: the memory analyses' callee lists for a Top receiver are the solve's, which never saw t, so
+            // a method t declares itself (an override, or an interface's implementation) is missing from them; a hard error (a warning
+            // under IL2WASM_BOXFROMID_CHECK=warn) and not an analysis silently missing a callee, coord/shift-5 004433. A type with no
+            // method of its own (an enum, a plain struct) runs only its base's methods, which the solve has)
+            if (!roundAfter && DeclaresVirtual(t))
+            {
+                Il2Wasm.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, which declares virtual methods the solve never saw (lowering made it reflectable after the reach, and no round follows)");
+                continue;
+            }
+            if (s_boxFromIdTrace) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
+            Constructed(t);
+            // (the types constructed here are the roots CompileDataflow resumes the engine from: E5, lead 005148)
+            (BoxFromIdSeeds ??= []).Add(t);
+        }
+        // (on the dataflow path the request is satisfied by the engine's resume: the next lowering is a fresh compiler whose solver
+        // never saw it; if no resume follows, CheckEncodable raises B11d's error)
+        if (roundAfter)
             _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (raise IL2WASM_IL_ROUNDS)");
+    }
+
+    /// <summary>The type declares a virtual method of its own: an override, or a method that implements an interface's.</summary>
+    static bool DeclaresVirtual(TypeDesc t)
+    {
+        foreach (var m in t.GetMethods()) if (m.IsVirtual) return true;
+        return false;
     }
 
     static readonly bool s_boxFromIdTrace = Environment.GetEnvironmentVariable("IL2WASM_BOXFROMID_TRACE") == "1";
     /// <summary>The types BoxFromIdRound constructed for boxes from type ids in this lowering (null: none): the roots CompileDataflow
     /// resumes the engine from.</summary>
     internal List<TypeDesc>? BoxFromIdSeeds;
+    /// <summary>On the dataflow path, whether the engine has a resume left after this lowering (CompileDataflow); null on the rounds.</summary>
+    internal bool? _resumeLeft;
 
     static readonly bool s_allReflectable = Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECTABLE_TYPES") == "1";
     /// <summary>Every type with an id is reflectable (IL2WASM_NO_REFLECTABLE_TYPES=1, or no constant propagation): CloseTypeIds's `all`.</summary>

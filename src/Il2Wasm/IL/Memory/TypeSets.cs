@@ -213,6 +213,8 @@ public sealed partial class ProgramSolution
         public readonly Dictionary<Var, int> Ids = new();
         public readonly List<Var> Vars = [];
         public readonly List<IdSet?> Sets = [];
+        /// <summary>The variables whose unknown set (null) is LeafTop (Memory/LeafTop.cs). // leaf-top: the kind's bit</summary>
+        public readonly HashSet<int> LeafTop = [];
         public readonly List<HashSet<MethodState>> Readers = [];
         /// <summary>The slot-like keys (Slot, Elem) written so far, and the read keys registered, for aliasing.</summary>
         public readonly List<int> SlotLike = [];
@@ -629,15 +631,22 @@ public sealed partial class ProgramSolution
     bool _capped;
 
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue, Node? src = null)
     {
         if (_tokMode && s_siteHeap > 0 && !_inSiteStore && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Field or KeyKind.Elem && SiteKeyWorthy(v.Key)) WriteSite(st, v.Key, -1, add, enqueue);
         int id = VarId(st, v);
         var old = st.Sets[id];
-        if (old == null) return;
+        if (old == null)
+        {
+            // leaf-top: a LeafTop variable given a value that is not a leaf box becomes Top (src: the node moved, if any)
+            if (st.LeafTop.Count > 0 && st.LeafTop.Contains(id) && !LeafOk(add, src)) { st.LeafTop.Remove(id); Changed(st, v, id, enqueue); }
+            return;
+        }
         if (s_topRoots) _capped = false;
         var nw = Join(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
+        // leaf-top: the fall to Top of leaves and LeafTop values is LeafTop
+        if (nw == null && LeafTopOn && AllLeaf(old.Value) && LeafOk(add, src)) st.LeafTop.Add(id);
         if (nw == null && s_whyTop != null && v.Key.ToString() is { } kn && kn.Contains(s_whyTop)) Console.Error.WriteLine($"typesets: {v.Kind} {kn} became unknown in {_curMethod} at {_curNode?.Op} {_curNode?.X} ({(add == null ? "the value is unknown" : add.Value.Count + " types joined to " + ((IdSet)old).Count)})");
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id))
         {
@@ -646,6 +655,12 @@ public sealed partial class ProgramSolution
             _varTop[id] = oc.Count > 0 ? NewCause("propagation", st.Vars[id].ToString() + " from " + _curMethod, oc) : NewCause(capHit ? "write-cap" : "write", st.Vars[id].ToString() + " by " + _curNode?.Op + " " + _curNode?.X + " in " + _curMethod);
         }
         st.Sets[id] = nw;
+        Changed(st, v, id, enqueue);
+    }
+
+    /// <summary>A variable changed: its readers, and for a slot-like key the readers of the keys it aliases, run again.</summary>
+    void Changed(State st, Var v, int id, Action<MethodDesc> enqueue)
+    {
         Notify(st, id, enqueue);
         if (v.Kind == VarKind.Key && (v.Key.Kind is KeyKind.Slot or KeyKind.Elem || st.Escaped.Contains(id)))
             foreach (int rk in ReadersOfWrite(st, id)) Notify(st, rk, enqueue);
@@ -1410,6 +1425,8 @@ public sealed partial class ProgramSolution
         public int[] Dense = [];
         public IdSet?[] Local = [];
         public bool[] Has = [];
+        /// <summary>A value whose Local is unknown is LeafTop (Memory/LeafTop.cs), by the same slot. // leaf-top: the kind's bit</summary>
+        public bool[] Leaf = [];
         public Dictionary<int, MethodDesc[]>? Targets;
         /// <summary>A value's users: its operands' users, and a stored variable's loads for the value stored.</summary>
         public Node[] Users = [];
@@ -1491,6 +1508,7 @@ public sealed partial class ProgramSolution
             }
             ms.Local = new IdSet?[nRef];
             ms.Has = new bool[nRef];
+            ms.Leaf = new bool[nRef];   // leaf-top: one bit per value
             var start = ms.UserStart = new int[nRef + 1];
             // (a value of a block that cannot run never changes: its users are not kept)
             void Count(Node n)
@@ -1573,6 +1591,9 @@ public sealed partial class ProgramSolution
                 }
                 int di = dn[n.Id] - 1;
                 if (!has[di] || !Same(local[di], v)) { local[di] = v; has[di] = true; changed = true; }
+                // leaf-top: an unknown value's kind (Memory/LeafTop.cs); a change runs its users again as a set's does
+                bool leaf = v == null && NodeLeaf(m, body, n, st, of, ms);
+                if (ms.Leaf[di] != leaf) { ms.Leaf[di] = leaf; changed = true; }
             }
             if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc vm && !IsIntrinsic(m, vm))
             {
@@ -2155,7 +2176,7 @@ public sealed partial class ProgramSolution
                 return;
             }
             if (CloneStore(st, m, n, k, v, recv, of, enqueue)) return;
-            Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue);
+            Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue, v);   // leaf-top: the value moved
         }
         if (!s_noFieldEscapes)
             for (int k = 0; k < n.A.Length; k++)
@@ -2165,7 +2186,7 @@ public sealed partial class ProgramSolution
             if (self != null || skip == 1 && call.Op == Opc.NewObj) Write(st, new Var(VarKind.Param, target, 0, default), self, enqueue);
             for (int i = 0; i < call.A.Length; i++)
             {
-                if (call.A[i].Kind == VK.Ref) { Write(st, new Var(VarKind.Param, target, i + skip, default), of(call.A[i]), enqueue); }
+                if (call.A[i].Kind == VK.Ref) { Write(st, new Var(VarKind.Param, target, i + skip, default), of(call.A[i]), enqueue, call.A[i]); }   // leaf-top: the argument moved
                 else if (IsRef(call.A[i])) WriteAddr(st, new Var(VarKind.AddrParam, target, i + skip, default), AddrOf(m, call.A[i], st, addrs), enqueue);
             }
         }
@@ -2179,7 +2200,7 @@ public sealed partial class ProgramSolution
             {
                 var vb = ReaderState(m).Body;
                 int slot = (int)n.I;
-                Write(st, new Var(VarKind.Key, null, 0, Keys[LocalVarKey(m, slot, vb.Vars[slot].Type)]), of(n.A[0]), enqueue);
+                Write(st, new Var(VarKind.Key, null, 0, Keys[LocalVarKey(m, slot, vb.Vars[slot].Type)]), of(n.A[0]), enqueue, n.A[0]);   // leaf-top: the value moved
                 break;
             }
             case Opc.LocA when !s_noLocalKeys && ReaderState(m).Body is var pb && pb.Vars[(int)n.I] is { ArgIndex: >= 0 } pv && pv.Type is { } lpt && Kinds.Of(lpt) == VK.Ref:
@@ -2193,9 +2214,9 @@ public sealed partial class ProgramSolution
                 break;
             case Opc.StInd when n.A.Length > 1 && n.A[1].Kind == VK.Ref: WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue); break;
             case Opc.Ret when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
-                Write(st, new Var(VarKind.Ret, m, 0, default), of(n.A[0]), enqueue);
+                Write(st, new Var(VarKind.Ret, m, 0, default), of(n.A[0]), enqueue, n.A[0]);   // leaf-top: the value returned
                 // (a method that returns some of its parameters: what else it returns, apart from them: PassThrough)
-                if (PassThrough(m) is { } pt) foreach (var leaf in OtherLeaves(n.A[0])) Write(st, new Var(VarKind.Ret, m, 1, default), of(leaf), enqueue);
+                if (PassThrough(m) is { } pt) foreach (var leaf in OtherLeaves(n.A[0])) Write(st, new Var(VarKind.Ret, m, 1, default), of(leaf), enqueue, leaf);   // leaf-top: the value returned
                 // (in the token solve, apart from the fresh allocations, whose tokens are each call's own: FreshInfo)
                 if (_tokMode && FreshInfo(m) is { } fi) foreach (var leaf in OtherLeaves(n.A[0])) if (!fi.Leaves.Contains(leaf)) Write(st, new Var(VarKind.Ret, m, 2, default), of(leaf), enqueue);
                 break;

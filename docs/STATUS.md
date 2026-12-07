@@ -53,6 +53,8 @@ Figures are from the last measured runs (2026-12-04 and the finish-frontend-4 me
 | 2026-12-07 | the allocation guard, fast lane (work/shift-4-alloc-guard f8f0bbee, impl-4-univ, lead 003125): DynTypes.Allocate no longer writes past a block, no switch. | Build clean (compiler, CoreLib). |
 | 2026-12-07 | B11d (work/shift-5-boxfromid d6a3a6c5, impl-5-tags, design-lead-5 004435): a box from a type id of a value type the program never boxes gets its dispatch cases; CheckEncodable keeps a round's two reasons apart. Its cases are in open items, for testing. | Build clean (compiler, CoreLib). |
 | 2026-12-07 | D1 part C (work/shift-4-univ f6009067, impl-4-univ, lead 004842): universal templates that universal code names (new X<T>(), X<T>'s statics, EqualityComparer<T>.Default, Comparer<T>.Default). | Build clean (compiler, CoreLib). |
+| 2026-12-07 | B11b (work/shift-5-leaftop a9085af6, impl-5-tags, design-lead-5 005208), with B11d's follow-up (with no round after this one, a type declaring virtual methods is the gap error). | Build clean (compiler, CoreLib). |
+| 2026-12-07 | E4b (work/shift-6-rtprealloc f4ccb07d, impl-6-rtprealloc, lead 005553: preallocated RuntimeType objects, a binary-searched (id, address) list; its tests commit f5f8854c waits for testing) and D5 (work/shift-4-share-meet a7fa72dd, impl-4-share: share's meeting commit, instance families reach ShareConstants and dispatch stubs merge identical implementations; open item 14). | Build clean (compiler, CoreLib). |
 | 2026-12-06 | batch b5 (work/integrate-b5), the first under the code-only rules (ROSTER 1, owner 20:15: a build and the pieces' own tests; main's GitHub runs are the verification): C6, shift 2's merge to main (work/shift-2-main d821520b: hubs and address sites, wire with core and C1 part 2, C4); B13 (work/shift-5-immortal e8f0410d: lowering's own counts of immortal-only values pass the plan's mark; a marked class can have no subclass). | Build clean. The pieces' own tests, shipped: f550-f581 and f564 pass except f579 (known, open item 11); t564, t570, t686, t686n, t686s, t687 pass; cycles 383/383 (c591-c598, c801 among them); groups 25/25 (LocalGroupChecks). |
 | 2026-12-06 | batch b4 (work/integrate-b4): shift 5 step 1 (work/shift-5 4e90aa54: split, holder, reflect, delegates, roots; B4, c707; B7-cwt/C2, c835-c838; B12's tests c870, c871; B10, RootKind.Next, c860-c862, t681), on main 39a9f7c7. B7a/B7b, B8, B5a, B9, B11, B12's code, B13 and functargets are step 2. | Shift 5's own runs (design-lead-5 173330; ROSTER 5.4, trusted): default 1044 passed, 2 failed in both modes (f449 and f451, the heavy pair under the 3 GB shard cap) on 53d5b833, B10's branch 1036/2 in both modes; cycles 362/362 and threads 412/412 in both modes on 4e90aa54. After the merge with main, what main's commits can change: threads 421/421 in both modes (design-lead-5, backlog 173451-173502); t687, t688, t800 checked 3 times each: pass. selfhost.yml not a gate for b4 (lead 181733): main's own self-hosted compiler has hung on hello since b2 (open item 10). bench-ab against main 39a9f7c7, 3 interleaved runs of 5 rounds: every benchmark's median at or below main's except linq 1.012x, within the rounds' spread (geomean of medians 0.968x, of bests 0.983x). frames-ab, 2 interleaved runs: medians within the spread, no new spike; tree's p99.9 2.1-2.4 ms against 2.6 ms. Size: bench -1,751 B, frames -1,761 B. f501 shipped alone at 8 GB, one run each, back to back: main 7.1 GB, b4 5.7 GB; its peak varies between about 5.7 and 7.1 GB from run to run of the same tree (backlog 172350). |
 | 2026-12-06 | work/gc-tests-stable 89c73e99, with t800's landing: f155 and t292 print only what .NET guarantees about GC.GetGeneration (each generation between 0 and GC.MaxGeneration); .NET's own side varied from run to run (lead 162651, design-lead-5's review). | f155 and t292, 3 runs each, both modes: pass. |
@@ -185,20 +187,33 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     StringComparison, CancellationToken, Index, StreamingContext, ...: 57 of a 130-program f sample, f120-f187 among them, before
     the round step) compile and pass in default, checked and IL2WASM_NO_REFLECTABLE_TYPES modes, and the end-of-lowering check
     never fires. IL2WASM_BOXFROMID_CHECK=warn prints the check's line per type instead of failing, to collect them in one pass.
+  - The single round (IL2WASM_IL_ROUNDS=1): a struct S overriding ToString that only lowering makes reflectable (S is the type
+    of a field the program reaches only by reflection, typeof(C).GetField("f").FieldType), then Activator.CreateInstance of that
+    type and ToString: the B11d gap error ("declares virtual methods the solve never saw"), a warning under
+    IL2WASM_BOXFROMID_CHECK=warn. With rounds (the default) S is constructed and it prints as .NET.
+  - Not B11d's (pre-existing, coord/shift-5 004433): a type lowering constructs late (Array.GetValue's boxes, MemberRecords.cs's
+    Constructed of an attribute's type) in a round with no round after it is missing from the memory analyses' callee lists for a
+    Top receiver (TargetsOver over the solve's types: Owners, Borrows, Handoff, Groups, Plan, Threads), so a method it declares
+    has no effects there: a value-type element of an array a single-round build boxes, whose ToString override stores a reference.
   - Once B11b lands: t689 (main and a worker box through RuntimeHelpers.Box's reference branch) with `escape: local Note`.
   - Enum.ToObject's box stored in a static and read by a worker thread (t692's shape): with B11b the static saturates nothing
     in both threads phases, and it saturates again under IL2WASM_NO_ROOT_TYPEIDS=1.
-14. **Dataflow mode, for testing (c):** with IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_CHECK=log, f794 reports StreamWriter.Flush
+14. **Shift 4 piece D's meeting commit (D5, work/shift-4-share-meet), for testing (roster step 3):** with the hooks implemented,
+    instance families reach ShareConstants and dispatch stubs merge identical implementations. Cases: a virtual call over
+    List<A>/List<B>.GetEnumerator gives one case for both ids (IL2WASM_DISPATCH_CASES_STATS=1 shows candidates 2, cases 1) with
+    .NET's output; a struct implementation among merged reference ones keeps its own case (box); IL2WASM_NO_SHARE_INSTANCES=1 gives
+    the module as before D5; the shipped suite's module sizes should drop, not rise.
+15. **Dataflow mode, for testing (c):** with IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_CHECK=log, f794 reports StreamWriter.Flush
     losing Span.Slice, op_Implicit and slot Stream.Flush when the console idiom is given up. The replaced Encoder.GetBytes
     slot never had its implementations declared, so NoWay prunes the rest of Flush for a round. A lost dependency the
     check doesn't accept. Ruled (a) (lead 003729): a replaced virtual call keeps its slot use declared (IL2WASM_NO_REPLACED_SLOTS=1:
     not), in E5's work/shift-6-parity, written without a run: check it under (c).
-15. **The dataflow engine is the default (E5 step A); its size is a known regression, for spec work (b):** hello42 was
+16. **The dataflow engine is the default (E5 step A); its size is a known regression, for spec work (b):** hello42 was
     136,064 B lowered from the fixed point against 88,646 B with the rounds (impl-6-needs 234335, before step A). The rounds
     stay behind IL2WASM_NO_DATAFLOW=1 until testing (c) compares the two; E5 step B deletes them after that. One cause, read
     in code and not measured: lowering's solve rooted every live method before its reach, so all were external and indirect roots
-    (no handoffs, ArgFresh or TypeRoots shapes, unknown arguments). Now only the late imports are, and a seed the reach doesn't
-    find is rooted after it (IL2WASM_NO_SEEDS_AFTER_REACH=1 undoes it).
+    (no handoffs, ArgFresh or TypeRoots shapes, unknown arguments). Now only a seed with a caller the reach doesn't see is
+    (MethodSource.ReachFinds), and a seed the reach doesn't find is rooted after it (IL2WASM_NO_SEEDS_AFTER_REACH=1 undoes it).
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 

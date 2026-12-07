@@ -379,12 +379,9 @@ public sealed partial class IlCompiler
         if (trace) Report("fixed point");
         // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
         var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache { ReadFrom = engineCache } : null;
-        // (the methods lowering imported late, which the engine resumed from: the lowering's solve roots them as external)
-        var lateRoots = new HashSet<MethodDesc>();
         for (int resume = 0; ; resume++)
         {
             var c = FreshRound(1 + resume, true);
-            c._externalSeeds = lateRoots;
             c.Facts.Cache = lowerCache;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
@@ -396,6 +393,13 @@ public sealed partial class IlCompiler
             foreach (var n in r.LiveNodes)
                 if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
                 else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
+            // (the seeds with a caller the solver's reach doesn't see: a live edge into them that isn't one the reach makes too (a root,
+            // lowering's late imports and plan keys, reflection, lowering's needs, a replacement: MethodSource.ReachFinds). They stay
+            // external roots of lowering's solve, unknown arguments, even when the reach finds them; design-lead-5 005930)
+            c._externalSeeds = [];
+            foreach (var (_, to, why) in r.LiveEdges)
+                if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
+            c._resumeLeft = resume < MaxResumes;
             var before = RoundFacts.Current;
             RoundFacts.Current = new FinalView(r);
             try
@@ -421,6 +425,7 @@ public sealed partial class IlCompiler
                 c._solver!.Report();
                 // (B11d (lead 005148): the types lowering constructed for boxes from type ids are roots the engine resumes from, so
                 // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
+                // (the old compiler's RequestRound is satisfied by this resume: the next lowering is a fresh compiler)
                 if (c.BoxFromIdSeeds is { } boxSeeds && resume < MaxResumes)
                 {
                     int marked = e.NodeCount;
@@ -440,7 +445,7 @@ public sealed partial class IlCompiler
                 if (c._solver?.NeedsAnotherRound == true && resume < MaxResumes)
                 {
                     int marked = e.NodeCount;
-                    foreach (var m in c._solver.LateMethods) { lateRoots.Add(m); e.Root(new MethodNode(m), "lowering: late import"); }
+                    foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
                     r = e.Run();
                     if (trace) Report($"resume {resume + 1} (late imports)");
                     if (e.NodeCount != marked) continue;
