@@ -459,6 +459,16 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 if (x is MetadataType t && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                     && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && (r.Name != null || kind == QKind.Ctor || !IsFramework(t)))
                     sink.Static(new ReflectedNode(t, r.Members & ~AnyType | FromAny, r.Name), "reflection of a Type not followed");
+            // (a type made at run time (MakeGenericType over a Type looked up by name) runs its canonical template's code: the template's
+            // members are reflected as the made type's are, their arguments and fields unknown, with no record of the template's own
+            // (f178: Box<__Canon>.Set called only by MethodInfo.Invoke, its _value folded to null). IL2WASM_NO_REFLECT_CANON=1: not)
+            if (!s_noReflectCanon)
+                foreach (var x in f.Set(AllConstructed))
+                    if (x is MetadataType t && !t.IsGenericDefinition && t.IsCanonicalSubtype(CanonicalFormKind.Any) && (r.Name != null || kind == QKind.Ctor || !IsFramework(t)))
+                    {
+                        int m0 = 0;
+                        Reflect(new ReflectedNode(t, r.Members & ~AnyType | FromAny, r.Name), t, kind, scope, arity, sink, ref m0);
+                    }
             if (kind == QKind.Array)
                 foreach (var x in f.Set(AllConstructed))
                     if (x is TypeDesc { IsEnum: true } et) sink.Static(new ConstructedNode(et.MakeArrayType()), "Enum.GetValues of a Type not followed");
@@ -577,6 +587,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         Indirect(m, sink);
     }
 
+    static readonly bool s_noReflectCanon = System.Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECT_CANON") == "1";
     static readonly bool s_noInvokerGate = System.Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECT_INVOKER_GATE") == "1";
     MethodNode? _methodInvoker, _ctorInvoker;
     bool _invokersFound;

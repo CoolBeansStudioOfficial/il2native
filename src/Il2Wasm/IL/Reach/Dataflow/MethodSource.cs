@@ -351,6 +351,29 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         return l;
     }
 
+    static readonly bool s_noCanonSlots = Environment.GetEnvironmentVariable("IL2WASM_NO_CANON_SLOTS") == "1";
+
+    /// <summary>A canonical slot's implementations on an exact type: the slot on each of its bases (interfaces, for an interface
+    /// owner) of the owner's definition and canonical form (Memory/Solver.cs CanonDispatch's rule).</summary>
+    List<MethodDesc> CanonImpls(TypeDesc x, MethodDesc slot, InstantiatedType owner)
+    {
+        var r = new List<MethodDesc>();
+        if (x.IsCanonicalSubtype(CanonicalFormKind.Any)) return r;
+        var kind = owner.IsCanonicalSubtype(CanonicalFormKind.Universal) ? CanonicalFormKind.Universal : CanonicalFormKind.Specific;
+        var def = owner.GetTypeDefinition();
+        var canon = owner.ConvertToCanonForm(kind);
+        void Try(TypeDesc c)
+        {
+            if (c is not InstantiatedType it || c == owner || c.GetTypeDefinition() != def || c.ConvertToCanonForm(kind) != canon) return;
+            var sl = c.Context.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), it);
+            if (slot.HasInstantiation) sl = c.Context.GetInstantiatedMethod(sl, slot.Instantiation);
+            if (_host.Resolve(x, sl) is { } m && !r.Contains(m)) r.Add(m);
+        }
+        if (owner.IsInterface) foreach (var i in x.RuntimeInterfaces) Try(i);
+        else for (var b = x.BaseType; b != null; b = b.BaseType) Try(b);
+        return r;
+    }
+
     void Slot(MethodDesc slot, IFactView facts, IDepSink sink, bool use = true)
     {
         var all = facts.Set(AllConstructed);
@@ -364,8 +387,18 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (st.UpTo < n)
         {
             _index ??= new Il2Wasm.IL.Lower.DispatchIndex(_host.DispatchDefs);
+            HashSet<TypeDesc>? found = null;
             foreach (int i in _index.Candidates(_constructed, slot.OwningType, st.UpTo, n))
-                if (_host.Resolve(_constructed[i], slot) is { } impl) st.Impls.Add((_constructed[i], impl));
+                if (_host.Resolve(_constructed[i], slot) is { } impl) { st.Impls.Add((_constructed[i], impl)); (found ??= []).Add(_constructed[i]); }
+            // (a slot whose owner is canonical (shared code's Base<__Canon>.Hit, ISink<__Canon>.Put) is called on objects of exact
+            // types (Sub<R3>) that no CanCastTo takes to it: the slot as each of the type's own bases or interfaces with the same
+            // canonical form has it, as the memory solve takes it (Memory/Solver.cs CanonDispatch; f598: the calls had no
+            // implementations, their returns were folded and long.ToString read its small-number table out of range).
+            // IL2WASM_NO_CANON_SLOTS=1: not)
+            if (!s_noCanonSlots && slot.OwningType is InstantiatedType ow && ow.IsCanonicalSubtype(CanonicalFormKind.Any))
+                for (int i = st.UpTo; i < n; i++)
+                    if (found == null || !found.Contains(_constructed[i]))
+                        foreach (var impl in CanonImpls(_constructed[i], slot, ow)) st.Impls.Add((_constructed[i], impl));
             st = (n, st.Impls);
             _slots[slot] = st;
         }
