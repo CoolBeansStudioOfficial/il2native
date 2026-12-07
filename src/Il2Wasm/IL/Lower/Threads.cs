@@ -74,7 +74,9 @@ public sealed partial class IlCompiler
         try
         {
             if (!restart) return CompileCore(entry);
-            var again = NewRestart(false);
+            // (the restart keeps what this attempt already was: a threaded build's restart for a feature is threaded from its
+            // first round, not single-threaded again until its solve finds the threads a second time)
+            var again = NewRestart(_restarted);
             var bytes = again.Compile(entry);
             Diagnostics.AddRange(again.Diagnostics);
             FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
