@@ -1,0 +1,84 @@
+diff --git a/src/Il2Wasm/IL/Reach/Dataflow/Engine.cs b/src/Il2Wasm/IL/Reach/Dataflow/Engine.cs
+index 030de33..478e281 100644
+--- a/src/Il2Wasm/IL/Reach/Dataflow/Engine.cs
++++ b/src/Il2Wasm/IL/Reach/Dataflow/Engine.cs
+@@ -145,7 +145,11 @@ public sealed class Engine
+         var sw = Stopwatch.StartNew();
+         if (_runs++ > 0) Resumes++;
+         int before = _nodes.Count;
+-        while (_queue.Count > 0) RunBatch();
++        // (ranges are on in the engine's meets: Val.EngineThread)
++        bool wasEngine = Val.EngineThread;
++        Val.EngineThread = true;
++        try { while (_queue.Count > 0) RunBatch(); }
++        finally { Val.EngineThread = wasEngine; }
+         sw.Stop();
+         Ticks += sw.ElapsedTicks;
+         if (_o.Trace) Console.Error.WriteLine($"dataflow: run {_runs}: {_nodes.Count - before} nodes marked, {_nodes.Count} in all; {Batches} batches, {Processed} processed, {Redone} redone, {Cutoffs} cut off; {sw.ElapsedMilliseconds} ms");
+diff --git a/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs b/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
+index 32dc2c0..d222976 100644
+--- a/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
++++ b/src/Il2Wasm/IL/Reach/Dataflow/MethodSource.cs
+@@ -160,7 +160,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+         {
+             if (!declared.Add(c)) continue;
+             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
+-            Unknown(c, sink);
++            // (a helper the first import's propagation saw called has its arguments met there (ArgMeets); one only the final
++            // import has (format lowering under facts) has none: unknown)
++            if (!s.Direct.Contains(c)) Unknown(c, sink);
+         }
+         foreach (var c in s.Calls)
+         {
+@@ -183,6 +185,15 @@ public sealed class MethodSource : IDependencySource, ISummarySource
+         // (the facts: what ProgramFacts.Merge records, as contributions to the cells)
+         foreach (var (c, args) in s.ArgMeets)
+             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
++        // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
++        // ProgramFacts.Merge's native facts, on in the engine)
++        if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
++            foreach (var (c, args) in s.ArgMeets)
++                if (ProgramFacts.Opaque(c) && native(c) is { } nt && !ProgramFacts.Opaque(nt) && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
++                {
++                    sink.Static(new MethodNode(nt), "native server of " + c);
++                    for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', nt, i), args[i]);
++                }
+         foreach (var (f, v, address) in s.FieldStores) sink.Contribute(new Cell('f', f), address ? Val.Bottom : v);
+         foreach (var f in s.StaticsWritten)
+         {
+diff --git a/src/Il2Wasm/IL/Reach/ProgramFacts.cs b/src/Il2Wasm/IL/Reach/ProgramFacts.cs
+index 8d887ef..b46420a 100644
+--- a/src/Il2Wasm/IL/Reach/ProgramFacts.cs
++++ b/src/Il2Wasm/IL/Reach/ProgramFacts.cs
+@@ -237,6 +237,8 @@ public sealed class ProgramFacts : ISccpOracle
+     /// arguments and value are the call's. Off by default (IL2WASM_NATIVE_FACTS=1 to use them: they pay only with more
+     /// rounds than the default six, docs/SIZE-HELLO.md 7.7).</summary>
+     public Func<MethodDesc, MethodDesc?>? Native;
++    /// <summary>Native facts are on in the dataflow engine (SHIFT-6.md 4.4) unless IL2WASM_NO_NATIVE_FACTS=1.</summary>
++    internal static readonly bool NoNativeFactsAtAll = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1";
+     static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2WASM_NATIVE_FACTS") != "1";
+ 
+     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
+@@ -312,7 +314,7 @@ public sealed class ProgramFacts : ISccpOracle
+         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
+         if ((CallKind)call.Sub == CallKind.Direct)
+         {
+-            if (Previous != null && Opaque(m) && !s_noNativeFacts && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
++            if (Previous != null && Opaque(m) && (!s_noNativeFacts || Previous.EngineMode) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
+             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
+         }
+         if (RoundFacts.NoDevirtValues) return Val.Bottom;
+diff --git a/src/Il2Wasm/IL/Reach/RoundFacts.cs b/src/Il2Wasm/IL/Reach/RoundFacts.cs
+index f5ca0d5..760790b 100644
+--- a/src/Il2Wasm/IL/Reach/RoundFacts.cs
++++ b/src/Il2Wasm/IL/Reach/RoundFacts.cs
+@@ -231,7 +231,8 @@ public sealed class RoundFacts
+             if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o))) return Val.Exact(o);
+             return Val.NonNull;
+         }
+-        if (NoConstantArgs || RuntimeOwned(m)) return Val.Bottom;
++        // (a native server's arguments are the P/Invoke calls' (MethodSource contributes them), as ProgramFacts.Close's rule with native facts)
++        if (NoConstantArgs || RuntimeOwned(m) && !(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Wasm.Runtime.Natives" && !ProgramFacts.NoNativeFactsAtAll)) return Val.Bottom;
+         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
+         return v.Arg(m, i);
+     }

@@ -79,7 +79,7 @@ public sealed partial class IlCompiler
             if (t is MetadataType { IsValueType: true, IsByRefLike: false } && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && !_boxedValues.Contains(t)) { Boxed(t); Reflectable(t); any = true; }
         if (!_boxesElements) return any;
         foreach (var t in _constructedOrder.ToList())
-            if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
+            if (t is ArrayType { IsSzArray: true } at && at.ElementType is { IsValueType: true } et && !IsUnivArrayType(at) && !et.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !_boxedValues.Contains(et))
             {
                 Boxed(et);
                 Reflectable(et);
@@ -119,16 +119,20 @@ public sealed partial class IlCompiler
         // reference types, which need no code of their own beyond the array type's: a value-type element keeps the clear exception)
         if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays && !s_noDeclaredArrays)
             elements = elements.Concat(_types.ToList().OfType<ArrayType>().Where(a => a.IsSzArray && !a.ElementType.IsValueType && !a.ElementType.IsPointer).Select(a => a.ElementType));
+        var kept = new List<TypeDesc>();
         foreach (var t in elements.ToList())
         {
             if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+            kept.Add(t);
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;
             Constructed(at);
             Reflectable(at);
             any = true;
         }
+        // (and the arrays of other ranks reflection can make: CanonicalArrays.cs)
+        any |= RequestArrayTemplates(kept);
         return any;
     }
 

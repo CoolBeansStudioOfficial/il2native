@@ -94,6 +94,7 @@ public sealed class FlowFacts
     public readonly List<TypeDesc> NamedTypes = [];
     public readonly List<FlowMake> Makes = [];
     public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0 || Makes.Count > 0;
+    public override string ToString() => $"flow facts: {Edges.Count} edges, {Sinks.Count} sinks, {Makes.Count} makes";
 }
 
 /// <summary>The local part of the type flow: from one method's SSA body, the Type values its reflection calls ask of
@@ -179,7 +180,13 @@ sealed class FlowBuilder
             : (t.GetNamespace().Length > 0 ? t.GetNamespace() + "." : "") + t.GetName();
     }
 
-    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; }
+    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; _engine = RoundFacts.Current != null; }
+
+    /// <summary>Inside the dataflow engine (docs/design/SHIFT-6.md 3.1): an argument still Top has no contribution yet, so a reflection call
+    /// whose name or binding flags is Top asks for nothing yet (the optimistic end), rather than for any name; it is made again when the
+    /// argument descends. The rounds never see Top here, so their behaviour is unchanged.</summary>
+    readonly bool _engine;
+    bool _topArg;
 
     static bool IsTypeType(TypeDesc? t) => t is MetadataType { Name: var _ } m && m.GetNamespace() == "System" && m.GetName() is "Type" or "RuntimeType"
         || t is MetadataType m2 && m2.GetNamespace() == "System.Reflection" && m2.GetName() == "TypeInfo";
@@ -312,6 +319,14 @@ sealed class FlowBuilder
     }
 
     readonly Dictionary<Node, FlowMake> _makes = new();
+
+    /// <summary>A MakeGenericType call that is an argument where no Type flow is asked for (Activator.CreateInstance(Type), served by the
+    /// activation switch; an object parameter): made whether or not its result is looked at, as at the top of a block.</summary>
+    void NestedMake(Node a)
+    {
+        while (a.Op is Opc.CastClass or Opc.IsInst && a.A.Length > 0) a = a.A[0];
+        if (a.Op == Opc.Call && a.X is MethodDesc mc && mc.GetName() == "MakeGenericType" && !mc.Signature.IsStatic && a.A.Length == 2 && IsTypeType(mc.OwningType)) MakeOf(a, mc);
+    }
 
     /// <summary>The MakeGenericType call of a node (one object for the call, whoever asks).</summary>
     FlowMake MakeOf(Node n, MethodDesc c)
@@ -446,6 +461,16 @@ sealed class FlowBuilder
 
     void CallFacts(Node n, MethodDesc c)
     {
+        int sinks = Facts.Sinks.Count;
+        _topArg = false;
+        CallFactsCore(n, c);
+        // (a sink asked with a Top name or flags: nothing yet, see _engine)
+        if (_topArg && Facts.Sinks.Count > sinks) Facts.Sinks.RemoveRange(sinks, Facts.Sinks.Count - sinks);
+        _topArg = false;
+    }
+
+    void CallFactsCore(Node n, MethodDesc c)
+    {
         var sig = c.Signature;
         int off = sig.IsStatic ? 0 : 1;
         // (every Type argument goes to its parameter, a Type receiver to the callee's `this`)
@@ -457,13 +482,14 @@ sealed class FlowBuilder
         {
             var pt = sig[j];
             var a = n.A[j + off];
-            if (activation || j + off == skipEdge) continue;
+            if (activation || j + off == skipEdge) { NestedMake(a); continue; }
             if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, j + off), Eval(a), _m));
             else if (pt.IsObject && (a.Op == Opc.TypeOf || a.Op == Opc.Call && a.X is MethodDesc gm && gm.GetName() == "GetType" && !gm.Signature.IsStatic))
             {
                 var ev = Eval(a);
                 if (!ev.Unknown) Facts.Edges.Add((new FlowLoc(c, j + off), ev, _m));
             }
+            else NestedMake(a);
         }
         // (Type.MakeGenericType: made whether or not its result is looked at)
         if (c.GetName() == "MakeGenericType" && !sig.IsStatic && n.A.Length == 2 && IsTypeType(c.OwningType)) MakeOf(n, c);
@@ -530,6 +556,7 @@ sealed class FlowBuilder
     long? ConstArg(Node n, int i)
     {
         var v = _s.Operand(n, i);
+        if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.IsConst ? v.V : null;
     }
 
@@ -538,7 +565,26 @@ sealed class FlowBuilder
         var a = n.A[i];
         if (a.Op == Opc.LdStr && a.X is string s) return s;
         var v = _s.Operand(n, i);
+        if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.Obj as string;
+    }
+
+    /// <summary>The names a string argument can be when it is not one constant: each constant a phi or a local's stores bring (ILLink's
+    /// dataflow over string values: GetMethod(b ? "A" : "B") asks for A and B); null when one of them is not a constant.</summary>
+    List<string>? StringArgs(Node n, int i)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<Node>();
+        bool Walk(Node x)
+        {
+            if (!seen.Add(x) || seen.Count > 32) return seen.Count <= 32;
+            if (x.Op == Opc.LdStr && x.X is string s) { if (!names.Contains(s)) names.Add(s); return true; }
+            if (_s.ValueOf(x) is { Obj: string vs } && x.Op != Opc.Phi) { if (!names.Contains(vs)) names.Add(vs); return true; }
+            if (x.Op == Opc.Phi) { foreach (var a in x.A) if (!Walk(a)) return false; return true; }
+            if (x.Op == Opc.VarLd && VarStores().TryGetValue(x.I, out var st)) { foreach (var a in st) if (!Walk(a)) return false; return true; }
+            return false;
+        }
+        return Walk(n.A[i]) && names.Count is > 1 and <= 8 ? names : null;
     }
 
     /// <summary>The binding scope of a call's BindingFlags argument; the default when it has none; -1 when it is not a
@@ -618,6 +664,13 @@ sealed class FlowBuilder
                         arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
                         break;
                     }
+            // (a name chosen between constants: a query for each)
+            if (nm == null && q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && n.A.Length > 1 && q.Kind != QKind.Member && StringArgs(n, 1) is { } names)
+            {
+                var recv = Eval(n.A[0]);
+                foreach (var each in names) Facts.Sinks.Add(new FlowSink(q.Kind, each, scope, recv, Site(n, c), Lib, arity));
+                return true;
+            }
             Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, q.Named ? null : _m));
             return true;
         }

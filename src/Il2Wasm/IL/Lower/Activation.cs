@@ -43,6 +43,7 @@ public sealed partial class IlCompiler
         var name = m.GetName();
         if (!(name == "CreateInstanceOfT" && m.Signature.Length == 0 || name == "CreateInstanceMono" && m.Signature.Length == 2
               || name == "CallDefaultStructConstructor" && m.Signature.Length == 1)) return false;
+        CheckLoweringCall("System", "RuntimeType", "get_TypeId");
         var typeId = rtt.GetMethods().First(x => x.GetName() == "get_TypeId");
         fl.PushArgs(n);
         int a = e.AddLocal(ValType.I32), b = e.AddLocal(ValType.I32);
@@ -154,8 +155,11 @@ public sealed partial class IlCompiler
                 // (a non-public constructor: only with nonPublic)
                 if (ctor != null && !IsPublic(ctor)) { e.Get(1); e.Op(WOp.I32Eqz); e.If(); e.Get(0); e.I32(3); e.Call(cannot); e.End(); }
                 int size = t.IsValueType ? IlContext.ObjectHeader + System.Math.Max(4, Kinds.SizeOf(t)) : IlContext.InstanceSize((DefType)t);
-                e.I32(size); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
-                if (IlContext.IsCanonTemplate(t)) { e.Get(o); e.Get(exact); e.Store(WOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
+                if (!PushUniversalInstanceSize(e, t, exact)) e.I32(size); // HOOK(B): a made universal instance's size
+                e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
+                if (IlContext.IsCanonTemplate(t) || IlContext.IsUniversalTemplate(t)) { e.Get(o); e.Get(exact); e.Store(WOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
+                // (an immortal-instance class's object, unless its constructor always throws: Memory/ImmortalInstances.cs)
+                if (ctor != null && !t.IsValueType && Solution is { } imm && imm.ActivationMakesImmortal(t, ctor)) { e.Get(o); e.I32(-1); e.Store(WOp.I32Store); }
                 if (ctor != null && t.IsValueType) { e.Get(0); e.Get(o); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Get(2); e.Call(StructCtorFn); }
                 else if (ctor != null) EmitCtorCall(e, ctor, o, ex, invocation, () => { e.Get(o); e.Call(Rt.Release); });
                 e.Get(o); e.Op(WOp.Return);

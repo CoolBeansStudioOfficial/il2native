@@ -53,8 +53,10 @@ public sealed class IdTable<T> where T : notnull
     /// is made in.</summary>
     public int[] StableOrder(Func<T, string> key)
     {
-        var keys = _items.Select(key).ToArray();
-        var ids = Enumerable.Range(0, _items.Count).ToArray();
+        // (loops, not LINQ: the table is generic, and a LINQ call here instantiates Enumerable's iterators per T)
+        var keys = new string[_items.Count];
+        var ids = new int[_items.Count];
+        for (int i = 0; i < _items.Count; i++) { keys[i] = key(_items[i]); ids[i] = i; }
         Array.Sort(ids, (a, b) => { int c = string.CompareOrdinal(keys[a], keys[b]); return c != 0 ? c : a.CompareTo(b); });
         return ids;
     }
@@ -236,8 +238,9 @@ public readonly record struct OwnFact(OwnKind Kind, BorrowPath? Path)
 // ======================================================================================================== 2.2 borrow paths
 
 /// <summary>Where a borrow path starts (2.2): a parameter (the caller's convention guarantees it), an Owned SSA value
-/// of this body, a static (key id), or a frame variable (Body.Vars index).</summary>
-public enum RootKind : byte { Arg, Val, Static, Var }
+/// of this body, a static (key id), a frame variable (Body.Vars index), or the next operation (Node.Id), which uses the
+/// borrow once while the code holds it across that one operation (B10: Plan.cs Kinds' one-operation borrows).</summary>
+public enum RootKind : byte { Arg, Val, Static, Var, Next }
 
 /// <summary>One step of a path: a field key or an element key (dense key ids).</summary>
 public readonly record struct PathStep(int Key, bool Elem);
@@ -248,7 +251,7 @@ public sealed class BorrowPath : IEquatable<BorrowPath>
 {
     public const int MaxSteps = 3;
     public readonly RootKind Root;
-    /// <summary>Arg: the parameter index; Val: the Node.Id; Static: the key id; Var: the variable's index.</summary>
+    /// <summary>Arg: the parameter index; Val: the Node.Id; Static: the key id; Var: the variable's index; Next: the Node.Id of the operation.</summary>
     public readonly int Index;
     public readonly PathStep[] Steps;
 
@@ -262,6 +265,7 @@ public sealed class BorrowPath : IEquatable<BorrowPath>
     public BorrowPath? Then(PathStep s) => Steps.Length >= MaxSteps ? null : new BorrowPath(Root, Index, [.. Steps, s]);
 
     /// <summary>The keys a write to which invalidates the path (2.2); the root's own key for a static root.</summary>
+    /// <summary>The key ids the path reads (a Static root's key; an Arg, Val, Var or Next root names no key).</summary>
     public IEnumerable<int> Keys() { if (Root == RootKind.Static) yield return Index; foreach (var s in Steps) yield return s.Key; }
 
     public static bool Same(BorrowPath? a, BorrowPath? b) => a == null ? b == null : a.Equals(b);
@@ -399,10 +403,14 @@ public readonly record struct TypeSet(IdSet Types, int Cone)
 public enum CountKind : byte { Elided, Plain, Atomic }
 
 /// <summary>A store's lowering (5.3).</summary>
-public enum StoreKind : byte { Plain, Init, Down, Fresh, Iso, PartAttach, PartDetach, UpStore, Link, LinkAt, Move, LastContainer }
+/// <summary>(shift 2) InitAfterTake: the overwrite of a slot whose old value a take moved out (docs/design/SHIFT-2.md 2.4,
+/// 3.2): lowered like Init, no release of the old value.</summary>
+public enum StoreKind : byte { Plain, Init, Down, Fresh, Iso, PartAttach, PartDetach, UpStore, Link, LinkAt, Move, LastContainer, InitAfterTake }
 
-/// <summary>A counted load's kind (2.7, 6.5): a plain load, or rt.load_retain at a shared slot.</summary>
-public enum LoadKind : byte { Plain, LoadRetain }
+/// <summary>A counted load's kind (2.7, 6.5): a plain load, or rt.load_retain at a shared slot. (shift 2) Take: the load
+/// takes the slot's count, no retain; the slot's overwrite is <see cref="StoreKind.InitAfterTake"/> (docs/design/SHIFT-2.md
+/// 2.4, 3.2).</summary>
+public enum LoadKind : byte { Plain, LoadRetain, Take }
 
 /// <summary>An Interlocked/Volatile/volatile. access's kind (6.6).</summary>
 public enum AccessKind : byte { Plain, Atomic }
@@ -443,6 +451,8 @@ public enum RcCategory : byte
 {
     None, ArgKeepAlive, ArgAfterCall, HandOverRelease, OwnedConvention, FlipField, FlipElem, FlipStatic, FlipVar, Generic,
     StoreOld, StoreRetain, Phi, Unwind, Result, Destroy, Group, Part, Runtime, Naive,
+    /// <summary>(shift 2) The counts a take or a move still leaves (docs/design/SHIFT-2.md 3.1), so they show in 9.1.</summary>
+    Take, Move,
 }
 
 // ======================================================================================================== 2.8 per method

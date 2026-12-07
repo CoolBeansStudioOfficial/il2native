@@ -65,20 +65,22 @@ public sealed class Substitutions
     readonly Dictionary<MethodDesc, Stub> _methods = new();
     readonly Dictionary<FieldDesc, long> _fields = new();
     readonly HashSet<ModuleDesc> _loaded = [];
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SUBSTITUTIONS") == "1";
+    /// <summary>Imports run on several threads at once (shift 1 piece 5): a module's table is loaded whole before any read
+    /// sees it. Uncontended after the first load of each module.</summary>
+    readonly object _lock = new();
+    /// <summary>IL2WASM_NO_SUBSTITUTIONS=1 (settable: the tests turn substitutions off and on in one process).</summary>
+    public static bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SUBSTITUTIONS") == "1";
 
     public Stub? Method(MethodDesc m)
     {
         if (Off || m.GetTypicalMethodDefinition() is not EcmaMethod em) return null;
-        Load(em.Module);
-        return _methods.GetValueOrDefault(em);
+        lock (_lock) { Load(em.Module); return _methods.GetValueOrDefault(em); }
     }
 
     public long? Field(FieldDesc f)
     {
         if (Off || f.GetTypicalFieldDefinition() is not EcmaField ef) return null;
-        Load(ef.Module);
-        return _fields.TryGetValue(ef, out var v) ? v : null;
+        lock (_lock) { Load(ef.Module); return _fields.TryGetValue(ef, out var v) ? v : null; }
     }
 
     void Load(EcmaModule module)

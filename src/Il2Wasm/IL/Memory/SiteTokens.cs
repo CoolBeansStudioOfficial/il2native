@@ -127,6 +127,8 @@ public sealed partial class ProgramSolution
         int IndexOf(TypeDesc? t)
         {
             if (t == null) return -1;
+            // (shift 4 piece B: a box of __UniversalCanon is a box of a value type known at run time only: no site token)
+            if (Kinds.IsUniversal(t)) return -1;
             if (t.IsNullable) t = t.Instantiation[0];
             return _allIndex!.TryGetValue(t, out int x) ? x : -1;
         }
@@ -281,7 +283,7 @@ public sealed partial class ProgramSolution
                                 case Opc.NewObj when leaf.X is MethodDesc ctor && _host.ConstructorTarget(ctor) == ctor: lt = [ctor.OwningType]; break;
                                 case Opc.NewObj when leaf.X is MethodDesc c2 && _host.ConstructorTarget(c2) is { } t2 && t2 != c2 && FreshInfo(t2) is { } inner2: lt = inner2.Types; break;
                                 case Opc.NewArr when leaf.Type != null: lt = [leaf.Type]; break;
-                                case Opc.Box when (leaf.X as TypeDesc ?? leaf.Type) is { } bt: lt = [bt]; break;
+                                case Opc.Box when (leaf.X as TypeDesc ?? leaf.Type) is { } bt && !Kinds.IsUniversal(bt): lt = [bt]; break;
                                 case Opc.Call when IsTakeOfNewString(leaf): lt = [leaf.Type ?? ((MethodDesc)leaf.X!).Instantiation[0]]; break;
                                 case Opc.Call when leaf.X is MethodDesc fc && (CallKind)leaf.Sub == CallKind.Direct && leaf.Kind == VK.Ref && FreshInfo(fc) is { } inner: lt = inner.Types; break;
                                 // (a local that holds only fresh arrays, trimmed by Array.Resize: CloneTokens.RootSlot)

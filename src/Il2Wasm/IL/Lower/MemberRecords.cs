@@ -205,6 +205,7 @@ public sealed partial class IlCompiler
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
         if (s_noMemberRecords || ProgramFacts.Off) return made;
         // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
@@ -302,6 +303,24 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
+
+    /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs, docs/design/SHIFT-5.md 2.1): a field
+    /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
+    /// by the call before this one, and the loop that calls this drained the queue), made another round
+    /// necessary, so this round is never encoded.</summary>
+    void CheckReflectionScope()
+    {
+        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
+        if (sol.ReflectionScoped)
+            foreach (var (f, thunk) in _fieldThunks)
+                if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
+                    throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
+        // (FieldThunkValue's guard: the records are a field thunk's only holder, so SetValueInternal is its one caller with
+        // arguments; a thunk the IR names, late imports included, must have been refused the modelled value)
+        foreach (var t in Il2Wasm.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateMethods.Select(m => solver.SummaryOf(m))))
+            if (sol.FieldThunkValue(t) != null)
+                throw new InvalidOperationException($"reflection scope: {t} is named by code imported late, after the solve gave its read of args[0] SetValueInternal's value (Memory/ReflectWrites.cs FieldThunkValue)");
+    }
 
     /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>
     List<TypeDesc> NestedOf(TypeDesc t, List<MemberQuery> qs)
@@ -553,6 +572,8 @@ public sealed partial class IlCompiler
             {
                 if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
+                // (a member the runtime boundary adds that .NET's type does not have: not listed, Boundary/Runtime.cs NotReflectedAttribute)
+                if (em.HasCustomAttribute("Il2Wasm.Runtime", "NotReflectedAttribute")) continue;
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor)
                 {
@@ -713,14 +734,14 @@ public sealed partial class IlCompiler
 
     /// <summary>The signature a record lists for a method: for a method of a canonical template, the definition's own (its types name the generic parameters T,
     /// not __Canon, so that a made instance's reflection can say which argument a parameter is: DynTypes.InContext).</summary>
-    static MethodSignature RecordedSignature(MethodDesc m) => (IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && !m.IsGenericMethodDefinition ? m.GetTypicalMethodDefinition().Signature : m.Signature;
+    static MethodSignature RecordedSignature(MethodDesc m) => (IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m)) && !m.IsGenericMethodDefinition ? m.GetTypicalMethodDefinition().Signature : m.Signature;
 
-    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsCanonTemplate(f.OwningType) || f.OwningType.IsGenericDefinition && f.FieldType.ContainsSignatureVariables() ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
+    static TypeDesc RecordedFieldType(FieldDesc f) => IlContext.IsAnyTemplate(f.OwningType) || f.OwningType.IsGenericDefinition && f.FieldType.ContainsSignatureVariables() ? f.GetTypicalFieldDefinition().FieldType.InstantiateSignature(f.OwningType.GetTypeDefinition().Instantiation, default) : f.FieldType;
 
     /// <summary>A type of a generic method definition signature with its own generic parameters (a signature variable names the
     /// parameter by index: the Instantiation of the definition holds the parameters themselves); other methods types as they are.</summary>
     static TypeDesc OpenOf(MethodDesc m, TypeDesc t)
-        => (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsCanonTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
+        => (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
 
     /// <summary>A generic method instance over __Canon (shared code made for any reference arguments): its record lists the definition's own signature, so a made instance can say which argument each parameter is.</summary>
     static bool IsCanonGenericInstance(MethodDesc m) => IlContext.CanonEnabled && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);

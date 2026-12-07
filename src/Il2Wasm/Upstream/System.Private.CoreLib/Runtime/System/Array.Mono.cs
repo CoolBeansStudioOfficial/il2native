@@ -51,7 +51,7 @@ namespace System
 
         public int Rank
         {
-            get => Il2Wasm.Runtime.Il2WasmArrays.RankOf(this);
+            get => Il2Wasm.Runtime.Il2WasmArrays.Rank(this);
         }
 
         public static unsafe void Clear(Array array)
@@ -99,8 +99,8 @@ namespace System
             ArgumentNullException.ThrowIfNull(sourceArray);
             ArgumentNullException.ThrowIfNull(destinationArray);
 
-            Copy(sourceArray, sourceArray.GetLowerBound(0), destinationArray,
-                destinationArray.GetLowerBound(0), length);
+            // il2wasm: from each array's lower bound, i.e. positions 0 (no bound to read)
+            CopyImpl(sourceArray, 0, destinationArray, 0, length, false, true);
         }
 
         public static void Copy(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length)
@@ -113,22 +113,32 @@ namespace System
             CopyImpl(sourceArray, sourceIndex, destinationArray, destinationIndex, length, true);
         }
 
-        private static void CopyImpl(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable)
+        private static void CopyImpl(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable, bool fromBounds = false)
         {
             ArgumentNullException.ThrowIfNull(sourceArray);
             ArgumentNullException.ThrowIfNull(destinationArray);
 
             // (the rank is checked before any index or length: a rank mismatch with a negative length is a RankException)
-            if (sourceArray.Rank != destinationArray.Rank)
+            // il2wasm: each array's layout code read once (1: a vector; 2 rank + 1 otherwise) for the ranks and the lower bounds
+            int sc = Il2Wasm.Runtime.Il2WasmArrays.RankOf(sourceArray), dc = Il2Wasm.Runtime.Il2WasmArrays.RankOf(destinationArray);
+            if ((sc == 1 ? 1 : sc >> 1) != (dc == 1 ? 1 : dc >> 1))
                 throw new RankException(SR.Rank_MustMatch);
 
             ArgumentOutOfRangeException.ThrowIfNegative(length);
 
-            if (sourceIndex < 0)
-                throw new ArgumentOutOfRangeException(nameof(sourceIndex), SR.ArgumentOutOfRange_NeedNonNegNum);
-
-            if (destinationIndex < 0)
-                throw new ArgumentOutOfRangeException(nameof(destinationIndex), SR.ArgumentOutOfRange_NeedNonNegNum);
+            // il2wasm: the positions from the lower bounds and the lengths checked before any copy, the fast one included (CoreCLR's CopyImpl)
+            int srcLB = sc == 1 || fromBounds ? 0 : Il2Wasm.Runtime.Mem.LoadI32(Il2Wasm.Runtime.Rt.AddressOf(sourceArray) + 16 + 4 * (sc >> 1));
+            if (sourceIndex < srcLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(sourceIndex, srcLB, nameof(sourceIndex));
+            ArgumentOutOfRangeException.ThrowIfNegative(sourceIndex - srcLB, nameof(sourceIndex));
+            int source_pos = sourceIndex - srcLB;
+            int dstLB = dc == 1 || fromBounds ? 0 : Il2Wasm.Runtime.Mem.LoadI32(Il2Wasm.Runtime.Rt.AddressOf(destinationArray) + 16 + 4 * (dc >> 1));
+            if (destinationIndex < dstLB) Il2Wasm.Runtime.Il2WasmArrays.BelowBound(destinationIndex, dstLB, nameof(destinationIndex));
+            ArgumentOutOfRangeException.ThrowIfNegative(destinationIndex - dstLB, nameof(destinationIndex));
+            int dest_pos = destinationIndex - dstLB;
+            if (source_pos > sourceArray.Length - length)
+                throw new ArgumentException(SR.Arg_LongerThanSrcArray, nameof(sourceArray));
+            if (dest_pos > destinationArray.Length - length)
+                throw new ArgumentException(SR.Arg_LongerThanDestArray, nameof(destinationArray));
 
             // (Array.ConstrainedCopy: a copy that can fail is refused before anything is copied, as the CLR does: two
             // reference arrays whose source elements are not assignable to the destination's element type)
@@ -140,10 +150,10 @@ namespace System
             }
 
             // il2wasm: the arrays themselves, not handles to local copies (a count taken and let go for each)
-            if (FastCopy(sourceArray, sourceIndex, destinationArray, destinationIndex, length))
+            if (FastCopy(sourceArray, source_pos, destinationArray, dest_pos, length))
                 return;
 
-            CopySlow(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable);
+            CopySlow(sourceArray, source_pos, destinationArray, dest_pos, length, reliable);
         }
 
         // il2wasm: the copies FastCopy does not do, by element type id (Il2WasmArrays.GetBoxed/SetBoxed): references
@@ -196,23 +206,9 @@ namespace System
             }
         }
 
-        private static void CopySlow(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable)
+        // il2wasm: positions from 0 (CopyImpl has checked them against the lower bounds and lengths)
+        private static void CopySlow(Array sourceArray, int source_pos, Array destinationArray, int dest_pos, int length, bool reliable)
         {
-            int source_pos = sourceIndex - sourceArray.GetLowerBound(0);
-            int dest_pos = destinationIndex - destinationArray.GetLowerBound(0);
-
-            if (source_pos < 0)
-                throw new ArgumentOutOfRangeException(nameof(sourceIndex), SR.ArgumentOutOfRange_ArrayLB);
-
-            if (dest_pos < 0)
-                throw new ArgumentOutOfRangeException(nameof(destinationIndex), SR.ArgumentOutOfRange_ArrayLB);
-
-            // re-ordered to avoid possible integer overflow
-            if (source_pos > sourceArray.Length - length)
-                throw new ArgumentException(SR.Arg_LongerThanSrcArray, nameof(sourceArray));
-
-            if (dest_pos > destinationArray.Length - length)
-                throw new ArgumentException(SR.Arg_LongerThanDestArray, nameof(destinationArray));
 
             int se = Il2Wasm.Runtime.TypeInfo.ElementId(Il2Wasm.Runtime.Rt.TypeId(sourceArray));
             int de = Il2Wasm.Runtime.TypeInfo.ElementId(Il2Wasm.Runtime.Rt.TypeId(destinationArray));
@@ -243,7 +239,7 @@ namespace System
                 int i = forward ? k : length - 1 - k;
                 object? v = Il2Wasm.Runtime.Il2WasmArrays.GetBoxed(sourceArray, source_pos + i);
                 if (dv ? v == null : v != null && !Il2Wasm.Runtime.TypeInfo.IsAssignable(de, Il2Wasm.Runtime.Rt.TypeId(v)))
-                    throw new InvalidCastException(SR.InvalidCast_DownCastArrayElement);
+                    throw v == null ? new InvalidCastException(SR.InvalidCast_DownCastArrayElement) : Il2Wasm.Runtime.Il2WasmArrays.ElementCast(v, de);
                 Il2Wasm.Runtime.Il2WasmArrays.SetBoxed(destinationArray, dest_pos + i, v);
             }
         }
@@ -309,12 +305,21 @@ namespace System
 
         private static unsafe void InternalCreate(ref Array? result, IntPtr elementType, int rank, int* lengths, int* lowerBounds)
         {
-            // il2wasm: one-dimensional arrays of a type the program makes arrays of (TypeInfo.ArrayOf)
+            // il2wasm: a vector (rank 1, lower bound 0, as CoreCLR makes it) or an array of any rank and lower bounds, of a type the program makes or
+            // a made one (Boundary/DynArrays.cs)
             int e = (int)elementType;
-            int at = rank == 1 && (lowerBounds == null || lowerBounds[0] == 0) ? Il2Wasm.Runtime.DynTypes.ArrayFor(e) : -1;
-            if (at < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
-            int size = (Il2Wasm.Runtime.TypeInfo.Flags(e) & 1) != 0 ? Il2Wasm.Runtime.TypeInfo.Size(e) : 4;
-            result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.IsDynamic(at) ? Il2Wasm.Runtime.DynTypes.NewDynArray(lengths[0], at) : Il2Wasm.Runtime.Rt.AllocArray(lengths[0], size, at));
+            if (rank == 1 && (lowerBounds == null || lowerBounds[0] == 0))
+            {
+                int at = Il2Wasm.Runtime.DynTypes.ArrayFor(e);
+                if (at < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
+                int size = (Il2Wasm.Runtime.TypeInfo.Flags(e) & 1) != 0 ? Il2Wasm.Runtime.TypeInfo.Size(e) : 4;
+                result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.IsDynamic(at) ? Il2Wasm.Runtime.DynTypes.NewDynArray(lengths[0], at) : Il2Wasm.Runtime.Rt.AllocArray(lengths[0], size, at));
+                return;
+            }
+            if (rank > 32) throw Il2Wasm.Runtime.Il2WasmArrays.RankTooLarge(RuntimeType.FromId(e), rank);
+            int mt = Il2Wasm.Runtime.DynTypes.ArrayForRank(e, rank);
+            if (mt < 0) throw Il2Wasm.Runtime.TypeInfo.NotYet("Array.CreateInstance of an array type the program never makes");
+            result = Il2Wasm.Runtime.Rt.Take<Array>(Il2Wasm.Runtime.DynTypes.NewMdArray(mt, rank, lengths, lowerBounds));
         }
 
         private static unsafe Array InternalCreateFromArrayType(Type arrayType, int rank, int* pLengths, int* pLowerBounds)
@@ -357,8 +362,9 @@ namespace System
 
         internal object? InternalGetValue(nint index)
         {
+            // (il2wasm: CoreCLR's message, not Mono's NotSupported_Type)
             if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
-                throw new NotSupportedException(SR.NotSupported_Type);
+                throw new NotSupportedException(SR.Arg_TypeNotSupported);
 
             // (il2wasm: the array and the value as values, not through handles, so that the type sets follow them)
             return GetValueImpl(this, (int)index);
@@ -366,8 +372,9 @@ namespace System
 
         internal void InternalSetValue(object? value, nint index)
         {
+            // (il2wasm: CoreCLR's message, not Mono's NotSupported_Type)
             if (GetType().GetElementType()! is { IsPointer: true } or { IsFunctionPointer: true })
-                throw new NotSupportedException(SR.NotSupported_Type);
+                throw new NotSupportedException(SR.Arg_TypeNotSupported);
 
             SetValueImpl(this, value, (int)index);
         }
@@ -415,8 +422,8 @@ namespace System
         [Intrinsic] // when dimension is `0` constant
         public int GetLowerBound(int dimension)
         {
-            // il2wasm: what GetLowerBoundInternal answers, without a handle to a local copy of `this`
-            return GetLowerBoundInternal(default, dimension);
+            // il2wasm: from the array's own lower bounds (Lower/MdArrays.cs), without a handle to a local copy of `this`
+            return Il2Wasm.Runtime.Il2WasmArrays.LowerBoundOf(this, dimension);
         }
 
         [Intrinsic]
@@ -465,7 +472,10 @@ namespace System
             // il2wasm: arrays of one type, or both of counted references (covariance is not checked yet)
             int size = Il2Wasm.Runtime.Il2WasmArrays.ElementSize(src);
             bool same = Il2Wasm.Runtime.Rt.TypeId(src) == Il2Wasm.Runtime.Rt.TypeId(dst)
-                || (Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst) && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && size == 4);
+                // (two arrays of references of one layout: a vector and a T[*] are both of rank 1 but hold their elements at different offsets, and
+                // rt.array_copy takes both from the destination's type: such a copy goes element by element below)
+                || (Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst) && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && size == 4
+                    && Il2Wasm.Runtime.Il2WasmArrays.RankOf(src) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(dst));
             if (!same && !Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(src) && !Il2Wasm.Runtime.Il2WasmArrays.HasCountedElements(dst)
                 && size == Il2Wasm.Runtime.Il2WasmArrays.ElementSize(dst) && Il2Wasm.Runtime.Il2WasmArrays.RankOf(src) == Il2Wasm.Runtime.Il2WasmArrays.RankOf(dst))
             {
@@ -494,7 +504,7 @@ namespace System
                     if (v != 0 && !Il2Wasm.Runtime.Rt.ElementFits(de, Il2Wasm.Runtime.Mem.LoadI32(v + 4)))
                     {
                         Il2Wasm.Runtime.Il2WasmArrays.CopyElements(src, source_idx, dst, dest_idx, i, size);
-                        throw new InvalidCastException(SR.InvalidCast_DownCastArrayElement);
+                        throw Il2Wasm.Runtime.Il2WasmArrays.ElementCast(Il2Wasm.Runtime.Rt.Borrow<object>(v), de);
                     }
                 }
             }
@@ -506,11 +516,11 @@ namespace System
 
         private static int GetLengthOf(Array a, int dimension)
         {
-            return Il2Wasm.Runtime.Il2WasmArrays.RankOf(a) == 1 ? a.Length : Il2Wasm.Runtime.Mem.LoadI32(Il2Wasm.Runtime.Rt.AddressOf(a) + 16 + 4 * dimension);
+            return Il2Wasm.Runtime.Il2WasmArrays.LengthOf(a, dimension);
         }
 
         private static int GetLowerBoundInternal(ObjectHandleOnStack arr, int dimension)
-        => 0;
+            => Il2Wasm.Runtime.Il2WasmArrays.LowerBoundOf(Il2Wasm.Runtime.Il2WasmArrays.Handle<Array>(arr), dimension);
 
         // CAUTION! No bounds checking!
         private static unsafe void GetGenericValue_icall<T>(ObjectHandleOnStack self, int pos, out T value)

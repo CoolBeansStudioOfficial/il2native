@@ -18,6 +18,25 @@ namespace Il2Wasm.Runtime
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class DeclaredEffectsAttribute : Attribute { }
 
+    /// <summary>On a class: every instance is immortal (a count of -1 stored before the object is published: no retain
+    /// or release changes it, nothing frees it). The compiler proves it (Memory/ImmortalInstances.cs: every allocation of
+    /// the class goes through a [MakesImmortal] method or stores the -1 itself, and its constructors do not leak this)
+    /// and then puts the class in no cycle group, counts no value that can only be such an instance and never makes it a
+    /// reason to share-count across threads. docs/TRUST-BOUNDARY.md lists every such class.</summary>
+    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    public sealed class ImmortalInstancesAttribute : Attribute { }
+
+    /// <summary>On a constructor or method the runtime boundary adds to a type of .NET's that .NET's own type does not have: reflection does
+    /// not list it (no member record, no thunk), so GetConstructors, GetMethods and the binder see what .NET's type has
+    /// (Lower/MemberRecords.cs). docs/TRUST-BOUNDARY.md lists every such member.</summary>
+    [AttributeUsage(AttributeTargets.Constructor | AttributeTargets.Method)]
+    public sealed class NotReflectedAttribute : Attribute { }
+
+    /// <summary>On a static method of one parameter whose body is <c>Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;</c>,
+    /// which the compiler checks (Memory/ImmortalInstances.cs): the fresh object given to it is immortal from then on.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class MakesImmortalAttribute : Attribute { }
+
     /// <summary>On a method: where its stores of references through an address the memory model cannot place (one made
     /// from an integer: Unsafe.AsRef&lt;object&gt;((void*)address)) land, so the type sets need not count them in every
     /// slot of their type (docs/TRUST-BOUNDARY.md lists every such method). "elements": an element of an
@@ -879,6 +898,21 @@ namespace Il2Wasm.Runtime
         // for references from outside what it owns (NoteOutside walks to it). A walk only for the kind whose number is
         // kept: in the self-hosted compiler 26 million walks to a top, most for marks of checks of the other kind.
         const int MarkHeld = 2, MarkOutside = 4;
+        /// <summary>A top's note (odd): its number n, bit 1 its kind (set: references from outside what it owns, NoteOutside;
+        /// clear: members code holds, TopHeld), and NoteChecked: the check that wrote it saw this number, and nothing has
+        /// changed it since. DrainKills does not walk such a top again: the walk would see what the last one saw. Set only
+        /// where a check fails (Dropped); every change to the number writes the note through NoteOf, which clears it.
+        /// Until 2026-12-06 a top was walked at every queueing: 76518ef1's DyingNote queues a failed top at every
+        /// destruction that passes it, and DrainKills walked the self-hosted compiler's whole live state at each, so that
+        /// hello never ended (selfhost.yml since b2). (A member's mark has bit 0 clear, and bit 2 is MarkOutside there.)</summary>
+        const int NoteChecked = 4;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static int NoteN(int note) => note >> 3;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static int NoteOf(int n, int kind) => (n << 3) | kind;
+        /// <summary>IL2WASM_NO_RECHECK_GATE=1 (at compile time): DrainKills walks a failed top at every queueing, as before
+        /// 2026-12-06 (NoteChecked).</summary>
+        [Intrinsic] static extern bool NoRecheckGate();
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static bool HeldMarked(int note) => (note & (1 | MarkHeld)) != 0;
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -945,6 +979,9 @@ namespace Il2Wasm.Runtime
                 ChkSay("DEADEDGE " + TypeName(Borrow<object>(o)) + " +" + off + ((b & 16) != 0 ? " elem" : "") + " bits " + (b & 3) + " -> " + TypeName(Borrow<object>(c)) + (c == top ? " TOP" : "") + (ownerEdge ? " owner" : " notowner"));
             }
         }
+        /// <summary>The export il2wasm_dropstats (IL2WASM_DROP_STATS=1): the totals at the end, which the host prints; a
+        /// test's bound on the walks of the check at the drop reads them ("// drop-walked-max: n", test c802).</summary>
+        public static void DropStatsReport() { if (DropStats()) DsPrint(); }
         static void DsPrint()
         {
             if (s_dsBuf == 0) s_dsBuf = Alloc(4096);
@@ -3440,7 +3477,7 @@ namespace Il2Wasm.Runtime
                 // (a destruction's survivor, QueueCheck: kept by what it owns alone? A top whose check failed is looked at
                 // again by its note's number)
                 // (or a top whose number of references from outside came to zero as their holders died, DyingNote)
-                else if ((StickyHolds() ? (PLM(w) & 1) == 0 : (PLM(w) & 3) == 3) && DropCandidate(w)) Dropped(w);
+                else if ((StickyHolds() ? (PLM(w) & 1) == 0 : (PLM(w) & 3) == 3 && (NoRecheckGate() || (PLM(w) & NoteChecked) == 0)) && DropCandidate(w)) Dropped(w);
             }
         }
 
@@ -3586,16 +3623,16 @@ namespace Il2Wasm.Runtime
             if ((PL(val, 28) & 0x55555555) != 0 && (PL(val, 24) & Elems) == 0) Reevaluate(val);
         }
 
-        [Intrinsic] static int s_adQ, s_adN, s_adTop, s_adRoot, s_adCount, s_adOver;
-        const int AdoptWalkMax = 64;
+        [Intrinsic] static int s_adQ, s_adN, s_adCap, s_adTop, s_adRoot, s_adCount;
 
         /// <summary>The member (with what it owns) has just come under a top whose check at the drop failed by
         /// references from outside what it owns (NoteOutside's number). Its references into that tree were outside ones
         /// when they were counted (at the check, or by NoteOutside as they came), and are inside ones now: they come off
         /// the number, and at zero the top is looked at again. Until 2026-12-05 nothing took them off: a value of a
         /// ConditionalWeakTable adopted by its key after the check kept the key's whole dead structure for as long as
-        /// the group lived (test c584). What it owns is walked up to AdoptWalkMax members; past that, the top is simply
-        /// looked at again (QueueCheck), which is never wrong, only slower.</summary>
+        /// the group lived (test c584). What it owns is walked to its end, so that the number stays exact: a top whose number
+        /// is not known would have to be walked again at every adoption under it (NoteChecked). Until 2026-12-06 the walk
+        /// stopped at 64 members and queued the top instead.</summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         static void AdoptedUnderNote(int v)
         {
@@ -3604,22 +3641,33 @@ namespace Il2Wasm.Runtime
             if (t == 0 || t == v) return;
             int o = PLM(t);
             if ((o & 3) != 3) return;
-            if (s_adQ == 0) s_adQ = Alloc(4 * AdoptWalkMax);
             int sa = s_visitArena, sm = s_visitMode, so = s_visitObj, se = s_visitElem;
-            s_adTop = t; s_adRoot = v; s_adCount = 0; s_adOver = 0; s_adN = 0;
-            Mem.StoreI32(s_adQ, v); s_adN = 1;
-            for (int i = 0; i < s_adN && s_adOver == 0; i++)
+            s_adTop = t; s_adRoot = v; s_adCount = 0; s_adN = 0;
+            AdPush(v);
+            for (int i = 0; i < s_adN; i++)
             {
                 int m = Mem.LoadI32(s_adQ + 4 * i);
                 s_visitMode = 22; s_visitObj = m; s_visitElem = 0;
                 ArenaVisitObject(m);
             }
             s_visitArena = sa; s_visitMode = sm; s_visitObj = so; s_visitElem = se;
-            if (s_adOver != 0) { QueueCheck(t); return; }
             if (s_adCount == 0) return;
-            int n = (o >> 2) - s_adCount;
-            if (n > 0) PSM(t, (n << 2) | 3);
-            else QueueCheck(t);
+            int n = NoteN(o) - s_adCount;
+            if (n > 0) PSM(t, NoteOf(n, 3));
+            else { PSM(t, NoteOf(0, 3)); QueueCheck(t); }
+        }
+
+        static void AdPush(int m)
+        {
+            if (s_adN == s_adCap)
+            {
+                int cap = s_adCap == 0 ? 64 : s_adCap * 2;
+                int nq = Alloc(cap * 4);
+                if (s_adQ != 0) { Mem.Copy(nq, s_adQ, s_adN * 4); Free(s_adQ, s_adCap * 4); }
+                s_adQ = nq; s_adCap = cap;
+            }
+            Mem.StoreI32(s_adQ + 4 * s_adN, m);
+            s_adN++;
         }
 
         /// <summary>ArenaVisit's mode 22 (AdoptedUnderNote): a member of what the adopted member owns, pushed; a counted
@@ -3629,8 +3677,7 @@ namespace Il2Wasm.Runtime
             int m = s_visitObj;
             if (PL(child, 20) == m && (PL(child, 24) & Owned) != 0)
             {
-                if (s_adN == AdoptWalkMax) { s_adOver = 1; return; }
-                Mem.StoreI32(s_adQ + 4 * s_adN, child); s_adN++;
+                AdPush(child);
                 return;
             }
             int ti = s_visitElem != 0 ? -1 : SlotIndex(m, slot);
@@ -4253,7 +4300,7 @@ namespace Il2Wasm.Runtime
                 for (int i = 0; i < s_trN; i++) { int m = Mem.LoadI32(s_trQ + 4 * i); PS(m, 24, PL(m, 24) & ~Dying); if (m != x && (PLM(m) & 1) == 0) PSM(m, PLM(m) | (inside ? MarkHeld : MarkOutside)); }
                 // (the note: odd; bit 1 clear, how many of them outside code holds, TopHeld; set, how many references
                 // from members outside what it owns are left into it, NoteOutside)
-                PSM(x, inside ? (held << 2) | 1 : (outside << 2) | 3);
+                PSM(x, (inside ? NoteOf(held, 1) : NoteOf(outside, 3)) | NoteChecked);
                 if (!ThreadMode()) s_failedTops++; else Atomic.Add32(ref s_failedTops, 1);
                 s_trial = 0;
                 return false;
@@ -4283,8 +4330,9 @@ namespace Il2Wasm.Runtime
             if (t == 0) return 0;
             int o = PLM(t);
             if ((o & 3) != 1) return 0;
-            int n = (o >> 2) + d;
-            if (n > 0) { PSM(t, (n << 2) | 1); return 0; }
+            int n = NoteN(o) + d;
+            if (n > 0) { PSM(t, NoteOf(n, 1)); return 0; }
+            PSM(t, NoteOf(0, 1));
             return t;
         }
 
@@ -4298,8 +4346,9 @@ namespace Il2Wasm.Runtime
             if (t == 0) return 0;
             int o = PLM(t);
             if ((o & 3) != 3 || Under(container, t)) return 0;
-            int n = (o >> 2) + d;
-            if (n > 0) { PSM(t, (n << 2) | 3); return 0; }
+            int n = NoteN(o) + d;
+            if (n > 0) { PSM(t, NoteOf(n, 3)); return 0; }
+            PSM(t, NoteOf(0, 3));
             return t;
         }
 
@@ -4467,6 +4516,97 @@ namespace Il2Wasm.Runtime
             return r;
         }
 
+        /// <summary>ArenaLink of a store whose container the compiler proved in a group no other thread can reach (shift 2, arena 4b
+        /// step 4, Lower/LocalGroups.cs: every cycle-capable type the container can be is of a component Rt.GroupLocalType calls
+        /// local): the container's group is taken by no lock and the store has no region. What the link touches is of that group
+        /// alone (CanLink: a value of another group is linked to nothing; ArenaLinkJoined walks the group's own), whose members
+        /// are on LocalStripe, which every stripe question already treats as this thread's.</summary>
+        public static int ArenaLinkLocal(int val, int container, int slot) => ArenaLinkWith(val, container, slot, true);
+
+        // ArenaLink's body, line for line, with the lines marked (local) added: tests GroupChecks (LocalGroupChecks.cs) hold the
+        // two in step. ArenaLink itself stays its own function, not a call into this one: the call cost the benchmarks 3%.
+        static int ArenaLinkWith(int val, int container, int slot, bool local)
+        {
+            OpStat(0);
+            if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
+            if (container == 0) return val;
+            // (threads: a store's region is locked at its link, which knows the value: StoreLockIf, GroupLocks.cs)
+            if (ThreadMode() && t_regionC == container) RegionLock(container, val, true);
+            // Nothing to link, and nothing of the container's to change: no lock. The value is null, or its own class
+            // cannot be on a cycle with the container's (the site can store others that can: a list of nodes takes a
+            // leaf), so the reference is a plain counted one whatever becomes of the two; and the slot is one whose
+            // bits say nothing now (an array's element, a slot past those an object keeps bits for, a plain object's,
+            // or a member's that holds no linked reference: `field = null` over null). (Under the lock, each such
+            // store of twenty-four parsing threads stopped the rest: of a million stores that took it, 991,000
+            // were a null into a member's field.)
+            // (threads: nor into a pinned container, which never joins: GroupLocks.cs, PinnedPlain)
+            if (ThreadMode() && val != 0 && PinnedPlain(container))
+            {
+                int ip = SlotIndex(container, slot);
+                t_prevSlot = slot; t_prevBits = slot != 0 && ip >= 0 ? 0 : -1;
+                return val;
+            }
+            bool can = val != 0 && CanLink(val, container);
+            if (!can)
+            {
+                int i0 = SlotIndex(container, slot), cw = Mem.LoadI32(container);
+                if (i0 < 0 || cw > 0) { OpStat(1); t_prevSlot = slot; t_prevBits = slot != 0 && i0 >= 0 ? 0 : -1; return val; }
+                if (cw < -1 && SlotBits(container, i0) == 0) { OpStat(1); t_prevSlot = slot; t_prevBits = 0; return val; }
+            }
+            // (a pinned object, which joins nothing, into a plain object, which has no bits to change: a counted
+            // reference, ArenaLinkCore's answer after the lock and its questions about the two, with what ArenaLink
+            // notes for the unlink that follows. The empty array every new list starts with, stored by List<T>'s
+            // constructor: once for each entity of the scene tree of tools/frames.mjs, 19,531 a build.)
+            if (can && !ThreadMode() && !NoPinnedSkip() && t_backN == 0 && Mem.LoadI32(container) > 0 && Mem.LoadI32(val) > 0 && Mem.LoadI32(val + 8) < 0)
+            {
+                OpStat(33);
+                t_prevSlot = slot; t_prevBits = slot != 0 ? 0 : -1;
+                return val;
+            }
+            if (t_backN != 0) AfterStore();
+            int mk = -1;
+            if (!ThreadMode()) RuntimeLock();
+            else if (local) { mk = t_lkN; t_linkOver = 0; } // (local) nothing to lock: the mark, so that what waited for this thread's locks runs at the end
+            else if (t_regionC != container || t_regionMk < 0) mk = LinkLock(val, container);
+            // (what the slot's bits said of the value it held: for the ArenaUnlink that follows the store)
+            int i = Mem.LoadI32(container) < -1 ? SlotIndex(container, slot) : -1;
+            t_prevSlot = slot;
+            // (a plain container's field held a plain counted reference, a field past those a member keeps bits for too:
+            // told by the counts at the unlink, a container that joined an arena at this very store (its other slots
+            // linked as it joined, not this one) made the old value read as an inside one, and its outside count was
+            // never given back: test 132's wide objects, a field past the sixteenth set while the object was new. An
+            // array's elements are all linked as it joins, the old one too: by the counts is right for them)
+            t_prevBits = slot != 0 && (SlotIndex(container, slot) >= 0 || Mem.LoadI32(container) > 0) ? 0 : -1;
+            if (i >= 0) { t_prevBits = SlotBits(container, i); SetSlotBits(container, i, 0); }
+            // (a container that joins an arena here has its slots linked: not this one, whose value is on its way out)
+            int outer = s_storeSlot;
+            s_storeSlot = slot;
+            int r = val;
+            // (threads: a value LinkLock left out is linked to nothing, GroupLocks.cs)
+            if (ThreadMode() && t_linkOver != 0) { t_linkOver = 0; val = 0; }
+            if (val != 0)
+            {
+                // (the usual case: both are members of one arena already, which is not being destroyed or merged)
+                int ar = Mem.LoadI32(container) < -1 && Mem.LoadI32(val) < -1 ? PL(container, 16) : 0;
+                if (ar != 0 && ar == PL(val, 16) && Mem.LoadI64(ar + 12) == 0)
+                {
+                    OpStat(2);
+                    // (a node put into its parent's list: AddNode)
+                    if (slot != 0 || (Mem.LoadI32(val) != -3 && NodePathBreak() != 6) || !AddNode(val, container, ar)) LinkMembers(val, container, slot, ar, false);
+                }
+                // (a plain object over a linked reference of a member's own slot: a list's larger array over its array)
+                else if (t_prevBits == 1 && Mem.LoadI32(val) > 0 && ReplaceArray(val, container, slot)) { }
+                // (a plain object only the store's count refers to: a new object put into a member's list)
+                else if (can && Mem.LoadI32(val) == 1 && (JoinFresh(val, container, slot) || JoinPair(val, container, slot) || JoinOwned(val, container, slot, true))) { }
+                else { OpStat(3); ArenaLinkCore(val, container, slot); }
+            }
+            if (s_linkN != 0) ArenaLinkJoined();
+            s_storeSlot = outer;
+            if (s_killN != 0) DrainKills();
+            if (!ThreadMode()) RuntimeUnlock(); else if (mk >= 0) GroupUnlock(mk);
+            return r;
+        }
+
         /// <summary>ArenaLink where the compiler saw that only the storing code knows the container (a new object, not
         /// let out yet: FreshStores.cs): nothing can reach it, so the store closes no cycle and is a plain counted one.
         /// Unless the container is an arena's member already (it was linked while it was being made): then as any store.</summary>
@@ -4476,6 +4616,14 @@ namespace Il2Wasm.Runtime
             // (an object stored into its own slot closes a cycle, whoever knows the object)
             if (container == 0 || Mem.LoadI32(container) > 0 && val != container) { t_prevSlot = 0; return val; }
             return ArenaLink(val, container, slot);
+        }
+
+        /// <summary>ArenaLinkFresh of a local store (ArenaLinkLocal).</summary>
+        public static int ArenaLinkFreshLocal(int val, int container, int slot)
+        {
+            if (MemStatsOn()) { s_msVal = val; s_msCont = container; }
+            if (container == 0 || Mem.LoadI32(container) > 0 && val != container) { t_prevSlot = 0; return val; }
+            return ArenaLinkWith(val, container, slot, true);
         }
 
         /// <summary>ArenaLink where the storing code holds the container in a local variable that owns its reference
@@ -4495,6 +4643,13 @@ namespace Il2Wasm.Runtime
         {
             if (container == 0 || Mem.LoadI32(container) > 0) { Release(Borrow<object>(old)); return; }
             ArenaUnlink(old, container, slot);
+        }
+
+        /// <summary>ArenaUnlinkFresh of a local store (ArenaLinkLocal).</summary>
+        public static void ArenaUnlinkFreshLocal(int old, int container, int slot)
+        {
+            if (container == 0 || Mem.LoadI32(container) > 0) { Release(Borrow<object>(old)); return; }
+            ArenaUnlinkLocal(old, container, slot);
         }
 
         /// <summary>A plain object whose one count is the reference being linked (a new object stored into a member's
@@ -5476,6 +5631,13 @@ namespace Il2Wasm.Runtime
             if (t_backN != 0) AfterStore();
         }
 
+        /// <summary>ArenaUnlink of a local store (ArenaLinkLocal): the container's group is taken by no lock.</summary>
+        public static void ArenaUnlinkLocal(int old, int container, int slot)
+        {
+            ArenaUnlinkWith(old, container, slot, true);
+            if (t_backN != 0) AfterStore();
+        }
+
         static void ArenaUnlinkOld(int old, int container, int slot)
         {
             // what the slot held, by its bits before the store (ArenaLink noted them); -1: not known, by the counts
@@ -5489,6 +5651,112 @@ namespace Il2Wasm.Runtime
             if (ThreadMode() && PinnedPlain(container)) { Release(Borrow<object>(old)); return; }
             int mk = -1;
             if (!ThreadMode()) RuntimeLock();
+            else
+            {
+                // (the container's group: an old value of another is no inside reference, and is read nothing of)
+                if (t_regionC == container) RegionLock(container, old, false);
+                if (t_regionC != container || t_regionMk < 0) { mk = t_lkN; LockGroupOf(container, false); }
+            }
+            int co = Mem.LoadI32(old), cc = Mem.LoadI32(container);
+            if (bits == 2)
+            {
+                // (an up-reference: never counted)
+                OpStat(9);
+                if (co < -1 && cc < -1) { UpPath(container, old, -1); DrainKills(); }
+                if (!ThreadMode()) RuntimeUnlock(); else if (mk >= 0) GroupUnlock(mk);
+                return;
+            }
+            // an inside reference: both are members of one arena (they were linked when it was stored), the arena is
+            // not being destroyed (its members' inside references are cut first), and it was counted as one
+            bool inside;
+            // (threads: an old value of a group this thread does not hold is of another arena; nothing of it is read)
+            if (ThreadMode()) inside = co < -1 && cc < -1 && GroupHeld(old) && PL(old, 4) != 0;
+            else inside = co < -1 && cc < -1 && PL(old, 4) != 0;
+            if (inside)
+            {
+                int ar = PL(old, 16);
+                if (ar != PL(container, 16) || Mem.LoadI32(ar + 16) != 0) { ar = ArenaOf(old); inside = ar == ArenaOf(container); }
+                inside = inside && (Mem.LoadI32(ar + 12) & ArenaBusy) == 0;
+            }
+            if (inside)
+            {
+                OpStat(10);
+                int n = PL(old, 4) - 1;
+                PS(old, 4, n);
+                if (slot == 0 && PL(container, 28) > 0) PS(container, 28, PL(container, 28) - 1);
+                bool owned = PL(old, 20) == container && (PL(old, 24) & (Owned | MultMask)) == (Owned | MultOne);
+                bool ownerEdge = PL(old, 20) == container;
+                // (one destroyed here keeps its owner while it is: the up-references from it and from what it owns are
+                // taken off the u of the members above it as each goes, UpPath walking the owners. Let go first, they
+                // stayed on the container and its owners for good: a list's array that kept them refused its Handover
+                // when the list grew, and the items it still held stayed with it until the whole group went. In the
+                // scene tree of tools/frames.mjs, a subtree replaced under a node that later took more children: a
+                // third of the group.)
+                if (n != 0 || co != -2) OwnerLetGo(old, container);
+                // (a container replaced by another in the same slot, a list's array by a larger one: what it owned is
+                // the new one's from here on. Also when nothing is left that refers to the old one (n = 0, no item holds
+                // it): it is destroyed below, and without the handover each item it owned went to its waiting
+                // container, which can be below it: a node whose child refers back to it, owned by that child, the
+                // child by the node's own list, an ownership round no check at the drop could end, test 247)
+                if (owned && slot != 0) { Handover(old, Mem.LoadI32(slot), container); n = PL(old, 4); }
+                // (let go by its owner and by the code, kept by the holds of its own items alone: ShedHolds)
+                if (n > 0 && co == -2 && (PL(old, 24) & (Owned | Dying)) == 0) { ShedHolds(old); n = PL(old, 4); }
+                bool gone = false;
+                if (n == 0 && co == -2) ArenaDestroyFrom(old, 0);
+                else
+                {
+                    bool adopted = false;
+                    if (PL(old, 20) == 0) { Adopt(old); adopted = PL(old, 20) != 0; }
+                    if (!HoldSettled(old)) UpdateHold(old);
+                    // (left with what it owns alone, or under a top that a check failed for: the check at the drop)
+                    s_watch = container;
+                    if (s_failedTops != 0) OpStat(21);
+                    if (DropStats()) s_dsFromUnlink++;
+                    // (a top a check failed for is looked at again only where the look can succeed: when the number of
+                    // references from outside what it owns that were left reaches zero, NoteOutside; when it lost its
+                    // owner. Each look goes through all it owns: a sort over references to a large structure went
+                    // through it at each move)
+                    // (NoteOutside looks at the member's note before it walks to the top: most members have none. The
+                    // walk to the top here first, to see it was not far, was a million walks of six hops a parse)
+                    int back = s_failedTops != 0 && OutsideMarked(PLM(old)) ? NoteOutside(old, container, -1) : 0;
+                    bool died = back != 0 && Dropped(back);
+                    if (!died && back != old && (ownerEdge || (PLM(old) & 1) == 0) && DropCandidate(old)) died = Dropped(old);
+                    // (let go by its owner, it is now the property of another container that holds it, and that one
+                    // may be its own: an array it owns whose element refers back to it, `n.Raw[6] = n`, test 247.
+                    // The ownership has turned round, the array is the top, nothing's, with no reference from
+                    // outside, kept by what it owns alone: the check is the new top's. Without it the member
+                    // stayed until its group went. IL2WASM_NO_ADOPT_CHECK=1: not asked)
+                    if (!died && adopted && !NoAdoptCheck())
+                    {
+                        int t = Top(old);
+                        if (t != 0 && t != old && t != back && (PLM(t) & 1) == 0 && DropCandidate(t)) died = Dropped(t);
+                    }
+                    gone = died && s_watchHit != 0;
+                    s_watch = 0;
+                    if (!died && old != container && LeaveCandidate(old)) TryLeave(old);
+                }
+                if (s_killN != 0) DrainKills();
+                if (!gone && LeaveCandidate(container)) TryLeave(container);
+            }
+            if (!ThreadMode()) RuntimeUnlock(); else if (mk >= 0) GroupUnlock(mk);
+            if (!inside) Release(Borrow<object>(old));
+        }
+
+        // ArenaUnlinkOld's body, line for line, with the lines marked (local) added (LocalGroupChecks.cs).
+        static void ArenaUnlinkWith(int old, int container, int slot, bool local)
+        {
+            // what the slot held, by its bits before the store (ArenaLink noted them); -1: not known, by the counts
+            int bits = -1;
+            if (slot != 0 && t_prevSlot == slot) { bits = t_prevBits; t_prevSlot = 0; }
+            if (old == 0) return;
+            OpStat(7);
+            if (bits == 0) { OpStat(8); Release(Borrow<object>(old)); return; }
+            // (never linked: a plain counted reference, see ArenaLink)
+            if (!CanLink(old, container)) { OpStat(8); Release(Borrow<object>(old)); return; }
+            if (ThreadMode() && PinnedPlain(container)) { Release(Borrow<object>(old)); return; }
+            int mk = -1;
+            if (!ThreadMode()) RuntimeLock();
+            else if (local) mk = t_lkN; // (local)
             else
             {
                 // (the container's group: an old value of another is no inside reference, and is read nothing of)
@@ -7762,7 +8030,7 @@ namespace Il2Wasm.Runtime
         public static void InvalidCast(object o, string target)
         {
             // (the exception is made without passing a safe point: the code that failed keeps what it borrowed)
-            Rt.HoldEpoch(); var e = new InvalidCastException("Unable to cast object of type '" + Rt.TypeName(o) + "' to type '" + target + "'."); Rt.ReleaseEpoch();
+            Rt.HoldEpoch(); var e = new InvalidCastException("Unable to cast object of type '" + (Rt.TypeId(o) is int tid && tid != Mem.LoadI32(Rt.AddressOf(o) + 4) ? TypeInfo.FullName(tid) : Rt.TypeName(o)) + "' to type '" + target + "'."); // (a made object, its exact id not its header's: shift 4 piece C) Rt.ReleaseEpoch();
             throw e;
         }
         public static void ArgumentOutOfRange(string name)

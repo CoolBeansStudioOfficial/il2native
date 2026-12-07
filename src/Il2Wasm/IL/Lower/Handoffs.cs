@@ -69,7 +69,7 @@ sealed partial class FunctionLowering
         if (v.Kind != VK.Ref || HandoffAt(site) != HandoffOp.Put) return false;
         int old = E.AddLocal(ValType.I32);
         E.Get(addr);
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); }
+        Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v); }
         EmitPutStore(offset); E.Set(old);
         Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release);
         if (s_traceHandoff) System.Console.Error.WriteLine($"handoff: put in {_body.Method} at {site.Op} {site.X}");

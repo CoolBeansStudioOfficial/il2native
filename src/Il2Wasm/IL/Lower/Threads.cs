@@ -61,28 +61,36 @@ public sealed partial class IlCompiler
             // (a restart can find another feature left out: compiled again with that one on too)
             for (bool restart = false; ; restart = true)
             {
-                try
-                {
-                    if (!restart) return CompileCore(entry);
-                    var again = NewRestart(false);
-                    var bytes = again.Compile(entry);
-                    Diagnostics.AddRange(again.Diagnostics);
-                    FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
-                    return bytes;
-                }
-                catch (GenerationsSeen seen) when (!_keepGenerations)
-                {
-                    if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached, compiled again with it on");
-                    switch (seen.Message)
-                    {
-                        case Seen.Generations: Ir.Constants.Generations = true; break;
-                        case Seen.FirstChance: Ir.Constants.FirstChance = true; break;
-                        case Seen.Frames: Ir.Constants.Frames = true; break;
-                    }
-                }
+                var bytes = CompileOnce(entry, restart);
+                if (bytes != null) return bytes;
             }
         }
         finally { if (!_keepGenerations) { Ir.Constants.Generations = false; Ir.Constants.FirstChance = false; Ir.Constants.Frames = false; } }
+    }
+
+    /// <summary>One attempt of Compile's loop: the module, or null when a feature the build left out was reached (then turned on).</summary>
+    byte[]? CompileOnce(MethodDesc entry, bool restart)
+    {
+        try
+        {
+            if (!restart) return CompileCore(entry);
+            var again = NewRestart(false);
+            var bytes = again.Compile(entry);
+            Diagnostics.AddRange(again.Diagnostics);
+            FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
+            return bytes;
+        }
+        catch (GenerationsSeen seen) when (!_keepGenerations)
+        {
+            if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached, compiled again with it on");
+            switch (seen.Message)
+            {
+                case Seen.Generations: Ir.Constants.Generations = true; break;
+                case Seen.FirstChance: Ir.Constants.FirstChance = true; break;
+                case Seen.Frames: Ir.Constants.Frames = true; break;
+            }
+            return null;
+        }
     }
 
     /// <summary>Thrown out of a round's solve when a feature the build left out is reached (GC.GetGeneration and the births,
@@ -187,8 +195,6 @@ public sealed partial class IlCompiler
     void CheckThreadsSeen()
     {
         if (Solution != null && Solution.Threaded && !ThreadBuild) throw new ThreadsSeen();
-        // (piece counts' fact for IThreadFacts.CountWithoutLoop, read by the solve's other users through Memory/Threads.cs)
-        if (ThreadBuild && Solution != null) Il2Wasm.IL.Memory.ThreadEscape.CountWithoutLoopHook = CountWithoutLoopAt;
     }
 
     /// <summary>A runtime method of Il2Wasm.Runtime by its type and name.</summary>
@@ -1134,9 +1140,9 @@ public sealed partial class IlCompiler
     internal WasmFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new FuncType([ValType.I32], [ValType.I32]));
     internal WasmFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new FuncType([ValType.I32], []));
 
-    /// <summary>IThreadFacts.CountWithoutLoop (SHIFT-3.md 2.4.2; Memory/Threads.cs asks through ThreadEscape.CountWithoutLoopHook,
-    /// set after each round's solve): the value's exact types when the type sets know them, else its static type's cone,
-    /// hold no cycle-capable, part or part-list type.</summary>
+    /// <summary>Piece counts' fact (SHIFT-3.md 2.4.2), which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
+    /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
+    /// them, else its static type's cone, hold no cycle-capable, part or part-list type.</summary>
     internal bool CountWithoutLoopAt(MethodDesc m, Il2Wasm.IL.Ir.Node v)
     {
         // (an empty set is no evidence, t649's lesson: a shared canonical method's values have none; then the static type's cone)

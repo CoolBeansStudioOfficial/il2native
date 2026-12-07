@@ -123,8 +123,11 @@ sealed class NoGroups : IGroupFacts
 /// admits. A component is cycle-capable when it has two types or a self-loop. A slot is Inside when it can hold a type of
 /// the component of a cycle-capable type that has it. References inside structs (a struct field, a box, an array of
 /// structs) are no edges: such slots stay plain counted references, so a cycle through one is not collected.</summary>
-sealed class SimpleGroups : IGroupFacts
+sealed partial class SimpleGroups : IGroupFacts
 {
+    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47), as ProgramSolution's: a universal value may hold any reference. Never set without shift 4.</summary>
+    static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
+    static bool UniversalAnyReference(TypeDesc st) { bool any = false; UniversalStructNodeHook(st, ref any); return any; }
     readonly Dictionary<TypeDesc, int> _scc = new();
     readonly HashSet<FieldDesc> _insideFields = new();
     readonly List<TypeDesc> _cycleTypes = [];
@@ -201,7 +204,16 @@ sealed class SimpleGroups : IGroupFacts
         }
         // (a struct's references, each by its own key: what a struct slot can hold)
         // (by the declared types: a struct's fields are written through addresses the type sets do not place)
-        int[] LeafTargets(TypeDesc st) => Leaves(st).SelectMany(lf => Cone(lf.FieldType)).Distinct().OrderBy(i => i).ToArray();
+        // (shift 4 piece B's hook: a universal value may hold any reference)
+        int[] LeafTargets(TypeDesc st)
+        {
+            if (UniversalAnyReference(st)) return Cone(st.Context.GetWellKnownType(WellKnownType.Object));
+            var to = new SortedSet<int>();
+            foreach (var lf in Leaves(st)) foreach (int i in Cone(lf.FieldType)) to.Add(i);
+            var a = new int[to.Count];
+            to.CopyTo(a);
+            return a;
+        }
         // each node's slots: (the field, or null for an array's elements; the node indices it can hold)
         var slots = new List<(FieldDesc? Field, int[] To)>[nodes.Count];
         for (int i = 0; i < nodes.Count; i++)

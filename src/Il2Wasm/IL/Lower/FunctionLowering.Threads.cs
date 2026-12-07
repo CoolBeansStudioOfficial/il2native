@@ -32,7 +32,7 @@ sealed partial class FunctionLowering
     internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Wasm.Runtime"
         && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
 
-    bool Shares(Node v) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v)));
+    bool Shares(Node v, bool valueCount = false) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v, valueCount)));
 
     /// <summary>SHIFT-3.md 2.4 (design-lead-3's split): a Sendable value's counts, and the loads and stores of the slots of a
     /// Sendable container, are plain: no two threads ever hold a Sendable object (SPEC 4.5), and the put and the take that move
@@ -62,22 +62,38 @@ sealed partial class FunctionLowering
     /// <summary>The count of a value stored into a linked (cycle-capable), part or delegate slot: the plain one where the value's objects
     /// can be reached by no other thread, as every other store's. IL2WASM_NO_PLAIN_LINKED_STORES=1: always the atomic one.</summary>
     static readonly bool s_tracePlainCounts = System.Environment.GetEnvironmentVariable("IL2WASM_TRACE_PLAIN_COUNTS") == "1";
+    /// <summary>The value can only be an instance of an [ImmortalInstances] class (the plan's mark, Memory/ImmortalInstances.cs
+    /// ElideCounts, the same predicate): lowering emits no count of it at any site, the plan's Retain/Release nodes (Kind) and its
+    /// own implicit counts alike (a result, a phi's copy, a store's, a kept-alive argument, the unwind release).</summary>
+    bool CountElided(Node v) => !_own.Counts.IsEmpty && _own.Counts[v] == CountKind.Elided;
+    /// <summary>A retain of the value on the stack (left there): none when CountElided, so every implicit retain passes this gate.</summary>
+    void CountRetain(Node site, RcCategory category, Node v, bool store = false)
+    {
+        if (CountElided(v)) return;
+        Rc(site, category);
+        E.Call(store ? StoreRetainFn(v) : RetainFn(v));
+    }
     WasmFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
     WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
     WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
     WasmFunction CountFn(Node v, string what, bool retain)
     {
+        // (for the tests: a count of a value that can only be an immortal instance, which CountRetain and the plan should have left out;
+        // asked of the type sets here, not of the plan's mark, so a count path that misses the gate shows)
+        if (C.KeepEscape && C.Solution is { } isol && v.Kind == VK.Ref && isol.ExactTypes(_body.Method, v) is { } ets && ets.Any() && ets.All(isol.IsImmortalInstanceType))
+            isol.ThreadEscape.NoteImmortalCount(_body.Method);
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
-        if (InPartProtocol || !Shares(v)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); return retain ? C.RetainPlain : C.ReleasePlain; }
+        // (the count of the value itself: an immortal instance's is no reason to share, Memory/Threads.cs ImmortalInstanceToken)
+        if (InPartProtocol || !Shares(v, valueCount: true)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); NotePlainCount(); return retain ? C.RetainPlain : C.ReleasePlain; }
         // (an object no type of which can be a group's member or a part: one atomic add or sub, no loop, SHIFT-3.md 2.4.2)
         if (CountWithoutLoop(v)) return retain ? C.RetainAdd : C.ReleaseSub;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
     /// <summary>The objects a shared count at this site can be of are never a cycle group's member, a part or a part list
-    /// (SHIFT-3.md 2.4.2, IThreadFacts.CountWithoutLoop until piece handoff provides it): their count word is only ever a
+    /// (SHIFT-3.md 2.4.2, asked of the round's compiler, C.CountWithoutLoopAt): their count word is only ever a
     /// positive count, 0 (being destroyed by the thread that took the last reference) or -1 (immortal), so the count is one
     /// atomic add or sub after a read of the word (rt.retain_add, rt.release_sub, Threads.cs). The value's exact types when
     /// the type sets know them, else every cycle-capable and part type its static type admits. IL2WASM_NO_LOOPFREE_COUNTS=1:
@@ -90,9 +106,15 @@ sealed partial class FunctionLowering
     static readonly bool s_noLoopFree = System.Environment.GetEnvironmentVariable("IL2WASM_NO_LOOPFREE_COUNTS") == "1";
 
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
-    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? NotedPlainRelease() : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
-    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? C.ReleasePlain : C.Rt.Release;
+    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
+    WasmFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
+    /// <summary>For the tests (KeepEscape): a field's slot reached on the shared or the plain path (Memory/Threads.cs FieldSlotShared).</summary>
+    bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NoteFieldSlot(f, shared); return shared; }
+
+    /// <summary>The method has a plain count, for the tests (KeepEscape: ThreadEscape.PlainCountIn, "// atomic-counts:").</summary>
+    void NotePlainCount() { if (C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NotePlainCount(_body.Method); }
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
     /// object's field or element another thread may reach, a static a worker touches, or a place known only by its
@@ -103,7 +125,8 @@ sealed partial class FunctionLowering
         if (LateMethod) return true;
         switch (site.Op)
         {
-            case Opc.LdFld: case Opc.StFld: case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
+            case Opc.LdFld: case Opc.StFld: return NoteFieldSlot(site.X as FieldDesc, Place(site.A[0]));
+            case Opc.LdElem: case Opc.StElem: return Place(site.A[0]);
             case Opc.LdSFld: case Opc.StSFld: return site.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LdInd: case Opc.StInd: case Opc.LdObj: return AddressShared(site.A[0]);
             default: return true;
@@ -137,7 +160,7 @@ sealed partial class FunctionLowering
         if (LateMethod) return true;
         switch (a.Op)
         {
-            case Opc.LdFldA: return a.A.Length == 0 || Place(a.A[0]);
+            case Opc.LdFldA: return NoteFieldSlot(a.X as FieldDesc, a.A.Length == 0 || Place(a.A[0]));
             case Opc.LdElemA: return Shares(a.A[0]);
             case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LocA: return false;
@@ -174,7 +197,7 @@ sealed partial class FunctionLowering
             return;
         }
         if (n.Volatile && IlCompiler.ThreadBuild) VolatileLoad(t, offset); else Load(t, offset);
-        if (n.Kind == VK.Ref && LoadRetains(n)) { Rc(n, LoadCategory(n)); E.Call(RetainFn(n)); }
+        if (n.Kind == VK.Ref && LoadRetains(n)) { CountRetain(n, LoadCategory(n), n); }
     }
 
     /// <summary>A volatile. load in the threaded build (.NET's acquire; seq_cst here, which is stronger and allowed): a
@@ -209,7 +232,7 @@ sealed partial class FunctionLowering
         if (s_traceLoads) System.Console.Error.WriteLine("threads: locked store in " + _body.Method + " at " + site.Op + " " + site.X + " (container " + (site.A.Length > 0 ? site.A[0].Op + " " + site.A[0].Type : "-") + ")");
         int old = E.AddLocal(ValType.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
-        Get(v); if (!moved) { Rc(site, RcCategory.StoreRetain); E.Call(RetainFn(v)); }
+        Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v); }
         E.Call(C.StoreRefFn); E.Set(old);
         Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release);
         return true;

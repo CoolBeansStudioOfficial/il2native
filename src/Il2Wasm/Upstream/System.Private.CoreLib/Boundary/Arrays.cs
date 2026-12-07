@@ -6,12 +6,21 @@ namespace Il2Wasm.Runtime
     /// <summary>What the compiler knows of an array at run time (from its type id), for Array's runtime half.</summary>
     internal static unsafe class Il2WasmArrays
     {
+        /// <summary>The array's layout code (Lower/MdArrays.cs ArrayLayoutCode): 1 for a vector (T[]), 2 rank + 1 for any other array.</summary>
         [Intrinsic] internal static extern int RankOf(Array a);
+        /// <summary>The array's rank (a T[*] is 1, not a vector).</summary>
+        internal static int Rank(Array a) { int code = RankOf(a); return code == 1 ? 1 : code >> 1; }
+        /// <summary>Whether the array is a vector (T[]): no lengths, lower bounds or exact id word before its elements.</summary>
+        internal static bool IsVector(Array a) => RankOf(a) == 1;
         [Intrinsic] internal static extern int ElementSize(Array a);
         [Intrinsic] internal static extern bool HasCountedElements(Array a);
         /// <summary>Copies elements of arrays of one element type, counting references (overlap allowed).</summary>
         [Intrinsic] internal static extern void CopyElements(Array src, int si, Array dst, int di, int length, int size);
         [Intrinsic] internal static extern void ClearElements(Array a, int index, int length, int size);
+        /// <summary>Stores the struct at `src` (its bytes, the element type's) into the element at `addr` when the array's elements are
+        /// slots a cycle can close through (a groups build, Lower/Groups.cs CopyAssignFn): each reference counted, linked as the store it is
+        /// and the old one unlinked (MEMORY-IR 5.3), then the other bytes. False, nothing done, for any other array: a plain copy is right.</summary>
+        [Intrinsic] internal static extern bool AssignElement(Array a, int addr, int src);
         /// <summary>Tells the compiler that elements are read as objects: every array's element type is boxed somewhere.</summary>
         [Intrinsic] internal static extern void BoxesElements();
 
@@ -24,12 +33,49 @@ namespace Il2Wasm.Runtime
             return true;
         }
 
-        /// <summary>The address of element 0.</summary>
+        /// <summary>The address of element 0: 16 in a vector, (20 + 8 rank) rounded up to 8 in any other array (lengths, lower bounds
+        /// and the exact id before it), which is (16 + 4 code) rounded up to 8 for both.</summary>
         internal static int Data(Array a)
         {
-            int rank = RankOf(a);
-            return Rt.AddressOf(a) + (rank == 1 ? 16 : (16 + 4 * rank + 7) / 8 * 8);
+            int code = RankOf(a);
+            return Rt.AddressOf(a) + (code == 1 ? 16 : (16 + 4 * code + 7) / 8 * 8);
         }
+
+        /// <summary>A dimension's length; IndexOutOfRangeException for a dimension the array does not have (.NET's GetLength).</summary>
+        internal static int LengthOf(Array a, int dimension)
+        {
+            int code = RankOf(a);
+            if (code == 1) { if (dimension != 0) NoDimension(); return a.Length; }
+            if ((uint)dimension >= (uint)(code >> 1)) NoDimension();
+            return Mem.LoadI32(Rt.AddressOf(a) + 16 + 4 * dimension);
+        }
+
+        /// <summary>A dimension's lower bound (0 in a vector); IndexOutOfRangeException for a dimension the array does not have.</summary>
+        internal static int LowerBoundOf(Array a, int dimension)
+        {
+            int code = RankOf(a);
+            if (code == 1) { if (dimension != 0) NoDimension(); return 0; }
+            int rank = code >> 1;
+            if ((uint)dimension >= (uint)rank) NoDimension();
+            return Mem.LoadI32(Rt.AddressOf(a) + 16 + 4 * rank + 4 * dimension);
+        }
+
+        /// <summary>CoreCLR's error for an element Array.Copy cannot store (its cast helper's message, both types by their exact names).</summary>
+        internal static InvalidCastException ElementCast(object o, int to)
+        {
+            ThrowHelpers.InvalidCast(o, TypeInfo.FullName(to)); // (the cast helpers' error, which names a made object by its exact type)
+            return null!;
+        }
+
+        /// <summary>ArgumentOutOfRangeException.ThrowIfLessThan's error for an index below an array's lower bound (one helper for both indices).</summary>
+        internal static void BelowBound(int value, int lowerBound, string name)
+            => throw new ArgumentOutOfRangeException(name, value, SR.Format(SR.ArgumentOutOfRange_Generic_MustBeGreaterOrEqual, name, value, lowerBound));
+
+        static void NoDimension() => throw new IndexOutOfRangeException(SR.IndexOutOfRange_ArrayRankIndex);
+
+        /// <summary>CoreCLR's TypeLoadException for an array type of a rank above 32 (the element's name with the rank's commas).</summary>
+        internal static Exception RankTooLarge(Type element, int rank)
+            => new TypeLoadException(SR.Format(SR.ClassLoad_RankTooLarge, element.FullName + "[" + new string(',', rank - 1) + "]", element.Assembly.FullName));
 
         /// <summary>A primitive's element kind (CorElementType), an enum's its underlying type's; 0 for other types.</summary>
         internal static int PrimitiveKind(int id)
@@ -99,6 +145,8 @@ namespace Il2Wasm.Runtime
                 if (info == 0) throw TypeInfo.NotYet("storing into an array of nullables");
                 int t = TypeInfo.GenericArgs(e) is int ga && Mem.LoadI32(ga) > 0 ? Mem.LoadI32(ga + 4) : throw TypeInfo.NotYet("storing into an array of nullables");
                 if (value != null && Rt.TypeId(value) != t) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement);
+                // (into slots a cycle can close through: the element's new bytes made aside, then stored as one linked struct store)
+                if (counted && LinkedStore(a, addr, size, value, info, t)) return;
                 // (the new contents are counted first: the value may be what the element holds)
                 if (value != null && counted) Rt.RetainContents(value);
                 if (counted) DropElement(e, addr, size);
@@ -108,11 +156,33 @@ namespace Il2Wasm.Runtime
                 Mem.StoreU8(addr + (info & 0xFFFF), 1);
                 return;
             }
-            if (value == null) { if (counted) DropElement(e, addr, size); new Span<byte>((void*)addr, size).Clear(); return; }
+            if (value == null)
+            {
+                if (counted && LinkedStore(a, addr, size, null, 0, 0)) return;
+                if (counted) DropElement(e, addr, size);
+                new Span<byte>((void*)addr, size).Clear();
+                return;
+            }
             int v = Rt.TypeId(value);
             if (v != e && ((TypeInfo.Flags(e) & 2) != 0 || PrimitiveKind(v) == 0 || PrimitiveKind(v) != PrimitiveKind(e))) throw new InvalidCastException(SR.InvalidCast_StoreArrayElement); // (an enum element takes only a value of its own type)
+            // (into slots a cycle can close through: the box's bytes stored as one linked struct store, AssignElement)
+            if (counted && AssignElement(a, addr, Rt.AddressOf(value) + TypeInfo.BoxOffset(v))) return;
             if (counted) { Rt.RetainContents(value); DropElement(e, addr, size); }
             Mem.Copy(addr, Rt.AddressOf(value) + TypeInfo.BoxOffset(v), size);
+        }
+
+        /// <summary>SetBoxed's store of a null or of a Nullable's value (`info`, `t`: NullableInfo and the T of a value) into an element whose
+        /// references a cycle can close through: the element's new bytes made in a buffer, then AssignElement. False: not such an array.</summary>
+        static bool LinkedStore(Array a, int addr, int size, object? value, int info, int t)
+        {
+            byte* tmp = stackalloc byte[size];
+            new Span<byte>(tmp, size).Clear();
+            if (value != null)
+            {
+                Mem.Copy((int)tmp + (info >>> 16), Rt.AddressOf(value) + TypeInfo.BoxOffset(t), TypeInfo.Size(t));
+                Mem.StoreU8((int)tmp + (info & 0xFFFF), 1);
+            }
+            return AssignElement(a, addr, (int)tmp);
         }
 
         /// <summary>Lets go of what a struct element holds: a box of its bytes, which releases its references when it dies.</summary>

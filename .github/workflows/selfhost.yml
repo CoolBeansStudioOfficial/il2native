@@ -1,15 +1,18 @@
-# Self-hosting (SPEC 10, 13; docs/SELFHOST-IL.md): il2wasm compiles itself to WebAssembly, and the self-hosted module
-# compiles the sample programs to the same bytes as the .NET build (tools/selfhost-il.mjs). A heavy job: about 8.5 GB
-# of the compiler's heap and several times the desk's 7 minutes on a 4-core runner. Runs on push to main (a newer push
-# cancels it) and by hand on a branch: gh workflow run selfhost.yml --ref work/<task> [-f env="IL2WASM_IL_THREADS_TRACE=1 ..."]
-# [-f heap=0x380000000] [-f compile_only=true]. The compile's full output is the artifact selfhost-compile (for traces,
+# Self-hosting (SPEC 10, 13; docs/SELFHOST-IL.md): il2wasm compiles itself to WebAssembly, the self-hosted module
+# compiles the sample programs to the same bytes as the .NET build, and the compile time and peak memory are measured
+# against NativeAOT-LLVM's WebAssembly build of il2wasm in the same Node (proof 3; tools/selfhost-naot.mjs).
+# Linux, 4 cores and 16 GB: the self-compile fits (docs/design/SHIFT-5.md 1.1 has the numbers of a container of that
+# shape). Every step has its own time limit, so a regression fails in minutes instead of running for hours. Runs on a
+# push to main that changes the compiler (a newer push cancels an older run: the latest main is the one to measure) and
+# by hand on a branch: gh workflow run selfhost.yml --ref work/<task> [-f env="IL2WASM_IL_THREADS_TRACE=1 ..."]
+# [-f heap=0x380000000] [-f compile_only=true]. The compile's full output is the artifact selfhost (selfbuild.txt: traces,
 # phases and the "N of M constructed types shared" line, which need more memory than a cloud container has).
 name: selfhost
 
 on:
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '**/*.md', 'tests/**']
+    paths: ['src/**', 'tools/selfhost-*/**', 'tools/selfhost-*.mjs', 'tools/peak-rss.sh', 'host/**', '.github/workflows/selfhost.yml']
   workflow_dispatch:
     inputs:
       env:
@@ -17,7 +20,7 @@ on:
         default: ''
       heap:
         description: DOTNET_GCHeapHardLimit for the self-compile (the runner has 16 GB)
-        default: '0x300000000'
+        default: '0x320000000'
       compile_only:
         description: stop after the self-compile (skip the samples)
         type: boolean
@@ -25,41 +28,52 @@ on:
 
 concurrency:
   group: selfhost-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   selfhost:
-    runs-on: windows-latest
-    timeout-minutes: 180
-    env:
-      MSYS_NO_PATHCONV: '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - name: Build Roslyn as a program (the samples' C# compiler)
-        run: dotnet build -c Release tools/selfhost-il/Csc
+        run: dotnet build -c Release tools/selfhost-il/Csc --nologo -v q
       - name: il2wasm compiles itself
-        shell: bash
+        timeout-minutes: 45
         env:
-          DOTNET_GCHeapHardLimit: ${{ inputs.heap || '0x300000000' }}
+          DOTNET_GCHeapHardLimit: ${{ inputs.heap || '0x320000000' }}
           EXTRA: ${{ inputs.env }}
+          IL2WASM_MEM_TRACE: '1'
+          IL2WASM_GROUPS_TRACE: '1'
         run: |
           for kv in $EXTRA; do export "$kv"; done
-          start=$(date +%s)
-          set -o pipefail
-          dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
-            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework 2>&1 | tee "$RUNNER_TEMP/compile.txt"
-          echo "built in $(( $(date +%s) - start )) s, $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: selfhost-compile
-          path: ${{ runner.temp }}/compile.txt
-      - name: The self-hosted compiler against the .NET build
+          set +e
+          bash tools/peak-rss.sh dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
+            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework > "$RUNNER_TEMP/selfbuild.txt" 2>&1
+          code=$?
+          { echo "self-compile: exit $code, $(grep '^\[peak-rss\]' "$RUNNER_TEMP/selfbuild.txt"), $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm" 2>/dev/null) bytes"
+            echo '```'; grep -E '^(groups|mem):' "$RUNNER_TEMP/selfbuild.txt" | head -40; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - name: Emscripten SDK 3.1.56 (NativeAOT-LLVM links with it)
         if: ${{ !inputs.compile_only }}
-        shell: bash
+        uses: actions/cache@v4
+        id: emsdk-cache
+        with:
+          path: ${{ runner.temp }}/emsdk
+          key: emsdk-3.1.56-${{ runner.os }}
+      - name: Install the Emscripten SDK
+        if: ${{ !inputs.compile_only && steps.emsdk-cache.outputs.cache-hit != 'true' }}
         run: |
-          node tools/selfhost-il.mjs --il2wasm "$RUNNER_TEMP/il2wasm.self.wasm" --times \
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          cd "$RUNNER_TEMP/emsdk" && ./emsdk install 3.1.56 && ./emsdk activate 3.1.56
+      - name: The self-hosted compiler against NativeAOT-LLVM's build and the .NET build
+        if: ${{ !inputs.compile_only }}
+        timeout-minutes: 20
+        run: |
+          export EMSDK="$RUNNER_TEMP/emsdk"
+          set +e
+          node tools/selfhost-naot.mjs --self "$RUNNER_TEMP/il2wasm.self.wasm" --json "$RUNNER_TEMP/selfhost.json" \
             tools/selfhost-il/Samples/hello.cs tools/selfhost-il/Samples/mix.cs 2>&1 | tee "$RUNNER_TEMP/selfhost.txt"
           code=${PIPESTATUS[0]}
           { echo '```'; cat "$RUNNER_TEMP/selfhost.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -68,4 +82,7 @@ jobs:
         if: always()
         with:
           name: selfhost
-          path: ${{ runner.temp }}/selfhost.txt
+          path: |
+            ${{ runner.temp }}/selfbuild.txt
+            ${{ runner.temp }}/selfhost.txt
+            ${{ runner.temp }}/selfhost.json

@@ -15,6 +15,10 @@ namespace Il2Wasm.IL.Reach;
 /// import, as before, and one round). Each import also records this round's facts for the next.</summary>
 public sealed class ProgramFacts : ISccpOracle
 {
+    /// <summary>In the engine (RoundFacts.EngineMode): this thread's last first import and its constant propagation, so that
+    /// MethodSource finds the executable calls of a final body that is the first without solving it again.</summary>
+    [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
+    internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2WASM_NO_SCCP") == "1";
     public readonly Substitutions Substitutions = new();
     public readonly PureCalls Pure;
@@ -95,24 +99,26 @@ public sealed class ProgramFacts : ISccpOracle
         var body = Imported(m, il);
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
-        if (log != null) Previous!.Log = log;
+        if (log != null) Previous!.SetLog(log);
         try { if (!Off && !NoIdioms) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
-        finally { if (log != null) Previous!.Log = null; }
+        finally { if (log != null) Previous!.SetLog(null); }
         if (Off) { summary = Il2Wasm.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
-        if (log != null) Previous!.Log = log;
+        if (log != null) Previous!.SetLog(log);
         Sccp s;
         try { s = Sccp.Solve(body, this); }
-        finally { if (log != null) Previous!.Log = null; }
+        finally { if (log != null) Previous!.SetLog(null); }
+        if (Previous is { EngineMode: true }) t_firstSolve = (body, s);
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
         var final = body;
-        if (facts != null)
+        // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
+        if (facts is { IsEmpty: false })
         {
             final = Imported(m, il, facts);
-            if (log != null) Previous!.Log = log;
+            if (log != null) Previous!.SetLog(log);
             try { if (!NoIdioms) Il2Wasm.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
-            finally { if (log != null) Previous!.Log = null; }
+            finally { if (log != null) Previous!.SetLog(null); }
         }
         summary.AddEdges(final, host);
         if (log != null) Cache!.Put(m, log, facts, summary);
@@ -235,6 +241,8 @@ public sealed class ProgramFacts : ISccpOracle
     /// arguments and value are the call's. Off by default (IL2WASM_NATIVE_FACTS=1 to use them: they pay only with more
     /// rounds than the default six, docs/SIZE-HELLO.md 7.7).</summary>
     public Func<MethodDesc, MethodDesc?>? Native;
+    /// <summary>Native facts are on in the dataflow engine (SHIFT-6.md 4.4) unless IL2WASM_NO_NATIVE_FACTS=1.</summary>
+    internal static readonly bool NoNativeFactsAtAll = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1";
     static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2WASM_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2WASM_NATIVE_FACTS") != "1";
 
     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
@@ -310,7 +318,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         if ((CallKind)call.Sub == CallKind.Direct)
         {
-            if (Previous != null && Opaque(m) && !s_noNativeFacts && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
+            if (Previous != null && Opaque(m) && (!s_noNativeFacts || Previous.EngineMode) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
         }
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
@@ -321,7 +329,7 @@ public sealed class ProgramFacts : ISccpOracle
         {
             // (the live view: the exact type's implementation counts once the slot's dispatch has found it, so that a receiver
             // that later loses its exact type reads the same implementations plus more: the value only descends)
-            if (Previous is { Optimistic: true } && Array.IndexOf(Previous.Impls(m)!, one) < 0) return Val.Top;
+            if (Previous is { Optimistic: true } && !Previous.Implements(m, one)) return Val.Top;
             return ValueOf(one, args);
         }
         // otherwise every implementation over the types the round before constructed, with the same value
@@ -371,7 +379,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// rule the type flow names it by, which makes it a type the program can ask for): that type's Type object, as the runtime's
     /// lookup (TypeInfo.GetTypeByName) would give it; the call has no other effect when it finds the type, so it goes, and with it
     /// the runtime's parser when no other call needs it. Not for a name ignoring case (two types may differ only in case: the
-    /// runtime's table picks), nor for a by-ref or pointer type (no type object of its own here) or a generic instance (whose reflection data only the runtime's call makes), nor a name it finds nothing for
+    /// runtime's table picks), nor for a by-ref or pointer type (no type object of its own here), an array that is not a vector or a generic instance (whose reflection data only the runtime's call makes), nor a name it finds nothing for
     /// (null or a TypeLoadException: the runtime's call).</summary>
     static Val? GetTypeOfConstantName(MethodDesc m, Val[] args)
     {
@@ -388,6 +396,9 @@ public sealed class ProgramFacts : ISccpOracle
         // whose type object has no reflection data of its own here (its name, its arguments); the runtime's call makes it whole)
         static bool ContainsByRefOrPointer(TypeDesc t)
         {
+            // (an array that is not a vector too: its Type object is the one the runtime's array tables give (TypeInfo.MdArrays, a made array's),
+            // which a type the code only names is not: Type.GetType("Pear[,]") must be typeof(Pear).MakeArrayType(2))
+            if (t is Internal.TypeSystem.ArrayType { IsSzArray: false }) return true;
             if (t is Internal.TypeSystem.ParameterizedType p) return p.IsByRef || p.IsPointer || ContainsByRefOrPointer(p.ParameterType);
             return t.HasInstantiation;
         }
@@ -431,7 +442,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (Previous != null && PreinitStatic != null && !NoPreinitFacts && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
         {
             var pv = PreinitStatic(f);
-            Previous.Log?.Add(('p', f, 0, pv?.ToString() ?? "-"));
+            Previous.LogRead('p', f, 0, pv?.ToString() ?? "-");
             if (pv is { } known && !Previous.Written(f)) return known;
         }
         // an unwritten static: its default (a field with data in the image, or a literal, is not one)

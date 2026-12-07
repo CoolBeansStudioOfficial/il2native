@@ -36,9 +36,6 @@ public interface IThreadFacts
     HandoffOp HandoffAt(MethodDesc m, Node site);
     /// <summary>The clearing store of a take (HandoffAt == Take), which lowering drops: the exchange leaves null.</summary>
     Node? TakeClear(MethodDesc m, Node take);
-    /// <summary>SHIFT-3.md 2.4.2: the value's objects are never a part, an arena member or of a group-local type (piece counts' fact,
-    /// through <see cref="ThreadEscape.CountWithoutLoopHook"/>).</summary>
-    bool CountWithoutLoop(MethodDesc m, Node v);
     /// <summary>SHIFT-3.md 2.4.1: the lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
     bool MonitorLocal(MethodDesc m, Node lockArg);
     /// <summary>The node's site tokens (null: Top), for monitor's rule.</summary>
@@ -60,7 +57,10 @@ public interface IThreadFacts
 /// Threads.Run (the worker's start) by the reach phase's call graph (direct calls, a slot call's implementations over
 /// the constructed types its receiver admits, every delegate's method at a delegate invoke or calli, every static
 /// constructor a use may start, every finalizer: they run inline on whichever thread lets go). The thread pool's queues
-/// are such statics, so Task.Run, ThreadPool.QueueUserWorkItem and timers publish what they enqueue by the same rule;</item>
+/// are such statics, so Task.Run, ThreadPool.QueueUserWorkItem and timers publish what they enqueue by the same rule.
+/// The core methods lowering calls by itself (Memory/LoweringCalls.cs) are reached too, though no summary names their calls:
+/// Type.FromId from each method with a typeof, ldtoken or Object.GetType (and from an indirect call, which may run an attribute's
+/// factory), the rest as roots, since any thread may run the code that makes them;</item>
 /// <item>the closure: a shared type's instance fields' type sets (an array's elements', a struct field's own fields',
 /// a delegate's targets as its construction sites made them; a set the type sets do not know is the cone of the
 /// field's declared type over the constructed types).</item>
@@ -90,10 +90,19 @@ public sealed class ThreadEscape : IThreadFacts
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _emptyArrayStatic = new();
     readonly Dictionary<MethodDesc, MethodDesc?> _parent = new();
     static readonly string? s_why = Environment.GetEnvironmentVariable("IL2WASM_IL_THREADS_WHY") is { Length: > 0 } y ? y : null;
+    /// <summary>Object.GetType, whose call lowering makes a call of Type.FromId.</summary>
+    static bool IsGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic && m.OwningType.IsObject;
     readonly Dictionary<TypeDesc, string> _why = new();
     readonly ProgramSolution _sol;
     readonly TypeDesc[] _constructed;
     public int WorkerMethods { get; private set; }
+    HashSet<MethodDesc>? _workerMethods;
+    /// <summary>A worker may run the method: it is in the closure from the worker's roots (for the tests, "// worker-runs:").
+    /// False when the analysis did not run (no threads, or every object shared).</summary>
+    public bool WorkerRuns(MethodDesc m) => _workerMethods != null && _workerMethods.Contains(m);
+    /// <summary>The methods whose lowering asked for a late-imported method, as the analysis has them (IReachHost.SeedNeeds; null:
+    /// not a late seed, or asked for by code no method's lowering made), for the tests ("// late-requesters:").</summary>
+    public IReadOnlyList<MethodDesc>? Requesters(MethodDesc m) => _sol.SeedNeeds is { } sn && sn.TryGetValue(m, out var r) ? r : null;
     /// <summary>The allocation-site tokens that may be reached by two threads (ProgramSolution.SolveSiteTokens), once the closure over
     /// them is done; null: the answer is by type.</summary>
     HashSet<int>? _sharedTokens;
@@ -117,6 +126,8 @@ public sealed class ThreadEscape : IThreadFacts
         // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
         if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
         if (declared == null) return true;
+        // (shift 4 piece B: __UniversalCanon stands for any value type, Nullable included, and holds what its descriptor says: any object)
+        if (Kinds.IsUniversal(declared)) return true;
         if (declared.IsValueType && !declared.IsNullable) return false;
         foreach (var t in _shared) if (t.CanCastTo(declared)) return true;
         return false;
@@ -130,7 +141,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
     static readonly string? s_expLocalIn = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_LOCAL_IN") is { Length: > 0 } x ? x : null;
-    public bool MayShareNode(MethodDesc m, Node v)
+    public bool MayShareNode(MethodDesc m, Node v, bool valueCount = false)
     {
         if (!_sol.Threaded || s_nothing) return false;
         if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
@@ -138,12 +149,16 @@ public sealed class ThreadEscape : IThreadFacts
         if (v.Op == Opc.LdNull) return false;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids && !ids.IsEmpty)
         {
-            bool r = AnyShared(ids, v.Type, counts: true);
+            bool r = AnyShared(ids, v.Type, counts: true, instances: valueCount);
             if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: {(r ? "shared" : "local")} by tokens " + string.Join(", ", ids.Items.ToArray().Select(TokName)));
             return r;
         }
         if (s_nodeWhy != null && m.ToString()!.Contains(s_nodeWhy)) Console.Error.WriteLine($"threads: node v{v.Id} {v.Op} in {m}: by types");
-        return MayShare(NodeTypes(m, v), Declared(v.Type));
+        // (an immortal-instance class's objects are no reason to share-count the value, as their tokens are not; asked as a container they
+        // are: ImmortalInstanceToken)
+        var exact = NodeTypes(m, v);
+        if (valueCount && exact != null && ImmortalInstances.ThreadsOn) exact = exact.Where(t => !_sol.IsImmortalInstanceType(t)).ToList();
+        return MayShare(exact, Declared(v.Type));
     }
     /// <summary>The exact types of a node for the type-level answer. An empty set (no token, no type) for a reference that code computes
     /// says the solve saw no value reach it: a method only reflection or a dispatch the solve cannot follow calls (t649: Ask&lt;T&gt;.Query on
@@ -168,14 +183,21 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>Some token of the set may be reached by two threads (of those the declared type admits). With counts (MayShareNode: the
     /// count choice, and Place for a reference container), a literal string's token is skipped: <see cref="ImmortalToken"/>.</summary>
-    bool AnyShared(IdSet ids, TypeDesc? declared, bool counts = false)
+    bool AnyShared(IdSet ids, TypeDesc? declared, bool counts = false, bool instances = true)
     {
         declared = Declared(declared);
         foreach (int i in ids.Items)
             // (a literal's count word is -1 and the plain paths leave a word <= -1 alone: its plain count is a race-free no-op)
-            if (_sharedTokens!.Contains(i) && !(counts && ImmortalToken(i)) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
+            if (_sharedTokens!.Contains(i) && !(counts && (ImmortalToken(i) || instances && ImmortalInstanceToken(i))) && (declared == null || _sol.TokenType(i).CanCastTo(declared))) return true;
         return false;
     }
+
+    /// <summary>A token of an immortal-instance class (Memory/ImmortalInstances.cs: every instance's count is -1, as a literal's): its plain
+    /// count is a race-free no-op on any thread, so it is no reason to share-count. Only where the question is the count of the value itself:
+    /// unlike a string, the object has reference slots other threads write (RuntimeType's caches), so where it is asked as a container
+    /// (lowering's Place: the locked load and store of its fields, an address of one) it is what its tokens say. IL2WASM_NO_IMMORTAL_THREADS=1:
+    /// none.</summary>
+    bool ImmortalInstanceToken(int t) => ImmortalInstances.ThreadsOn && _sol.IsImmortalInstanceType(_sol.TokenType(t));
 
     static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2WASM_NO_IMMORTAL_LITERALS") == "1";
     HashSet<int>? _immortal;
@@ -310,6 +332,22 @@ public sealed class ThreadEscape : IThreadFacts
         // (a delegate made by reflection calls a method no construction site names: any delegate may call anything)
         if (methods.Any(m => m.GetName() is "CreateDelegate" or "CreateDelegateInternal" && m.OwningType is MetadataType dt && dt.GetNamespace() is "System" or "System.Reflection"))
         { Trace("delegates made by reflection: every object may be shared"); return false; }
+        // (the core methods lowering calls by itself, Memory/LoweringCalls.cs: no summary names those calls, so the closure below would
+        // not reach them from the code that makes them; any thread may run that code: a worker's roots, as the finalizers)
+        // Type.FromId has known requesters, so it gets edges instead: a typeof or ldtoken (Summary.TypeObjects; a shared generic's typeof of a
+        // type argument is one too, CanonicalLookups) and Object.GetType (Runtime2) lower to its call; an attribute's factory makes the
+        // Type values of its arguments with it (Assemblies.AttributeValue), and Meta runs the factories through the table: an indirect call's.
+        // IL2WASM_NO_LOWERING_ROOTS=1: none of this, as before (LoweringCalls.Off)
+        var lowering = LoweringCalls.Off ? [] : methods.Where(LoweringCalls.Contains).ToList();
+        var fromId = lowering.FirstOrDefault(m => m.GetName() == "FromId" && m.OwningType is MetadataType ft && ft.GetName() == "Type" && ft.GetNamespace() == "System");
+        if (fromId != null)
+        {
+            lowering.Remove(fromId);
+            foreach (var m in methods)
+                if (_sol.Summary(m) is { } s && (s.TypeObjects.Count > 0 || s.Calls.Any(IsGetType) || s.Intrinsics.Any(IsGetType)))
+                { if (!calledBy.TryGetValue(m, out var l)) calledBy[m] = l = []; l.Add(fromId); }
+        }
+        Trace($"lowering's calls: {lowering.Count} roots{(fromId != null ? ", and Type.FromId by its requesters" : "")}");
         var thread = run.Context.SystemModule.GetType("System.Threading"u8, "Thread"u8, throwIfNotFound: false);
         var takes = new List<TypeDesc>();
         foreach (var m in methods)
@@ -334,6 +372,7 @@ public sealed class ThreadEscape : IThreadFacts
             Add(run);
             foreach (var f in finalizers) Add(f);
             foreach (var lm in anywhere) Add(lm);
+            foreach (var lm in lowering) Add(lm);
             bool pointersSeen = false;
             var invoked = new HashSet<TypeDesc>();
             while (q.Count > 0)
@@ -347,7 +386,7 @@ public sealed class ThreadEscape : IThreadFacts
                 // (a delegate's Invoke: the methods of the delegates a worker can reach of a type that converts to it,
                 // variance included)
                 foreach (var dt in s.DelegateInvokes) invoked.Add(dt);
-                if (s.CallsIndirect && !pointersSeen) { pointersSeen = true; foreach (var fp in functionPointers) Add(fp); }
+                if (s.CallsIndirect && !pointersSeen) { pointersSeen = true; foreach (var fp in functionPointers) Add(fp); if (fromId != null) Add(fromId); }
                 if (q.Count == 0)
                     for (int k = 0; k < sites.Count; k++)
                         if (invokable.Contains(k) && invoked.Any(dt => sites[k].Delegate == dt || sites[k].Delegate.CanCastTo(dt))) Add(sites[k].Target);
@@ -377,6 +416,8 @@ public sealed class ThreadEscape : IThreadFacts
             }
             void ShareStruct(TypeDesc st)
             {
+                // (shift 4 piece B: a universal value's references are laid out at run time: it may hold any object)
+                if (Kinds.IsUniversal(st)) { via = "a universal value"; ShareAll(null, st.Context.GetWellKnownType(WellKnownType.Object)); return; }
                 if (!_sharedStructs.Add(st.GetTypeDefinition())) return;
                 foreach (var f in st.GetFields())
                 {
@@ -470,6 +511,7 @@ public sealed class ThreadEscape : IThreadFacts
             }
         }
         WorkerMethods = w.Count;
+        _workerMethods = w;
         if (_sol.SiteTokensSolved) SolveTokens(thread, takes, sites, invokable);
         if (s_why != null)
             foreach (var f in _workerStatics.Where(f => f.ToString().Contains(s_why)))
@@ -539,6 +581,8 @@ public sealed class ThreadEscape : IThreadFacts
         }
         void ShareStruct(TypeDesc st, ThreadClass container = ThreadClass.Shared)
         {
+            // (shift 4 piece B: a universal value's references are laid out at run time: it may hold any object)
+            if (Kinds.IsUniversal(st)) { ShareSet(null, st.Context.GetWellKnownType(WellKnownType.Object)); return; }
             var def = st.GetTypeDefinition();
             if (!structs.Add((st, container))) return;
             sharedStructs.Add(def);
@@ -642,6 +686,29 @@ public sealed class ThreadEscape : IThreadFacts
         Trace($"site tokens: {shared.Count} shared of {_sol.SiteTokenTime.Tokens} sites and {_constructed.Length} types; shared types {before} -> {_shared.Count}");
     }
 
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _plainCounts = new();
+    /// <summary>Lowering gave the method a plain (non-atomic) count, for the tests (IlCompiler.KeepEscape).</summary>
+    internal void NotePlainCount(MethodDesc m) => _plainCounts.TryAdd(m, true);
+    /// <summary>The method has a plain count: its lowering took one of its values, frame variables or replaced slot values for no
+    /// other thread's (with IlCompiler.KeepEscape; the threaded build).</summary>
+    public bool PlainCountIn(MethodDesc m) => _plainCounts.ContainsKey(m);
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _immortalCounts = new();
+    /// <summary>Lowering emitted a count of a value whose exact types are all immortal-instance classes, for the tests
+    /// (IlCompiler.KeepEscape, "// no-immortal-counts:"): with IL2WASM_NO_IMMORTAL_COUNTS unset there must be none (Memory/ImmortalInstances.cs).</summary>
+    internal void NoteImmortalCount(MethodDesc m) => _immortalCounts.TryAdd(m, true);
+    public bool ImmortalCountIn(MethodDesc m) => _immortalCounts.ContainsKey(m);
+
+    // (for the tests: each field whose slot lowering read, stored or took the address of, and whether any of those was the plain path)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _fieldSlots = new();
+    internal void NoteFieldSlot(FieldDesc f, bool shared) => _fieldSlots.AddOrUpdate(f.GetTypicalFieldDefinition(), !shared, (_, plain) => plain || !shared);
+    /// <summary>For the tests: lowering reached the field's slot (a load, a store, an address), and every time on the shared path (locked
+    /// loads and stores, atomic operations). Null: never reached.</summary>
+    public bool? FieldSlotShared(FieldDesc f) => _fieldSlots.TryGetValue(f.GetTypicalFieldDefinition(), out var plain) ? !plain : null;
+
+    /// <summary>For the tests: the class is an immortal-instance one, proven (Memory/ImmortalInstances.cs).</summary>
+    public bool ImmortalInstanceType(TypeDesc t) => _sol.IsImmortalInstanceType(t);
+
     // ---- the classes (SHIFT-3.md 2.1, 2.5)
 
     /// <summary>The Sendable tokens (a subset of _sharedTokens, which holds every token of class Sendable or Shared: the booleans'
@@ -649,8 +716,6 @@ public sealed class ThreadEscape : IThreadFacts
     HashSet<int>? _sendable;
     /// <summary>The handoff proof of this solve (null: none made).</summary>
     Handoff? _handoff;
-    /// <summary>Piece counts' fact for <see cref="CountWithoutLoop"/> (SHIFT-3.md 2.4.2), set by lowering; null: false.</summary>
-    public static Func<MethodDesc, Node, bool>? CountWithoutLoopHook;
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, ThreadClass> _fieldClass = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, bool), ThreadClass> _elemClass = new();
 
@@ -746,8 +811,6 @@ public sealed class ThreadEscape : IThreadFacts
     public static Func<MethodDesc, Node, (MethodDesc Callee, Node Src)?>? InlineOriginHook;
 
     (MethodDesc, Node) Origin(MethodDesc m, Node n) => InlineOriginHook?.Invoke(m, n) is var (c, src) ? (c, src) : (m, n);
-
-    public bool CountWithoutLoop(MethodDesc m, Node v) => CountWithoutLoopHook?.Invoke(m, v) ?? false;
 
     /// <summary>Lock elision's whole-program condition (SHIFT-3.md 2.4.1, Lower/MonitorElision.cs): the lock argument of the
     /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or

@@ -12,7 +12,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern string Namespace(int id);
         /// <summary>1 value type, 2 enum, 4 array, 8 interface, 16 generic, 32 primitive.</summary>
         [Intrinsic] public static extern int Flags(int id);
-        /// <summary>1 holds counted references (in its fields or elements), 2 ref struct, 4 generic instance, 8 nested, 16 delegate, 32 pointer.</summary>
+        /// <summary>1 holds counted references (in its fields or elements), 2 ref struct, 4 generic instance, 8 nested, 16 delegate, 32 pointer,
+        /// 64 generic definition, 128 Nullable, 256 unmanaged function pointer, 512 immortal-instance class (Memory/ImmortalInstances.cs).</summary>
         [Intrinsic] public static extern int Flags2(int id);
         [Intrinsic] public static extern int BaseId(int id);
         [Intrinsic] public static extern int ElementId(int id);
@@ -55,6 +56,8 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int DelegateArity(int id);
         /// <summary>The id of the type's one-dimensional array type, -1 when the program has none.</summary>
         [Intrinsic] public static extern int ArrayOf(int id);
+        /// <summary>The program's pointer type of an element (-1: the program names none; -2: made pointer types are off, IL2WASM_NO_MADE_POINTERS=1).</summary>
+        [Intrinsic] public static extern int PointerOf(int id);
         /// <summary>The id of an array type of the element the program names (typeof, a type's record) whether or not it makes arrays of it, -1: none (a type that is only metadata: no object of it is made).</summary>
         [Intrinsic] public static extern int ArrayDeclared(int id);
         /// <summary>The type's reflection record (Meta), 0 when reflection does not reach it.</summary>
@@ -79,10 +82,16 @@ namespace Il2Wasm.Runtime
         [Intrinsic] public static extern int Nested(int id);
         /// <summary>[count, (definition id, instance id, n, argument ids...)...]: the generic instances the program makes.</summary>
         [Intrinsic] public static extern int Instances();
+        /// <summary>The constructed arrays that are not vectors: [count, (element id, rank, array id)...] (Boundary/DynArrays.cs).</summary>
+        [Intrinsic] public static extern int MdArrays();
         /// <summary>[count, (factory table slot + 1, record address)...]: the data of each kept attribute (Compiler: Lower/AttributeData.cs).</summary>
         [Intrinsic] public static extern int AttributeData();
 
         public static bool IsGenericTypeDefinition(int id) => (Flags2(id) & 64) != 0;
+
+        /// <summary>An object of an immortal-instance class made without its constructor (a clone, an uninitialized object) is immortal too, as
+        /// every instance of one is (Memory/ImmortalInstances.cs): its count is -1.</summary>
+        public static void ImmortalIfMarked(int address, int id) { if ((Flags2(id) & 512) != 0) Mem.StoreI32(address, -1); }
 
         /// <summary>MakeGenericType: the instance the program makes of the definition with these arguments (there is no
         /// code for an instance it does not make).</summary>
@@ -488,6 +497,7 @@ namespace Il2Wasm.Runtime
         public static bool IsAssignable(int to, int from)
         {
             if (IsAssignablePlain(to, from)) return true;
+            if ((Flags(to) & 4) != 0 && (Flags(from) & 4) != 0 && to >= 0 && from >= 0) return IsArrayAssignable(to, from);
             int tv = Variance(to);
             if (tv == 0) return false;
             if (VarianceFits(to, tv, from)) return true;
@@ -512,6 +522,39 @@ namespace Il2Wasm.Runtime
                 if (v == 1 ? !IsAssignable(x, y) : !IsAssignable(y, x)) return false;
             }
             return true;
+        }
+
+        /// <summary>An array to an array (NativeAOT's TypeCast.AreTypesAssignableInternal for arrays, MIT): of one rank and both vectors or
+        /// neither, with elements of one type, of reference types assignable one to the other (array covariance), or of integral types of one size
+        /// (int[] as uint[], an enum's as its underlying type's: CoreCLR's normalized integral element type).</summary>
+        static bool IsArrayAssignable(int to, int from)
+        {
+            if (Rank(to) != Rank(from) || (CorElementType(to) == 0x1D) != (CorElementType(from) == 0x1D)) return false;
+            int te = ElementId(to), fe = ElementId(from);
+            if (te == fe) return true;
+            if (te < 0 || fe < 0) return false;
+            bool tv = (Flags(te) & 1) != 0 || (Flags2(te) & 32) != 0, fv = (Flags(fe) & 1) != 0 || (Flags2(fe) & 32) != 0;
+            if (!tv && !fv) return IsAssignable(te, fe);
+            if (!tv || !fv) return false;
+            int tk = NormalizedIntegral(te), fk = NormalizedIntegral(fe);
+            return tk != 0 && tk == fk;
+        }
+
+        /// <summary>An element type's integral kind with signedness dropped (I1 for I1 and U1, ..., I for I and U), an enum's its underlying type's;
+        /// 0 for any other type. bool, char, float and double keep their own kinds: CoreCLR's typeof(byte[]).IsAssignableFrom(typeof(bool[])) and
+        /// typeof(ushort[]).IsAssignableFrom(typeof(char[])) are false (f678).</summary>
+        static int NormalizedIntegral(int id)
+        {
+            int k = Il2WasmArrays.PrimitiveKind(id);
+            switch (k)
+            {
+                case 0x04: case 0x05: return 0x04;
+                case 0x06: case 0x07: return 0x06;
+                case 0x08: case 0x09: return 0x08;
+                case 0x0A: case 0x0B: return 0x0A;
+                case 0x18: case 0x19: return 0x18;
+                default: return k is 0x02 or 0x03 or 0x0C or 0x0D ? k : 0;
+            }
         }
 
         static bool IsAssignablePlain(int to, int from)

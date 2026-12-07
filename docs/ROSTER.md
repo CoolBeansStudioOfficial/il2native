@@ -11,15 +11,42 @@ State at the start: docs/HANDOFF.md. Rules: docs/AGENTS.md (all of it still appl
 | Phase | Shift | Done when |
 |---|---|---|
 | A | 3: threads | shift 3 on main, plus its follow-ups |
-| B | 5: self-host split (proof 3) | the self-compile fits again; proof 3's table posted (SHIFT-5.md 1.2); 2.8 decided by its gate |
+| B | 5: self-host split | its structural pieces on main (B5a, B7, B8, B9/B9a, B11, B12, B13, exact elements); 2.8 decided by its gate. Proof 3's table is not a done-condition (owner, 2026-12-06) |
 | C | 2: uniqueness and RC | core, hubs, address sites, arena 4b on main; runtime fixes landed |
 | D | 4: generics | univ (B) and arrays (C) on main; f694; MakePointerType |
 | E | 6: one fixed point | values+idioms+core, needs, reflect on main; parity; round-loop removal |
 | F | 1: compile caching and parallelism | import cache PIECE DONE and landed; parallel 5b wired on shift 6's single lowering |
-| G | 7: product | docs/PRODUCT.md section 4, from `work/shift-7` df9f6a9b |
+| G | final QC (was shift 7) | every suite case passes on main, both modes; the gates the code-only phases skipped; then docs/PRODUCT.md section 4, from `work/shift-7` df9f6a9b |
 
-Phases overlap: a session that runs dry in phase A takes a piece from phase B while A finishes. At most two phases
-are active at once; a session never takes a piece from a phase two ahead.
+**The target is the shifts (owner, 2026-12-06).** The shifts are hard goals: they fix the structure that SPEC 1's goals
+need. Proof 3 (the self-hosted compiler against NativeAOT's build of it) compounds the speed, threads, size and memory
+goals, so it is not chased directly: no piece exists only to move proof 3's numbers, and none waits on them. The
+self-hosted compiler stays a correctness check (SPEC 13: same output as the .NET build), so the self-host hang is fixed
+first.
+
+**Code first, no tests, until the shifts are done (owner, 2026-12-06 20:15, tightened 2026-12-07 00:35).** Every
+shift (1-6) is written code-only, with no tests at all: waiting hours for verification between shifts is what slowed
+the whole flow. Shift 7 is not a shift: it is part of final QC (phase G). The order is:
+
+1. **All shifts, code only.** A piece is done when it builds and its design lead approves the code. Nobody runs a
+   test, a suite, a self-compile, a benchmark or a measurement, and nobody writes new test programs. A bug someone
+   already knows of gets one line in docs/STATUS.md's open items (the repro in words), not a test.
+2. **Then the remaining spec work** the shifts make possible (size, speed, threads, memory: SPEC 1's goals), code
+   first in the same way.
+3. **Then testing**, which by then is fast (shift 1's caching and parallelism), and the introduced bugs are found
+   and fixed in one pass.
+4. **Then final QC (phase G):** every suite case passes on main, both modes; the gates skipped here (bench, frames,
+   threads, proof measurements, 2.8's gate); then shift 7's product work.
+
+Until step 3 this replaces section 5, AGENTS.md section 3's "verify in your container", and every test, PIECE DONE
+measurement and VERIFY step in this file. What stays: behaviour identical to .NET (as designed and reviewed); no GC;
+RC at compile time; patch by pattern; determinism; an `IL2WASM_NO_*` switch for each new transformation (it makes a
+later failure cheap to find); the design review; no new LINQ in src/Il2Wasm/IL (a build-time rule until E6). The
+integrator merges approved pieces as they come, with a build only, and doesn't wait on or report main's GitHub runs;
+their failures are collected for step 3.
+
+Phases overlap: a session with no piece in the active phases takes the next phase's first unclaimed piece. Up to three
+phases may be active at once (from 2026-12-06 18:50: B, C and D).
 
 ## 2. Roles across phases
 
@@ -41,18 +68,20 @@ When a session changes name or shift:
 
 Branch names and cold steps are in docs/HANDOFF.md. Test ranges: take the range named here, or ask the design lead.
 
-### Phase A, shift 3 (running)
+### Phase A, shift 3 (done: on main a766bf3f, 14:01)
 
 Running now: final verification (design-lead-3), lock4 frames (impl-3-monitor), site-token cap and addendum
 (impl-3-counts), Borrows' token proof then clone tokens (impl-3-borrows), Synchronized then Intern (impl-3-sync), local
 keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic names (impl-fixes).
+
+- **A2 `impl-3-speed` (lead 2026-12-06; measurement and routing, between pieces):** SPEC 1's threads goal is not met (frames-threads on a766bf3f: threaded builds run single-threaded work about 2x slower, 4 threads scale 2.2-2.65x of 3.56x, lock4 spikes to 25 ms). No tuning: break the cost down by phase and operation, assign each part to the shift whose structure causes it, and report anything no shift covers to the lead. The goal is re-checked with frames-threads after each shift lands.
 
 ### Phase B, shift 5 (design lead: `design-lead-5`)
 
 - **B1 `impl-5-oom`:** the self-compile runs out of memory since c0bcfd5. Bisect work/shift-5's merges (HANDOFF 6),
   find the cause, fix it. Needs a 16 GB container; if yours is smaller, measure with a lower cap and scale. Tests
   c810-c819.
-- **B2 `impl-5-proof3`:** once B1 fits: proof 3's table (SHIFT-5.md 1.2, `tools/selfhost-naot.mjs`), and the
+- **B2 `impl-5-proof3` (parked: proof 3 is not chased; owner 2026-12-06):** once B1 fits: proof 3's table (SHIFT-5.md 1.2, `tools/selfhost-naot.mjs`), and the
   self-compile's "N of M constructed types shared" line with local keys on (A's impl-3-localkeys).
 - **B3 `impl-5-tags`:** the 2.8 gate (HANDOFF 6; `coord/shift-5-wide/20261206-031556-impl-5-wide.md` step 3). If the
   witness is a split delegate, implement SHIFT-5.md 2.8 (Groups.cs is shift 2's: lent by the lead; Runtime.cs and
@@ -71,7 +100,8 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **C3 `impl-2-hubs`:** hubs' default checked run and PIECE DONE (work/shift-2-hubs f684bd9a).
 - **C4 `impl-2-arena`:** arena 4b step 4 (compile-time: groups whose tokens are all Local take no lock), against t904
   and a new test; measure on the self-compile once local keys are on.
-- **C5 `impl-2-findbases`:** no FindBases rule is needed (f720, f742, f760, f761 and f16 pass on main 2e37cb3, integrator 05:02), but the four nw tests live only on work/nw-corpus, nw-suts and nw-libraries: bring them to main (tests only, numbers kept unless they clash), verified both modes; READY TO MERGE to the integrator. Small: take it between other pieces.
+- **C5 `impl-2-findbases` (done: on main in b2, 8957839c):** no FindBases rule is needed (f720, f742, f760, f761 and f16 pass on main 2e37cb3, integrator 05:02), but the four nw tests live only on work/nw-corpus, nw-suts and nw-libraries: bring them to main (tests only, numbers kept unless they clash), verified both modes; READY TO MERGE to the integrator. Small: take it between other pieces.
+- **C6 `impl-2-assembly` (lead 14:06):** shift 2's merge to main on one branch, work/shift-2-main: hubs (with address sites) merged with main, then work/shift-2-wire (core + C1 part 2), then C4; one full verification in VERIFY shards; READY TO MERGE. Details: `coord/roster/20261206-140628-lead.md`.
 
 ### Phase D, shift 4 (design lead: `design-lead-4`)
 
@@ -104,7 +134,7 @@ keys (impl-3-localkeys), unhandled-exit trap, f670 and Type.GetType generic name
 - **F2 `impl-1-parallel`:** parallel 5b's wiring on shift 6's single lowering (steps in
   `coord/shift-1-parallel/20261206-031606-impl-1-parallel.md`).
 
-### Phase G, shift 7: product (design lead: `design-lead-7`)
+### Phase G, final QC, then product (was shift 7; design lead: `design-lead-7`)
 
 From `work/shift-7` df9f6a9b and docs/PRODUCT.md section 4: distribution (NuGet package, prebuilt framework,
 templates), browser loader and publish, dev loop, `.d.ts`, platforms, docs. Publishing needs no credentials: the owner set up nuget.org Trusted Publishing (repository CoolBeansStudioOfficial/il2wasm, workflow `release.yml`, environment `production`; repository variable `NUGET_USER` exists), and SHIFT-7.md's `release.yml` matches it. Use the owner's logo, `IL2Wasm Logo.svg` at the repository root, for the package icon (a PNG made from it), README and docs. The one owner step: a release happens only when the owner pushes a `v*` tag; no session pushes one. The design lead splits it into pieces when phase F is under way.
@@ -115,7 +145,7 @@ If no piece is claimable for you: review a PIECE DONE nobody has taken, measure 
 branch about to merge, or ask the lead in thread `roster`. The lead answers questions addressed to `lead`, approves
 designs, lends files of paused shifts, and settles conflicts.
 
-## 5. Machine time is the bottleneck (lead's rule, 05:05)
+## 5. Machine time is the bottleneck (lead's rule, 05:05; suspended until phase G by the code-only rule in section 1)
 
 A full verification (default, cycles, threads, shipped and checked) takes 1-2 hours in one 4-core container. With
 eight sessions, that is what stalls the flow, so:
