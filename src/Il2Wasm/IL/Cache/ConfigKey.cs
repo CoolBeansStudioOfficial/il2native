@@ -49,11 +49,22 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
     public static string FrameworkHashOf(string frameworkDir)
     {
         var list = Path.Combine(frameworkDir, "framework.txt");
-        IEnumerable<string> files = File.Exists(list)
-            ? File.ReadAllLines(list).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).Select(l => Path.Combine(frameworkDir, l)).Where(File.Exists)
-            : Directory.GetFiles(frameworkDir, "*.dll").OrderBy(f => f, StringComparer.Ordinal);
+        // (loops, not LINQ: LinqChecks)
+        var files = new List<string>();
+        if (File.Exists(list))
+            foreach (var line in File.ReadAllLines(list))
+            {
+                var l = line.Trim();
+                if (l.Length > 0 && !l.StartsWith('#') && Path.Combine(frameworkDir, l) is var f && File.Exists(f)) files.Add(f);
+            }
+        else
+        {
+            var dlls = Directory.GetFiles(frameworkDir, "*.dll");
+            Array.Sort(dlls, StringComparer.Ordinal);
+            files.AddRange(dlls);
+        }
         var natives = Path.Combine(frameworkDir, "il2wasm.natives.txt");
-        if (File.Exists(natives)) files = files.Append(natives);
+        if (File.Exists(natives)) files.Add(natives);
         return HashFiles(files);
     }
 

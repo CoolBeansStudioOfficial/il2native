@@ -56,7 +56,7 @@ public static class ImportHarness
         {
             var serial = new string?[methods.Length];
             var sw = Stopwatch.StartNew();
-            SerialImportExecutor.Instance.Run(Enumerable.Range(0, methods.Length).ToArray(), i => serial[i] = Text(host.Import(methods[i])));
+            SerialImportExecutor.Instance.Run(Indices(methods.Length), i => serial[i] = Text(host.Import(methods[i])));
             double serialMs = sw.Elapsed.TotalMilliseconds;
             var diffs = new List<string>();
             double parMs = 0;
@@ -65,7 +65,7 @@ public static class ImportHarness
             {
                 var par = new string?[methods.Length];
                 sw.Restart();
-                ex.Run(Enumerable.Range(0, methods.Length).ToArray(), i => par[i] = Text(host.Import(methods[i])));
+                ex.Run(Indices(methods.Length), i => par[i] = Text(host.Import(methods[i])));
                 parMs = r == 0 ? sw.Elapsed.TotalMilliseconds : Math.Min(parMs, sw.Elapsed.TotalMilliseconds);
                 for (int i = 0; i < methods.Length; i++)
                     if (par[i] != serial[i]) diffs.Add($"{methods[i]}: {FirstDifference(serial[i], par[i])}");
@@ -97,15 +97,16 @@ public static class ImportHarness
         var sw = Stopwatch.StartNew();
         var itemMs = new double[mp.Count];
         using (var ex = new ParallelImportExecutor(workers))
-            ex.Run(Enumerable.Range(0, mp.Count).ToArray(), i => { var t = Stopwatch.StartNew(); par[i] = Text(hp.Import(mp[i])); itemMs[i] = t.Elapsed.TotalMilliseconds; });
+            ex.Run(Indices(mp.Count), i => { var t = Stopwatch.StartNew(); par[i] = Text(hp.Import(mp[i])); itemMs[i] = t.Elapsed.TotalMilliseconds; });
         double parMs = sw.Elapsed.TotalMilliseconds;
         sw.Restart();
-        SerialImportExecutor.Instance.Run(Enumerable.Range(0, ms.Count).ToArray(), i => ser[i] = Text(hs.Import(ms[i])));
+        SerialImportExecutor.Instance.Run(Indices(ms.Count), i => ser[i] = Text(hs.Import(ms[i])));
         double serMs = sw.Elapsed.TotalMilliseconds;
         var diffs = new List<string>();
         for (int i = 0; i < mp.Count; i++) if (par[i] != ser[i]) diffs.Add($"{ms[i]}: {FirstDifference(ser[i], par[i])}");
-        int top = itemMs.Length == 0 ? -1 : Array.IndexOf(itemMs, itemMs.Max());
-        var longest = top < 0 ? "" : $"{itemMs[top]:F0} ms {mp[top]}; sum of items {itemMs.Sum():F0} ms";
+        int top = -1; double itemSum = 0;
+        for (int i = 0; i < itemMs.Length; i++) { itemSum += itemMs[i]; if (top < 0 || itemMs[i] > itemMs[top]) top = i; }
+        var longest = top < 0 ? "" : $"{itemMs[top]:F0} ms {mp[top]}; sum of items {itemSum:F0} ms";
         return (new Result(mp.Count, workers, serMs, parMs, diffs) { Longest = longest }, skipped);
     }
 
@@ -170,7 +171,7 @@ public static class ImportHarness
         var sb = new StringBuilder();
         sb.Append("substituted ").Append(u.Substituted).Append('\n');
         if (u.Error != null) sb.Append("error ").Append(u.ErrorBeforeImport).Append(' ').Append(u.Error.SourceException.GetType().FullName).Append(": ").Append(u.Error.SourceException.Message)
-            .Append(" at ").Append(string.Join(" < ", (u.Error.SourceException.StackTrace ?? "").Split('\n').Take(6).Select(l => l.Trim()))).Append('\n');
+            .Append(" at ").Append(StackHead(u.Error.SourceException.StackTrace)).Append('\n');
         if (u.Body != null)
         {
             sb.Append(u.Body.Dump()).Append('\n');
@@ -196,8 +197,27 @@ public static class ImportHarness
             var all = new List<FieldInfo>();
             for (var x = t; x != null && x != typeof(object) && x != typeof(ValueType); x = x.BaseType)
                 all.AddRange(x.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly));
-            return s_fields[t] = all.OrderBy(x => x.DeclaringType!.FullName, StringComparer.Ordinal).ThenBy(x => x.Name, StringComparer.Ordinal).ToArray();
+            // (by declaring type, then name: a type's fields have distinct names, so the order is total)
+            all.Sort(static (a, b) => string.CompareOrdinal(a.DeclaringType!.FullName, b.DeclaringType!.FullName) is var c && c != 0 ? c : string.CompareOrdinal(a.Name, b.Name));
+            return s_fields[t] = all.ToArray();
         }
+    }
+
+    /// <summary>0 to n - 1 (a loop, not LINQ: LinqChecks).</summary>
+    static int[] Indices(int n)
+    {
+        var r = new int[n];
+        for (int i = 0; i < n; i++) r[i] = i;
+        return r;
+    }
+
+    /// <summary>A stack trace's first six lines, trimmed, joined by " &lt; ".</summary>
+    static string StackHead(string? trace)
+    {
+        var lines = (trace ?? "").Split('\n');
+        var sb = new StringBuilder();
+        for (int i = 0; i < lines.Length && i < 6; i++) { if (i > 0) sb.Append(" < "); sb.Append(lines[i].Trim()); }
+        return sb.ToString();
     }
 
     static void Dump(StringBuilder sb, object? o, int depth, HashSet<object> seen)

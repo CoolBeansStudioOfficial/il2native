@@ -84,8 +84,11 @@ public sealed class CacheStore : IDisposable
         _root = root; _config = config; _settings = settings;
         _configDir = Path.Combine(root, config.ConfigDirName);
         var full = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
-        _baseConfigDirs = bases.Where(b => !string.IsNullOrEmpty(b) && !string.Equals(Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), full, StringComparison.Ordinal))
-            .Select(b => Path.Combine(b, config.ConfigDirName)).ToArray();
+        var baseDirs = new List<string>();
+        foreach (var b in bases)
+            if (!string.IsNullOrEmpty(b) && !string.Equals(Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), full, StringComparison.Ordinal))
+                baseDirs.Add(Path.Combine(b, config.ConfigDirName));
+        _baseConfigDirs = baseDirs.ToArray();
     }
 
     /// <summary>The store for a configuration; null when caching is off (IL2WASM_CACHE=off, the default for now).
@@ -149,7 +152,8 @@ public sealed class CacheStore : IDisposable
             string[] segFiles;
             try { segFiles = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.seg") : []; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { segFiles = []; }   // (a base that cannot be read: skipped)
-            foreach (var f in segFiles.OrderBy(f => f, StringComparer.Ordinal))
+            Array.Sort(segFiles, StringComparer.Ordinal);
+            foreach (var f in segFiles)
             {
                 FileStream fs;
                 try { fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.RandomAccess); }
@@ -332,7 +336,9 @@ public sealed class CacheStore : IDisposable
             segs.Add(f); total += f.Length;
         }
         if (total <= _settings.CapBytes) return;
-        foreach (var f in segs.OrderBy(f => f.LastWriteTimeUtc).ThenBy(f => f.FullName, StringComparer.Ordinal))
+        // (oldest first, then by name: the names are distinct, so the order is total)
+        segs.Sort(static (a, b) => a.LastWriteTimeUtc != b.LastWriteTimeUtc ? a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc) : string.CompareOrdinal(a.FullName, b.FullName));
+        foreach (var f in segs)
         {
             if (total <= _settings.CapBytes) break;
             if (keep.Contains(f.FullName)) continue;

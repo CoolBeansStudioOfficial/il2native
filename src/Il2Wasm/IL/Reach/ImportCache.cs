@@ -83,8 +83,14 @@ public sealed class ImportCache
         var lines = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var c in s_all)
             foreach (var (m, e) in c._entries)
-                lines[m.ToString()!] = string.Join("\u001f", e.Reads.Select(r => $"{r.Kind}|{r.Key}|{r.Index}|{r.Answer}"));
-        System.IO.File.WriteAllLines(s_dump!, lines.Select(kv => kv.Key + "\t" + kv.Value));
+            {
+                var parts = new List<string>(e.Reads.Count);
+                foreach (var r in e.Reads) parts.Add($"{r.Kind}|{r.Key}|{r.Index}|{r.Answer}");
+                lines[m.ToString()!] = string.Join("\u001f", parts);
+            }
+        var text = new List<string>(lines.Count);
+        foreach (var kv in lines) text.Add(kv.Key + "\t" + kv.Value);
+        System.IO.File.WriteAllLines(s_dump!, text);
     }
 
     internal void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary)
@@ -164,7 +170,9 @@ public sealed class ImportCache
         var parts = new List<string>();
         for (int r = 1; r < RoundSlots; r++)
             if (_byRound[r, 0] + _byRound[r, 1] + _byRound[r, 2] > 0) parts.Add($"round {r}: {_byRound[r, 0]}+{_byRound[r, 1]} store/{_byRound[r, 2]} missed");
-        var stale = string.Join(" ", Enumerable.Range(0, 128).Where(k => StaleByKind[k] > 0).Select(k => $"{(char)k}={StaleByKind[k]}"));
+        var staleParts = new List<string>();
+        for (int k = 0; k < 128; k++) if (StaleByKind[k] > 0) staleParts.Add($"{(char)k}={StaleByKind[k]}");
+        var stale = string.Join(" ", staleParts);
         return $"import cache by round (in-compile+store hits/misses): {string.Join(", ", parts)}; stale by first differing read: {(stale.Length == 0 ? "none" : stale)}";
     }
 
@@ -213,7 +221,7 @@ public sealed class ImportCache
     internal IEnumerable<(MethodDesc Method, List<(char Kind, object Key, int Index, string Answer)> Reads, ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary)> Entries()
     {
         List<KeyValuePair<MethodDesc, Entry>> all;
-        lock (_lock) all = [.. _entries];
+        lock (_lock) all = new List<KeyValuePair<MethodDesc, Entry>>(_entries);
         foreach (var (m, e) in all) yield return (m, e.Reads, e.Facts, e.Summary);
     }
 
@@ -289,23 +297,35 @@ public sealed class ImportCache
             var sysPath = ctx.PathOf(sys.Assembly.GetName().Name!) ?? throw new IOException("the core library has no file");
             var fwDir = Path.GetDirectoryName(Path.GetFullPath(sysPath))!;
             var fw = new List<string>(); var prog = new List<string>();
-            foreach (var p in ctx.AssemblyPaths.Select(Path.GetFullPath).Distinct().OrderBy(p => p, StringComparer.Ordinal))
+            var paths = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var ap in ctx.AssemblyPaths) paths.Add(Path.GetFullPath(ap));
+            foreach (var p in paths)
                 (string.Equals(Path.GetDirectoryName(p), fwDir, StringComparison.Ordinal) ? fw : prog).Add(p);
             foreach (var txt in new[] { "il2wasm.natives.txt", "il2wasm.substitutions.txt" })
                 if (File.Exists(Path.Combine(fwDir, txt))) fw.Add(Path.Combine(fwDir, txt));
-            var fwNames = new HashSet<string>(fw.Select(Path.GetFileNameWithoutExtension)!, StringComparer.OrdinalIgnoreCase);
+            var fwNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in fw) fwNames.Add(Path.GetFileNameWithoutExtension(f));
             // (the program's assemblies as the type system prints them, "[Name]": an answer that names one is the program's)
-            var programTags = new HashSet<string>(prog.Select(p => "[" + Trim(Path.GetFileNameWithoutExtension(p)) + "]"), StringComparer.Ordinal);
+            var programTags = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in prog) programTags.Add("[" + Trim(Path.GetFileNameWithoutExtension(p)) + "]");
             var features = typeof(Features).GetField("s_values", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as Dictionary<string, string>
                 ?? throw new IOException("the feature switches cannot be read");
             var switches = ConfigKey.SwitchesFromEnvironment(
                 ("query", "import" + ImportCodec.Version),
-                ("features", string.Join(";", features.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value))),
+                ("features", FeatureText(features)),
                 ("checked", Constants.CheckedBuild ? "1" : "0"), ("counted", Constants.ObjectsCounted ? "1" : "0"),
                 ("threads", Constants.Threads ? "1" : "0"), ("generations", Constants.Generations ? "1" : "0"),
                 ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", Il2Wasm.IL.Lower.IlCompiler.NoThreads ? "1" : "0"), ("canon", Il2Wasm.IL.Types.IlContext.CanonEnabled ? "1" : "0"));
             var key = new ConfigKey(ConfigKey.CompilerBuild(), Hash(fw), Hash(prog), switches);
             return (key, m => m is EcmaModule em && fwNames.Contains(em.Assembly.GetName().Name!) && ctx.PathOf(em.Assembly.GetName().Name!) is { } p && string.Equals(Path.GetDirectoryName(Path.GetFullPath(p)), fwDir, StringComparison.Ordinal), programTags, fwDir);
+
+            static string FeatureText(Dictionary<string, string> features)
+            {
+                var sorted = new SortedDictionary<string, string>(features, StringComparer.Ordinal);
+                var parts = new List<string>(sorted.Count);
+                foreach (var kv in sorted) parts.Add(kv.Key + "=" + kv.Value);
+                return string.Join(";", parts);
+            }
 
             static string Trim(string n) => n.StartsWith("System.Private.", StringComparison.Ordinal) ? n["System.Private.".Length..] : n;
         }
@@ -314,7 +334,9 @@ public sealed class ImportCache
         /// hashed once for all the compiles of a test run).</summary>
         static string Hash(List<string> files)
         {
-            var stamp = string.Join("\n", files.Select(f => { var i = new FileInfo(f); return f + " " + i.Length + " " + i.LastWriteTimeUtc.Ticks; }));
+            var stampParts = new List<string>(files.Count);
+            foreach (var f in files) { var i = new FileInfo(f); stampParts.Add(f + " " + i.Length + " " + i.LastWriteTimeUtc.Ticks); }
+            var stamp = string.Join("\n", stampParts);
             lock (s_hashes)
             {
                 if (s_hashes.TryGetValue(stamp, out var h)) return h.Hash;
