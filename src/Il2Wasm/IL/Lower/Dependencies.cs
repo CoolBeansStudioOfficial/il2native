@@ -605,15 +605,23 @@ public sealed partial class IlCompiler
     }
     static EngineImports? s_engineExec;
 
+    /// <summary>Lowering's reach (Solver.Reach): a queue's imports on the engine's threads, IL2WASM_NO_REACH_WORKERS=1: one after the other.</summary>
+    Action<IReadOnlyList<int>, Action<int>>? ReachImports()
+    {
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_REACH_WORKERS") == "1" || EngineExecutor() is not EngineImports ex) return null;
+        return (items, one) => ex.RunAny(items, one);
+    }
+
     sealed class EngineImports(Il2Wasm.IL.Cache.ParallelImportExecutor p, int workers) : Il2Wasm.IL.Reach.Dataflow.IImportExecutor
     {
         public readonly int Workers = workers;
         int _busy;
         // (a second compile of the process while one runs its batch: its batch one after the other)
-        public void Run(IReadOnlyList<Il2Wasm.IL.Reach.Dataflow.MethodNode> batch, Action<Il2Wasm.IL.Reach.Dataflow.MethodNode> importOne)
+        public void Run(IReadOnlyList<Il2Wasm.IL.Reach.Dataflow.MethodNode> batch, Action<Il2Wasm.IL.Reach.Dataflow.MethodNode> importOne) => RunAny(batch, importOne);
+        public void RunAny<T>(IReadOnlyList<T> batch, Action<T> one)
         {
-            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) { foreach (var n in batch) importOne(n); return; }
-            try { p.Run(batch, importOne); }
+            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) { foreach (var n in batch) one(n); return; }
+            try { p.Run(batch, one); }
             finally { System.Threading.Volatile.Write(ref _busy, 0); }
         }
     }

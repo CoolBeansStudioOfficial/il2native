@@ -165,7 +165,10 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   The engine's executor seam (SHIFT-6.md 3.7) is wired (2026-12-07): a batch's imports run on ParallelImportExecutor's threads, one
   per core up to 8 (IL2WASM_ENGINE_WORKERS=n, IL2WASM_NO_ENGINE_WORKERS=1: serial), their results applied in node-id order. The
   self-compile's engine: 53 s serial, 31.8 s on 4 workers, 28 s on 12, the same 146,148 marked nodes; 13 suite programs
-  byte-identical. What stays serial in a batch (registering reads, replaying sink calls, the other nodes) is about 20 s.
+  byte-identical. What stays serial in a batch (registering reads, replaying sink calls, the other nodes) is about 20 s. Lowering's
+  reach (Solver.Reach) imports its queue on the same threads and takes each in its turn (IL2WASM_NO_REACH_WORKERS=1: one at a
+  time): the self-compile's r1 reach 114 s -> 62 s; then type sets 11 s, site tokens 18 s, groups 51 s, and OutOfMemory at
+  8 GB after the r2 signatures.
 - **Step 3, also done:** MethodBase.GetMethodFromHandle and FieldInfo.GetFieldFromHandle check the declaring type as CoreCLR
   does (an unrelated type, a generic field without its type, a derived type for a field: ArgumentException; a method of
   another instance of its generic type is bound to it), and methods with pointer parameters are listed in the records

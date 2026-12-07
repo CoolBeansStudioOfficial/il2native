@@ -288,6 +288,7 @@ public sealed partial class IlCompiler
     {
         _entryMethod = entry;
         _solver = new Il2Wasm.IL.Memory.Solver(this) { Entry = entry };
+        if (_flow != null) _solver.ImportBatch = ReachImports();
         if (entry != null) _solver.Root(entry);
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR

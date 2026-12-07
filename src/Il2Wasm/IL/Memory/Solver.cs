@@ -89,6 +89,11 @@ public sealed partial class Solver
 
     public bool IsReached(MethodDesc m) => _units.ContainsKey(m);
 
+    /// <summary>Runs one(i) for each i, on any thread (CompileDataflow's lowering: the engine's import threads); null: Reach imports
+    /// one method at a time.</summary>
+    public Action<IReadOnlyList<int>, Action<int>>? ImportBatch;
+    readonly Dictionary<MethodDesc, ImportedMethod?> _ready = new();
+
     /// <summary>Reaches the program from the roots given: imports every method reached, to a fixed point.</summary>
     public void Reach()
     {
@@ -97,9 +102,27 @@ public sealed partial class Solver
         {
             while (_work.Count > 0)
             {
+                // (the queue's imports at once on several threads (ImportBatch), each taken in its turn as below: an import reads nothing
+                // the turns before it change, so the order and the result are the loop's)
+                if (ImportBatch != null && _work.Count >= 4 && _ready.Count == 0)
+                {
+                    var batch = _work.ToArray();
+                    var got = new ImportedMethod?[batch.Length];
+                    var idx = new int[batch.Length];
+                    for (int i = 0; i < idx.Length; i++) idx[i] = i;
+                    var view = Il2Wasm.IL.Reach.RoundFacts.Current;
+                    ImportBatch(idx, i =>
+                    {
+                        var had = Il2Wasm.IL.Reach.RoundFacts.Current;
+                        Il2Wasm.IL.Reach.RoundFacts.Current = view;
+                        try { got[i] = _host.Import(batch[i]); }
+                        finally { Il2Wasm.IL.Reach.RoundFacts.Current = had; }
+                    });
+                    for (int i = 0; i < batch.Length; i++) _ready[batch[i]] = got[i];
+                }
                 var m = _work.Dequeue();
                 _pending.Remove(m);
-                var u = _host.Import(m);
+                var u = _ready.Remove(m, out var pre) ? pre : _host.Import(m);
                 _units[m] = u;
                 if (u?.Summary is not { } s) continue;
                 Importing = m;
