@@ -188,6 +188,15 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   - Once B11b lands: t689 (main and a worker box through RuntimeHelpers.Box's reference branch) with `escape: local Note`.
   - Enum.ToObject's box stored in a static and read by a worker thread (t692's shape): with B11b the static saturates nothing
     in both threads phases, and it saturates again under IL2WASM_NO_ROOT_TYPEIDS=1.
+- **E6's cases, for testing (step 3; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
+  System.Linq.Enumerable.IsSizeOptimized is true (WasmFeatures.props) and [FeatureSwitchDefinition] getters fold from the
+  feature switches (IL2WASM_NO_FEATURE_SWITCH_DEFS=1: not folded, the speed-optimized path as before).
+  - The measures: the self-compile's reach (methods, and the System.Linq share; 156,672 after the no-LINQ fix) and hello's size.
+  - linux-x64's oracle runs speed-optimized LINQ: a test that sees a difference between the two paths (how often a selector
+    runs, e.g. Select(...).Count() over a list) may differ there while matching .NET's browser build.
+  - Expression.Compile's delegates: CanEmitObjectArrayDelegate now folds to false (NativeAOT's value, set in Features but
+    never folded before): the f programs over System.Linq.Expressions pass as before.
+  - A project whose runtimeconfig.json sets System.Linq.Enumerable.IsSizeOptimized=false gets the speed-optimized path.
 The build cost is a known gap: the self-hosted compiler takes minutes and up to 8 GB to build, against NativeAOT-LLVM's
 80 s. Don't re-measure it as a finding.
 
