@@ -21,7 +21,7 @@ namespace Il2Wasm.IL.Memory;
 /// helpers the generated code calls, string's constructors, a type's activation) is imported then: a late import,
 /// counted in <see cref="LateImports"/>, and outside the solution (<see cref="ProgramSolution.Covers"/> is false for it:
 /// a plan treats such a callee as unknown).</para></summary>
-public sealed class Solver
+public sealed partial class Solver
 {
     readonly IReachHost _host;
     readonly Dictionary<MethodDesc, ImportedMethod?> _units = new();
@@ -115,7 +115,7 @@ public sealed class Solver
                 foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
                 foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
             }
-            if (!Dispatch() && !MarksReached()) break;
+            if (!Dispatch() && !MarksReached() && !BoxesFromIds()) break;
         }
         if (s_trace) Console.Error.WriteLine($"mem: reached {_units.Count} methods ({_units.Count(u => u.Value?.Summary != null)} imported), {_slots.Count} slots, {_constructed.Count} constructed types; {_clock.ElapsedMilliseconds} ms, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
     }
@@ -232,16 +232,16 @@ public sealed class Solver
         // (the type sets did not see its stores and calls: another round must be made; not for one with no reference
         // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
         // object, imported late in the last round. A method it calls that is new is imported late itself)
-        if (_typeSets && !RefFree(u)) NeedsAnotherRound = true;
+        if (_typeSets && !RefFree(u)) _lateRound = true;
         // (a threaded build: the analysis decided its statics' and counts' plainness before this function was known; the next round
         // has it as a seed, with the edges from its requesters, so its statics and the covered functions' on the same statics agree)
-        if (Il2Wasm.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) NeedsAnotherRound = true;
+        if (Il2Wasm.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) _lateRound = true;
         if (ProgramState.IsDependentSetter(u.Method))
         {
             // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
             // wrong: another round must be made, whose solve counts them)
             ProgramState.Of(u.Method.Context).DependentsSeen = true;
-            if (_skipDependents) NeedsAnotherRound = true;
+            if (_skipDependents) _lateRound = true;
         }
     }
 
@@ -252,13 +252,23 @@ public sealed class Solver
 
     /// <summary>This round's module must not be the one encoded: its solve left out releases a late import showed can
     /// happen (ObjectMarks' [ReleasesDependents]). The round loop goes on (IlCompiler.Compile).</summary>
-    public bool NeedsAnotherRound { get; private set; }
+    public bool NeedsAnotherRound => _lateRound || _roundWhy != null;
+
+    /// <summary>The two reasons for another round, kept apart (coord/shift-5 004101): a late import the solve did not cover
+    /// (Late), and B11d's types lowering constructed (RequestRound, its reason). CheckEncodable raises each one's own error, so
+    /// IL2WASM_BOXFROMID_CHECK=warn can never turn off the release-effects error.</summary>
+    bool _lateRound;
+    string? _roundWhy;
+
+    /// <summary>Lowering asks for another round, for the reason given (B11d: IlCompiler.BoxFromIdRound).</summary>
+    public void RequestRound(string why) => _roundWhy ??= why;
 
     /// <summary>Before a round's module is encoded: a hard error when it needed another round and none is left.</summary>
     public void CheckEncodable()
     {
-        if (NeedsAnotherRound)
+        if (_lateRound)
             throw new InvalidOperationException("release effects: a dependent handle's setter was imported late in the last round, after its solve left dependents' releases out (raise IL2WASM_IL_ROUNDS)");
+        if (_roundWhy != null) BoxFromIdGap(_roundWhy);
     }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2WASM_VERIFY") == "1";
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2WASM_LATE_TRACE") == "1";

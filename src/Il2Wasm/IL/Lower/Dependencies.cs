@@ -412,7 +412,26 @@ public sealed partial class IlCompiler
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
+                // (B11d's round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
+                // nothing constructed are constructed, and are roots below)
+                c.BoxFromIdRound();
                 c._solver!.Report();
+                // (B11d (lead 005148): the types lowering constructed for boxes from type ids are roots the engine resumes from, so
+                // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
+                if (c.BoxFromIdSeeds is { } boxSeeds && resume < MaxResumes)
+                {
+                    int marked = e.NodeCount;
+                    bool newLive = false;
+                    foreach (var t in boxSeeds)
+                    {
+                        var cn = new ConstructedNode(t);
+                        if (!r.IsLive(cn)) newLive = true;
+                        e.Root(cn, "lowering: box from id");
+                    }
+                    r = e.Run();
+                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types)");
+                    if (newLive || e.NodeCount != marked) continue;
+                }
                 // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
                 // that its solve covers it, unless no more resumes are left)
                 if (c._solver?.NeedsAnotherRound == true && resume < MaxResumes)
