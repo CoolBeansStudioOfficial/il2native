@@ -923,6 +923,8 @@ public sealed partial class ProgramSolution
             // (shift 4 piece B: a universal value's references are stored by its descriptor at run time, UnivLinkedFn, which no scan sees)
             foreach (var h in _fieldHubs.Values) if (h.Struct && h.Type != null && UniversalStruct(h.Type)) Close(h, "a universal value (laid out at run time)");
             foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType), unplaced: true)) Close(h, "a store through an address");
+            // (shift 4 piece C step 2: the universal array's elements are laid out by their descriptor at run time, Lower/UniversalArrays.cs)
+            foreach (var (at, h) in _elemHubs) if (Il2Wasm.IL.Lower.IlCompiler.IsUnivArrayType(at)) Close(h, "a universal array (its elements laid out at run time)");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
             foreach (var m in S.Methods.Items)
