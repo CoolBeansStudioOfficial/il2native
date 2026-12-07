@@ -28,6 +28,11 @@ public static class Features
         // object-array thunks of the delegate types (Microsoft.NETCore.Native.targets: CanEmitObjectArrayDelegate=false);
         // RuntimeFeature.IsDynamicCodeSupported and IsDynamicCodeCompiled are false, Constants.Known)
         ["System.Linq.Expressions.CanEmitObjectArrayDelegate"] = "false",
+        // (the browser-wasm workload's UseSizeOptimizedLinq=true (WasmFeatures.props; the Blazor WebAssembly SDK's targets
+        // too), a trimmed RuntimeHostConfigurationOption (Microsoft.NET.Sdk.targets): Enumerable.IsSizeOptimized, a
+        // [FeatureSwitchDefinition] property, folded by FeatureSwitchDefinitions below. Its paths construct none of the
+        // speed-optimized iterators that Iterator<T>.Select<TResult>, LINQ's generic virtual method, fans out over (E6).)
+        ["System.Linq.Enumerable.IsSizeOptimized"] = "true",
     };
 
     public static string? Value(string name) => s_values.GetValueOrDefault(name);
@@ -83,9 +88,64 @@ public sealed class Substitutions
         lock (_lock) { Load(ef.Module); return _fields.TryGetValue(ef, out var v) ? v : null; }
     }
 
+    /// <summary>IL2WASM_NO_FEATURE_SWITCH_DEFS=1: a [FeatureSwitchDefinition] property is not folded (only the XML's stubs).</summary>
+    public static readonly bool NoFeatureSwitchDefinitions = Environment.GetEnvironmentVariable("IL2WASM_NO_FEATURE_SWITCH_DEFS") == "1";
+
     void Load(EcmaModule module)
     {
         if (!_loaded.Add(module)) return;
+        LoadXml(module);
+        if (!NoFeatureSwitchDefinitions) FeatureSwitchDefinitions(module);
+    }
+
+    /// <summary>A static bool property carrying [FeatureSwitchDefinition(name)] whose switch has a value (Features): its getter is a stub
+    /// returning that value, as ILLink and ILC treat the attribute (.NET 9 and later; FeatureSwitchDefinitionAttribute's docs). A stub the
+    /// XML gives the getter stays.</summary>
+    void FeatureSwitchDefinitions(EcmaModule module)
+    {
+        var md = module.MetadataReader;
+        foreach (var th in md.TypeDefinitions)
+            foreach (var ph in md.GetTypeDefinition(th).GetProperties())
+            {
+                var p = md.GetPropertyDefinition(ph);
+                foreach (var ah in p.GetCustomAttributes())
+                {
+                    if (SwitchName(md, md.GetCustomAttribute(ah)) is not { } name || Features.Bool(name) is not { } on) continue;
+                    var getter = p.GetAccessors().Getter;
+                    if (getter.IsNil) continue;
+                    var m = module.GetMethod(getter);
+                    if (m.Signature.IsStatic && m.Signature.Length == 0 && m.Signature.ReturnType.IsWellKnownType(WellKnownType.Boolean))
+                        _methods.TryAdd(m, new Stub(true, on ? 1 : 0));
+                }
+            }
+    }
+
+    /// <summary>The switch's name when the attribute is System.Diagnostics.CodeAnalysis.FeatureSwitchDefinitionAttribute, else null.</summary>
+    static string? SwitchName(MetadataReader md, CustomAttribute a)
+    {
+        StringHandle tn, tns;
+        if (a.Constructor.Kind == HandleKind.MemberReference)
+        {
+            var parent = md.GetMemberReference((MemberReferenceHandle)a.Constructor).Parent;
+            if (parent.Kind != HandleKind.TypeReference) return null;
+            var tr = md.GetTypeReference((TypeReferenceHandle)parent);
+            (tn, tns) = (tr.Name, tr.Namespace);
+        }
+        else if (a.Constructor.Kind == HandleKind.MethodDefinition)
+        {
+            var td = md.GetTypeDefinition(md.GetMethodDefinition((MethodDefinitionHandle)a.Constructor).GetDeclaringType());
+            (tn, tns) = (td.Name, td.Namespace);
+        }
+        else return null;
+        if (!md.StringComparer.Equals(tn, "FeatureSwitchDefinitionAttribute") || !md.StringComparer.Equals(tns, "System.Diagnostics.CodeAnalysis")) return null;
+        // (the blob: prolog 0x0001, then the one string argument)
+        var r = md.GetBlobReader(a.Value);
+        if (r.Length < 2 || r.ReadUInt16() != 1) return null;
+        return r.ReadSerializedString();
+    }
+
+    void LoadXml(EcmaModule module)
+    {
         var md = module.MetadataReader;
         foreach (var h in md.ManifestResources)
         {
