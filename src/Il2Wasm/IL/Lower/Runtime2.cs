@@ -492,32 +492,104 @@ public sealed partial class IlCompiler
         // handles', Rt.TypeIdOf's, then what the tables lead to from those; other ids only serve casts and dispatch,
         // and have no names and empty table entries. IL2WASM_NO_REFLECTABLE_TYPES=1, or without the constant
         // propagation that sees typeof: every type)
-        bool all = s_allReflectable || Il2Wasm.IL.Reach.ProgramFacts.Off;
-        List<TypeDesc> list;
-        if (!all) foreach (var t in Facts.TypeObjects) Reflectable(t);
-        foreach (var t in _constructedOrder) Reflectable(t);
-        list = all ? _types : _reflectableOrder;
-        void Add(TypeDesc t) { TypeId(t); if (!all) Reflectable(t); }
-        for (int i = 0; i < list.Count; i++)
-        {
-            var t = list[i];
-            if (_typeTables.ContainsKey("base") && t.BaseType is { } b) Add(b);
-            if (_typeTables.ContainsKey("element") && t is ParameterizedType p) Add(p.ParameterType);
-            if (_typeTables.ContainsKey("interfaces")) foreach (var it in t.RuntimeInterfaces) Add(it);
-            if (_typeTables.ContainsKey("generic_args")) foreach (var a in t.Instantiation) Add(a);
-            if (_instances != null && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) Add(gi.GetTypeDefinition());
-            if (_typeTables.ContainsKey("declaring") && t is MetadataType { ContainingType: { } ct }) Add(ct);
-            if (_typeTables.ContainsKey("declaring") && GenericParameterOwner(t) is { } gpo) Add(gpo);
-            if (_typeTables.ContainsKey("array_of") && !all) foreach (var x in _types.ToList()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) Add(x);
-            // (MakePointerType answers with the program's pointer type of a type it can see, so that pointer type is seen too)
-            if (_typeTables.ContainsKey("pointer_of") && !all)
-                for (int k = 0, n = _types.Count; k < n; k++) if (_types[k] is PointerType pt && pt.ParameterType == t) Add(pt);
-        }
+        bool all = AllReflectable;
+        ReflectableClosure(commit: true);
         _allTypesReflectable = all;
         if (Environment.GetEnvironmentVariable("IL2WASM_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"reflectable: {(all ? "all" : _reflectable.Count.ToString())} of {_types.Count} types; tables {string.Join(",", _typeTables.Keys)}");
     }
 
+    /// <summary>The reflectable types: the type objects, the constructed types and the types lowering made reflectable, closed
+    /// over the tables the program reads (every type with an id in the all-reflectable modes). One computation, two users:
+    /// CloseTypeIds (commit: the types get ids and are made reflectable) and B11d's round step, BoxFromIdRound (not commit:
+    /// the same closure on a copy, nothing changed, the list returned).</summary>
+    List<TypeDesc> ReflectableClosure(bool commit)
+    {
+        bool all = AllReflectable;
+        // (the state the closure grows: lowering's own, or a copy of it)
+        var types = commit ? _types : new List<TypeDesc>(_types);
+        var typeSet = commit ? null : new HashSet<TypeDesc>(_types);
+        var refl = commit ? _reflectableOrder : new List<TypeDesc>(_reflectableOrder);
+        var reflSet = commit ? null : new HashSet<TypeDesc>(_reflectable);
+        void Id(TypeDesc t) { if (commit) TypeId(t); else if (typeSet!.Add(t)) types.Add(t); }
+        void Refl(TypeDesc t) { if (commit) { Reflectable(t); return; } Id(t); if (reflSet!.Add(t)) refl.Add(t); }
+        if (!all) foreach (var t in Facts.TypeObjects) Refl(t);
+        foreach (var t in _constructedOrder) Refl(t);
+        var list = all ? types : refl;
+        void Add(TypeDesc t) { Id(t); if (!all) Refl(t); }
+        Func<string, bool> table = k => _typeTables.ContainsKey(k) && (k is not ("array_of" or "pointer_of") || !all);
+        for (int i = 0; i < list.Count; i++)
+            TypeObjectRelations(list[i], table, _instances != null, () => new List<TypeDesc>(types), Add);
+        return list;
+    }
+
+    /// <summary>The types a type object of t leads to, that so have type objects too: its base, element, interfaces, generic
+    /// arguments, generic definition (with `definitions`), declaring type or generic parameter owner, and the single-dimension
+    /// arrays and the pointer types of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
+    /// reflectable types, by the tables the program reads) and the reach's "a type object of T can exist" (Memory/Solver.cs,
+    /// BoxesFromIds, B11d: every relation, a superset).</summary>
+    internal static void TypeObjectRelations(TypeDesc t, Func<string, bool> table, bool definitions, Func<IEnumerable<TypeDesc>> known, Action<TypeDesc> add)
+    {
+        if (table("base") && t.BaseType is { } b) add(b);
+        if (table("element") && t is ParameterizedType p) add(p.ParameterType);
+        if (table("interfaces")) foreach (var it in t.RuntimeInterfaces) add(it);
+        if (table("generic_args")) foreach (var a in t.Instantiation) add(a);
+        if (definitions && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) add(gi.GetTypeDefinition());
+        if (table("declaring") && t is MetadataType { ContainingType: { } ct }) add(ct);
+        if (table("declaring") && GenericParameterOwner(t) is { } gpo) add(gpo);
+        if (table("array_of")) foreach (var x in known()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) add(x);
+        // (MakePointerType answers with the program's pointer type of a type it can see, so that pointer type is seen too)
+        if (table("pointer_of")) foreach (var x in known()) if (x is PointerType pt && pt.ParameterType == t) add(x);
+    }
+
+    /// <summary>B11d (Memory/BoxesFromIds.cs): when a site that makes an object of a type given as a type object was lowered,
+    /// every reflectable value type it can make is constructed, or the compile fails here naming the type (a box of it would
+    /// have no dispatch case: a trap at run time).</summary>
+    void CheckBoxesFromIds()
+    {
+        bool site = false;
+        foreach (var m in _functions.Keys) if (Il2Wasm.IL.Memory.Solver.IsBoxFromIdSite(m)) { site = true; break; }
+        if (!site) return;
+        foreach (var t in _allTypesReflectable ? _types : _reflectableOrder)
+            if (Il2Wasm.IL.Memory.Solver.IsBoxableFromId(t) && !_constructed.Contains(t))
+                Il2Wasm.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, but the reach never constructed it");
+    }
+
+    /// <summary>B11d's round step (coord/shift-5 233910), at the end of every round's lowering (Reach), so the one place every
+    /// round driver goes through: the default rounds (Compile's RoundHolder loop), IL2WASM_IL_SOLVE_ROUNDS (CompileSolveRounds)
+    /// and IL2WASM_IL_WORKLIST (CompileWorklist), and the single round. When this round lowered a box-from-id site, the
+    /// boxable value types of the reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not
+    /// constructed are constructed by lowering, in a stable order: the next round reaches with them as seeds (SeedNext's
+    /// _seedTypes, the worklist's and the solve rounds' seed types, which are lowering's constructed types the solve did not
+    /// have), and another round is asked for (Solver.RequestRound). Both sets only grow, so it ends. With no round after this
+    /// one (the single round, a final solve round) lowering's construction alone covers them: dispatch and destroy are made
+    /// from the constructed types after lowering. What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
+    void BoxFromIdRound()
+    {
+        if (_solver == null) return;
+        bool site = false;
+        foreach (var m in _functions.Keys) if (Il2Wasm.IL.Memory.Solver.IsBoxFromIdSite(m)) { site = true; break; }
+        if (!site) return;
+        var missing = new List<TypeDesc>();
+        foreach (var t in ReflectableClosure(commit: false))
+            if (Il2Wasm.IL.Memory.Solver.IsBoxableFromId(t) && !_constructed.Contains(t) && Il2Wasm.IL.Memory.Solver.BoxFromIdSeedable(t)) missing.Add(t);
+        if (missing.Count == 0) return;
+        missing.Sort((a, b) => string.CompareOrdinal(Il2Wasm.IL.Memory.StableKey.Of(a), Il2Wasm.IL.Memory.StableKey.Of(b)));
+        if (s_boxFromIdTrace) foreach (var t in missing) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
+        foreach (var t in missing) Constructed(t);
+        // (the dataflow path roots them and resumes, CompileDataflow: E5, lead 005148)
+        BoxFromIdSeeds = missing;
+        if (Il2Wasm.IL.Reach.RoundFacts.Rounds > 1 && !Il2Wasm.IL.Reach.ProgramFacts.Off)
+            _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (raise IL2WASM_IL_ROUNDS)");
+    }
+
+    static readonly bool s_boxFromIdTrace = Environment.GetEnvironmentVariable("IL2WASM_BOXFROMID_TRACE") == "1";
+    /// <summary>The types BoxFromIdRound constructed for boxes from type ids in this lowering (null: none): the roots CompileDataflow
+    /// resumes the engine from.</summary>
+    internal List<TypeDesc>? BoxFromIdSeeds;
+
     static readonly bool s_allReflectable = Environment.GetEnvironmentVariable("IL2WASM_NO_REFLECTABLE_TYPES") == "1";
+    /// <summary>Every type with an id is reflectable (IL2WASM_NO_REFLECTABLE_TYPES=1, or no constant propagation): CloseTypeIds's `all`.</summary>
+    internal static bool AllReflectable => s_allReflectable || Il2Wasm.IL.Reach.ProgramFacts.Off;
     readonly HashSet<TypeDesc> _reflectable = [];
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;

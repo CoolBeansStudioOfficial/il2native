@@ -411,6 +411,23 @@ namespace Il2Wasm.Runtime
             return Rt.AddressOf(o) + Mem.LoadI32(lay + LOffsets + 4 * field);
         }
 
+        /// <summary>Generics.New&lt;T&gt; over a universal T (Lower/UniversalLowering.cs, UniversalGenericsNew): the made instance of the definition over
+        /// T's exact type (nullableArg: over the underlying type of T, a Nullable), whose code is the definition's universal template. The program's
+        /// own instance of it, or none, throws PlatformNotSupportedException (as today: the template's constructor is not its code).</summary>
+        public static int MadeInstanceFor(int def, int desc, int nullableArg)
+        {
+            int arg = TypeIdOf(desc);
+            if (nullableArg != 0)
+            {
+                if ((Flags(desc) & FNullable) == 0) throw new PlatformNotSupportedException("universal code: " + TypeInfo.FullName(arg) + " is not a Nullable");
+                arg = TypeIdOf(DescOfBoxed(desc));
+            }
+            int id = DynTypes.MakeGeneric(def, new[] { arg });
+            if (id < 0 || !DynTypes.IsUniversalInstance(id))
+                throw new PlatformNotSupportedException("universal code: " + TypeInfo.FullName(def) + " over " + TypeInfo.FullName(arg) + " has no made instance of its universal template");
+            return id;
+        }
+
         /// <summary>rt.univ_box: counts != 0, the box's references are counted anew; 0, the value's own move into it (the caller zeroes the value).</summary>
         public static int BoxValue(int src, int desc, int counts)
         {

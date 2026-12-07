@@ -731,3 +731,29 @@ selfhost.yml ran on `windows-latest` with a 180-minute timeout, on every push to
   B7a (31930afb), B13 (e8f0410d), the NativeAOT-LLVM fix (f7f211f6) and exact elements (c85b3a5f). B12 closes as a
   piece with no code, and its measurement moves to phase G (impl-5-b12 202244). B8 follows once its two small changes
   are in (design-lead-5 203020).
+- 20261206 (coord/integration/20261206-233812): batch b8 landed on main 93376c40. It holds work/shift-5 31725ede: B6
+  (the PreinitManager holds no delegate), B8 (delegate targets and lists), B5a, B9a with its type-mode guard, the sv
+  hardening (941a3f66, which B9a needs: a Slot key narrower than the element type), and B11a. The earlier c802 "-1" on
+  the local merge came from a stale CoreLib, not from B6 or B8: rebuilt, it walks 2,002 members.
+- 20261206 (B11 ruled, coord/shift-5/20261206-221802, -225254, -225512; lead 225314, 225635). Counts on the self-compile
+  (impl-5-tags 221709): 147 leaf value types against the cap of 64, and 870 szarray types (205 with reference elements).
+  - B11a, on main in b8: InternalBox's reference branch reads through the ref, as Box does. On its own it frees nothing
+    yet, because Box's callers pass frame-variable addresses and the value branch is still Top.
+  - B11d, first, a .NET-observable defect: a box made from a type id (Enum.ToObject, Activator.CreateInstance of a
+    struct, RuntimeHelpers.Box) can make a type the reach never constructed, so dispatch traps. The reach constructs
+    every value type a RuntimeType can exist for. The closure is CloseTypeIds' relations, factored so lowering and the
+    reach call one function. An end-of-lowering check makes any gap a compile error. In the all-reflectable modes the
+    closure also takes reached signatures, locals and constructed types' fields. No switch, since it's a reach fix.
+    Whether a struct with references, boxed from an id, traps or throws NotYet is checked first (225727). A NotYet is
+    a separate gap.
+  - B11b, after B11d: a LeafTop kind (one bit beside Top). Every consumer that doesn't name it sees Top, so no
+    dispatch or cast answer changes. Only the consumers that ask what a value reaches name it, each with
+    "// leaf-top:" and a closed list checked by grep: group edges, the threads' type-level and token-level ShareSet,
+    and reads through it. Its own count stays as Top's. InternalBox's value branch moves to InternalBoxValue behind
+    RuntimeHelpers.BoxValueType, through two manifest edits (InternalBoxEnum, AllocateValueType). Box itself is
+    unchanged. Switch: IL2WASM_NO_ROOT_TYPEIDS. Tests t689 (adds "escape: local Note") and t692.
+  - B11c, parked: no fact carries which type a RuntimeType value denotes (Value(TypeOf) is Exact(RuntimeType)), so
+    Array.CreateInstance can't be bounded without a RuntimeType value model. That model isn't phase B's. Not part of
+    phase B's done-condition.
+  - Backlog: a read through a frame variable's key that gives that local's stored set would make B11a's read exact for
+    every Box caller. It is broader than B11.

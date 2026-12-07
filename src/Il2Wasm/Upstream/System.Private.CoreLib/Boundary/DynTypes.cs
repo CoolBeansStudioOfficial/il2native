@@ -722,6 +722,10 @@ namespace Il2Wasm.Runtime
         public static int Allocate(int tid)
         {
             int header = IsDynamic(tid) ? Forward(tid) : tid;
+            // (a made instance no template serves, Thr2<KeyValuePair<C,int>> in __Canon code: Forward gives its definition, which has no size and no
+            // hidden word, so no code exists for it; an object of it would be written past its block)
+            if (header != tid && Mem.LoadI32(Rec(tid) + RTemplate) < 0)
+                throw new PlatformNotSupportedException("il2wasm: " + TypeInfo.FullName(tid) + " is not a type the program makes (no code exists for it)");
 
             EnsureStatics(tid);
             // (a made instance of a universal template: its size is its run-time layout's)
