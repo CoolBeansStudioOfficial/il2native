@@ -79,7 +79,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         p.NoIdioms = false;
     }
 
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or SlotUseNode or GvmUseNode or InitNode or RootNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or SlotUseNode or SlotSetNode or GvmUseNode or InitNode or RootNode;
 
     public MethodSummary? Summary(MethodDesc m) => _summaries.TryGetValue(m, out var s) ? s : null;
 
@@ -94,6 +94,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 case MethodNode { Method: var m }: Method(m, facts, sink); break;
                 case ConstructedNode { Type: var t }: Constructed(t, sink); break;
                 case SlotUseNode { Slot: var slot }: Slot(slot, facts, sink); break;
+                case SlotSetNode { Slot: var slot }: Slot(slot, facts, sink, use: false); break;
                 case GvmUseNode { Slot: var def, Inst: var inst }: Slot(_host.TypeSystem.GetInstantiatedMethod(def, inst), facts, sink); break;
                 case InitNode { Type: var t }: Init(t, sink); break;
                 case RootNode:
@@ -194,6 +195,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
 
     static readonly bool s_noReplacedReturns = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_RETURNS") == "1";
     static readonly bool s_noReplacedSlots = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_SLOTS") == "1";
+    static readonly bool s_noReplacedSlotSets = Environment.GetEnvironmentVariable("IL2WASM_NO_REPLACED_SLOT_SETS") == "1";
 
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
@@ -311,9 +313,13 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // prunes the code after it, and the node loses dependencies it had (f794's StreamWriter.Flush after the console idiom's
         // _isThrowException went 0 to 0..1). Lead 003729, option (a): a guard that reads the slot cannot stay monotone (c).
         // IL2WASM_NO_REPLACED_SLOTS=1: not)
+        // (the slot's implementations are needed as facts only, for the read of the stock call that comes back: a slot set, which marks
+        // none of them. A slot use marked the stock encoder's whole path live while the rule held, 39 KB of hello. A generic virtual
+        // slot keeps its use. IL2WASM_NO_REPLACED_SLOT_SETS=1: a slot use, as lead 003729 wrote it)
         if (!s_noReplacedSlots)
             foreach (var x in s.ReplacedSlots)
-                sink.Static(x.HasInstantiation && !x.IsGenericMethodDefinition ? new GvmUseNode(x.GetMethodDefinition(), x.Instantiation) : new SlotUseNode(x), "slot of a replaced call");
+                sink.Static(x.HasInstantiation && !x.IsGenericMethodDefinition ? new GvmUseNode(x.GetMethodDefinition(), x.Instantiation)
+                    : s_noReplacedSlotSets ? new SlotUseNode(x) : new SlotSetNode(x), "slot of a replaced call");
         foreach (var dt in s.DelegateInvokes)
             foreach (var x in dt.GetMethods())
                 if (Il2Wasm.IL.Lower.IlCompiler.IsDelegateInvoke(x)) sink.Contribute(new Cell('r', x), Val.Bottom);
@@ -345,7 +351,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         return l;
     }
 
-    void Slot(MethodDesc slot, IFactView facts, IDepSink sink)
+    void Slot(MethodDesc slot, IFactView facts, IDepSink sink, bool use = true)
     {
         var all = facts.Set(AllConstructed);
         if (_constructed.Count < all.Count)
@@ -365,6 +371,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         }
         foreach (var (t, impl) in st.Impls)
         {
+            // (a slot set: the implementations as facts only, nothing calls them through it)
+            if (!use) { sink.Add(new Cell('i', slot), impl); continue; }
             sink.Static(new MethodNode(impl), "implementation on " + t);
             sink.Add(new Cell('i', slot), impl);
             // (the calls' arguments while every dispatch of the slot is a call the imports saw: DispatchFacts, values')

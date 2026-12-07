@@ -289,7 +289,10 @@ public sealed class Engine
         {
             var lost = new List<object>();
             foreach (var d in before)
-                if (!deps.Contains(d) && !Folded(id, d) && !(replacedBefore != null && d is DepNode dn && replacedBefore.Contains(dn) && ReadChanged(id))) lost.Add(d);
+                if (!deps.Contains(d) && !Folded(id, d) && !(replacedBefore != null && d is DepNode dn && replacedBefore.Contains(dn) && ReadChanged(id))
+                    // (a slot set is a slot use's facts without its calls: the use declared in its place covers it, the stock call back once a
+                    // fact-guarded rule gives up)
+                    && !(d is SlotSetNode ss && deps.Contains(new SlotUseNode(ss.Slot)))) lost.Add(d);
             if (lost.Count > 0)
             {
                 Violation(id, $"{n}: processed again under weaker facts, it lost {ShowFirst(lost, 5)} (a source must be monotone)");

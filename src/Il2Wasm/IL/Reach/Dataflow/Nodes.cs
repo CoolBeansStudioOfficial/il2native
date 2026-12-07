@@ -20,6 +20,10 @@ public sealed record ConstructedNode(TypeDesc Type) : DepNode { public override 
 /// <summary>A virtual or interface slot is called by reached code (its implementations over the constructed types follow).</summary>
 public sealed record SlotUseNode(MethodDesc Slot) : DepNode { public override string ToString() => "slot " + Slot; }
 
+/// <summary>A slot's implementations over the constructed types are known to the facts (its 'i' cell), but nothing is called
+/// through it: a call a fact-guarded rule replaced (MethodSource, the replaced slots). The implementations are not marked by it.</summary>
+public sealed record SlotSetNode(MethodDesc Slot) : DepNode { public override string ToString() => "slot set " + Slot; }
+
 /// <summary>A generic virtual method is called with an instantiation (NativeAOT's GVMDependenciesNode).</summary>
 public sealed record GvmUseNode(MethodDesc Slot, Instantiation Inst) : DepNode
 {
