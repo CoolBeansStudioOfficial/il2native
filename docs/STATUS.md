@@ -169,6 +169,11 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   reach (Solver.Reach) imports its queue on the same threads and takes each in its turn (IL2WASM_NO_REACH_WORKERS=1: one at a
   time): the self-compile's r1 reach 114 s -> 62 s; then type sets 11 s, site tokens 18 s, groups 51 s -> 29 s (ReinterpretAliases
   by per-container bit masks over the list, IL2WASM_NO_REINTERPRET_INDEX=1: the loop), and OutOfMemory at 8 GB after the r2 signatures.
+  For step 3 (found 2026-12-07, not acted on): the self-compile runs the engine four times. The early stops fire at
+  SpawnCore (4.7 s), SpawnCore again (7.9 s), FrameMethod (9.0 s), then add_FirstChanceException at 31.1 s, after a run had
+  done 242,000 of 293,000 imports: about 25 s thrown away. Reaching the feature methods sooner, or keeping the imports a
+  feature does not change across the restart, is the next lever. After it: OwnerFacts/BodyFlow in groups (29 s), site tokens,
+  type sets, and the memory peak.
 - **Step 3, also done:** MethodBase.GetMethodFromHandle and FieldInfo.GetFieldFromHandle check the declaring type as CoreCLR
   does (an unrelated type, a generic field without its type, a derived type for a field: ArgumentException; a method of
   another instance of its generic type is bound to it), and methods with pointer parameters are listed in the records
