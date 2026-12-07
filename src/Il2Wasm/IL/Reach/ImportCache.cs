@@ -42,10 +42,14 @@ public sealed class ImportCache
     /// entries written, entries that could not be written (an entity with no stable form), and verified hits.</summary>
     public int StoreHits, StoreStale, StorePuts, StoreUnsupported, StoreVerified;
 
-    /// <summary>The compile has plugins (IlCompiler.Plugins): their rewrites (ProgramFacts.Rewrite) are an input of every import
-    /// that no key of the store names yet, so the store's tier is off for the compile; the in-memory tier stays (within one
-    /// compile the plugins' effect is constant). Set by the compile that makes the cache.</summary>
-    public bool HasPlugins { get; init; }
+    /// <summary>The compile has plugins (IlCompiler.Plugins): their rewrites (ProgramFacts.Rewrite) are an input of every import.
+    /// With PluginConfig (the plugins' paths and hashes, MethodSource.ImportConfig) in the store's key the store stays on (F1,
+    /// lead 010345); without it the store's tier is off for the compile, as before. Set by the compile that makes the cache
+    /// (IlCompiler.ConfigureImportCache).</summary>
+    public bool HasPlugins { get; set; }
+    /// <summary>The compile's import configuration (MethodSource.ImportConfig: the plugins' paths and hashes among it), hashed into
+    /// the store's key; null: not given.</summary>
+    public string? PluginConfig { get; set; }
 
     /// <summary>The cache of the compile that started last (ImportCacheChecks reads its entries).</summary>
     internal static ImportCache? Last;
@@ -56,8 +60,16 @@ public sealed class ImportCache
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2WASM_IMPORT_DUMP") is { Length: > 0 } d ? d : null;
     static readonly List<ImportCache> s_all = [];
 
-    public ImportCache()
+    /// <summary>sameCompile: a second cache of the compile that is running (CompileDataflow's lowering cache over the engine's), which
+    /// must not close the compile's other caches, whose engine resumes after it.</summary>
+    public ImportCache(bool sameCompile = false)
     {
+        if (sameCompile)
+        {
+            lock (s_live) s_live.Add(this);
+            Last = this;
+            return;
+        }
         lock (s_live)
         {
             // (a new compile: the compiles before it in this process are done, their stores are written now; the last one's at exit)
@@ -208,11 +220,11 @@ public sealed class ImportCache
         {
             if (_persistedTried) return _persisted;
             var settings = CacheSettings.FromEnvironment();
-            if (settings.Mode != CacheMode.Off && HasPlugins)
+            if (settings.Mode != CacheMode.Off && HasPlugins && PluginConfig == null)
             {
                 if (settings.Stats) Console.Error.WriteLine("import cache: the store is off for this compile: it has plugins (their rewrites are not in the store's key)");
             }
-            else if (settings.Mode != CacheMode.Off && m.Context is Il2Wasm.IL.Types.IlContext ctx) _persisted = PersistedImports.Open(settings, ctx);
+            else if (settings.Mode != CacheMode.Off && m.Context is Il2Wasm.IL.Types.IlContext ctx) _persisted = PersistedImports.Open(settings, ctx, HasPlugins ? PluginConfig : null);
             Volatile.Write(ref _persistedTried, true);
             return _persisted;
         }
@@ -281,11 +293,11 @@ public sealed class ImportCache
         internal static ConfigKey? LastConfig;
 
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
-        public static PersistedImports? Open(CacheSettings settings, Il2Wasm.IL.Types.IlContext ctx)
+        public static PersistedImports? Open(CacheSettings settings, Il2Wasm.IL.Types.IlContext ctx, string? pluginConfig = null)
         {
             try
             {
-                var (key, isFramework, programTags, fwDir) = Config(ctx);
+                var (key, isFramework, programTags, fwDir) = Config(ctx, pluginConfig);
                 var store = CacheStore.OpenDefault(fwDir, key, settings);
                 LastConfig = key;
                 return store == null ? null : new PersistedImports(store, ctx, isFramework, programTags, settings);
@@ -305,7 +317,7 @@ public sealed class ImportCache
         /// system module's directory, its natives and substitutions lists); the program tier's (every other assembly);
         /// and every switch an import depends on that is no fact (the IL2WASM_* environment, the feature switches,
         /// Constants' build flags).</summary>
-        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Wasm.IL.Types.IlContext ctx)
+        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Wasm.IL.Types.IlContext ctx, string? pluginConfig)
         {
             var sys = (EcmaModule)ctx.SystemModule;
             var sysPath = ctx.PathOf(sys.Assembly.GetName().Name!) ?? throw new IOException("the core library has no file");
@@ -329,7 +341,9 @@ public sealed class ImportCache
                 ("features", FeatureText(features)),
                 ("checked", Constants.CheckedBuild ? "1" : "0"), ("counted", Constants.ObjectsCounted ? "1" : "0"),
                 ("threads", Constants.Threads ? "1" : "0"), ("generations", Constants.Generations ? "1" : "0"),
-                ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", Il2Wasm.IL.Lower.IlCompiler.NoThreads ? "1" : "0"), ("canon", Il2Wasm.IL.Types.IlContext.CanonEnabled ? "1" : "0"));
+                ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", Il2Wasm.IL.Lower.IlCompiler.NoThreads ? "1" : "0"), ("canon", Il2Wasm.IL.Types.IlContext.CanonEnabled ? "1" : "0"),
+                // (F1: the plugins' paths and hashes, so that a store made with other plugins, or none, answers nothing here)
+                ("plugins", pluginConfig == null ? "none" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(pluginConfig)))));
             var key = new ConfigKey(ConfigKey.CompilerBuild(), Hash(fw), Hash(prog), switches);
             return (key, m => m is EcmaModule em && fwNames.Contains(em.Assembly.GetName().Name!) && ctx.PathOf(em.Assembly.GetName().Name!) is { } p && string.Equals(Path.GetDirectoryName(Path.GetFullPath(p)), fwDir, StringComparison.Ordinal), programTags, fwDir);
 
@@ -466,7 +480,19 @@ public sealed class ImportCache
             return (w.ToArray(), program ? Tier.Program : Tier.Framework, t ?? []);
         }
 
+        /// <summary>F1's cold path (design 005155, point 4): the entries this compile puts, encoded and written at Dispose, not on the
+        /// import path. They hold nothing the in-memory tier doesn't hold already (the same reads and summary objects), so no
+        /// budget bounds them. Verify mode compares at Put as before. IL2WASM_CACHE_EAGER=1: encoded at Put.</summary>
+        readonly List<(MethodDesc M, List<(char, object, int, string)> Reads, ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary, ImportCache Owner)> _deferred = [];
+        static readonly bool s_eager = Environment.GetEnvironmentVariable("IL2WASM_CACHE_EAGER") == "1";
+
         public void Put(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary, ImportCache owner, (byte[] Bytes, Tier Tier)? pending)
+        {
+            if (pending == null && !Verify && !s_eager) { lock (_lock) _deferred.Add((m, reads, facts, summary, owner)); return; }
+            PutNow(m, reads, facts, summary, owner, pending);
+        }
+
+        void PutNow(MethodDesc m, List<(char, object, int, string)> reads, ImportFacts? facts, Il2Wasm.IL.Memory.MethodSummary summary, ImportCache owner, (byte[] Bytes, Tier Tier)? pending)
         {
             lock (_lock)
             {
@@ -531,6 +557,12 @@ public sealed class ImportCache
                 throw new InvalidOperationException($"import cache verify: the import of {m} does not survive encoding at {diff}");
         }
 
-        public void Dispose() => _store.Dispose();
+        public void Dispose()
+        {
+            List<(MethodDesc M, List<(char, object, int, string)> Reads, ImportFacts? Facts, Il2Wasm.IL.Memory.MethodSummary Summary, ImportCache Owner)> all;
+            lock (_lock) { all = new(_deferred); _deferred.Clear(); }
+            foreach (var d in all) PutNow(d.M, d.Reads, d.Facts, d.Summary, d.Owner, null);
+            _store.Dispose();
+        }
     }
 }

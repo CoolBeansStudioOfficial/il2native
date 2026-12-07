@@ -14,9 +14,8 @@ What is left of step 1 (writing the shifts), with the branch each piece is on:
 - **E5 step A** (shift 6: dataflow is the default, and IL2WASM_NO_DATAFLOW=1 gives the rounds): work/shift-6-parity c33c5149.
   It builds. Its shift-5 lines are approved; the lead's review of the rest is pending. **Step B** (deletes the rounds):
   work/shift-6-parity-b 0bdf9553. It lands after testing.
-- **F1** (the import cache): work/shift-1-import cf3f8259 is merged with main and builds. The design was approved
-  (coord shift-1 010345), but no code from it is written yet: the engine path, the plugin key, lazy encoding at
-  Close with a byte budget.
+- **F1** (the import cache): on main (lead, 2026-12-07); the store is off by default (IL2WASM_CACHE=on|verify). Cases under
+  "F1's cases" below.
 - **F2** (parallel lowering on the single lowering): its base is work/shift-1-parallel-wire 82f3d1c7 (F1 plus 5b), and
   it builds. Step 1, routing lowering through ISymbols, is not written yet (design: coord shift-1-parallel 005916, no
   ruling yet).
@@ -276,6 +275,13 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   - The address sites' existing no-base case (a store through a placed parameter, Origin.Base null) runs OwnedDetached without that
     limit: the same self-cycle shape (a detached x stored through the parameter into x's own field). Check it in step 2; fix by the
     same MayBeContainer test if it shows.
+- **F1's cases, for testing (step 2; the persisted import cache, docs/design/SHIFT-1.md, design 005155 approved 010345).** The
+  default suite off, cold (IL2WASM_CACHE=on, empty dir), warm (again) and verify, one shared IL2WASM_CACHE_DIR: byte-identical
+  modules; IL2WASM_CACHE_STATS=1's hit counts; tools/compile-bench.mjs warm against off; the stale breakdown (RoundStats). New in the
+  lead's part: the plugins' config is in the store key (a compile with a plugin neither reads a store made without it nor the reverse,
+  and runs with the store on); entries are encoded at Close (IL2WASM_CACHE_EAGER=1: at Put, to compare); CompileDataflow's lowering
+  cache no longer closes the engine's cache mid-compile (ImportCache(sameCompile: true)). The tests in tests/Il2Wasm.IL.Tests
+  (CacheChecks, ImportCacheChecks, CacheMode, ParallelChecks) came with the merge and have not run.
 - **E6's cases, for testing (step 2; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
   System.Linq.Enumerable.IsSizeOptimized is true (WasmFeatures.props) and [FeatureSwitchDefinition] getters fold from the
   feature switches (IL2WASM_NO_FEATURE_SWITCH_DEFS=1: not folded, the speed-optimized path as before).

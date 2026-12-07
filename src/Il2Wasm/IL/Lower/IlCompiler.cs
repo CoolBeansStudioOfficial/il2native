@@ -261,7 +261,12 @@ public sealed partial class IlCompiler
 
     /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
     /// src/Il2Wasm/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
-    partial void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache);
+    /// <summary>F1: the compile's plugins in the import cache's store key (the store stays on with plugins).</summary>
+    internal void ConfigureImportCache(Il2Wasm.IL.Reach.ImportCache cache)
+    {
+        cache.HasPlugins = Plugins.Count > 0;
+        cache.PluginConfig = DataflowImportConfig();
+    }
 
     /// <summary>An intrinsic another shift lowers in a file of its own (shift 3: Rt.LocalLock in Lower/MonitorElision.cs), after the
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
