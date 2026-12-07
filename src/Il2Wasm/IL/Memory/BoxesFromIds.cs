@@ -51,7 +51,9 @@ public sealed partial class Solver
     /// a Nullable is its value's).</summary>
     public static bool IsBoxableFromId(TypeDesc t) =>
         t.IsValueType && !t.IsByRef && !t.IsPointer && !t.IsFunctionPointer && !t.IsNullable && t is DefType { IsByRefLike: false }
-        && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true);
+        && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
+        // (__UniversalCanon, a value type the universal array makes reflectable, is a placeholder of shared code: no object is of it)
+        && !t.Context.IsCanonicalDefinitionType(t, CanonicalFormKind.Any);
 
     void AddTypeObject(TypeDesc t)
     {
