@@ -49,6 +49,7 @@ public static class LoweringCalls
         ("Il2Wasm.Runtime", "DynTypes", "UnivArenaIsSlot"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivArenaVisit"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivAssign"),
+        ("Il2Wasm.Runtime", "DynTypes", "UnivRankCode"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivClear"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivCopy"),
         ("Il2Wasm.Runtime", "DynTypes", "UnivCounted"),

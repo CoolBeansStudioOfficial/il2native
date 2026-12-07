@@ -71,7 +71,13 @@ namespace Il2Wasm.Runtime
         {
             if (def == ArrayDef) return ArrayTemplateFor(elem);
             if (IsPointerType(elem)) return -1; // (an array of pointers that is not a vector: no template, DynPointers.cs)
-            if (IsDynamic(elem) ? (TypeInfo.Flags(Forward(elem)) & 1) != 0 : (TypeInfo.Flags(elem) & 1) != 0 || (TypeInfo.Flags2(elem) & 32) != 0) return -1;
+            if (!IsDynamic(elem) && (TypeInfo.Flags2(elem) & 32) != 0) return -1;
+            // (a value element: the template's own md array of the rank for a made shared struct, else the universal md template)
+            if (IsDynamic(elem) ? (TypeInfo.Flags(Forward(elem)) & 1) != 0 : (TypeInfo.Flags(elem) & 1) != 0)
+            {
+                if (IsDynamic(elem)) { int own = ProgramMdArray(Forward(elem), RankOfDef(def)); if (own >= 0) return own; }
+                return ArrayTemplateFor(elem) == UnivArrayId && UnivArrayId >= 0 ? UnivMdArray(RankOfDef(def)) : -1;
+            }
             return CanonMdArray(RankOfDef(def));
         }
 
@@ -80,7 +86,7 @@ namespace Il2Wasm.Runtime
         public static int NewMdArray(int arrayId, int rank, int* lengths, int* lowerBounds)
         {
             int el = TypeInfo.ElementId(arrayId);
-            int es = (TypeInfo.Flags(IsDynamic(el) ? Forward(el) : el) & 1) != 0 ? TypeInfo.Size(el) : 4;
+            int es = IsDynamic(arrayId) ? ElementSizeOf(arrayId) : (TypeInfo.Flags(el) & 1) != 0 ? TypeInfo.Size(el) : 4;
             long total = 1;
             for (int d = 0; d < rank; d++)
             {
@@ -119,7 +125,7 @@ namespace Il2Wasm.Runtime
                 case 3: return Blob(new int[0]);
                 case 4: return 0;
                 // (a universal array's elements hold references as its element's descriptor says, not as __UniversalCanon[]'s flags do)
-                case 5 when Forward(id) == UnivArrayId:
+                case 5 when IsUnivTemplate(Forward(id)):
                     return TypeInfo.Flags2(Forward(id)) & ~1 | ((DynLayout.Flags(ElemDescOf(elem)) & (DynLayout.FRef | DynLayout.FHasRefs)) != 0 ? 1 : 0);
                 default: return TypeInfo.Flags2(Forward(id));
             }
@@ -172,7 +178,7 @@ namespace Il2Wasm.Runtime
         /// <summary>The size of an element of a made array type: a reference's, its struct template's, or (a universal array) its descriptor's.</summary>
         static int ElementSizeOf(int arrayId)
         {
-            if (Forward(arrayId) == UnivArrayId) return UnivTypeElemSize(arrayId);
+            if (IsUnivTemplate(Forward(arrayId))) return UnivTypeElemSize(arrayId);
             int el = TypeInfo.ElementId(Forward(arrayId));
             return (TypeInfo.Flags(el) & 1) != 0 ? TypeInfo.Size(el) : 4;
         }
@@ -237,6 +243,58 @@ namespace Il2Wasm.Runtime
                 }
                 return s_univArray1 - 2;
             }
+        }
+
+        // ---- made md arrays of value types (lead shift-4-arrays 001337): over the program's __UniversalCanon[*], __UniversalCanon[,], ... (the
+        // universal md templates, made for the ranks the program's creators can ask for, Lower/CanonicalArrays.cs). Their layout is any made md
+        // array's (NewMdArray): lengths and lower bounds at 16, the exact id at 16 + 8 rank, the elements at MdDataOffset(rank) by the element
+        // descriptor's size, one word after them; the exact id is in the header, so they need no side table. The Univ* functions below take
+        // either kind of universal array. IL2WASM_NO_UNIVERSAL_MD_ARRAYS=1 (or IL2WASM_NO_UNIVERSAL_ARRAYS=1): no template, the old error.
+
+        static int s_ucId1;
+        static int[]? s_univMd;
+
+        /// <summary>The program's __UniversalCanon (-1: none).</summary>
+        static int UcId
+        {
+            get
+            {
+                if (s_ucId1 == 0) { int u = Mem.LoadI32(DynLayout.Info()); s_ucId1 = (u >= 0 && DynLayout.IsUniversalCanon(u) ? u : -1) + 2; }
+                return s_ucId1 - 2;
+            }
+        }
+
+        /// <summary>The program's universal md template of the rank (-1: none).</summary>
+        static int UnivMdArray(int rank)
+        {
+            if (UcId < 0 || UnivArrayId < 0) return -1;
+            var t = s_univMd ??= new int[MaxRank + 1];
+            if (t[rank] == 0) t[rank] = ProgramMdArray(UcId, rank) + 2;
+            return t[rank] - 2;
+        }
+
+        /// <summary>Whether a program array type is a universal template (the vector or an md one).</summary>
+        static bool IsUnivTemplate(int t) => t >= 0 && (t == UnivArrayId || UcId >= 0 && TypeInfo.ElementId(t) == UcId);
+
+        /// <summary>The offset of element 0 of a universal array (16 for the vector, MdDataOffset(rank) for an md one).</summary>
+        static int UnivData(int arr)
+        {
+            int h = Mem.LoadI32(arr + 4); // (the header's id, the template's: Rt.TypeId would ask rt.exact_tid, which asks here)
+            return h == UnivArrayId ? 16 : MdDataOffset(TypeInfo.Rank(h));
+        }
+
+        /// <summary>The offset of element 0 of any array (a copy's source may be a vector or a T[*] of the other kind: Array.Copy allows it).</summary>
+        static int DataOf(int arr)
+        {
+            int code = Il2WasmArrays.RankOf(Rt.Borrow<Array>(arr));
+            return code == 1 ? 16 : MdDataOffset(code >> 1);
+        }
+
+        /// <summary>rt.array_rank's case for a universal array: the layout code (1 for the vector, 2 rank + 1 for an md one).</summary>
+        public static int UnivRankCode(int arr)
+        {
+            int h = Mem.LoadI32(arr + 4); // (the header's id, the template's: Rt.TypeId would ask rt.exact_tid, which asks here)
+            return h == UnivArrayId ? 1 : 2 * TypeInfo.Rank(h) + 1;
         }
 
         // (the two calls a made array of any element makes into the universal array's run time go through the compiler's stubs, so a program
@@ -322,6 +380,9 @@ namespace Il2Wasm.Runtime
         /// <summary>The exact id of a live universal array (rt.exact_tid's case for __UniversalCanon[]).</summary>
         public static int UnivExactId(int arr)
         {
+            // (an array that is not a vector: its exact id is in its header, at 16 + 8 rank)
+            int h = Mem.LoadI32(arr + 4); // (the header's id, the template's: Rt.TypeId would ask rt.exact_tid, which asks here)
+            if (h != UnivArrayId) return Mem.LoadI32(arr + 16 + 8 * TypeInfo.Rank(h));
             Lock();
             try { return Mem.LoadI32(s_univTable + 8 * UnivFind(arr) + 4); }
             finally { Unlock(); }
@@ -368,7 +429,7 @@ namespace Il2Wasm.Runtime
         public static void UnivCopy(int src, int si, int dst, int di, int n)
         {
             int desc = UnivElemDesc(dst), size = DynLayout.Size(desc);
-            int from = src + 16 + si * size, to = dst + 16 + di * size;
+            int from = src + DataOf(src) + si * size, to = dst + UnivData(dst) + di * size;
             if (from == to || n <= 0) return;
             if ((DynLayout.Flags(desc) & (DynLayout.FRef | DynLayout.FHasRefs)) == 0) { Mem.Copy(to, from, n * size); return; }
             if ((uint)to <= (uint)from) for (int i = 0; i < n; i++) AssignOne(desc, size, to + i * size, from + i * size);
@@ -379,7 +440,7 @@ namespace Il2Wasm.Runtime
         /// (ClearOne), then the zeros.</summary>
         public static void UnivClear(int arr, int index, int n)
         {
-            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), at = arr + 16 + index * size;
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), at = arr + UnivData(arr) + index * size;
             if ((DynLayout.Flags(desc) & (DynLayout.FRef | DynLayout.FHasRefs)) != 0) for (int i = 0; i < n; i++) ClearOne(desc, at + i * size);
             Mem.Fill(at, 0, n * size);
         }
@@ -430,18 +491,18 @@ namespace Il2Wasm.Runtime
         /// <summary>retain_contents' case for __UniversalCanon[] (a clone copies the elements whole).</summary>
         public static void UnivRetainContents(int arr)
         {
-            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12);
-            for (int i = 0; i < n; i++) DynLayout.RetainAt(arr + 16 + i * size, desc);
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), data = arr + UnivData(arr);
+            for (int i = 0; i < n; i++) DynLayout.RetainAt(data + i * size, desc);
         }
 
-        /// <summary>The destroy of a universal array: each element's references released, its side-table entry removed. Returns its size
-        /// (the elements, the header and the exact id word) for the free.</summary>
+        /// <summary>The destroy of a universal array: each element's references released, a vector's side-table entry removed. Returns its
+        /// size (the header, the elements and the word after them) for the free.</summary>
         public static int UnivDestroy(int arr)
         {
-            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12);
-            for (int i = 0; i < n; i++) DynLayout.ReleaseAt(arr + 16 + i * size, desc);
-            UnivRemove(arr);
-            return 16 + size * n + 4;
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), off = UnivData(arr);
+            for (int i = 0; i < n; i++) DynLayout.ReleaseAt(arr + off + i * size, desc);
+            if (off == 16) UnivRemove(arr);
+            return off + size * n + 4;
         }
 
         /// <summary>arena.clear of a universal array (a member of a group that is let go): its elements' references released (one whose count is
@@ -449,31 +510,31 @@ namespace Il2Wasm.Runtime
         /// elements, the header and the exact id word) left in its word at 16 (an element's, or the exact id's when it has none) for arena.free.</summary>
         public static void UnivArenaClear(int arr)
         {
-            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount);
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount), off = UnivData(arr);
             for (int i = 0; i < n; i++)
                 for (int k = 0; k < refs; k++)
                 {
-                    int r = Mem.LoadI32(arr + 16 + i * size + Mem.LoadI32(desc + DynLayout.ORefs + 4 * k));
+                    int r = Mem.LoadI32(arr + off + i * size + Mem.LoadI32(desc + DynLayout.ORefs + 4 * k));
                     if (r != 0 && Mem.LoadI32(r) != 0) Rt.Release(Rt.Borrow<object>(r));
                 }
-            UnivRemove(arr);
-            Mem.StoreI32(arr + 16, 16 + size * n + 4);
+            if (off == 16) UnivRemove(arr);
+            Mem.StoreI32(arr + 16, off + size * n + 4);
         }
 
         /// <summary>arena.visit of a universal array: Rt.ArenaVisitElement on each reference of each element.</summary>
         public static void UnivArenaVisit(int arr)
         {
-            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount);
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount), data = arr + UnivData(arr);
             for (int i = 0; i < n; i++)
-                for (int k = 0; k < refs; k++) Rt.ArenaVisitElement(arr + 16 + i * size + Mem.LoadI32(desc + DynLayout.ORefs + 4 * k));
+                for (int k = 0; k < refs; k++) Rt.ArenaVisitElement(data + i * size + Mem.LoadI32(desc + DynLayout.ORefs + 4 * k));
         }
 
         /// <summary>arena.is_slot of a universal array: 2 when the offset is a reference of an element, else 0.</summary>
         public static int UnivArenaIsSlot(int arr, int offset)
         {
-            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount);
-            if (offset < 16 || size == 0 || offset >= 16 + size * n) return 0;
-            int within = (offset - 16) % size;
+            int desc = UnivElemDesc(arr), size = DynLayout.Size(desc), n = Mem.LoadI32(arr + 12), refs = Mem.LoadI32(desc + DynLayout.ORefCount), off = UnivData(arr);
+            if (offset < off || size == 0 || offset >= off + size * n) return 0;
+            int within = (offset - off) % size;
             for (int k = 0; k < refs; k++) if (Mem.LoadI32(desc + DynLayout.ORefs + 4 * k) == within) return 2;
             return 0;
         }
