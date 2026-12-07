@@ -399,6 +399,9 @@ public sealed partial class IlCompiler
         // (the single-threaded build is compiled again as the threaded one once Threads.SpawnCore is reached: the engine stops when
         // it marks it rather than at the solve after it; so for the features, Threads.cs EarlyStop)
         o.OnMarked = EarlyStop();
+        // (the batch's imports on several threads, their results applied in node-id order as before: the fixed point and the module do not
+        // depend on it; IL2WASM_ENGINE_WORKERS=n that many, IL2WASM_NO_ENGINE_WORKERS=1: one after the other)
+        o.Executor = EngineExecutor();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
@@ -586,5 +589,34 @@ public sealed partial class IlCompiler
     }
 
     static readonly object s_requireLogLock = new();
+
+    /// <summary>The engine's import executor (one per process: its threads are kept for the next compile): IL2WASM_ENGINE_WORKERS=n
+    /// workers, by default one per core up to 8; IL2WASM_NO_ENGINE_WORKERS=1 or one core: serial (null).</summary>
+    static Il2Wasm.IL.Reach.Dataflow.IImportExecutor? EngineExecutor()
+    {
+        if (Environment.GetEnvironmentVariable("IL2WASM_NO_ENGINE_WORKERS") == "1") return null;
+        int n = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_ENGINE_WORKERS"), out int w) && w > 0 ? w : Math.Min(Environment.ProcessorCount, 8);
+        if (n < 2) return null;
+        lock (s_requireLogLock)
+        {
+            if (s_engineExec == null || s_engineExec.Workers != n) s_engineExec = new EngineImports(new Il2Wasm.IL.Cache.ParallelImportExecutor(n), n);
+            return s_engineExec;
+        }
+    }
+    static EngineImports? s_engineExec;
+
+    sealed class EngineImports(Il2Wasm.IL.Cache.ParallelImportExecutor p, int workers) : Il2Wasm.IL.Reach.Dataflow.IImportExecutor
+    {
+        public readonly int Workers = workers;
+        int _busy;
+        // (a second compile of the process while one runs its batch: its batch one after the other)
+        public void Run(IReadOnlyList<Il2Wasm.IL.Reach.Dataflow.MethodNode> batch, Action<Il2Wasm.IL.Reach.Dataflow.MethodNode> importOne)
+        {
+            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) { foreach (var n in batch) importOne(n); return; }
+            try { p.Run(batch, importOne); }
+            finally { System.Threading.Volatile.Write(ref _busy, 0); }
+        }
+    }
     static string Program(MethodDesc? entry) => entry?.OwningType.GetTypeDefinition() is MetadataType t ? t.Module.ToString() ?? "-" : "-";
 }
+
