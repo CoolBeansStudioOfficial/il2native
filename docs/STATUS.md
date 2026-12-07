@@ -205,7 +205,12 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
     List<A>/List<B>.GetEnumerator gives one case for both ids (IL2WASM_DISPATCH_CASES_STATS=1 shows candidates 2, cases 1) with
     .NET's output; a struct implementation among merged reference ones keeps its own case (box); IL2WASM_NO_SHARE_INSTANCES=1 gives
     the module as before D5; the shipped suite's module sizes should drop, not rise.
-- **E6's cases, for testing (step 3; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
+15. **Dataflow mode, for testing (E5 step A, work/shift-6-parity):** with IL2WASM_DATAFLOW_CHECK=log, f794 reported
+    StreamWriter.Flush losing Span.Slice, op_Implicit and slot Stream.Flush when the console idiom is given up (the replaced
+    Encoder.GetBytes slot never had its implementations declared, so NoWay pruned the rest of Flush). E5 step A's ruling (a)
+    keeps a replaced virtual call's slot use (IL2WASM_NO_REPLACED_SLOTS); check 0 violations. Dataflow is the default on that
+    branch (IL2WASM_NO_DATAFLOW=1 for the rounds).
+- **E6's cases, for testing (step 2; work/shift-6-gvm, size-optimized LINQ as .NET's browser target, lead 005148).**
   System.Linq.Enumerable.IsSizeOptimized is true (WasmFeatures.props) and [FeatureSwitchDefinition] getters fold from the
   feature switches (IL2WASM_NO_FEATURE_SWITCH_DEFS=1: not folded, the speed-optimized path as before).
   - The measures: the self-compile's reach (methods, and the System.Linq share; 156,672 after the no-LINQ fix) and hello's size.
@@ -214,7 +219,7 @@ The bar is that every NetWasm case passes, apart from timing the spec allows. Op
   - Expression.Compile's delegates: CanEmitObjectArrayDelegate now folds to false (NativeAOT's value, set in Features but
     never folded before): the f programs over System.Linq.Expressions pass as before.
   - A project whose runtimeconfig.json sets System.Linq.Enumerable.IsSizeOptimized=false gets the speed-optimized path.
-- **OnThrow precision's cases, for testing (step 3; work/onthrow-precise, backlog 230457, design-lead-3 010422).** A host
+- **OnThrow precision's cases, for testing (step 2; work/onthrow-precise, backlog 230457, design-lead-3 010422).** A host
   import marked [DeclaredEffects] takes its declared effects in place of Wild (IL2WASM_NO_DECLARED_IMPORTS=1: Wild as before);
   Engine.StackDepth and the new Rt.TraceText are declared (docs/TRUST-BOUNDARY.md).
   - IL2WASM_MEM_WHY=Rt.OnThrow says "not Wild" in a program without first-chance handlers; if it names another link, that
