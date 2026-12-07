@@ -99,6 +99,8 @@ public sealed partial class IlCompiler
     internal const int DescRefCount = 20, DescRefs = 24, DescFRef = 1, DescFHasRefs = 2;
 
     /// <summary>A universal template joins the program: its definition's field specs and the descriptors of the value types it may run over.</summary>
+    static readonly bool s_noUnivConstructed = Environment.GetEnvironmentVariable("IL2WASM_NO_UNIVERSAL_CONSTRUCTED") == "1";
+
     internal void NoteUniversalTemplate(TypeDesc t)
     {
         if (!_univTemplateSet.Add(t)) return;
@@ -110,6 +112,10 @@ public sealed partial class IlCompiler
         // (the runtime the destroy of its objects calls: requested while the program is reached)
         if (!t.IsValueType) { FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "ReleaseFields")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "InstanceSize")); FunctionFor(CoreMethod("Il2Wasm.Runtime", "DynLayout", "RetainFields")); }
         TypeId(t); Reflectable(t); TypeId(t.GetTypeDefinition()); Reflectable(t.GetTypeDefinition());
+        // (a class template's objects are made at run time (Activator, a made type's constructor): a constructed type, so that
+        // dispatch, destroy and the cycle analysis see it (c660: Node -> Holder<__UniversalCanon> -> Pair.Ref -> Node).
+        // IL2WASM_NO_UNIVERSAL_CONSTRUCTED=1: not)
+        if (!t.IsValueType && !s_noUnivConstructed) Constructed(t);
         TypeId(_ctx.UniversalCanonType); Reflectable(_ctx.UniversalCanonType);
         // (every primitive, and every value type the program has a Type object of: what a MakeGenericType over a found type can name)
         foreach (var wk in s_primitives) NoteUniversalValue(_ctx.GetWellKnownType(wk));
