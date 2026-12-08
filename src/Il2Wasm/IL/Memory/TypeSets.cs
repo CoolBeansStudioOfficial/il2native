@@ -1260,13 +1260,6 @@ public sealed partial class ProgramSolution
         return Pool.Of(ids);
     }
 
-    bool OnlyElements(IdSet s)
-    {
-        if (s.IsEmpty) return false;
-        foreach (int k in s.Items) if (k == LocalKey || Keys[k].Kind != KeyKind.Elem && !(!s_noLocalKeys && IsLocalVarKey(Keys[k]))) return false;
-        return true;
-    }
-
     /// <summary>MemoryMarshal.GetArrayDataReference&lt;T&gt;(T[]): T; else null.</summary>
     static TypeDesc? IsArrayDataReference(MethodDesc cm) =>
         cm.HasInstantiation && cm.Instantiation.Length == 1 && cm.GetName() == "GetArrayDataReference" && cm.Signature.Length == 1 && cm.Signature[0] is ArrayType

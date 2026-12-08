@@ -143,7 +143,7 @@ static class NeedsChecks
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var entry = ctx.Load(name).EntryPoint!;
-            var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked, Dataflow = true };
+            var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
             if (File.Exists(Path.Combine(dir, "il2wasm.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2wasm.natives.txt"));
             set(comp);
             return (comp.Compile(entry), comp);

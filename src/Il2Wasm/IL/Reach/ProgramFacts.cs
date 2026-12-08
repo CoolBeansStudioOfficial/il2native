@@ -237,13 +237,6 @@ public sealed class ProgramFacts : ISccpOracle
 
     public bool IsDirectCallee(MethodDesc caller, MethodDesc m) => _directCallees.TryGetValue(caller, out var d) && d.Contains(m);
 
-    /// <summary>A method reached whose summary is not merged (lowering does not take it): its value is not known.</summary>
-    public void SetReturnUnknown(MethodDesc m)
-    {
-        if (_returns.TryGetValue(m, out var old) && old.Equals(Val.Bottom)) return;
-        _returns[m] = Val.Bottom;
-    }
-
     public void MarkIndirect(MethodDesc m) { if (_indirect.Add(m)) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); } }
 
     /// <summary>The IR inliner put a callee's body into the caller: the callee's own direct calls are the caller's now

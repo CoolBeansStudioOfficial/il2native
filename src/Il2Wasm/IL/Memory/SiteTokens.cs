@@ -306,11 +306,6 @@ public sealed partial class ProgramSolution
 
     static readonly bool s_noStringSites = Environment.GetEnvironmentVariable("IL2WASM_NO_STRING_SITES") == "1";
 
-    /// <summary>string.FastAllocateString(int): the one function the library's strings come from (Rt.AllocString, then Take): its
-    /// result is a new string at each call. IL2WASM_NO_STRING_SITES=1: the result is Top, as before (every string token).</summary>
-    internal static bool IsFastAllocateString(MethodDesc? m) =>
-        m != null && m.GetName() == "FastAllocateString" && m.OwningType.IsString && m.Signature.IsStatic;
-
     Dictionary<TypeDesc, int> BuildAllIndex()
     {
         var d = new Dictionary<TypeDesc, int>();

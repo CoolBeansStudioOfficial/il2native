@@ -207,21 +207,6 @@ public sealed class IlContext : MetadataTypeSystemContext
         return any;
     }
 
-    /// <summary>The universal form of a static type an object of a universal template may be an instance of (IGet&lt;Point&gt;, Holder&lt;int&gt;:
-    /// a made Holder&lt;Point&gt;'s object is the template's), or null: the type sets' cones add the universal templates that cast to it
-    /// (Memory/Solver.cs's ConeOf), since the type system does not see a made instance in its template.</summary>
-    public static TypeDesc? UniversalStandInFor(TypeDesc t)
-    {
-        if (!UniversalActive || t is not InstantiatedType it || it.IsCanonicalSubtype(CanonicalFormKind.Any)
-            || it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
-        try
-        {
-            var u = it.ConvertToCanonForm(CanonicalFormKind.Universal);
-            return u == it ? null : u;
-        }
-        catch (TypeSystemException) { return null; }
-    }
-
     /// <summary>The callee shared code reaches when its owner or instantiation holds __UniversalCanon (KeyValuePair&lt;__UniversalCanon,int&gt;..ctor):
     /// each argument canonicalized on its own, so __UniversalCanon and what holds it stay, and the others take their __Canon forms
     /// (KeyValuePair&lt;__UniversalCanon,int&gt;, Dictionary&lt;__Canon,__UniversalCanon&gt;). GetCanonMethodTarget(Specific) would make every

@@ -80,13 +80,6 @@ public sealed partial class Solver
         _pending.Add(m);
     }
 
-    /// <summary>An imported method is to be imported again (a fact it read changed).</summary>
-    public void Requeue(MethodDesc m)
-    {
-        if (!_units.ContainsKey(m)) return;
-        if (_pending.Add(m)) _work.Enqueue(m);
-    }
-
     public bool IsReached(MethodDesc m) => _units.ContainsKey(m);
 
     /// <summary>The summaries of the methods the reach imported, in reach order.</summary>

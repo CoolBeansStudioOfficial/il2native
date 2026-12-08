@@ -53,24 +53,6 @@ internal sealed class WasmModule
         return f;
     }
 
-    /// <summary>The functions reachable from the exports and the data's table references (before optimization:
-    /// a superset of what the encoder keeps).</summary>
-    public HashSet<WasmFunction> LiveFunctions(Func<WasmFunction, IEnumerable<WasmFunction>>? extra = null)
-    {
-        var live = new HashSet<WasmFunction>();
-        var work = new Stack<WasmFunction>();
-        foreach (var f in Functions) if (f.Exports.Count > 0 || f.TableRoot) { live.Add(f); work.Push(f); }
-        while (work.Count > 0)
-        {
-            var f = work.Pop();
-            if (f.ForwardTo != null && live.Add(f.ForwardTo)) work.Push(f.ForwardTo);
-            foreach (var ins in f.Body)
-                if (ins.Ref is WasmFunction g && (ins.Op == Op.Call || ins.Op == Op.I32Const) && live.Add(g)) work.Push(g);
-            if (extra != null) foreach (var g in extra(f)) if (live.Add(g)) work.Push(g);
-        }
-        return live;
-    }
-
     /// <summary>For an internal error's message: the shortest chain of calls from a root to the function.</summary>
     string WhyLive(WasmFunction target)
     {

@@ -189,7 +189,7 @@ public sealed partial class IlCompiler
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
         if (Il2Wasm.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Wasm.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow, SHIFT-6.md), lowered once from its facts)
-        if (Dataflow && _round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
+        if (_round == 0 && !Il2Wasm.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         // (without the engine (IL2WASM_NO_SCCP: no facts at all) the program is reached and lowered once, with no facts)
         var only = Reach(entry);
         _solver?.CheckEncodable();
@@ -257,16 +257,6 @@ public sealed partial class IlCompiler
     /// <summary>This round's module is the one encoded (PlanContext.FinalRound; true without rounds).</summary>
     internal bool FinalRound = true;
     readonly List<string> _nativePaths = [];
-
-    /// <summary>Each dispatch slot reached, with the implementations over the constructed types (for the next round's
-    /// devirtualization).</summary>
-    Dictionary<MethodDesc, MethodDesc[]> SlotImplementations()
-    {
-        var r = new Dictionary<MethodDesc, MethodDesc[]>();
-        foreach (var slot in _stubs.Keys)
-            r[slot] = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => Implementation(x, slot)).Concat(TemplateDispatch(slot).Select(p => Implementation(p.Template, p.Slot))).Where(i => i != null).Distinct().ToArray()!;
-        return r;
-    }
 
     /// <summary>One round over the whole program, in the three phases of docs/MEMORY-IR.md 1.2: reach (every method
     /// reached is imported and summarized, nothing lowered: Memory/Solver.cs), the solve, then lowering from main in

@@ -544,17 +544,6 @@ public static class Signatures
     /// <summary>Entry v takes parameter i owned (bit i of an owned variant's mask; this = 0).</summary>
     public static bool Owns(Variant v, int parameter) => v.Kind == VariantKind.Owned && parameter is >= 0 and < MaxParams && (v.Mask & (1u << parameter)) != 0;
 
-    /// <summary>A call site's group signature: the join over its targets' Entry conventions (4.5). In S1 every
-    /// virtual and interface site calls the Entry, so this is all Lend; <see cref="GroupDemand"/> is the join of the
-    /// targets' demand (reported, for S2's per-group stubs).</summary>
-    public static OwnershipSignature GroupOf(ProgramSolution solution, Node call)
-    {
-        var m = (MethodDesc)call.X!;
-        var g = OwnershipSignature.Bottom(m);
-        foreach (var t in solution.CallTargets(call)) g.JoinFrom(Of(solution, t));
-        return g;
-    }
-
     /// <summary>The join of the demand over a call site's reachable targets only (4.5: receiver types, not every
     /// override of the slot); a target in the group that lends where the join hands over adds reason Group.</summary>
     public static OwnershipSignature GroupDemand(ProgramSolution solution, Node call)
