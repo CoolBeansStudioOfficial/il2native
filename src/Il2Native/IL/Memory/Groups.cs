@@ -60,6 +60,9 @@ public static class Groups
     /// <summary>IL2NATIVE_TYPESETS_BREAK=1 (SPEC 7 twin of the type sets, TypeSets.cs): every key's solved set is read as
     /// empty, as if nothing were stored there (f980 leaks).</summary>
     public static readonly bool TypeSetsBreak = Flag("IL2NATIVE_TYPESETS_BREAK");
+    /// <summary>IL2NATIVE_DELEGATE_TARGET_BREAK=1, IL2NATIVE_EXACT_LISTS_BREAK=1 (SPEC 7 twins, the rules broken): a
+    /// delegate's target hub, a delegate array's elements lead nowhere (f1011 leaks).</summary>
+    public static readonly bool DelegateTargetBreak = Flag("IL2NATIVE_DELEGATE_TARGET_BREAK"), ExactListsBreak = Flag("IL2NATIVE_EXACT_LISTS_BREAK");
     /// <summary>IL2NATIVE_DECLARED_FILTER_BREAK=1 (SPEC 7 twin): a slot's set keeps the types its declared type does not
     /// admit, not those it does (f980 leaks).</summary>
     public static readonly bool DeclaredFilterBreak = Flag("IL2NATIVE_DECLARED_FILTER_BREAK");
@@ -541,7 +544,7 @@ public sealed partial class ProgramSolution
                     if (!md && e.IsDelegate && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_LISTS") != "1")
                     {
                         int ei = Array.IndexOf(_all, e);
-                        if (ei >= 0) target = SetNode(S.Pool.Of(ei));
+                        if (ei >= 0) target = SetNode(Groups.ExactListsBreak ? IdSet.Empty : S.Pool.Of(ei));
                     }
                     var h = NewHub(md ? HubKind.MdElem : HubKind.Elem, "elements of " + StableKey.Of(at), target);
                     h.Type = at; h.Struct = Il2Native.IL.Ir.Kinds.IsStruct(e);
@@ -568,7 +571,7 @@ public sealed partial class ProgramSolution
                         // type; IL2NATIVE_NO_DELEGATE_MODEL=1: one hub for all, as before)
                         if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_TARGET") != "1" && !DelegateFieldUnplaced(f) && S.DelegateTargetSet(t) is { } dts)
                         {
-                            var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
+                            var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(Groups.DelegateTargetBreak ? IdSet.Empty : dts));
                             dh.Field = f; dh.Type = f.FieldType; dh.DelegateType = t;
                             (_delegateFieldHubs.TryGetValue(f, out var dhl) ? dhl : _delegateFieldHubs[f] = []).Add(dh);
                             // (WithList's copy, `d._target = list[0]._target`, adds nothing to this hub: d is of WithList's receiver's exact type,
