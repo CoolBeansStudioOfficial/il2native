@@ -121,10 +121,11 @@ if (!existsSync(dll)) { console.error('no test build: dotnet build tests/Il2Nati
 const logs = join(root, 'tests', 'out', 'break-check');
 mkdirSync(logs, { recursive: true });
 
-function run(c, broken) {
+function run(c, broken, checked = false) {
   return new Promise((done) => {
     const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x100000000' };
     if (broken) env[c.sw] = c.value;
+    if (checked) env.IL2NATIVE_IL_CHECKED = '1';
     let filter = c.name;
     if (c.suite === 'cycles') { filter = 'cycles'; env.IL2NATIVE_ONLY = c.name; }
     const t0 = performance.now();
@@ -135,7 +136,7 @@ function run(c, broken) {
     const timer = setTimeout(() => p.kill('SIGKILL'), 20 * 60_000);
     p.on('close', (code) => {
       clearTimeout(timer);
-      writeFileSync(join(logs, `${c.name}.${c.sw}${broken ? '' : '.plain'}.log`), out);
+      writeFileSync(join(logs, `${c.name}.${c.sw}${broken ? '' : '.plain'}${checked ? '.checked' : ''}.log`), out);
       const m = /(\d+) passed, (\d+) failed/.exec(out);
       const passed = m ? +m[1] : 0, failed = m ? +m[2] : 0;
       done({ code, passed, failed, ran: passed + failed > 0, secs: (performance.now() - t0) / 1000 });
@@ -149,15 +150,17 @@ const results = [];
 async function worker() {
   for (let c; (c = queue.shift()); ) {
     if (c.stale) { missed++; const line = `STALE   ${c.name.padEnd(48)} ${c.sw}=${c.value}  (the compiler and the runtime no longer read it)`; results.push(line); console.log(line); continue; }
-    const b = await run(c, true);
-    // (caught: the program ran and failed with the rule broken; a crash of the run is a failure too)
-    const caught = b.code !== 0 && (b.failed > 0 || !b.ran);
+    let b = await run(c, true);
+    // (caught: the program ran and failed with the rule broken; a crash of the run is a failure too. A break that frees
+    // memory still in use may print the same in the shipped build: the checked build, which poisons freed memory, is asked then)
+    let caught = b.code !== 0 && (b.failed > 0 || !b.ran);
+    if (!caught) { b = await run(c, true, true); caught = b.code !== 0 && (b.failed > 0 || !b.ran); if (caught) c.how = 'checked'; }
     let plain = null;
     if (both) plain = await run(c, false);
     const plainOk = plain == null || (plain.code === 0 && plain.passed > 0);
     if (!caught || !plainOk) missed++;
     if (!b.ran && b.code === 0) idle++;
-    const line = `${caught ? 'caught' : 'MISSED'}  ${c.name.padEnd(48)} ${c.sw}=${c.value}  (${b.secs.toFixed(0)} s${plain ? `; plain ${plainOk ? 'passes' : 'FAILS'}` : ''})`;
+    const line = `${caught ? 'caught' : 'MISSED'}  ${c.name.padEnd(48)} ${c.sw}=${c.value}  (${c.how ? c.how + ' build, ' : ''}${b.secs.toFixed(0)} s${plain ? `; plain ${plainOk ? 'passes' : 'FAILS'}` : ''})`;
     results.push(line);
     console.log(line);
   }
