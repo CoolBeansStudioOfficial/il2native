@@ -1,7 +1,9 @@
 // live: 0
+// shared-addresses: System.Collections.Concurrent.PaddedHeadAndTail.Head, System.Collections.Concurrent.PaddedHeadAndTail.Tail
 // Items made on one thread and freed on another through a ConcurrentQueue, no lock. Its segments'
 // slots are structs read through addresses (Volatile, Interlocked): not a handoff key, so the items stay Shared, and the
-// program must behave exactly as before. Every item is taken once, whatever the interleaving.
+// program must behave exactly as before. Every item is taken once, whatever the interleaving: the segment's head and tail words
+// (a struct of ints inside the shared segment) take the atomic compare-exchange (IL2NATIVE_NO_EMBEDDED_SHARED_STRUCTS=1 made it plain).
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
