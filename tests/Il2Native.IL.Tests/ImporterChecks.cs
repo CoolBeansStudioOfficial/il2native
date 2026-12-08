@@ -96,8 +96,7 @@ static class ImporterChecks
 
     /// <summary>A method of tens of thousands of `if (f) i++;` (runtime test DevDiv_255294 has 65k): the importer's passes
     /// (bool threading) and if-conversion stay linear in it. They tested the block list, or scanned every node, for each
-    /// block, and the test timed out at compile. Measured as a ratio, a body 4 times longer may cost at most 9 times as much
-    /// (16 when quadratic).</summary>
+    /// block, and the test timed out at compile.</summary>
     static void HugeMethods(Checks c, string lib)
     {
         c.Section("importer: huge methods stay linear");
@@ -130,6 +129,8 @@ static class ImporterChecks
         var small = Time("Small");
         var large = Time("Large");
         c.Eq("every if of the large method is a select", large.Selects, Large);
-        c.True($"4x the method, at most 9x the time (small {small.Ms:F0} ms, large {large.Ms:F0} ms)", large.Ms <= 9 * Math.Max(small.Ms, 20));
+        // (linear: about a second for the large one; the quadratic passes took over 10 minutes for the two. A bound far from both, as a
+        // ratio of the two times is noisy on a loaded machine)
+        c.True($"{Large} ifs import and convert in under 30 s (small {small.Ms:F0} ms, large {large.Ms:F0} ms)", large.Ms <= 30_000);
     }
 }
