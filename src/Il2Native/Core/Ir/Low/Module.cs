@@ -23,6 +23,9 @@ public sealed class TypeIdRef
     public override string ToString() => "type#" + Id;
 }
 
+/// <summary>A source position: a file (LowModule.Files) and a line.</summary>
+public readonly record struct SourcePos(int File, int Line);
+
 /// <summary>A low function's signature: the low kinds of its parameters and results.</summary>
 public sealed class LowSig : IEquatable<LowSig>
 {
@@ -123,12 +126,11 @@ public sealed class LowTag
     public override string ToString() => Name;
 }
 
-/// <summary>Bytes the memory starts with at an address, or a passive segment that MemoryInit copies in on demand.</summary>
+/// <summary>A passive data segment: bytes the program copies into memory on demand (LOp.MemoryInit) and then drops
+/// (LOp.DataDrop).</summary>
 public sealed class LowData
 {
     public List<byte> Bytes = [];
-    /// <summary>Where the bytes go when the program starts; -1 for a passive segment.</summary>
-    public int Address = -1;
     public int Index;
 }
 
@@ -164,8 +166,10 @@ public sealed class LowModule
     /// <summary>The bytes a pointer takes on the target (layouts are computed for it).</summary>
     public int PointerSize = 4;
 
-    /// <summary>The source positions low nodes name (Node.Pos): a method's file, line and column, by index.</summary>
-    public readonly List<(string file, int line, int column)> Positions = [];
+    /// <summary>The program's source files (by index), and the source positions low nodes name (Node.Pos): a file and
+    /// a line, by index. A back end writes them in its debug information and source map.</summary>
+    public readonly List<string> Files = [];
+    public readonly List<SourcePos> Positions = [];
     /// <summary>Inlined calls (Node.Scope): the scope around, the function inlined (a holder with its frame name) and
     /// the call's position. Entry 0 is none.</summary>
     public readonly List<(int parent, LowFunction fn, int pos)> InlineScopes = [default];
