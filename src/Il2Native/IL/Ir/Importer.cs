@@ -1221,9 +1221,9 @@ public sealed partial class Importer
                     rd.ReadILToken();
                     Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX("").WithI(LdStrLiteral));
                     return true;
-                case ILOpcode.ldsfld: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); _rdPending = I.RdIndexOf(ftok); Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
-                case ILOpcode.stsfld: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); _rdPending = I.RdIndexOf(ftok); Add(Opc.StSFld, VK.Void, StackType.None, null, Coerce(Pop(), f.FieldType)).WithX(f); return true; }
-                case ILOpcode.ldsflda: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); _rdPending = I.RdIndexOf(ftok); Push(Add(Opc.LdSFldA, VK.Ptr, StackType.ByRef, f.FieldType.MakeByRefType()).WithX(f)); return true; }
+                case ILOpcode.ldsfld: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); Literal(f); _rdPending = I.RdIndexOf(ftok); Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
+                case ILOpcode.stsfld: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); Literal(f); _rdPending = I.RdIndexOf(ftok); Add(Opc.StSFld, VK.Void, StackType.None, null, Coerce(Pop(), f.FieldType)).WithX(f); return true; }
+                case ILOpcode.ldsflda: { int ftok = rd.ReadILToken(); var f = (FieldDesc)I._il.GetObject(ftok); Literal(f); _rdPending = I.RdIndexOf(ftok); Push(Add(Opc.LdSFldA, VK.Ptr, StackType.ByRef, f.FieldType.MakeByRefType()).WithX(f)); return true; }
 
                 case >= ILOpcode.ldind_i1 and <= ILOpcode.ldind_ref:
                 {
@@ -1463,6 +1463,14 @@ public sealed partial class Importer
                 default: throw new NotSupportedException($"{I._method}: IL {op} at IL_{_at:x4} is not imported yet");
             }
         }
+    /// <summary>A literal field (a const) has no storage: .NET's JIT throws MissingFieldException ("Field not found") for code
+    /// that loads, stores or takes the address of one (a throwing body, ThrowingBodies). IL2NATIVE_NO_THROWING_BODIES=1: the
+    /// compile fails, as before.</summary>
+    static void Literal(FieldDesc f)
+    {
+        if (f.IsLiteral && !Il2Native.IL.Lower.ThrowingBodies.Off) ThrowHelper.ThrowMissingFieldException(f.OwningType, f.GetName());
+    }
+
 
         Exception Invalid(string what) => new InvalidProgramException($"{I._method}: {what} at IL_{_at:x4}");
 

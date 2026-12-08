@@ -74,6 +74,7 @@ static class ThrowingBodies
             TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadExplicitLayout } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{(s_assemblyOf.TryGetValue(tl, out var full) ? full : tl.AssemblyName)}' because it contains an object field at offset {(tl.Arguments.Count > 2 ? tl.Arguments[2] : "0")} that is incorrectly aligned or overlapped by a non-object field."),
             TypeSystemException.TypeLoadException => ("System", "TypeLoadException", e.Message),
             TypeSystemException.MissingMethodException => ("System", "MissingMethodException", e.Message),
+            TypeSystemException.MissingFieldException mf when mf.Arguments.Count > 0 => ("System", "MissingFieldException", $"Field not found: '{mf.Arguments[0]}'."),
             TypeSystemException.MissingFieldException => ("System", "MissingFieldException", e.Message),
             TypeSystemException.FileNotFoundException fnf => ("System.IO", "FileNotFoundException", $"Could not load file or assembly '{fnf.Arguments[0]}'. The system cannot find the file specified.\n"),
             TypeSystemException.BadImageFormatException or System.BadImageFormatException => ("System", "BadImageFormatException", (string?)null),
