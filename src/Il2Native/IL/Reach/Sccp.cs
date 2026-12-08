@@ -263,6 +263,13 @@ public sealed class Sccp
                     for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
                     f.Sites.Add((slot, a));
                 }
+                // (a virtual call on a receiver of one exact class: a direct call of its implementation, ProgramFacts.Devirtualize)
+                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.ILOffset >= 0 && s._oracle is ProgramFacts dpf && n.A.Length > 0)
+                {
+                    var a = new Val[n.A.Length];
+                    for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
+                    if (dpf.Devirtualize(n, a) is { } dv) f.Devirt[n.ILOffset] = dv;
+                }
                 if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.ILOffset >= 0 && n.X is TypeDesc ct && CastProven(s.Operand(n, 0), ct))
                 {
                     f.Casts.Add(n.ILOffset);

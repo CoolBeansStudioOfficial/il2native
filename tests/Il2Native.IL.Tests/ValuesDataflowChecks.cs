@@ -20,6 +20,8 @@ namespace Il2Native.IL.Tests;
 /// <item>776: a format whose argument goes from null to a boxed int, 777: a condition that is Top only behind a callee that
 /// always throws: no violation of the check;</item>
 /// <item>766: Type's == of two known type objects folds through an argument; its twin, called with two types, keeps both paths;</item>
+/// <item>767: a virtual call on a receiver of one exact class is that class's implementation, called directly: an override only
+/// such calls would reach is not marked; its twin (a receiver of two classes) keeps both; GetType() is a RuntimeType;</item>
 /// <item>778: a type test against a canonical form in shared code is never proved (it filters as object);</item>
 /// <item>779: a primitive's method called in a block that runs only once a late condition is known: its receiver is
 /// contributed once the block runs, never Bottom before (no contribution rises), and its twin, never run, contributes none.</item>
@@ -57,6 +59,14 @@ static class ValuesDataflowChecks
         Sccp.NoTypeEqualityFold = true;
         try { return f(); }
         finally { Sccp.NoTypeEqualityFold = old; }
+    }
+
+    static T WithNoExactDevirt<T>(Func<T> f)
+    {
+        bool old = ProgramFacts.NoExactDevirt;
+        ProgramFacts.NoExactDevirt = true;
+        try { return f(); }
+        finally { ProgramFacts.NoExactDevirt = old; }
     }
 
     /// <summary>The program reached by the engine (as IL2NATIVE_DATAFLOW=1 reaches it), its check in log mode.</summary>
@@ -163,6 +173,16 @@ static class ValuesDataflowChecks
         c.True("766 twin: Either is called with both types, both paths stay (D.NotA is live)", teq.Live("Program.Either(") && teq.Live("D.NotA("));
         var teqOff = WithNoTypeEquality(() => Reach(fw, "v766n", Program("f766_values_type_equality.cs")));
         c.True("766 IL2NATIVE_NO_TYPE_EQUALITY_FOLD: B.Boom is marked", teqOff.Marked("B.Boom("));
+        // 767: devirtualization by exact type (ProgramFacts.Devirtualize): every Speak receiver is a Dog, so Cat.Speak is never marked
+        // though Cat is constructed; Eat's receiver is a Dog or a Cat (the twin: both live); GetType().ToString() is RuntimeType's
+        var dvt = Reach(fw, "v767", Program("f767_values_exact_devirt.cs"));
+        Clean(c, "767", dvt);
+        c.True("767 Speak on an exact Dog: Dog.Speak live, Cat.Speak not marked", dvt.Live("Dog.Speak(") && !dvt.Marked("Cat.Speak(") && dvt.Live("Cat..ctor("));
+        c.True("767 twin: Eat on a Dog or a Cat keeps both", dvt.Live("Dog.Eat(") && dvt.Live("Cat.Eat("));
+        c.True("767 GetType() is a RuntimeType: Noisy.ToString is not marked, RuntimeType.ToString is live", !dvt.Marked("Noisy.ToString(") && dvt.Live("RuntimeType.ToString("));
+        c.True("767 an interface call on an exact sealed class: Named.Name live", dvt.Live("Named.Name("));
+        var dvtOff = WithNoExactDevirt(() => Reach(fw, "v767n", Program("f767_values_exact_devirt.cs")));
+        c.True("767 IL2NATIVE_NO_EXACT_DEVIRT: Cat.Speak is marked", dvtOff.Marked("Cat.Speak("));
         // 779: a receiver in a block that runs late (DispatchFacts.Contribute: no receiver recorded, no contribution)
         var recv = Reach(fw, "v779", Program("f779_values_receiver_branch.cs"));
         Clean(c, "779 a primitive's receiver in a block that starts to run late", recv);
