@@ -8,8 +8,8 @@
 // switch that turns off a "break" of some kind, not a rule's break twin: not a claim). A claim whose switch the compiler and
 // the runtime no longer read is STALE: the break twin is gone and the rule has no test. (The checks groups that test a
 // break in-process, such as GroupChecks or BorrowChecks, set the switch themselves and are not run here.)
-// --list: the claims, and the IL2NATIVE_NO_* switches of the compiler and the runtime, with how many have a break claim
-// by name (IL2NATIVE_NO_X and IL2NATIVE_X_BREAK).
+// --list: the claims, and the IL2NATIVE_NO_* switches of the compiler and the runtime sorted into optimizations and the
+// rest (below), with which optimizations have a break claim by name (IL2NATIVE_NO_X and IL2NATIVE_X_BREAK).
 // Logs: tests/out/break-check/<program>.<switch>.log.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -66,6 +66,26 @@ const read = new Set();
 for (const c of claims) c.stale = !read.has(c.sw);
 const chosen = claims.filter((c) => prefixes.length === 0 || prefixes.some((p) => c.name.startsWith(p) || c.sw.includes(p)));
 
+// The IL2NATIVE_NO_* switches that are not an optimization's (sorted by hand from each switch's comment; every other one
+// turns an optimization off, analysis precision that changes the code included, and SPEC 7 wants a break twin for it):
+const notOptimizations = {
+  // compile speed only: the module is the same bytes either way
+  speed: ['ASK_HINTS', 'ELEMS_MEMO', 'ENGINE_WORKERS', 'IMPLS_MEMO', 'IMPORT_CACHE', 'PARALLEL_LOWERING', 'REACH_WORKERS', 'READ_DEDUP',
+    'REINTERPRET_INDEX', 'SHARED_IMPL', 'SHARED_PURE', 'STOREIDX', 'WILD_JOIN', 'HASHSEQ', 'ESCAPE_AT_FREEZE', 'EARLY_STOPS', 'CLONE_PREDICT'],
+  // measurements and diagnoses, not modes
+  measurement: ['CANON', 'MEM_SYNC', 'METHOD_THUNKS', 'NONNULL_INLINE', 'SYNCHRONIZED', 'TAKE_IN'],
+  // features, modes and correctness fixes whose switch gives back the old, less complete behaviour
+  feature: ['DETERMINISM', 'THREADS', 'CANONICAL', 'NESTED_CANON', 'UNIVERSAL', 'UNIVERSAL_ARRAYS', 'UNIVERSAL_CONE', 'UNIVERSAL_CONSTRUCTED',
+    'UNIVERSAL_MD_ARRAYS', 'UNIVERSAL_METHODS', 'UNIV_NAMED_VALUES', 'OPEN_GENERICS', 'OPEN_UNKNOWN_METHODS', 'OPEN_INSTANCE_ENTRIES',
+    'QUERYABLE_COUNTERPARTS', 'METHOD_POINTERS', 'MEMBER_RECORDS', 'POINTER_MEMBERS', 'MADE_POINTERS', 'REFLECTABLE_TYPES',
+    'REFLECTED_ARRAYS', 'DECLARED_ARRAYS', 'UNKNOWN_ARRAYS', 'LITERAL_MEMBERS', 'TYPE_ATTRIBUTES', 'USAGE_ATTRIBUTES',
+    'ATTRIBUTE_ARGUMENT_MEMBERS', 'DATAFLOW_REFLECTION', 'LOOP_SAFEPOINTS', 'PLUGIN_THREAD_ESCAPE', 'REQUIRES_WARNINGS', 'GROUPS',
+    'STRUCT_LINKS', 'LOWERING_ROOTS', 'MARKS_ROOTS', 'DELEGATE_LISTS', 'TYPEDESCRIPTOR_PROPERTIES', 'MARSHAL_RECORDS',
+    'ACCESSOR_PROPERTIES', 'HELPER_MISS_RESUME', 'LOWERED_CONSTRUCTED', 'LATE_WITH_BOXES', 'REFUSED_PREINIT_RESUME', 'ARG_COPY_UNWIND',
+    'HOLDS_CALLS', 'REFLECT_CANON', 'REFLECT_INVOKER_GATE', 'CTOR_ARITY', 'FORMAT_LOWERING', 'TYPED_HOLES', 'UTF8_DECODER_IDIOM'],
+};
+const kindOf = (k) => Object.entries(notOptimizations).find(([, l]) => l.includes(k))?.[0] ?? 'optimization';
+
 if (list) {
   for (const c of chosen) console.log(`${c.name.padEnd(48)} ${c.sw}=${c.value}${c.stale ? '  (STALE: no longer read)' : ''}`);
   // the switches that turn a transformation off, and which of them have a break claim by name
@@ -79,10 +99,21 @@ if (list) {
     }
   };
   walk(join(root, 'src'));
-  const breaks = new Set(claims.map((c) => c.sw.replace(/^IL2NATIVE_/, '').replace(/_?BREAK_?/, '')));
-  const withBreak = [...switches.keys()].filter((k) => breaks.has(k));
-  console.log(`\n${claims.length} break claims in ${new Set(claims.map((c) => c.name)).size} programs, ${new Set(claims.map((c) => c.sw)).size} break switches`);
-  console.log(`${switches.size} IL2NATIVE_NO_* switches; ${withBreak.length} with a break claim of the same name: ${withBreak.join(', ')}`);
+  // (a twin named for its rule, not its switch; and the twins the checks groups break in-process, tests/Il2Native.IL.Tests/*.cs)
+  const alias = { SCCP_PHI: 'SCCP', INLINE_NULL: 'IR_INLINE', INLINE_TRACE: 'INLINE_SCOPES', DOWN: 'DOWN_STORES', FRESH: 'FRESH_STORES', ISO: 'ISO_STORES' };
+  const inProcess = new Set();
+  for (const f of readdirSync(testsDir).filter((x) => x.endsWith('.cs')))
+    for (const m of readFileSync(join(testsDir, f), 'utf8').matchAll(/\bIL2NATIVE_([A-Z0-9_]*?)_?BREAK\b/g)) if (!m[0].startsWith('IL2NATIVE_NO_')) inProcess.add(m[1]);
+  const ruleOf = (n) => alias[n] ?? n;
+  const breaks = new Set([...claims.filter((c) => !c.stale).map((c) => c.sw.replace(/^IL2NATIVE_/, '').replace(/_?BREAK_?/, '')), ...inProcess].map(ruleOf));
+  const kinds = {};
+  for (const k of switches.keys()) (kinds[kindOf(k)] ??= []).push(k);
+  const opts = kinds.optimization ?? [];
+  const withBreak = opts.filter((k) => breaks.has(k));
+  console.log(`\n${claims.length} break claims in ${new Set(claims.map((c) => c.name)).size} programs, ${new Set(claims.map((c) => c.sw)).size} break switches (${claims.filter((c) => c.stale).length} stale)`);
+  console.log(`${switches.size} IL2NATIVE_NO_* switches: ${Object.entries(kinds).map(([k, l]) => `${l.length} ${k}`).join(', ')}`);
+  console.log(`optimizations with a break claim of the same name: ${withBreak.length} of ${opts.length}: ${withBreak.join(', ')}`);
+  if (args.includes('--missing')) console.log('without: ' + opts.filter((k) => !breaks.has(k)).map((k) => `${k} (${switches.get(k)})`).join('\n  '));
   process.exit(0);
 }
 if (!existsSync(dll)) { console.error('no test build: dotnet build tests/Il2Native.IL.Tests -c Release'); process.exit(2); }
