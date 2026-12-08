@@ -706,6 +706,10 @@ public sealed partial class Importer
         }
     }
 
+    /// <summary>IL2NATIVE_NO_LENIENT_IL=1: IL that ECMA-335's typing refuses but CoreCLR's importer takes (an object compared with
+    /// a native int, an int32 as an address, int64 with int32 operands, an implicit int64/int32 store) is refused, as before.</summary>
+    static readonly bool s_noLenientIl = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LENIENT_IL") == "1";
+
     /// <summary>IL2NATIVE_NO_STACK_WIDENING=1: stack slots of different kinds at a join are refused, as before.</summary>
     static readonly bool s_noStackWidening = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STACK_WIDENING") == "1";
 
@@ -852,6 +856,10 @@ public sealed partial class Importer
             var k = Kinds.Of(to);
             if (val.Kind == k || (k is VK.I32 or VK.Ptr && val.Kind is VK.I32 or VK.Ptr)) return val;
             if (k is VK.F32 or VK.F64 && val.Kind is VK.F32 or VK.F64) return Conv(val, k, 0, false, false, false);
+            // (an int32 or native int stored as an int64, sign-extended, and an int64 stored as an int32 or native int,
+            // truncated: CoreCLR's importer converts them implicitly)
+            if (!s_noLenientIl && k == VK.I64 && val.Kind is VK.I32 or VK.Ptr) return Conv(val, VK.I64, 0, false, false, false);
+            if (!s_noLenientIl && k is VK.I32 or VK.Ptr && val.Kind == VK.I64) return Conv(val, k, 0, false, false, false);
             if (k == VK.Ref && val.Op == Opc.LdNull) return val;
             throw new InvalidProgramException($"{I._method}: a {val.Kind} value stored as {to} at IL_{_at:x4}");
         }
@@ -1182,7 +1190,7 @@ public sealed partial class Importer
                     var f = (FieldDesc)I._il.GetObject(ftok);
                     var o = Pop();
                     if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Push(AddOfType(Opc.LdSFld, f.FieldType).WithX(f)); return true; }
-                    if (o.Kind is not (VK.Ref or VK.Ptr or VK.Struct)) throw Invalid("ldfld of a " + o.Kind);
+                    o = AsAddress(o); if (o.Kind is not (VK.Ref or VK.Ptr or VK.Struct)) throw Invalid("ldfld of a " + o.Kind);
                     o = InPlace(o); // (a struct just loaded: its field read where it is, StructReads.cs)
                     Push(AddOfType(Opc.LdFld, f.FieldType, o).WithX(f));
                     return true;
@@ -1193,7 +1201,7 @@ public sealed partial class Importer
                     var f = (FieldDesc)I._il.GetObject(ftok);
                     var v = Pop(); var o = Pop();
                     if (f.IsStatic) { _rdPending = I.RdIndexOf(ftok); Add(Opc.StSFld, VK.Void, StackType.None, null, Coerce(v, f.FieldType)).WithX(f); return true; }
-                    if (o.Kind != VK.Ref && o.Kind != VK.Ptr) throw Invalid("stfld on a " + o.Kind);
+                    o = AsAddress(o); if (o.Kind != VK.Ref && o.Kind != VK.Ptr) throw Invalid("stfld on a " + o.Kind);
                     Add(Opc.StFld, VK.Void, StackType.None, null, o, Coerce(v, f.FieldType)).WithX(f);
                     return true;
                 }
@@ -1228,7 +1236,7 @@ public sealed partial class Importer
                         ILOpcode.ldind_r4 => Ctx.GetWellKnownType(WellKnownType.Single), ILOpcode.ldind_r8 => Ctx.GetWellKnownType(WellKnownType.Double),
                         _ => addr.Type is ByRefType br && !br.ParameterType.IsValueType ? br.ParameterType : Ctx.GetWellKnownType(WellKnownType.Object),
                     };
-                    if (addr.Kind != VK.Ptr) throw Invalid("ldind through a " + addr.Kind);
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr) throw Invalid("ldind through a " + addr.Kind);
                     Push(AddOfType(Opc.LdInd, t, addr));
                     return true;
                 }
@@ -1243,7 +1251,7 @@ public sealed partial class Importer
                         ILOpcode.stind_r4 => Ctx.GetWellKnownType(WellKnownType.Single), ILOpcode.stind_r8 => Ctx.GetWellKnownType(WellKnownType.Double),
                         ILOpcode.stind_i => Ctx.GetWellKnownType(WellKnownType.IntPtr), _ => Ctx.GetWellKnownType(WellKnownType.Object),
                     };
-                    if (addr.Kind != VK.Ptr) throw Invalid("stind through a " + addr.Kind);
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr) throw Invalid("stind through a " + addr.Kind);
                     Add(Opc.StInd, VK.Void, StackType.None, t, addr, Coerce(v, t));
                     return true;
                 }
@@ -1290,7 +1298,7 @@ public sealed partial class Importer
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
                     var addr = Pop();
-                    if (addr.Kind != VK.Ptr) throw Invalid("ldobj through a " + addr.Kind);
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr) throw Invalid("ldobj through a " + addr.Kind);
                     Push(AddOfType(Kinds.IsStruct(t) ? Opc.LdObj : Opc.LdInd, t, addr).WithX(t));
                     return true;
                 }
@@ -1298,7 +1306,7 @@ public sealed partial class Importer
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
                     var v = Pop(); var addr = Pop();
-                    if (addr.Kind != VK.Ptr) throw Invalid("stobj through a " + addr.Kind);
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr) throw Invalid("stobj through a " + addr.Kind);
                     Add(Opc.StInd, VK.Void, StackType.None, t, addr, Coerce(v, t));
                     return true;
                 }
@@ -1314,7 +1322,7 @@ public sealed partial class Importer
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
                     var addr = Pop();
-                    if (addr.Kind != VK.Ptr) throw Invalid("initobj through a " + addr.Kind);
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr) throw Invalid("initobj through a " + addr.Kind);
                     Add(Opc.InitObj, VK.Void, StackType.None, t, addr).WithX(t);
                     return true;
                 }
@@ -1375,7 +1383,7 @@ public sealed partial class Importer
                     // a TypedReference: the address and its type
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
                     var addr = Pop();
-                    if (addr.Kind != VK.Ptr) throw Invalid("mkrefany of a " + addr.Kind);
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr) throw Invalid("mkrefany of a " + addr.Kind);
                     Push(AddOfType(Opc.MkRefAny, Ctx.GetWellKnownType(WellKnownType.TypedReference), addr).WithX(t));
                     return true;
                 }
@@ -1396,7 +1404,7 @@ public sealed partial class Importer
                 {
                     // (address, value or source, size): memory.fill and memory.copy
                     var size = Pop(); var v = Pop(); var addr = Pop();
-                    if (addr.Kind != VK.Ptr || size.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid(op.ToString());
+                    addr = AsAddress(addr); if (addr.Kind != VK.Ptr || size.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid(op.ToString());
                     Add(op == ILOpcode.initblk ? Opc.InitBlk : Opc.CpBlk, VK.Void, StackType.None, null, addr, v, size);
                     return true;
                 }
@@ -1465,6 +1473,22 @@ public sealed partial class Importer
             _ => Const(VK.I32, 0),
         };
 
+        /// <summary>An int32 used as an address (ldind, stind, ldobj, ldfld and the like): a native int, as CoreCLR's importer
+        /// takes it (the same value on a 32-bit target).</summary>
+        Node AsAddress(Node v) => !s_noLenientIl && v.Kind == VK.I32 && v.SType == StackType.Int32 ? Conv(v, VK.Ptr, 0, false, false, false) : v;
+
+        /// <summary>Operands ECMA-335's table III.2 does not pair but CoreCLR's importer does (impGetByRefResultType): an int64
+        /// with an int32 or a native int (the narrower one widened, zero-extended for an unsigned operation), and a byref with an
+        /// int64 (the int64 narrowed to the target's native int).</summary>
+        (Node, Node) LenientOperands(Node a, Node b, bool un)
+        {
+            if (a.SType == StackType.Int64 && b.SType is StackType.Int32 or StackType.NativeInt) b = Conv(b, VK.I64, 0, false, un, false);
+            else if (b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.NativeInt) a = Conv(a, VK.I64, 0, false, un, false);
+            else if (a.SType == StackType.ByRef && b.SType == StackType.Int64) b = Conv(b, VK.Ptr, 0, false, false, false);
+            else if (b.SType == StackType.ByRef && a.SType == StackType.Int64) a = Conv(a, VK.Ptr, 0, false, false, false);
+            return (a, b);
+        }
+
         /// <summary>The result type of a binary numeric operation (ECMA-335 III.1.5, table III.2), or None.</summary>
         static StackType Numeric(StackType a, StackType b, bool addSub)
         {
@@ -1481,6 +1505,7 @@ public sealed partial class Importer
         void Binary(BinOp op, bool ovf, bool un = false)
         {
             var b = Pop(); var a = Pop();
+            if (!s_noLenientIl) (a, b) = LenientOperands(a, b, un);
             var st = Numeric(a.SType, b.SType, op is BinOp.Add or BinOp.Sub);
             if (st == StackType.None || (st == StackType.Float && op is BinOp.And or BinOp.Or or BinOp.Xor or BinOp.DivUn or BinOp.RemUn))
                 throw Invalid($"{op} of {a.SType} and {b.SType}");
@@ -1494,6 +1519,8 @@ public sealed partial class Importer
         void Shift(BinOp op)
         {
             var b = Pop(); var a = Pop();
+            // (a 64-bit shift amount: its low bits, as CoreCLR's importer narrows it)
+            if (!s_noLenientIl && b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.Int64 or StackType.NativeInt) b = Conv(b, VK.I32, 0, false, false, false);
             if (a.SType is not (StackType.Int32 or StackType.Int64 or StackType.NativeInt) || b.SType is not (StackType.Int32 or StackType.NativeInt))
                 throw Invalid($"{op} of {a.SType} by {b.SType}");
             var n = Add(Opc.Bin, a.Kind, a.SType, null, a, b);
@@ -1510,9 +1537,12 @@ public sealed partial class Importer
             if (CompareBoxWithNull(op, a, b) is { } boxCmp) return boxCmp; // (BoxFolds.cs)
             bool ok = a.SType == b.SType && a.SType != StackType.None
                 || a.SType is StackType.Int32 or StackType.NativeInt && b.SType is StackType.Int32 or StackType.NativeInt
-                || a.SType is StackType.ByRef or StackType.NativeInt && b.SType is StackType.ByRef or StackType.NativeInt;
+                || a.SType is StackType.ByRef or StackType.NativeInt && b.SType is StackType.ByRef or StackType.NativeInt
+                // (an object reference with a native int or an int32, most often a null made as ldc.i4.0/conv.i: CoreCLR's
+                // importer compares them as addresses)
+                || !s_noLenientIl && (a.SType == StackType.ObjRef && b.SType is StackType.NativeInt or StackType.Int32 || b.SType == StackType.ObjRef && a.SType is StackType.NativeInt or StackType.Int32);
             if (!ok) throw Invalid($"{op} of {a.SType} and {b.SType}");
-            if (a.SType == StackType.ObjRef && op is not (CmpOp.Eq or CmpOp.Ne or CmpOp.GtUn or CmpOp.LtUn)) throw Invalid($"{op} of object references");
+            if (a.SType == StackType.ObjRef && b.SType == StackType.ObjRef && op is not (CmpOp.Eq or CmpOp.Ne or CmpOp.GtUn or CmpOp.LtUn)) throw Invalid($"{op} of object references");
             if (a.Kind is VK.F32 or VK.F64 && a.Kind != b.Kind) { a = Conv(a, VK.F64, 0, false, false, false); b = Conv(b, VK.F64, 0, false, false, false); }
             var n = Add(Opc.Cmp, VK.I32, StackType.Int32, Ctx.GetWellKnownType(WellKnownType.Boolean), a, b);
             n.Sub = (byte)op;
