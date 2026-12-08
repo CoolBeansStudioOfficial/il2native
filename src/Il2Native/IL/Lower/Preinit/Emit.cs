@@ -124,7 +124,7 @@ public sealed partial class IlCompiler
             _preSeen.Add(o);
             // (a Type object is typeof(T)'s preallocated object (RtPrealloc.cs), noted as an entry now, before the layout as
             // RtEntry requires; no blob of its own, and immortal like every typeof value, so the count trigger leaves it out)
-            if (o is PTypeObj pto) { NoteTypeOf(pto.T); Reflectable(pto.T); RtEntry(pto.T); continue; }
+            if (o is PTypeObj pto) { NoteTypeOf(pto.T); Reflectable(pto.T); RtEntry(pto.T); if (s_preinitTypeofBreak) RtEntry(BrokenTypeOf(pto.T)); continue; }
             // (a string literal is the module's own, one per text)
             if (o is PStr { Literal: true } ls) { IlLiteral(ls.S); continue; } // (string.Intern's pool holds it: InternTable.cs)
             _preObjects.Add(o);
@@ -215,7 +215,7 @@ public sealed partial class IlCompiler
     IAddress PreAddress(PObj o) => o switch
     {
         PStr { Literal: true } s => StringLiteral(s.S),
-        PTypeObj to => RtEntry(to.T),
+        PTypeObj to => RtEntry(s_preinitTypeofBreak ? BrokenTypeOf(to.T) : to.T),
         _ => _preBlobs[o],
     };
 

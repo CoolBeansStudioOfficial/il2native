@@ -1,6 +1,7 @@
 // Static constructors that leave typeof constants (IL2NATIVE_NO_PREINIT_TYPEOF): `static readonly Type s_t = typeof(X)`
 // and a Type[] of typeofs are preinitialized, the static holding typeof(X)'s preallocated object. The identity, hash, name and a
 // virtual call answer as .NET's, for a class, a generic instance X<int> and the array's elements.
+// IL2NATIVE_PREINIT_TYPEOF_BREAK=1 (the static left holding another type's object) answers string's identity and name.
 using System;
 
 public sealed class X { }
