@@ -280,14 +280,21 @@ static class EndToEnd
         // ("// oracle: process": .NET runs the program as a process of its own, Build.OracleProcess, and the module's exit
         // code must be .NET's as well)
         bool byProcess = lines.Contains("// oracle: process");
+        bool unixOracle = lines.Contains("// oracle: unix");
+        var unixOut = string.Concat(lines.Where(l => l.StartsWith("// unix-out: ")).Select(l => System.Text.RegularExpressions.Regex.Unescape(l[13..])));
         int expectedExit = 0;
         try
         {
             if (lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex) expected = string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..])));
+            // ("// oracle: unix": .NET's output on Unix, where the ANSI code page is UTF-8 as in WebAssembly; .NET on Windows marshals
+            // ANSI in the system's code page, so there the program's "// unix-out: " lines are what is expected (\n and \uXXXX as
+            // a regular expression has them). On Unix the oracle runs, and the lines must equal its output: they cannot go stale)
+            else if (unixOracle && OperatingSystem.IsWindows()) expected = unixOut;
             else if (byProcess) (expected, expectedExit) = Build.OracleProcess(name, src);
             else expected = Build.Oracle(name, src);
         }
         catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); return; }
+        if (unixOracle && !OperatingSystem.IsWindows()) c.Eq($"{name}: its // unix-out lines are .NET's output", unixOut, expected);
         Times.Oracle = clock.ElapsedMilliseconds; clock.Restart();
         int live = -1;
         try

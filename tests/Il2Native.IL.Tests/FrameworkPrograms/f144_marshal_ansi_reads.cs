@@ -1,5 +1,14 @@
 // Reading an ANSI ByValArray of chars from native bytes beyond ASCII (UTF-8 sequences, an invalid byte, an embedded zero): the
 // characters that come out, as .NET decodes the bytes in the system's ANSI code page (UTF-8 on Unix, as in WebAssembly).
+// oracle: unix
+// unix-out: 4:e9 61 62 0 \n
+// unix-out: 4:fffd 61 62 63 \n
+// unix-out: 4:61 0 62 63 \n
+// unix-out: 4:4e2d 64 0 0 \n
+// unix-out: 61\n
+// unix-out: fffd\n
+// unix-out: fffd\n
+// unix-out: fffd\n
 using System;
 using System.Runtime.InteropServices;
 
