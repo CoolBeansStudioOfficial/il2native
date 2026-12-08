@@ -1166,7 +1166,8 @@ public sealed partial class IlCompiler
         r = !SharedForm(t) && Groups.SccOf(t) == 0 && !Groups.CycleTypes.Contains(t) && !Groups.PartTypes.Any(p => p.Type == t) && !Groups.PartListTypes.Any(p => p.ListType == t);
         return _loopFree[t] = r;
     }
-    readonly Dictionary<TypeDesc, bool> _loopFree = new();
+    // (concurrent: parallel lowering's workers (IL2NATIVE_PARALLEL) ask at once; the answer is a pure function of the type)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, bool> _loopFree = new();
 
     /// <summary>No cycle-capable or part type is a value of this static type (unknown exact types: the cone).</summary>
     internal bool ConeCountsWithoutLoop(TypeDesc st)
@@ -1175,7 +1176,7 @@ public sealed partial class IlCompiler
         r = !SharedForm(st) && !Groups.CycleTypes.Any(c => c.CanCastTo(st)) && !Groups.PartTypes.Any(p => p.Type.CanCastTo(st)) && !Groups.PartListTypes.Any(p => p.ListType.CanCastTo(st));
         return _coneLoopFree[st] = r;
     }
-    readonly Dictionary<TypeDesc, bool> _coneLoopFree = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, bool> _coneLoopFree = new();
 
     /// <summary>A type of shared generic code (a canonical form, __Canon or the universal canon in it): the objects a value of it
     /// holds at run time are of the instances made for it (by the program, reflection or MakeGenericType), whose counts the

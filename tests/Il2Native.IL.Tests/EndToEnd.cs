@@ -129,30 +129,37 @@ static class EndToEnd
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (!c.WantsProgram(name)) continue;
-            var src = File.ReadAllText(file);
-            string expected, actual;
-            try { expected = Build.Oracle(name, src); }
-            catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
-            // the leak check: what the program's statics (or an exception that escaped) keep, as its "// live: n" says
-            int expectLive = src.Split('\n').FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : 0;
-            int live = -1;
-            try
-            {
-                var wasm = Compile(name, src);
-                actual = Run(wasm, name);
-                int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
-                if (at >= 0) { live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..at]; }
-                c.Info($"{name}: {wasm.Length} bytes, {live} blocks live at the end");
-            }
-            catch (Exception e) { actual = "(compile failed) " + e.Message; }
-            if (live >= 0) c.Eq($"{name}: blocks live at the end (no leak, nothing freed twice)", live, expectLive);
-            if (actual != expected)
-            {
-                c.True(name, false);
-                Console.WriteLine("     expected:\n" + Indent(expected) + "     actual:\n" + Indent(actual));
-            }
-            else c.True(name, true);
+            RunStubProgram(c, file);
         }
+    }
+
+    /// <summary>One program of Programs/*.cs (against the stub CoreLib): what Run does for each, and the parallel runner's worker for one job.</summary>
+    internal static void RunStubProgram(Checks c, string file)
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+        var src = File.ReadAllText(file);
+        string expected, actual;
+        try { expected = Build.Oracle(name, src); }
+        catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); return; }
+        // the leak check: what the program's statics (or an exception that escaped) keep, as its "// live: n" says
+        int expectLive = src.Split('\n').FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : 0;
+        int live = -1;
+        try
+        {
+            var wasm = Compile(name, src);
+            actual = Run(wasm, name);
+            int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
+            if (at >= 0) { live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..at]; }
+            c.Info($"{name}: {wasm.Length} bytes, {live} blocks live at the end");
+        }
+        catch (Exception e) { actual = "(compile failed) " + e.Message; }
+        if (live >= 0) c.Eq($"{name}: blocks live at the end (no leak, nothing freed twice)", live, expectLive);
+        if (actual != expected)
+        {
+            c.True(name, false);
+            Console.WriteLine("     expected:\n" + Indent(expected) + "     actual:\n" + Indent(actual));
+        }
+        else c.True(name, true);
     }
 
     /// <summary>The framework directory (the IL CoreLib and the stock libraries): IL2NATIVE_FRAMEWORK, else the repository's
@@ -240,269 +247,294 @@ static class EndToEnd
             if (only.Length > 0 && !name.StartsWith(only)) continue;
             if (all && !Checks.InShard(name)) continue;
             if (all && Environment.GetEnvironmentVariable("IL2NATIVE_ONLY") is { Length: > 0 } onlyEnv && !onlyEnv.Split(',').Any(o => name.StartsWith(o))) continue;
-            var src = File.ReadAllText(file);
-            // (a program that reads IL2NATIVE_TEST_SERVER talks to tools/net-test-server.mjs: started for it, once)
-            if (src.Contains("IL2NATIVE_TEST_SERVER", StringComparison.Ordinal)) NetTestServer.Ensure();
-            // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
-            // (IL2NATIVE_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
-            var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
-            if (lines.Contains("// plan: only") && !Il2Native.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2NATIVE_MEM_NAIVE=1): skipped"); continue; }
-            int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
-            // ("// live-uncounted: A, B": the program's types whose objects live at exit are reported but not counted in "// live: n",
-            // because their number is not the same on every run (a merge timed by threads); the test that expects
-            // them is the open item's own done-condition)
-            var uncounted = lines.Where(l => l.StartsWith("// live-uncounted: ")).SelectMany(l => l[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToList();
-            string expected, actual;
-            // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
-            // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
-            // ("// oracle: process": .NET runs the program as a process of its own, Build.OracleProcess, and the module's exit
-            // code must be .NET's as well)
-            bool byProcess = lines.Contains("// oracle: process");
-            int expectedExit = 0;
-            try
-            {
-                if (lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex) expected = string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..])));
-                else if (byProcess) (expected, expectedExit) = Build.OracleProcess(name, src);
-                else expected = Build.Oracle(name, src);
-            }
-            catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
-            int live = -1;
-            try
-            {
-                Il2Native.IL.Lower.ConsoleIdiom.Reset(); Il2Native.IL.Ir.Importer.ProgramTypedHole = false;
-                // ("// owners: shared A.f, B[]" and "// owners: unique C.g": uniqueness for keys by name, Memory/Owners.cs)
-                Il2Native.IL.Memory.OwnerFacts.KeepLast = lines.Any(l => l.StartsWith("// owners: "));
-                Il2Native.IL.Memory.OwnerFacts.Last = null;
-                var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
-                Il2Native.IL.Memory.OwnerFacts.KeepLast = false;
-                foreach (var ol in lines.Where(l => l.StartsWith("// owners: ")))
-                {
-                    var words = ol[11..].Split(' ', 2);
-                    foreach (var kn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        bool? unique = Il2Native.IL.Memory.OwnerFacts.Last?.UniqueByName(kn, info.Program);
-                        c.True($"{name}: {kn} is {words[0]} (the owners solve says {(unique == null ? "nothing" : unique.Value ? "unique" : "shared")})", unique == (words[0] == "unique"));
-                    }
-                }
-                Il2Native.IL.Memory.OwnerFacts.Last = null;
-                // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
-                if (!Il2Native.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
-                    c.Eq($"{name}: the console idiom is {want}", Il2Native.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
-                // ("// decoder idiom: on|off": the UTF-8 decoder idiom, the same)
-                if (!Il2Native.IL.Lower.ConsoleIdiom.DecoderOff && lines.FirstOrDefault(l => l.StartsWith("// decoder idiom: ")) is { } dl && dl[18..].Trim().Split(' ')[0] is var dwant and ("on" or "off"))
-                    c.Eq($"{name}: the UTF-8 decoder idiom is {dwant}", Il2Native.IL.Lower.ConsoleIdiom.DecoderApplied ? "on" : "off", dwant);
-                // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
-                if (!Il2Native.IL.Ir.Importer.NoTypedHoles && lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
-                    c.Eq($"{name}: typed holes are {twant}", Il2Native.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);
-                actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
-                if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
-                LeakCheck(c, name);
-                // ("// drop-walked-max: n": built again with IL2NATIVE_DROP_STATS=1, the members that the checks at the drop
-                // walked in all, at most n: a bound that keeps them linear in what the program does (test c802, a top whose
-                // check failed is not walked again until its number changes; IL2NATIVE_NO_RECHECK_GATE=1: not))
-                if (lines.FirstOrDefault(l => l.StartsWith("// drop-walked-max: ")) is { } dw)
-                {
-                    var oldDs = Environment.GetEnvironmentVariable("IL2NATIVE_DROP_STATS");
-                    Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", "1");
-                    byte[] dsWasm;
-                    try { dsWasm = CompileOnFramework(fw, name + "_dropstats", src, false); }
-                    finally { Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", oldDs); }
-                    var dsOut = Run(dsWasm, name + "_dropstats", live: false);
-                    var dsm = System.Text.RegularExpressions.Regex.Matches(dsOut, @"drop checks (\d+) walked (\d+)");
-                    long walked = dsm.Count > 0 ? long.Parse(dsm[^1].Groups[2].Value) : -1, maxWalked = long.Parse(dw[20..].Trim());
-                    bool gateOff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RECHECK_GATE") == "1";
-                    if (gateOff) c.Info($"{name}: IL2NATIVE_NO_RECHECK_GATE=1: the checks at the drop walked {walked} members (the bound {maxWalked} is not asked)");
-                    else c.True($"{name}: the checks at the drop walked {walked} members, at most {maxWalked}", walked >= 0 && walked <= maxWalked);
-                }
-                // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
-                // classes, by name: shared types may be reached by two threads, local ones by no more than one)
-                foreach (var el in lines.Where(l => l.StartsWith("// escape: ")))
-                {
-                    var words = el[11..].Split(' ', 2);
-                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
-                        bool may = t != null && info.Escape != null && info.Escape.MayShare(null, t);
-                        c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
-                    }
-                }
-                // ("// thread-class: sendable Job, Result" (or local, shared): the class of the program's class by its allocation sites, the
-                // join over them (Sendable objects move between threads only through a proven handoff slot);
-                // IL2NATIVE_NO_HANDOFF=1 or IL2NATIVE_NO_SITE_TOKENS=1: sendable reads as shared)
-                foreach (var cl in lines.Where(l => l.StartsWith("// thread-class: ")))
-                {
-                    var words = cl[17..].Split(' ', 2);
-                    // (and while the escape is built after lowering took bodies, HandoffBlind: until ProgramSolution.Freeze builds it first)
-                    bool noHandoff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOFF") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1"
-                        || info.Escape is { HandoffBlind: true };
-                    if (info.Escape is { HandoffBlind: true } && words[0] == "sendable") c.Info($"{name}: the handoff proof is blind (the escape was built after lowering took bodies): sendable reads as shared");
-                    var wantClass = words[0] == "sendable" && noHandoff ? "shared" : words[0];
-                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
-                        var said = t != null && info.Escape != null ? info.Escape.ClassReport(t).ToString().ToLowerInvariant() : "?";
-                        c.True($"{name}: {tn} is {wantClass} (the analysis says {said})", said == wantClass);
-                    }
-                }
-                // ("// monitor-local: no Box, Gate" (or yes): whether a lock on an object of the class may take the thread's own table
-                // (IThreadFacts.MonitorLocal's whole-program condition, Lower/MonitorElision.cs); "no" pins the soundness side)
-                foreach (var ml in lines.Where(l => l.StartsWith("// monitor-local: ")))
-                {
-                    var words = ml[18..].Split(' ', 2);
-                    foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
-                        bool said = t != null && info.Escape != null && info.Escape.MonitorLocalReport(t);
-                        c.True($"{name}: a lock on {tn} is {(words[0] == "yes" ? "" : "not ")}elided (the analysis says {(said ? "yes" : "no")})", t != null && info.Escape != null && said == (words[0] == "yes"));
-                    }
-                }
-                // ("// groups: local Node" / "// groups: shared Node": the arenas of the class's cycle component are made of objects no two
-                // threads reach (Rt.GroupLocalType, no group lock for them), or not; IL2NATIVE_NO_LOCAL_GROUPS=1: shared)
-                foreach (var gl in lines.Where(l => l.StartsWith("// groups: ")))
-                {
-                    var words = gl[11..].Split(' ', 2);
-                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[1].Trim() && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
-                    bool wantLocal = words[0] == "local" && Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCAL_GROUPS") != "1";
-                    bool? said = t != null && info.Escape != null ? info.Escape.GroupLocal(t) : null;
-                    c.True($"{name}: the group of {words[1].Trim()} is {(wantLocal ? "local" : "shared")} to threads (lowering says {(said == true ? "local" : "shared")})", t != null && (said == true) == wantLocal);
-                }
-                // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
-                // by the site-token solve: the sites of a type are told apart; IL2NATIVE_NO_SITE_TOKENS=1: all of them)
-                foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))
-                {
-                    var words = tl[11..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[0] && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
-                    var (sh, tot) = t != null && info.Escape != null ? info.Escape.TokenReport(t) : (-1, -1);
-                    bool off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1";
-                    c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
-                }
-                // ("// worker-statics: System.RuntimeType.s_byId, ...": statics of any module's types, by namespace, type and field name,
-                // that the analysis takes for a worker's (what they hold is counted atomically): the statics of code no summary names, as
-                // lowering's calls run it (Memory/LoweringCalls.cs); a type the module does not have fails the check)
-                foreach (var wl in lines.Where(l => l.StartsWith("// worker-statics: ")))
-                    foreach (var fn in wl[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        int dot = fn.LastIndexOf('.');
-                        string tn = fn[..dot], fname = fn[(dot + 1)..];
-                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                        var f = t?.GetFields().FirstOrDefault(x => x.IsStatic && x.GetName() == fname);
-                        bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
-                        c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
-                    }
-                // ("// shared-fields: System.RuntimeType.cache, ...": instance fields of any module's types, by namespace, type and field name, whose
-                // slot lowering reaches (a load, a store, an address for Interlocked or Volatile) and always on the shared path: locked loads and
-                // stores, atomic operations; a field never reached, or one the module does not have, fails the check)
-                foreach (var sl in lines.Where(l => l.StartsWith("// shared-fields: ")))
-                    foreach (var fn in sl[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        int dot = fn.LastIndexOf('.');
-                        string tn = fn[..dot], fname = fn[(dot + 1)..];
-                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                        var f = t?.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == fname);
-                        bool? shared = f != null && info.Escape != null ? info.Escape.FieldSlotShared(f) : null;
-                        c.True($"{name}: the slot of {fn} is always shared (lowering says {(f == null ? "no such field" : shared == null ? "never reached" : shared == true ? "shared" : "plain at least once")})", shared == true);
-                    }
-                // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
-                // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2NATIVE_NO_IMMORTAL_COUNTS, _GROUPS and
-                // _THREADS =1) none is)
-                foreach (var iml in lines.Where(l => l.StartsWith("// immortal-instances: ")))
-                    foreach (var tn in iml[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                        bool wantImm = Il2Native.IL.Memory.ImmortalInstances.AnyOn, said = t != null && info.Escape != null && info.Escape.ImmortalInstanceType(t);
-                        c.True($"{name}: {tn} is {(wantImm ? "" : "not ")}an immortal-instance class (the compiler says {(t == null ? "no such type" : said ? "it is" : "it is not")})", t != null && said == wantImm);
-                    }
-                // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
-                // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
-                // for one thread's; a method the module does not have fails the check; a build without threads has no plain counts)
-                foreach (var al in lines.Where(l => l.StartsWith("// atomic-counts: ")))
-                    foreach (var mn in al[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        int dot = mn.LastIndexOf('.');
-                        string tn = mn[..dot], mname = mn[(dot + 1)..];
-                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
-                        bool plain = info.Escape == null || ms.Any(info.Escape.PlainCountIn);
-                        c.True($"{name}: the counts of {mn} are atomic (lowering says {(ms.Count == 0 ? "no such method" : plain ? "some are plain" : "atomic")})", ms.Count > 0 && !plain);
-                    }
-                // ("// no-immortal-counts: System.RuntimeType.Make, ...": methods, by namespace, type and name, every overload, in whose lowering
-                // no count is of a value whose exact types are all immortal-instance classes (Memory/ImmortalInstances.cs consumer (a): the plan's
-                // Retain/Release nodes and lowering's own counts alike); with IL2NATIVE_NO_IMMORTAL_COUNTS=1 alone some is, which shows the check sees them; with every consumer off no class is one, so none)
-                foreach (var nl in lines.Where(l => l.StartsWith("// no-immortal-counts: ")))
-                    foreach (var mn in nl[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        int dot = mn.LastIndexOf('.');
-                        string tn = mn[..dot], mname = mn[(dot + 1)..];
-                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
-                        bool wantNone = Il2Native.IL.Memory.ImmortalInstances.CountsOn || !Il2Native.IL.Memory.ImmortalInstances.AnyOn, some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
-                        c.True($"{name}: {mn} has {(wantNone ? "no" : "some")} count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && some != wantNone);
-                    }
-                // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
-                // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late
-                // imports' requesters, IlCompiler.CompileMethodCore)
-                foreach (var rl in lines.Where(l => l.StartsWith("// worker-runs: ")))
-                    foreach (var mn in rl[16..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        int dot = mn.LastIndexOf('.');
-                        string tn = mn[..dot], mname = mn[(dot + 1)..];
-                        var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                        var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
-                        bool runs = info.Escape != null && ms.Any(info.Escape.WorkerRuns);
-                        c.True($"{name}: a worker runs {mn} (the analysis says {(ms.Count == 0 ? "no such method" : runs ? "it does" : "it does not")})", runs);
-                    }
-                // ("// late-requesters: System.RuntimeType.get_TypeId 2": a method lowering imported late has at least this many requesters
-                // in the analysis, every method whose lowering asked for it, not only the first, IlCompiler.NoteAsker)
-                foreach (var ql in lines.Where(l => l.StartsWith("// late-requesters: ")))
-                {
-                    var words = ql[20..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    int dot = words[0].LastIndexOf('.');
-                    string tn = words[0][..dot], mname = words[0][(dot + 1)..];
-                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                    var reqs = t?.GetMethods().Where(x => x.GetName() == mname).Select(x => info.Escape?.Requesters(x)).FirstOrDefault(r => r != null);
-                    // (the dataflow engine, the default, declares a call lowering makes as the asking method's need (Reach/Dataflow
-                    // MethodSource), so the method is no late import and has no requesters: "worker-runs" above checks the edge itself)
-                    if (reqs == null)
-                        c.Info($"{name}: {words[0]} is no late import (the dataflow engine declares it)");
-                    else
-                        c.True($"{name}: {words[0]} has at least {words[1]} requesters (the analysis has {(reqs == null ? "none" : string.Join(", ", reqs))})", reqs != null && reqs.Count >= int.Parse(words[1]));
-                }
-                int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
-                int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
-                if (lt >= 0 && programTypes)
-                {
-                    // (the objects of the program's own types: a type whose definition is in the program's module)
-                    int end = actual.IndexOf('\n', lt);
-                    var list = actual[(lt + 12)..(end < 0 ? actual.Length : end)].Trim();
-                    live = 0;
-                    var left = new List<string>();
-                    foreach (var part in list.Split(',', StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        var kv = part.Split(':');
-                        if (!info.Types.TryGetValue(int.Parse(kv[0]), out var t)) continue;
-                        if (t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program))
-                        {
-                            var ts = t.ToString();
-                            bool not = uncounted.Any(u => ts.EndsWith("]" + u, StringComparison.Ordinal));
-                            if (!not) live += int.Parse(kv[1]);
-                            left.Add(t + " " + kv[1] + (not ? " (not counted)" : ""));
-                        }
-                    }
-                    if (left.Count > 0) c.Info($"{name}: left at the end: {string.Join(", ", left)}");
-                    actual = actual[..lt];
-                }
-                else if (at >= 0) { if (expectLive >= 0) live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..(lt >= 0 ? lt : at)]; }
-                c.Info($"{name}: {wasm.Length} bytes" + (live >= 0 ? $", {live} objects live at the end" : ""));
-            }
-            catch (Exception e) { actual = "(compile failed) " + e.Message + (Environment.GetEnvironmentVariable("IL2NATIVE_TRACE") != null ? e.StackTrace : ""); }
-            if (expectLive >= 0) c.Eq(programTypes ? $"{name}: objects of the program's types live at the end (no leak)" : $"{name}: objects live at the end (no leak)", live, expectLive);
-            if (actual != expected)
-            {
-                c.True(name, false);
-                Console.WriteLine("     expected:\n" + Indent(expected) + "     actual:\n" + Indent(actual));
-            }
-            else c.True(name, true);
+            RunProgram(c, fw, file, programTypes);
         }
+    }
+
+    /// <summary>The time a program's steps took, in milliseconds: its oracle, its compile (Roslyn and il2native) and its module's run
+    /// (IL2NATIVE_TEST_TIMES=1 prints them; the parallel runner, tools/il-tests.mjs, schedules by them).</summary>
+    internal static (long Oracle, long Compile, long Run) Times;
+
+    /// <summary>One program of a framework directory (FrameworkPrograms, CyclePrograms, ThreadPrograms) against .NET: what
+    /// RunPrograms does for each, and the parallel runner's worker for one job (Program.cs "worker").</summary>
+    internal static void RunProgram(Checks c, string fw, string file, bool programTypes)
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+        var clock = Stopwatch.StartNew();
+        Times = (0, 0, 0);
+        var src = File.ReadAllText(file);
+        // (a program that reads IL2NATIVE_TEST_SERVER talks to tools/net-test-server.mjs: started for it, once)
+        if (src.Contains("IL2NATIVE_TEST_SERVER", StringComparison.Ordinal)) NetTestServer.Ensure();
+        // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
+        // (IL2NATIVE_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
+        var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        if (lines.Contains("// plan: only") && !Il2Native.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2NATIVE_MEM_NAIVE=1): skipped"); return; }
+        int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
+        // ("// live-uncounted: A, B": the program's types whose objects live at exit are reported but not counted in "// live: n",
+        // because their number is not the same on every run (a merge timed by threads); the test that expects
+        // them is the open item's own done-condition)
+        var uncounted = lines.Where(l => l.StartsWith("// live-uncounted: ")).SelectMany(l => l[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToList();
+        string expected, actual;
+        // ("// expect: text": the output is this (\n and \uXXXX as a regular expression has them), where .NET's own is not
+        // the oracle's to give: Console.Error as a stream of its own, Console.OutputEncoding)
+        // ("// oracle: process": .NET runs the program as a process of its own, Build.OracleProcess, and the module's exit
+        // code must be .NET's as well)
+        bool byProcess = lines.Contains("// oracle: process");
+        bool unixOracle = lines.Contains("// oracle: unix");
+        var unixOut = string.Concat(lines.Where(l => l.StartsWith("// unix-out: ")).Select(l => System.Text.RegularExpressions.Regex.Unescape(l[13..])));
+        int expectedExit = 0;
+        try
+        {
+            if (lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex) expected = string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..])));
+            // ("// oracle: unix": .NET's output on Unix, where the ANSI code page is UTF-8 as in WebAssembly; .NET on Windows marshals
+            // ANSI in the system's code page, so there the program's "// unix-out: " lines are what is expected (\n and \uXXXX as
+            // a regular expression has them). On Unix the oracle runs, and the lines must equal its output: they cannot go stale)
+            else if (unixOracle && OperatingSystem.IsWindows()) expected = unixOut;
+            else if (byProcess) (expected, expectedExit) = Build.OracleProcess(name, src);
+            else expected = Build.Oracle(name, src);
+        }
+        catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); return; }
+        if (unixOracle && !OperatingSystem.IsWindows()) c.Eq($"{name}: its // unix-out lines are .NET's output", unixOut, expected);
+        Times.Oracle = clock.ElapsedMilliseconds; clock.Restart();
+        int live = -1;
+        try
+        {
+            Il2Native.IL.Lower.ConsoleIdiom.Reset(); Il2Native.IL.Ir.Importer.ProgramTypedHole = false;
+            // ("// owners: shared A.f, B[]" and "// owners: unique C.g": uniqueness for keys by name, Memory/Owners.cs)
+            Il2Native.IL.Memory.OwnerFacts.KeepLast = lines.Any(l => l.StartsWith("// owners: "));
+            Il2Native.IL.Memory.OwnerFacts.Last = null;
+            var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
+            Times.Compile = clock.ElapsedMilliseconds; clock.Restart();
+            Il2Native.IL.Memory.OwnerFacts.KeepLast = false;
+            foreach (var ol in lines.Where(l => l.StartsWith("// owners: ")))
+            {
+                var words = ol[11..].Split(' ', 2);
+                foreach (var kn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    bool? unique = Il2Native.IL.Memory.OwnerFacts.Last?.UniqueByName(kn, info.Program);
+                    c.True($"{name}: {kn} is {words[0]} (the owners solve says {(unique == null ? "nothing" : unique.Value ? "unique" : "shared")})", unique == (words[0] == "unique"));
+                }
+            }
+            Il2Native.IL.Memory.OwnerFacts.Last = null;
+            // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
+            if (!Il2Native.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
+                c.Eq($"{name}: the console idiom is {want}", Il2Native.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
+            // ("// decoder idiom: on|off": the UTF-8 decoder idiom, the same)
+            if (!Il2Native.IL.Lower.ConsoleIdiom.DecoderOff && lines.FirstOrDefault(l => l.StartsWith("// decoder idiom: ")) is { } dl && dl[18..].Trim().Split(' ')[0] is var dwant and ("on" or "off"))
+                c.Eq($"{name}: the UTF-8 decoder idiom is {dwant}", Il2Native.IL.Lower.ConsoleIdiom.DecoderApplied ? "on" : "off", dwant);
+            // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
+            if (!Il2Native.IL.Ir.Importer.NoTypedHoles && lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
+                c.Eq($"{name}: typed holes are {twant}", Il2Native.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);
+            actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
+            Times.Run = clock.ElapsedMilliseconds; clock.Restart();
+            if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
+            LeakCheck(c, name);
+            // ("// drop-walked-max: n": built again with IL2NATIVE_DROP_STATS=1, the members that the checks at the drop
+            // walked in all, at most n: a bound that keeps them linear in what the program does (test c802, a top whose
+            // check failed is not walked again until its number changes; IL2NATIVE_NO_RECHECK_GATE=1: not))
+            if (lines.FirstOrDefault(l => l.StartsWith("// drop-walked-max: ")) is { } dw)
+            {
+                var oldDs = Environment.GetEnvironmentVariable("IL2NATIVE_DROP_STATS");
+                Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", "1");
+                byte[] dsWasm;
+                try { dsWasm = CompileOnFramework(fw, name + "_dropstats", src, false); }
+                finally { Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", oldDs); }
+                var dsOut = Run(dsWasm, name + "_dropstats", live: false);
+                var dsm = System.Text.RegularExpressions.Regex.Matches(dsOut, @"drop checks (\d+) walked (\d+)");
+                long walked = dsm.Count > 0 ? long.Parse(dsm[^1].Groups[2].Value) : -1, maxWalked = long.Parse(dw[20..].Trim());
+                bool gateOff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RECHECK_GATE") == "1";
+                if (gateOff) c.Info($"{name}: IL2NATIVE_NO_RECHECK_GATE=1: the checks at the drop walked {walked} members (the bound {maxWalked} is not asked)");
+                else c.True($"{name}: the checks at the drop walked {walked} members, at most {maxWalked}", walked >= 0 && walked <= maxWalked);
+            }
+            // ("// escape: shared A, B" and "// escape: local C, D": the thread escape analysis's answer for the program's own
+            // classes, by name: shared types may be reached by two threads, local ones by no more than one)
+            foreach (var el in lines.Where(l => l.StartsWith("// escape: ")))
+            {
+                var words = el[11..].Split(' ', 2);
+                foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    bool may = t != null && info.Escape != null && info.Escape.MayShare(null, t);
+                    c.True($"{name}: {tn} is {words[0]} to threads (the analysis says {(may ? "shared" : "local")})", t != null && info.Escape != null && may == (words[0] == "shared"));
+                }
+            }
+            // ("// thread-class: sendable Job, Result" (or local, shared): the class of the program's class by its allocation sites, the
+            // join over them (Sendable objects move between threads only through a proven handoff slot);
+            // IL2NATIVE_NO_HANDOFF=1 or IL2NATIVE_NO_SITE_TOKENS=1: sendable reads as shared)
+            foreach (var cl in lines.Where(l => l.StartsWith("// thread-class: ")))
+            {
+                var words = cl[17..].Split(' ', 2);
+                // (and while the escape is built after lowering took bodies, HandoffBlind: until ProgramSolution.Freeze builds it first)
+                bool noHandoff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOFF") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1"
+                    || info.Escape is { HandoffBlind: true };
+                if (info.Escape is { HandoffBlind: true } && words[0] == "sendable") c.Info($"{name}: the handoff proof is blind (the escape was built after lowering took bodies): sendable reads as shared");
+                var wantClass = words[0] == "sendable" && noHandoff ? "shared" : words[0];
+                foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    var said = t != null && info.Escape != null ? info.Escape.ClassReport(t).ToString().ToLowerInvariant() : "?";
+                    c.True($"{name}: {tn} is {wantClass} (the analysis says {said})", said == wantClass);
+                }
+            }
+            // ("// monitor-local: no Box, Gate" (or yes): whether a lock on an object of the class may take the thread's own table
+            // (IThreadFacts.MonitorLocal's whole-program condition, Lower/MonitorElision.cs); "no" pins the soundness side)
+            foreach (var ml in lines.Where(l => l.StartsWith("// monitor-local: ")))
+            {
+                var words = ml[18..].Split(' ', 2);
+                foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == tn && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                    bool said = t != null && info.Escape != null && info.Escape.MonitorLocalReport(t);
+                    c.True($"{name}: a lock on {tn} is {(words[0] == "yes" ? "" : "not ")}elided (the analysis says {(said ? "yes" : "no")})", t != null && info.Escape != null && said == (words[0] == "yes"));
+                }
+            }
+            // ("// groups: local Node" / "// groups: shared Node": the arenas of the class's cycle component are made of objects no two
+            // threads reach (Rt.GroupLocalType, no group lock for them), or not; IL2NATIVE_NO_LOCAL_GROUPS=1: shared)
+            foreach (var gl in lines.Where(l => l.StartsWith("// groups: ")))
+            {
+                var words = gl[11..].Split(' ', 2);
+                var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[1].Trim() && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                bool wantLocal = words[0] == "local" && Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCAL_GROUPS") != "1";
+                bool? said = t != null && info.Escape != null ? info.Escape.GroupLocal(t) : null;
+                c.True($"{name}: the group of {words[1].Trim()} is {(wantLocal ? "local" : "shared")} to threads (lowering says {(said == true ? "local" : "shared")})", t != null && (said == true) == wantLocal);
+            }
+            // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
+            // by the site-token solve: the sites of a type are told apart; IL2NATIVE_NO_SITE_TOKENS=1: all of them)
+            foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))
+            {
+                var words = tl[11..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[0] && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
+                var (sh, tot) = t != null && info.Escape != null ? info.Escape.TokenReport(t) : (-1, -1);
+                bool off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1";
+                c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
+            }
+            // ("// worker-statics: System.RuntimeType.s_byId, ...": statics of any module's types, by namespace, type and field name,
+            // that the analysis takes for a worker's (what they hold is counted atomically): the statics of code no summary names, as
+            // lowering's calls run it (Memory/LoweringCalls.cs); a type the module does not have fails the check)
+            foreach (var wl in lines.Where(l => l.StartsWith("// worker-statics: ")))
+                foreach (var fn in wl[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int dot = fn.LastIndexOf('.');
+                    string tn = fn[..dot], fname = fn[(dot + 1)..];
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    var f = t?.GetFields().FirstOrDefault(x => x.IsStatic && x.GetName() == fname);
+                    bool worker = f != null && info.Escape != null && info.Escape.WorkerStatic(f);
+                    c.True($"{name}: {fn} is a worker's static (the analysis says {(f == null ? "no such field" : worker ? "a worker's" : "the main thread's alone")})", worker);
+                }
+            // ("// shared-fields: System.RuntimeType.cache, ...": instance fields of any module's types, by namespace, type and field name, whose
+            // slot lowering reaches (a load, a store, an address for Interlocked or Volatile) and always on the shared path: locked loads and
+            // stores, atomic operations; a field never reached, or one the module does not have, fails the check)
+            foreach (var sl in lines.Where(l => l.StartsWith("// shared-fields: ")))
+                foreach (var fn in sl[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int dot = fn.LastIndexOf('.');
+                    string tn = fn[..dot], fname = fn[(dot + 1)..];
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    var f = t?.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == fname);
+                    bool? shared = f != null && info.Escape != null ? info.Escape.FieldSlotShared(f) : null;
+                    c.True($"{name}: the slot of {fn} is always shared (lowering says {(f == null ? "no such field" : shared == null ? "never reached" : shared == true ? "shared" : "plain at least once")})", shared == true);
+                }
+            // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
+            // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2NATIVE_NO_IMMORTAL_COUNTS, _GROUPS and
+            // _THREADS =1) none is)
+            foreach (var iml in lines.Where(l => l.StartsWith("// immortal-instances: ")))
+                foreach (var tn in iml[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    bool wantImm = Il2Native.IL.Memory.ImmortalInstances.AnyOn, said = t != null && info.Escape != null && info.Escape.ImmortalInstanceType(t);
+                    c.True($"{name}: {tn} is {(wantImm ? "" : "not ")}an immortal-instance class (the compiler says {(t == null ? "no such type" : said ? "it is" : "it is not")})", t != null && said == wantImm);
+                }
+            // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
+            // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
+            // for one thread's; a method the module does not have fails the check; a build without threads has no plain counts)
+            foreach (var al in lines.Where(l => l.StartsWith("// atomic-counts: ")))
+                foreach (var mn in al[18..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int dot = mn.LastIndexOf('.');
+                    string tn = mn[..dot], mname = mn[(dot + 1)..];
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                    bool plain = info.Escape == null || ms.Any(info.Escape.PlainCountIn);
+                    c.True($"{name}: the counts of {mn} are atomic (lowering says {(ms.Count == 0 ? "no such method" : plain ? "some are plain" : "atomic")})", ms.Count > 0 && !plain);
+                }
+            // ("// no-immortal-counts: System.RuntimeType.Make, ...": methods, by namespace, type and name, every overload, in whose lowering
+            // no count is of a value whose exact types are all immortal-instance classes (Memory/ImmortalInstances.cs consumer (a): the plan's
+            // Retain/Release nodes and lowering's own counts alike); with IL2NATIVE_NO_IMMORTAL_COUNTS=1 alone some is, which shows the check sees them; with every consumer off no class is one, so none)
+            foreach (var nl in lines.Where(l => l.StartsWith("// no-immortal-counts: ")))
+                foreach (var mn in nl[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int dot = mn.LastIndexOf('.');
+                    string tn = mn[..dot], mname = mn[(dot + 1)..];
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                    bool wantNone = Il2Native.IL.Memory.ImmortalInstances.CountsOn || !Il2Native.IL.Memory.ImmortalInstances.AnyOn, some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
+                    c.True($"{name}: {mn} has {(wantNone ? "no" : "some")} count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && some != wantNone);
+                }
+            // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
+            // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late
+            // imports' requesters, IlCompiler.CompileMethodCore)
+            foreach (var rl in lines.Where(l => l.StartsWith("// worker-runs: ")))
+                foreach (var mn in rl[16..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int dot = mn.LastIndexOf('.');
+                    string tn = mn[..dot], mname = mn[(dot + 1)..];
+                    var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                    var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
+                    bool runs = info.Escape != null && ms.Any(info.Escape.WorkerRuns);
+                    c.True($"{name}: a worker runs {mn} (the analysis says {(ms.Count == 0 ? "no such method" : runs ? "it does" : "it does not")})", runs);
+                }
+            // ("// late-requesters: System.RuntimeType.get_TypeId 2": a method lowering imported late has at least this many requesters
+            // in the analysis, every method whose lowering asked for it, not only the first, IlCompiler.NoteAsker)
+            foreach (var ql in lines.Where(l => l.StartsWith("// late-requesters: ")))
+            {
+                var words = ql[20..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                int dot = words[0].LastIndexOf('.');
+                string tn = words[0][..dot], mname = words[0][(dot + 1)..];
+                var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
+                var reqs = t?.GetMethods().Where(x => x.GetName() == mname).Select(x => info.Escape?.Requesters(x)).FirstOrDefault(r => r != null);
+                // (the dataflow engine, the default, declares a call lowering makes as the asking method's need (Reach/Dataflow
+                // MethodSource), so the method is no late import and has no requesters: "worker-runs" above checks the edge itself)
+                if (reqs == null)
+                    c.Info($"{name}: {words[0]} is no late import (the dataflow engine declares it)");
+                else
+                    c.True($"{name}: {words[0]} has at least {words[1]} requesters (the analysis has {(reqs == null ? "none" : string.Join(", ", reqs))})", reqs != null && reqs.Count >= int.Parse(words[1]));
+            }
+            int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
+            int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
+            if (lt >= 0 && programTypes)
+            {
+                // (the objects of the program's own types: a type whose definition is in the program's module)
+                int end = actual.IndexOf('\n', lt);
+                var list = actual[(lt + 12)..(end < 0 ? actual.Length : end)].Trim();
+                live = 0;
+                var left = new List<string>();
+                foreach (var part in list.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var kv = part.Split(':');
+                    if (!info.Types.TryGetValue(int.Parse(kv[0]), out var t)) continue;
+                    if (t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program))
+                    {
+                        var ts = t.ToString();
+                        bool not = uncounted.Any(u => ts.EndsWith("]" + u, StringComparison.Ordinal));
+                        if (!not) live += int.Parse(kv[1]);
+                        left.Add(t + " " + kv[1] + (not ? " (not counted)" : ""));
+                    }
+                }
+                if (left.Count > 0) c.Info($"{name}: left at the end: {string.Join(", ", left)}");
+                actual = actual[..lt];
+            }
+            else if (at >= 0) { if (expectLive >= 0) live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..(lt >= 0 ? lt : at)]; }
+            c.Info($"{name}: {wasm.Length} bytes" + (live >= 0 ? $", {live} objects live at the end" : ""));
+        }
+        catch (Exception e) { actual = "(compile failed) " + e.Message + (Environment.GetEnvironmentVariable("IL2NATIVE_TRACE") != null ? e.StackTrace : ""); }
+        if (expectLive >= 0) c.Eq(programTypes ? $"{name}: objects of the program's types live at the end (no leak)" : $"{name}: objects live at the end (no leak)", live, expectLive);
+        if (actual != expected)
+        {
+            c.True(name, false);
+            Console.WriteLine("     expected:\n" + Indent(expected) + "     actual:\n" + Indent(actual));
+        }
+        else c.True(name, true);
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_TIMES") == "1") c.Info($"{name}: time: oracle {Times.Oracle} ms, compile {Times.Compile} ms, run {Times.Run} ms");
     }
 
     internal static string Indent(string s) => string.Join("", s.Split('\n').Take(int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_TEST_LINES"), out int tl) ? tl : 40).Select(l => "       | " + l + "\n"));

@@ -68,7 +68,7 @@ public static class RequiresWarnings
                 {
                     case ILOpcode.call or ILOpcode.callvirt or ILOpcode.newobj or ILOpcode.ldftn or ILOpcode.ldvirtftn:
                     {
-                        if (Resolve(caller, rd.ReadILToken()) is not MethodDesc target) break;
+                        if (Resolve(il, rd.ReadILToken()) is not MethodDesc target) break;
                         var t = target.GetTypicalMethodDefinition();
                         foreach (var (attr, id, when) in s_kinds)
                         {
@@ -80,7 +80,7 @@ public static class RequiresWarnings
                     }
                     case ILOpcode.ldsfld or ILOpcode.stsfld or ILOpcode.ldsflda:
                     {
-                        if (Resolve(caller, rd.ReadILToken()) is not FieldDesc f || f.OwningType.GetTypeDefinition() is not EcmaType ft) break;
+                        if (Resolve(il, rd.ReadILToken()) is not FieldDesc f || f.OwningType.GetTypeDefinition() is not EcmaType ft) break;
                         foreach (var (attr, id, when) in s_kinds)
                         {
                             var on = Attribute(ft, attr);
@@ -97,9 +97,11 @@ public static class RequiresWarnings
         return r;
     }
 
-    static object? Resolve(EcmaMethod caller, int token)
+    // (through the method's IL, which also knows its synthetic tokens: a synchronized method's IL calls the lock's Enter and Exit
+    // by tokens no module has, EcmaMethodIL.SyntheticToken)
+    static object? Resolve(MethodIL il, int token)
     {
-        try { return caller.Module.GetObject(MetadataTokens.EntityHandle(token), NotFoundBehavior.ReturnNull); }
+        try { return il.GetObject(token, NotFoundBehavior.ReturnNull); }
         catch (TypeSystemException) { return null; }
         catch (BadImageFormatException) { return null; }
     }

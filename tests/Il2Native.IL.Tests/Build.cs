@@ -8,7 +8,8 @@ namespace Il2Native.IL.Tests;
 /// against it or against the running .NET's assemblies (the oracle).</summary>
 static class Build
 {
-    public static readonly string Dir = Path.Combine(Path.GetTempPath(), "il2native-il-tests", Environment.ProcessId.ToString());
+    // (the process id and its start: a reused id (Windows reuses them soon) never meets a directory an earlier process left)
+    public static readonly string Dir = Path.Combine(Path.GetTempPath(), "il2native-il-tests", Environment.ProcessId + "-" + DateTime.UtcNow.Ticks.ToString("x"));
     static string? s_coreLib;
 
     static readonly CSharpParseOptions s_parse = new(LanguageVersion.Preview);
@@ -36,8 +37,8 @@ static class Build
         var c = CSharpCompilation.Create(name, trees, refs, opts);
         var dll = Path.Combine(dir, name + ".dll");
         var pdb = Path.Combine(dir, name + ".pdb");
-        using (var ds = File.Create(dll))
-        using (var ps = File.Create(pdb))
+        using (var ds = CreateFile(dll))
+        using (var ps = CreateFile(pdb))
         {
             var r = c.Emit(ds, ps, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
             var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
@@ -46,12 +47,57 @@ static class Build
         return dll;
     }
 
+    /// <summary>File.Create, tried again for a while when another process holds the file (on Windows a virus scanner opens each
+    /// assembly just written, and a test that writes one again soon after meets it).</summary>
+    static FileStream CreateFile(string path)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { return File.Create(path); }
+            catch (IOException) when (i < 20 && File.Exists(path)) { Thread.Sleep(250); }
+        }
+    }
+
     /// <summary>A program against the stub CoreLib.</summary>
     public static string Program(string name, params string[] sources) => Compile(name, sources, [CoreLib()]);
 
     /// <summary>The same program under .NET (the oracle): compiled against the running runtime's assemblies, run in this
     /// process with Console redirected; its output.</summary>
     public static string Oracle(string name, params string[] sources)
+    {
+        if (OracleCached("in", name, sources) is { } hit) return hit;
+        var output = OracleCore(name, sources);
+        OracleStore("in", name, sources, output);
+        return output;
+    }
+
+    /// <summary>IL2NATIVE_ORACLE_CACHE=dir (the parallel runner sets it, tools/il-tests.mjs): .NET's output for a program, kept
+    /// by a hash of its name, its sources and the running .NET's version, so that the shipped and the checked build (and the next
+    /// run) ask .NET once. A program whose .NET output changed from run to run would be a broken test either way.</summary>
+    static readonly string? s_oracleCache = Environment.GetEnvironmentVariable("IL2NATIVE_ORACLE_CACHE") is { Length: > 0 } oc ? oc : null;
+    // ("2": the keys of the first version are dropped: some of its entries took the worker's memory lines in)
+    static string OracleKey(string kind, string name, string[] sources)
+    {
+        var text = "2\0" + kind + "\0" + name + "\0" + Environment.Version + "\0" + string.Join("\0", sources);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..32];
+    }
+    static string? OracleCached(string kind, string name, string[] sources)
+    {
+        if (s_oracleCache == null) return null;
+        var f = Path.Combine(s_oracleCache, OracleKey(kind, name, sources) + ".txt");
+        return File.Exists(f) ? File.ReadAllText(f, System.Text.Encoding.UTF8) : null;
+    }
+    static void OracleStore(string kind, string name, string[] sources, string output)
+    {
+        if (s_oracleCache == null) return;
+        Directory.CreateDirectory(s_oracleCache);
+        var f = Path.Combine(s_oracleCache, OracleKey(kind, name, sources) + ".txt");
+        var tmp = f + "." + Environment.ProcessId + ".tmp";
+        File.WriteAllText(tmp, output, new System.Text.UTF8Encoding(false));
+        File.Move(tmp, f, overwrite: true);
+    }
+
+    static string OracleCore(string name, string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         // (the program's own name, as il2native's build of it has: what it prints of its assembly (Exception.Source, Assembly.GetName) and
@@ -87,6 +133,14 @@ static class Build
     /// for what only a process shows: how it ends (an unhandled exception's report on stderr, then the process aborts) and its
     /// exit code. Its output: stdout, then stderr without the report's stack (whose frames are no part of what is compared).</summary>
     public static (string Output, int ExitCode) OracleProcess(string name, params string[] sources)
+    {
+        if (OracleCached("process", name, sources) is { } hit && hit.IndexOf('\n') is var nl and > 0) return (hit[(nl + 1)..], int.Parse(hit[..nl]));
+        var r = OracleProcessCore(name, sources);
+        OracleStore("process", name, sources, r.ExitCode + "\n" + r.Output);
+        return r;
+    }
+
+    static (string Output, int ExitCode) OracleProcessCore(string name, string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         var dll = Compile(name + ".proc", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());

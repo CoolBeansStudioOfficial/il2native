@@ -4,6 +4,105 @@
 // position .NET gives (ArgumentException "typeName@n", TypeLoadException, FileNotFoundException, MakeGenericType's own).
 // Arrays the program never makes other than vectors of its types (T[*], T[,], jagged, of a made instance) are made arrays,
 // the made arrays'; their names are its tests'.
+// (.NET on Unix ends a FileNotFoundException's message for an assembly with a newline, as the IL CoreLib does; on Windows it does not)
+// oracle: unix
+// unix-out: Inner Box`1 List`1 Dictionary`2\n
+// unix-out: [] False: null\n
+// unix-out: [ ] False: null\n
+// unix-out: [No.Such] False: null\n
+// unix-out: [System.Int32] False: System.Int32\n
+// unix-out: [ System.Int32] False: System.Int32\n
+// unix-out: [System.Int32 ] False: null\n
+// unix-out: [.System.Int32] False: null\n
+// unix-out: [Program+Outer+Inner] False: Program+Outer+Inner\n
+// unix-out: [Program+Outer+No] False: null\n
+// unix-out: [Program+Outer\\+Inner] False: null\n
+// unix-out: [Program\\] False: null\n
+// unix-out: [Program\\a] False: null\n
+// unix-out: [System.Int32[]] False: System.Int32[]\n
+// unix-out: [System.String[]] False: System.String[]\n
+// unix-out: [System.String[]&] False: System.String[]&\n
+// unix-out: [System.Int32[*,*]] False: null\n
+// unix-out: [System.Int32[] False: null\n
+// unix-out: [System.Int32]] False: null\n
+// unix-out: [System.Int32[]x] False: null\n
+// unix-out: [System.Int32, System.Private.CoreLib] False: System.Int32\n
+// unix-out: [System.Int32, system.private.corelib] False: System.Int32\n
+// unix-out: [System.Int32,] False: null\n
+// unix-out: [System.Int32, ,] False: null\n
+// unix-out: [System.Int32, NoSuchAsm] False: null\n
+// unix-out: [System.Int32, Sys tem] False: null\n
+// unix-out: [System.Int32, NoSuchAsm, Version=1.2.3.4, PublicKeyToken=abcd] False: System.IO.FileLoadException: The given assembly name was invalid.\n
+// unix-out: [System.Int32, NoSuchAsm, Version=1.2.3.4, PublicKeyToken=0123456789abcdef] False: null\n
+// unix-out: [System.Int32, NoSuchAsm, Version=x] False: System.IO.FileLoadException: The given assembly name was invalid.\n
+// unix-out: [System.Int32, NoSuchAsm, Flag] False: System.IO.FileLoadException: The given assembly name was invalid.\n
+// unix-out: [System.Int32, System.Private.CoreLib, Version=999.0.0.0] False: System.Int32\n
+// unix-out: [System.Int32, System.Private.CoreLib, PublicKeyToken=null] False: System.Int32\n
+// unix-out: [Program+Box`1[[System.Int32]]] False: Program+Box`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [Program+Box`1[System.Int32]] False: Program+Box`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [Program+Box`1[ [ System.Int32 ] ]] False: null\n
+// unix-out: [Program+Box`1[[System.Int32, System.Private.CoreLib]]] False: Program+Box`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [Program+Box`1[[System.Int32, NoSuchAsm]]] False: null\n
+// unix-out: [System.Collections.Generic.List`1[[System.String]]] False: System.Collections.Generic.List`1[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [System.Collections.Generic.Dictionary`2[[System.String],[System.Int32]]] False: System.Collections.Generic.Dictionary`2[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [System.Collections.Generic.Dictionary`2[System.String,System.Int32]] False: System.Collections.Generic.Dictionary`2[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [System.Collections.Generic.List`1[System.Int32] False: null\n
+// unix-out: [System.Collections.Generic.List`1[[System.Int32],[System.Int32]]] False: System.ArgumentException: The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')\n
+// unix-out: [No.Such`1[[System.Int32]]] False: null\n
+// unix-out: [System.Collections.Generic.List`1[[No.Such]]] False: null\n
+// unix-out: [System.Int32[System.String]] False: System.InvalidOperationException: System.Int32 is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.\n
+// unix-out: [Program+Box`1] False: Program+Box`1\n
+// unix-out: [System.Collections.Generic.List`1] False: System.Collections.Generic.List`1\n
+// unix-out: [] True: System.TypeLoadException\n
+// unix-out: [ ] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@0')\n
+// unix-out: [No.Such] True: System.TypeLoadException\n
+// unix-out: [System.Int32] True: System.Int32\n
+// unix-out: [ System.Int32] True: System.Int32\n
+// unix-out: [System.Int32 ] True: System.TypeLoadException\n
+// unix-out: [.System.Int32] True: System.TypeLoadException\n
+// unix-out: [Program+Outer+Inner] True: Program+Outer+Inner\n
+// unix-out: [Program+Outer+No] True: System.TypeLoadException\n
+// unix-out: [Program+Outer\\+Inner] True: System.TypeLoadException\n
+// unix-out: [Program\\] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@0')\n
+// unix-out: [Program\\a] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@0')\n
+// unix-out: [System.Int32[]] True: System.Int32[]\n
+// unix-out: [System.String[]] True: System.String[]\n
+// unix-out: [System.String[]&] True: System.String[]&\n
+// unix-out: [System.Int32[*,*]] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@12')\n
+// unix-out: [System.Int32[] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@12')\n
+// unix-out: [System.Int32]] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@12')\n
+// unix-out: [System.Int32[]x] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@14')\n
+// unix-out: [System.Int32, System.Private.CoreLib] True: System.Int32\n
+// unix-out: [System.Int32, system.private.corelib] True: System.Int32\n
+// unix-out: [System.Int32,] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@12')\n
+// unix-out: [System.Int32, ,] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@14')\n
+// unix-out: [System.Int32, NoSuchAsm] True: System.IO.FileNotFoundException: Could not load file or assembly 'NoSuchAsm, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.\n
+// unix-out: \n
+// unix-out: [System.Int32, Sys tem] True: System.IO.FileNotFoundException: Could not load file or assembly 'Sys tem, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.\n
+// unix-out: \n
+// unix-out: [System.Int32, NoSuchAsm, Version=1.2.3.4, PublicKeyToken=abcd] True: System.IO.FileLoadException: The given assembly name was invalid.\n
+// unix-out: [System.Int32, NoSuchAsm, Version=1.2.3.4, PublicKeyToken=0123456789abcdef] True: System.IO.FileNotFoundException: Could not load file or assembly 'NoSuchAsm, Version=1.2.3.4, Culture=neutral, PublicKeyToken=0123456789abcdef'. The system cannot find the file specified.\n
+// unix-out: \n
+// unix-out: [System.Int32, NoSuchAsm, Version=x] True: System.IO.FileLoadException: The given assembly name was invalid.\n
+// unix-out: [System.Int32, NoSuchAsm, Flag] True: System.IO.FileLoadException: The given assembly name was invalid.\n
+// unix-out: [System.Int32, System.Private.CoreLib, Version=999.0.0.0] True: System.Int32\n
+// unix-out: [System.Int32, System.Private.CoreLib, PublicKeyToken=null] True: System.Int32\n
+// unix-out: [Program+Box`1[[System.Int32]]] True: Program+Box`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [Program+Box`1[System.Int32]] True: Program+Box`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [Program+Box`1[ [ System.Int32 ] ]] True: System.TypeLoadException\n
+// unix-out: [Program+Box`1[[System.Int32, System.Private.CoreLib]]] True: Program+Box`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [Program+Box`1[[System.Int32, NoSuchAsm]]] True: System.IO.FileNotFoundException: Could not load file or assembly 'NoSuchAsm, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.\n
+// unix-out: \n
+// unix-out: [System.Collections.Generic.List`1[[System.String]]] True: System.Collections.Generic.List`1[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [System.Collections.Generic.Dictionary`2[[System.String],[System.Int32]]] True: System.Collections.Generic.Dictionary`2[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [System.Collections.Generic.Dictionary`2[System.String,System.Int32]] True: System.Collections.Generic.Dictionary`2[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]\n
+// unix-out: [System.Collections.Generic.List`1[System.Int32] True: System.ArgumentException: The name of the type is invalid. (Parameter 'typeName@46')\n
+// unix-out: [System.Collections.Generic.List`1[[System.Int32],[System.Int32]]] True: System.ArgumentException: The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')\n
+// unix-out: [No.Such`1[[System.Int32]]] True: System.TypeLoadException\n
+// unix-out: [System.Collections.Generic.List`1[[No.Such]]] True: System.TypeLoadException\n
+// unix-out: [System.Int32[System.String]] True: System.InvalidOperationException: System.Int32 is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.\n
+// unix-out: [Program+Box`1] True: Program+Box`1\n
+// unix-out: [System.Collections.Generic.List`1] True: System.Collections.Generic.List`1\n
 using System;
 using System.Collections.Generic;
 
