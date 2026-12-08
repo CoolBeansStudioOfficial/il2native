@@ -21,6 +21,9 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     static readonly bool s_noAllocClasses = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_CLASSES") == "1";
+    /// <summary>IL2NATIVE_ALLOC_CLASSES_BREAK=1 (SPEC 7 twin, the rule broken): the block last freed is handed out without
+    /// being cleared, so a new object's fields hold the freed one's values (f1002 fails).</summary>
+    static readonly bool s_allocClassesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ALLOC_CLASSES_BREAK") == "1";
     /// <summary>The largest size (bytes) that gets a class function: its clearing is unrolled (a store of 8 bytes each).</summary>
     const int AllocClassMax = 128;
     readonly Dictionary<int, LowFunction> _allocClass = new();
@@ -85,7 +88,7 @@ public sealed partial class IlCompiler
             e.I32Addr(hb); e.I32Addr(hb); e.Load(Op.I32Load); e.I32(s); e.Op(Op.I32Sub); e.Store(Op.I32Store);
         }
         else { e.Get(hot); e.I32(0); e.Store(Op.I32Store, slot); }
-        for (int p = s - 8; p > 0; p -= 8) { e.Get(head); e.I64(0); e.Store(Op.I64Store, p); }
+        if (!s_allocClassesBreak) for (int p = s - 8; p > 0; p -= 8) { e.Get(head); e.I64(0); e.Store(Op.I64Store, p); }
         e.Get(head); e.I32(1); e.Store(Op.I32Store, 0);
         e.Get(head); e.Get(1); e.Store(Op.I32Store, 4);
         e.Get(head); e.Br(done);

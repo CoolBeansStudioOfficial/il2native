@@ -2,7 +2,8 @@
 // between each two of them, so the stub's ids are 260 ranges or more over a span of more than eight ids a range: a table
 // only by the rule for long chains (IdSwitch.cs, 256 ranges or more). Each implementation is called on its own object
 // and on one of its subclass's (which inherits it), the fillers are asked whether they implement it, and every result
-// is printed. The output is .NET's.
+// is printed. The output is .NET's. IL2NATIVE_ID_SWITCH_BREAK=1 (the ids not taken relative to the table's lowest)
+// dispatches each object to another case.
 using System;
 interface IVal { int Val(); }
 class C0 : IVal { public virtual int Val() => 1; }

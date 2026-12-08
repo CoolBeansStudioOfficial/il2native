@@ -22,6 +22,9 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     static readonly bool s_noIdSwitch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ID_SWITCH") == "1";
+    /// <summary>IL2NATIVE_ID_SWITCH_BREAK=1 (SPEC 7 twin, the rule broken): the table's ids are not taken relative to its
+    /// lowest, so each id branches to the case of the id that many above it (t684 fails).</summary>
+    static readonly bool s_idSwitchBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ID_SWITCH_BREAK") == "1";
     /// <summary>IL2NATIVE_ID_SWITCH_ALWAYS=1: the table for every switch the size limit allows (a check that the small
     /// programs' switches mean the same as tables; not a default).</summary>
     static readonly bool s_idSwitchAlways = Environment.GetEnvironmentVariable("IL2NATIVE_ID_SWITCH_ALWAYS") == "1";
@@ -66,7 +69,7 @@ public sealed partial class IlCompiler
         Array.Fill(targets, dflt);
         foreach (var (id, k) in owner) targets[id - lo] = labels[k];
         // (unsigned: an id below lo wraps past the table, to the default)
-        e.Get(tid); if (lo != 0) { e.I32(lo); e.Op(LOp.I32Sub); }
+        e.Get(tid); if (lo != 0 && !s_idSwitchBreak) { e.I32(lo); e.Op(LOp.I32Sub); }
         e.BrTable(targets, dflt);
         // (a case that owns no id keeps its body, unreached, so what it calls is still asked for; after each body a trap,
         // dead when the body leaves as it must, so one that fell through would trap rather than run the next case's body)
