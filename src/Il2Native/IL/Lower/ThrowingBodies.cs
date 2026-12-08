@@ -12,6 +12,9 @@ namespace Il2Native.IL.Lower;
 static class ThrowingBodies
 {
     public static readonly bool Off = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_THROWING_BODIES") == "1";
+    /// <summary>IL2NATIVE_THROWING_BODIES_BREAK=1 (SPEC 7 twin, the rule broken): every such body throws InvalidProgramException,
+    /// whatever .NET throws for it (fil06 prints other exceptions).</summary>
+    static readonly bool s_break = System.Environment.GetEnvironmentVariable("IL2NATIVE_THROWING_BODIES_BREAK") == "1";
 
     /// <summary>The import failed with an exception .NET throws at run time for the same IL (not a limit of this compiler:
     /// those are NotSupportedException, and stay compile errors).</summary>
@@ -22,7 +25,7 @@ static class ThrowingBodies
     public static MethodIL Body(MethodDesc m, System.Exception e)
     {
         var ctx = m.Context;
-        var (ns, name, message) = e switch
+        var (ns, name, message) = s_break ? ("System", "InvalidProgramException", (string?)null) : e switch
         {
             // (CoreCLR's messages where the type system's arguments give them)
             TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadGeneral } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{tl.AssemblyName}'."),

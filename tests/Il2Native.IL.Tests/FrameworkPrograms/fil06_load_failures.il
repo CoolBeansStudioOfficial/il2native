@@ -2,6 +2,7 @@
 // exception when called (Lower/ThrowingBodies.cs): FileNotFoundException with CoreCLR's message for a missing assembly,
 // TypeLoadException, MissingMethodException, MissingFieldException; the program's other code runs (Roslyn's
 // ExtensionIndexersTests reference an assembly 'missing'; dotnet/runtime src/tests Loader/classloader)
+// IL2NATIVE_THROWING_BODIES_BREAK=1 (every throwing body an InvalidProgramException) prints other exceptions.
 .assembly extern System.Runtime { }
 .assembly extern System.Console { }
 .assembly extern missing { .ver 1:2:3:4 }
