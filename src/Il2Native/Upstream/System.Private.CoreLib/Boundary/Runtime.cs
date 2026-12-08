@@ -7181,6 +7181,7 @@ namespace Il2Native.Runtime
                     {
                         int b = w & 3;
                         if (b == 0) continue;
+                        if (DestroyByBitsBreak() && k > 0) break;
                         int slot = m + 12 + 4 * k, child = Mem.LoadI32(slot);
                         if (child == 0 || Mem.LoadI32(child) >= -1) continue;
                         if (b == 2)
@@ -7278,6 +7279,9 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_NO_DESTROY_BY_BITS=1 (at compile time): ArenaDestroyPlain visits each dying member by its
         /// type (the generated visit function, Rt.ArenaVisit for each slot).</summary>
         [Intrinsic] static extern bool NoDestroyByBits();
+        /// <summary>IL2NATIVE_DESTROY_BY_BITS_BREAK=1 (SPEC 7 twin, at compile time; the rule broken): ArenaDestroyPlain reads
+        /// only a dying member's first slot by its bits, the later ones' references kept (f1013 leaks).</summary>
+        [Intrinsic] static extern bool DestroyByBitsBreak();
 
         /// <summary>ArenaDestroyPlain: a member a dying one (m) referred to that lives on, VisitDying's end for it.
         /// `dead`: the list of the dying so far; returns it, with what died of this.</summary>
