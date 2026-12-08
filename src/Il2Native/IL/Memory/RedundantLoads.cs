@@ -98,6 +98,9 @@ public static class RedundantLoads
                         // (a field of a class with explicit layout may share bytes with its others: a store of another field is a
                         // write of it that its key does not show)
                         && f.OwningType is not MetadataType { IsExplicitLayout: true }
+                        // (a load the plan put in, a keeper's reload (Plan.InsertReloads): the plan made again after this pass takes
+                        // it out and puts in a new one, so a load that stood for it would name a node no block holds (f981))
+                        && !Plan.IsInserted(n)
                         && (n.Op == Opc.LdSFld ? f.IsStatic && !IsRuntimeState(f) : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
                     {
                         var key = new LKey(n.Op, f, n.Op == Opc.LdFld ? n.A[0] : null);

@@ -52,12 +52,18 @@ public static class Groups
     public static readonly bool NoIso = NoChainProofs || Flag("IL2NATIVE_NO_ISO_STORES");
     public static readonly bool NoConstruction = NoChainProofs || Flag("IL2NATIVE_NO_CONSTRUCTION_EDGES");
     public static readonly bool NoOwnedArrays = Flag("IL2NATIVE_NO_OWNED_ARRAYS");
+    /// <summary>IL2NATIVE_OWNED_ARRAYS_BREAK=1 seals every candidate field, evidence against it ignored (f978 leaks).</summary>
+    public static readonly bool OwnedArraysBreak = Flag("IL2NATIVE_OWNED_ARRAYS_BREAK");
     public static readonly bool NoTypeSetHubs = Flag("IL2NATIVE_NO_TYPESET_HUBS");
+    /// <summary>IL2NATIVE_TYPESET_HUBS_BREAK=1 takes every solved slot as holding nothing (f980 leaks).</summary>
+    public static readonly bool TypeSetHubsBreak = Flag("IL2NATIVE_TYPESET_HUBS_BREAK");
     /// <summary>site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSiteHolders = Flag("IL2NATIVE_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2NATIVE_SITE_HOLDERS_BREAK");
     /// <summary>setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSetterSites = Flag("IL2NATIVE_NO_SETTER_SITES"), SetterSitesBreak = Flag("IL2NATIVE_SETTER_SITES_BREAK");
     public static readonly bool NoPersistent = Flag("IL2NATIVE_NO_PERSISTENT");
+    /// <summary>IL2NATIVE_PERSISTENT_BREAK=1 takes every static's value as persistent, readonly or not (f979 leaks).</summary>
+    public static readonly bool PersistentBreak = Flag("IL2NATIVE_PERSISTENT_BREAK");
     /// <summary>IL2NATIVE_NO_PARTS=1: no part pair (parent pointers are counted and close their cycles as any store).</summary>
     public static readonly bool NoParts = NoChainProofs || Flag("IL2NATIVE_NO_PARTS");
     /// <summary>IL2NATIVE_PARTS_BREAK=1 takes a pair whose parts stay on a cycle too (the part encoding of counts on an arena member).</summary>
@@ -71,9 +77,15 @@ public static class Groups
     /// <summary>IL2NATIVE_REVERSAL_BREAK=1 takes every store of a loop-carried value into a loop-carried container as a reversal.</summary>
     public static readonly bool ReversalBreak = Flag("IL2NATIVE_REVERSAL_BREAK");
     public static readonly bool NoFreshReturns = Flag("IL2NATIVE_NO_FRESH_RETURNS");
+    /// <summary>IL2NATIVE_FRESH_RETURNS_BREAK=1 takes every call that returns an object as fresh-returning (f975 leaks).</summary>
+    public static readonly bool FreshReturnsBreak = Flag("IL2NATIVE_FRESH_RETURNS_BREAK");
     public static readonly bool NoFreshParams = Flag("IL2NATIVE_NO_FRESH_PARAMS");
+    /// <summary>IL2NATIVE_FRESH_PARAMS_BREAK=1 takes every object parameter as given fresh (f976 leaks).</summary>
+    public static readonly bool FreshParamsBreak = Flag("IL2NATIVE_FRESH_PARAMS_BREAK");
     /// <summary>IL2NATIVE_NO_STATIC_KEEPS=1: a static method's first argument is let out by any call (KeepsArg0 only for instance methods).</summary>
     public static readonly bool NoStaticKeeps = Flag("IL2NATIVE_NO_STATIC_KEEPS");
+    /// <summary>IL2NATIVE_STATIC_KEEPS_BREAK=1 takes every static method as keeping its first object argument in, body unread (f977 leaks).</summary>
+    public static readonly bool StaticKeepsBreak = Flag("IL2NATIVE_STATIC_KEEPS_BREAK");
     public static readonly bool DownBreak = Flag("IL2NATIVE_DOWN_BREAK");
     public static readonly bool FreshBreak = Flag("IL2NATIVE_FRESH_BREAK");
     public static readonly bool IsoBreak = Flag("IL2NATIVE_ISO_BREAK");
@@ -387,6 +399,7 @@ public sealed partial class ProgramSolution
             // its type admits, as the reads' filter has it; IL2NATIVE_NO_DECLARED_FILTER=1: the set as it is)
             if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids)
             {
+                if (Groups.TypeSetHubsBreak) return SetNode(S.Pool.Of(Array.Empty<int>()));
                 if (s_noDeclaredFilter) return SetNode(ids);
                 var cone = new HashSet<int>(ConeIds(declared));
                 return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x))));
@@ -1087,7 +1100,7 @@ public sealed partial class ProgramSolution
             }
             foreach (var (f, h) in _fieldHubs.OrderBy(e => e.Value.Node))
             {
-                if (!IsOwnedCandidate(f) || _ownedBad.TryGetValue(f, out var why) && why != null) continue;
+                if (!IsOwnedCandidate(f) || !Groups.OwnedArraysBreak && _ownedBad.TryGetValue(f, out var why) && why != null) continue;
                 var at = (ArrayType)f.FieldType;
                 // (hub F -> its own arrays -> their elements, through a hub no store closes)
                 int own = NewNode();
@@ -1294,6 +1307,7 @@ public sealed partial class ProgramSolution
             if (_keepsArg0.TryGetValue(m, out bool r)) return r;
             _keepsArg0[m] = false;
             r = false;
+            if (Groups.StaticKeepsBreak && m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) return _keepsArg0[m] = true;
             if ((m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic || !Groups.NoStaticKeeps && m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
             {
                 r = true;
@@ -1692,7 +1706,7 @@ public sealed partial class ProgramSolution
                 if (self != null) r.Add(self);
                 if (Groups.NoFresh || Groups.NoFreshParams) return r;
                 foreach (var a in B.Args)
-                    if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && G.ArgFresh(M, (int)a.I, _calls)) r.Add(a);
+                    if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && (Groups.FreshParamsBreak || G.ArgFresh(M, (int)a.I, _calls))) r.Add(a);
                 return r;
             }
 
@@ -1713,7 +1727,7 @@ public sealed partial class ProgramSolution
 
             bool Trackable(Node n) => n.Op switch
             {
-                Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
+                Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (Groups.FreshReturnsBreak || (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls)))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
                 // (a box of __UniversalCanon may be the argument's own object, not a fresh one)
@@ -1887,6 +1901,8 @@ public sealed partial class ProgramSolution
                 if (depth > 6) return false;
                 switch (v.Op)
                 {
+                    case Opc.LdSFld when Groups.PersistentBreak && v.X is FieldDesc { IsStatic: true }:
+                        return true;
                     case Opc.LdSFld when v.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic:
                         return G.S.Persistent(f);
                     case Opc.CastClass or Opc.IsInst when v.A.Length > 0:

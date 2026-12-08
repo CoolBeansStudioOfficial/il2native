@@ -107,9 +107,11 @@ public static class Constants
         // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
         // cuts it. All on; IL2NATIVE_NO_DROP_CHECK=1, IL2NATIVE_NO_OWNED_CHAIN=1, IL2NATIVE_NO_CHAIN_WALK=1 and IL2NATIVE_NO_NODE_PATH=1
         // turn each off, to measure)
-        if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" ? 1 : 0;
+        // (IL2NATIVE_OWNED_CHAIN_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
+        if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" || Env("OWNED_CHAIN_BREAK") == "1" ? 1 : 0;
         // (the walk up the owner chain for up-references, Rt.OnChain)
-        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" ? 0 : 1;
+        // (IL2NATIVE_CHAIN_WALK_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
+        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" || Env("CHAIN_WALK_BREAK") == "1" ? 0 : 1;
         if (name == "NoNodePath") return Env("NO_NODE_PATH") == "1" ? 1 : 0;
         // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
         // up-references it left an arena an outside count it never gave back, c017; IL2NATIVE_ARRAY_REPLACE=1 turns it on)
@@ -120,7 +122,7 @@ public static class Constants
         // (the threaded build's Monitor: Monitor.Mono.cs)
         if (name == "OldMonitor") return Env("OLD_MONITOR") == "1" ? 1 : 0;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
-        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")
+        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropCheckBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")
             return Env(Snake(name)) == "1" ? 1 : 0;
         return null;
     }

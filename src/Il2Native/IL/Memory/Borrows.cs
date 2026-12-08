@@ -86,6 +86,18 @@ public static class Borrows
     internal static readonly bool BreakSpec = Env("IL2NATIVE_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2NATIVE_INIT_ONLY_BREAK");
     internal static readonly bool BreakSelfStores = Env("IL2NATIVE_SELF_STORES_BREAK");
+    /// <summary>IL2NATIVE_FIELD_BORROWS_BREAK / _ELEM_ / _STATIC_ / _VAR_BORROWS_BREAK=1 (test switches, the rule broken): proof 1
+    /// ignores the body's stores to a key of that kind (a field, an element, a static, a frame variable).</summary>
+    internal static readonly bool BreakField = Env("IL2NATIVE_FIELD_BORROWS_BREAK");
+    /// <summary>IL2NATIVE_CCTOR_STATICS_BREAK=1 (test switch, the rule broken): every static is taken as written only by its own type's
+    /// static constructor (its key needs no write check).</summary>
+    internal static readonly bool BreakCctorStatics = Env("IL2NATIVE_CCTOR_STATICS_BREAK");
+    /// <summary>IL2NATIVE_ROOT_EXTEND_BREAK=1 (test switch, the rule broken): a use of a borrow does not keep its root value alive
+    /// (Plan.KeepInto).</summary>
+    internal static readonly bool BreakRootExtend = Env("IL2NATIVE_ROOT_EXTEND_BREAK");
+    internal static readonly bool BreakElem = Env("IL2NATIVE_ELEM_BORROWS_BREAK");
+    internal static readonly bool BreakStatic = Env("IL2NATIVE_STATIC_BORROWS_BREAK");
+    internal static readonly bool BreakVar = Env("IL2NATIVE_VAR_BORROWS_BREAK");
     /// <summary>IL2NATIVE_NO_PATH_ALIAS=1: proof 1 decides by key types alone (the type-based test), paths of three steps; else, once
     /// OwnerFacts is solved, a store or call the type test flags breaks a borrow only if OwnerFacts.Conflicts agrees.
     /// IL2NATIVE_PATH_ALIAS_BREAK=1: the break twin, every store or call the alias test is asked about clears (the tests must fail).</summary>
@@ -935,6 +947,7 @@ sealed class Analyzer
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         // (another object's slot of the same key: the suffix test of the container's path against the borrow's)
         if (hit && !self && k.Kind != KeyKind.Var && container != null && StoreClears(g, container, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
+        if (hit && k.Kind switch { KeyKind.Field => Borrows.BreakField, KeyKind.Elem => Borrows.BreakElem, KeyKind.Static => Borrows.BreakStatic, KeyKind.Var => Borrows.BreakVar, _ => false }) return false;
         if (hit)
         {
             if (self) Borrows.Count(Borrows.Stat.SelfStore);
@@ -1139,6 +1152,7 @@ sealed class Analyzer
     bool CctorOnlyStatic(MemKey k)
     {
         if (k.Kind != KeyKind.Static || Borrows.NoCctorStatics || k.Target is not FieldDesc f) return false;
+        if (Borrows.BreakCctorStatics) return true;
         if (_ctx.Method.IsStaticConstructor && _ctx.Method.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) return false;
         return _ctx.Solution.WrittenOnlyByOwnCctor(f);
     }

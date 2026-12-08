@@ -1,4 +1,6 @@
 // An owned entry of a method that copies a node whole (MemberwiseClone) must keep the node until the copy has counted the references it holds: Roslyn WithSuppression on a fresh bound node, whose child was freed by the original's early release (a garbage reference in retain_contents).
+// IL2NATIVE_BULK_IDIOM_BREAK=1 (Memory/Idioms.cs BulkCopies broken: the original not kept to the copy's end) is that bug: the
+// checked build stops at the freed child.
 using System;
 
 class Node
