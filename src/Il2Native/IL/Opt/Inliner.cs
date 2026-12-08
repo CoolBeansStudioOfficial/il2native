@@ -84,7 +84,7 @@ public static class Inliner
         && b.Blocks.All(x => x.Code.All(n => n.Op is Opc.Br or Opc.Ret || n.Op == Opc.VarSt && n.A[0].Op == Opc.Arg));
 
     static bool Atomic(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32AtomicLoad and <= LOp.AtomicFence;
-    static bool StackPointer(Node n) => n.Op == Opc.Lo && n.L is LOp.GlobalGet or LOp.GlobalSet && n.X is LowGlobal { Export: "__stack_pointer" };
+    static bool StackPointer(Node n) => n.Op == Opc.Lo && n.L is LOp.GlobalGet or LOp.GlobalSet && n.X is LowGlobal { Role: LowGlobalRole.StackPointer };
 
     /// <summary>No calls of functions that can throw, no throws, no exception handling, no frame (stack pointer), no
     /// atomics, no imports.</summary>

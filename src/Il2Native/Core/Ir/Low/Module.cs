@@ -118,10 +118,16 @@ public sealed class LowFunction
 }
 
 /// <summary>A global variable of the low stage (the stack pointer, a flag, a thread's slot).</summary>
+/// <summary>The globals the runtime's code agrees on with the target's ABI.</summary>
+public enum LowGlobalRole { None, StackPointer }
+
 public sealed class LowGlobal
 {
     public string Name; public VK Kind; public bool Mutable; public long Init; public int Index = -1;
     public string? Export;
+    /// <summary>What the runtime keeps in it, for the back end to give the target's form (a WASM side module finds
+    /// the stack pointer by its ABI name).</summary>
+    public LowGlobalRole Role;
     public LowGlobal(string name, VK kind, bool mutable, long init) { Name = name; Kind = kind; Mutable = mutable; Init = init; }
     public override string ToString() => Name;
 }
@@ -169,7 +175,9 @@ public sealed class LowModule
     public int MemoryMinPages = 256, MemoryMaxPages = 16384;
     public bool MemoryShared = true;
     /// <summary>When set, the function table is exported under this name and has no greatest size.</summary>
-    public string? TableExport;
+    /// <summary>The host gets the function table (a module embedded by a host: the function pointers it is handed
+    /// and hands back); the back end exports it under the target's name.</summary>
+    public bool ExportTable;
     /// <summary>The program can start threads.</summary>
     public bool UsesThreads = true;
     /// <summary>False: no count fast paths (a checked build's counts check every object).</summary>

@@ -52,7 +52,7 @@ static class LowMemChecks
     static LowModule StackModule()
     {
         var m = new LowModule { UsesThreads = false };
-        var sp = new LowGlobal("__stack_pointer", VK.I32, true, 65536) { Export = "__stack_pointer" };
+        var sp = new LowGlobal("__stack_pointer", VK.I32, true, 65536) { Role = LowGlobalRole.StackPointer };
         m.Globals.Add(sp);
         m.StackPointer = sp;
         return m;
