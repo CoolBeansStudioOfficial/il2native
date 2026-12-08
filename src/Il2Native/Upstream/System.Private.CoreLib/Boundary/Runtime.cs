@@ -6732,7 +6732,7 @@ namespace Il2Native.Runtime
             FinVisit(first, link, 10);
             bool back = false;
             for (int m = first; m != 0; m = FinNext(m, end, link)) if (Mem.LoadI32(m) != FinBias) { back = true; break; }
-            if (back)
+            if (back && !FinReviveBreak())
             {
                 FinVisit(first, link, 11);
                 s_cutN = cutBase;
@@ -6752,6 +6752,9 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_NO_FIN_REVIVE=1 (at compile time): members a reference was left to after their finalizers
         /// are never freed, nor what they refer to (FinRevive).</summary>
         [Intrinsic] static extern bool NoFinRevive();
+        /// <summary>IL2NATIVE_FIN_REVIVE_BREAK=1 (at compile time, SPEC 7 twin, c119): members a finalizer left a reference
+        /// to are freed all the same.</summary>
+        [Intrinsic] static extern bool FinReviveBreak();
         [Intrinsic] static extern bool NoAdoptCheck();
 
         // (FinPhase under way, how deep; the members that live on which took a dying member into a slot meanwhile,
@@ -6929,7 +6932,7 @@ namespace Il2Native.Runtime
             FinVisit(first, link, 10);
             bool back = false;
             for (int m = first; m != 0; m = FinNext(m, end, link)) if (Mem.LoadI32(m) != FinBias) { back = true; break; }
-            if (back)
+            if (back && !FinReviveBreak())
             {
                 FinVisit(first, link, 11);
                 for (int m = first; m != 0;) { int next = FinNext(m, end, link); Mem.StoreI32(m, -1); m = next; }
