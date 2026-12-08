@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The compiler as a library (SPEC 2: an in-process API first): Il2NativeCompiler.Compile runs the front and middle
+       ends (../IL) to the IR's low stage and hands it to the target's back end (../Wasm), and returns the output bytes,
+       the diagnostics and the source map. The command line (Il2Native.Cli) and the MSBuild package wrap it. -->
+  <PropertyGroup>
+    <RootNamespace>Il2Native</RootNamespace>
+    <AssemblyName>Il2Native</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../IL/Il2Native.IL.csproj" />
+    <ProjectReference Include="../Wasm/Il2Native.Wasm.csproj" />
+    <InternalsVisibleTo Include="Il2Native.IL.Tests" />
+  </ItemGroup>
+</Project>

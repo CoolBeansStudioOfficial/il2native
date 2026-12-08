@@ -4,9 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -40,39 +38,39 @@ public sealed partial class IlCompiler
 {
     const int MaxDestroyNesting = 48;
     static readonly bool s_noSealedTail = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SEALED_TAIL") == "1";
-    WasmGlobal? _destroyDepth, _destroyPending;
+    LowGlobal? _destroyDepth, _destroyPending;
 
     /// <summary>rt.destroy's start: an object too deep goes on the list (and the function returns); otherwise the
     /// depth goes up. Each type's case then leaves by EmitDestroyLeave.</summary>
-    void EmitDestroyPrologue(Emitter w)
+    void EmitDestroyPrologue(LowBuilder w)
     {
-        _destroyDepth = new WasmGlobal("rt.destroy.depth", ValType.I32, true, 0);
-        _destroyPending = new WasmGlobal("rt.destroy.pending", ValType.I32, true, 0);
+        _destroyDepth = new LowGlobal("rt.destroy.depth", VK.I32, true, 0);
+        _destroyPending = new LowGlobal("rt.destroy.pending", VK.I32, true, 0);
         Module.Globals.Add(_destroyDepth); Module.Globals.Add(_destroyPending);
         // (too deep: on the list, through its count word)
-        w.GGet(_destroyDepth); w.I32(MaxDestroyNesting); w.Op(WOp.I32GeU);
+        w.GGet(_destroyDepth); w.I32(MaxDestroyNesting); w.Op(LOp.I32GeU);
         w.If();
-        w.Get(0); w.GGet(_destroyPending); w.Store(WOp.I32Store);
+        w.Get(0); w.GGet(_destroyPending); w.Store(LOp.I32Store);
         w.Get(0); w.GSet(_destroyPending);
-        w.Op(WOp.Return);
+        w.Return();
         w.End();
-        w.GGet(_destroyDepth); w.I32(1); w.Op(WOp.I32Add); w.GSet(_destroyDepth);
+        w.GGet(_destroyDepth); w.I32(1); w.Op(LOp.I32Add); w.GSet(_destroyDepth);
         // rt.destroy_done: the depth goes down, and the outermost destruction destroys what waits, one by one, each
         // with its count word put back to 0
-        _destroyDone = Module.AddFunction("rt.destroy_done", new FuncType([], []));
-        var d = new Emitter(_destroyDone);
-        int q = d.AddLocal(ValType.I32);
-        d.GGet(_destroyDepth); d.I32(1); d.Op(WOp.I32Sub); d.GSet(_destroyDepth);
-        d.GGet(_destroyDepth); d.Op(WOp.I32Eqz);
+        _destroyDone = Module.AddFunction("rt.destroy_done", new LowSig([], []));
+        var d = new LowBuilder(_destroyDone);
+        int q = d.AddLocal(VK.I32);
+        d.GGet(_destroyDepth); d.I32(1); d.Op(LOp.I32Sub); d.GSet(_destroyDepth);
+        d.GGet(_destroyDepth); d.Op(LOp.I32Eqz);
         d.If();
         // (the depth is 1 while the list is emptied: a destruction taken from it ends at depth 1, so its own
         // rt.destroy_done does not empty the list again from inside this loop, which nested one more loop per
         // MaxDestroyNesting objects of a long chain and ran out of stack itself; test f607's chain of objects whose link is of type object)
         d.I32(1); d.GSet(_destroyDepth);
         var exit = d.Block(); var top = d.Loop();
-        d.GGet(_destroyPending); d.Tee(q); d.Op(WOp.I32Eqz); d.BrIf(exit);
-        d.Get(q); d.Load(WOp.I32Load); d.GSet(_destroyPending);
-        d.Get(q); d.I32(0); d.Store(WOp.I32Store);
+        d.GGet(_destroyPending); d.Tee(q); d.Op(LOp.I32Eqz); d.BrIf(exit);
+        d.Get(q); d.Load(LOp.I32Load); d.GSet(_destroyPending);
+        d.Get(q); d.I32(0); d.Store(LOp.I32Store);
         d.Get(q); d.Call(Rt.Destroy);
         d.Br(top);
         d.End(); d.End();
@@ -80,7 +78,7 @@ public sealed partial class IlCompiler
         d.End();
     }
 
-    WasmFunction? _destroyDone;
+    LowFunction? _destroyDone;
     static readonly bool s_noDestroyCases = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_CASES") == "1";
     static readonly bool s_noDestroySwitch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_SWITCH") == "1";
 
@@ -101,12 +99,12 @@ public sealed partial class IlCompiler
     /// <summary>rt.destroy's dispatch: a br_table on the type id to the leaves' cases (each returns) and to the depth
     /// count's prologue for the others, then a second br_table to their cases (each leaves by EmitDestroyLeave). An
     /// id with no case falls through, past the prologue.</summary>
-    void EmitDestroySwitch(Emitter e, int tid, List<(int id, bool leaf, Action body)> cases, int idCount)
+    void EmitDestroySwitch(LowBuilder e, int tid, List<(int id, bool leaf, Action body)> cases, int idCount)
     {
         if (s_noDestroySwitch)
         {
             EmitDestroyPrologue(e);
-            foreach (var (id, _, body) in cases) { e.Get(tid); e.I32(id); e.Op(WOp.I32Eq); e.If(); body(); e.End(); }
+            foreach (var (id, _, body) in cases) { e.Get(tid); e.I32(id); e.Op(LOp.I32Eq); e.If(); body(); e.End(); }
             return;
         }
         var leaves = cases.Where(c => c.leaf).ToList();
@@ -135,7 +133,7 @@ public sealed partial class IlCompiler
         // (the leaves, and a type with no case: no depth count)
         var counted = e.Block();
         Table(leaves, counted);
-        e.Op(WOp.Return);
+        e.Return();
         e.End();
         EmitDestroyPrologue(e);
         Table(others, null);
@@ -145,12 +143,12 @@ public sealed partial class IlCompiler
     /// instructions are one class. Each body is emitted once to be compared, then taken back out (with the locals it
     /// added); what it asks of the compiler on the way (the functions it calls) it asks again when emitted for real.
     /// IL2NATIVE_NO_SHARE_INSTANCES=1 or IL2NATIVE_NO_DESTROY_CASES=1: a class per case, as before.</summary>
-    static int[] SameCases(Emitter e, List<Action> bodies, out int classes)
+    static int[] SameCases(LowBuilder e, List<Action> bodies, out int classes)
     {
         var cls = new int[bodies.Count];
         if (s_noShareInstances || s_noDestroyCases) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
         var fn = e.Fn;
-        var seen = new Dictionary<long, List<(int cls, Instr[] body, ValType[] locals)>>();
+        var seen = new Dictionary<long, List<(int cls, Instr[] body, VK[] locals)>>();
         classes = 0;
         for (int k = 0; k < bodies.Count; k++)
         {
@@ -188,7 +186,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A case of rt.destroy is done: the epilogue, and return.</summary>
-    void EmitDestroyLeave(Emitter e) { e.Call(_destroyDone!); e.Op(WOp.Return); }
+    void EmitDestroyLeave(LowBuilder e) { e.Call(_destroyDone!); e.Return(); }
 
     /// <summary>The field a destruction of x loops on (the last instance field of x's own type), or null: x a sealed
     /// class without a finalizer.</summary>
@@ -207,9 +205,9 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>x's case of rt.destroy as a loop over its tail field (SealedTail).</summary>
-    void EmitSealedTailDestroy(Emitter e, TypeDesc x, FieldDesc tail)
+    void EmitSealedTailDestroy(LowBuilder e, TypeDesc x, FieldDesc tail)
     {
-        int next = e.AddLocal(ValType.I32), c = e.AddLocal(ValType.I32);
+        int next = e.AddLocal(VK.I32), c = e.AddLocal(VK.I32);
         var top = e.Loop();
         EmitFinalizeStep(e, x); // (no finalizer: the weak handles only)
         for (TypeDesc? t = x; t != null; t = t.BaseType)
@@ -217,20 +215,20 @@ public sealed partial class IlCompiler
             {
                 if (fd.IsStatic || fd == tail) continue;
                 if (Kinds.Of(fd.FieldType) == VK.Ref) ReleaseField(e, () => e.Get(0), fd);
-                else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
+                else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { e.Get(0); e.I32(IlContext.FieldOffset(fd)); e.Op(LOp.I32Add); e.Call(Rt.ReleaseStruct(fd.FieldType)); }
             }
-        e.Get(0); e.Load(WOp.I32Load, IlContext.FieldOffset(tail)); e.Set(next);
+        e.Get(0); e.Load(LOp.I32Load, IlContext.FieldOffset(tail)); e.Set(next);
         e.Get(0); e.I32(IlContext.InstanceSize((DefType)x)); e.Call(FreeFor(x));
         e.Get(next);
         e.If();
-        e.Get(next); e.Load(WOp.I32Load); e.Tee(c); e.I32(1); e.Op(WOp.I32GtS);
+        e.Get(next); e.Load(LOp.I32Load); e.Tee(c); e.I32(1); e.Op(LOp.I32GtS);
         e.If();
-        e.Get(next); e.Get(c); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.Get(next); e.Get(c); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store);
         e.Else();
         // (the last reference: this case again, on the next)
-        e.Get(c); e.I32(1); e.Op(WOp.I32Eq);
+        e.Get(c); e.I32(1); e.Op(LOp.I32Eq);
         e.If();
-        e.Get(next); e.I32(0); e.Store(WOp.I32Store);
+        e.Get(next); e.I32(0); e.Store(LOp.I32Store);
         e.Get(next); e.Set(0);
         e.Br(top);
         e.End();

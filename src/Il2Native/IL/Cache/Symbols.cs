@@ -1,8 +1,9 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Cache;
 
@@ -24,9 +25,9 @@ namespace Il2Native.IL.Cache;
 
 /// <summary>Lowering's symbol requests and notes. Every member is abstract (but At), so the
 /// compiler checks that IlCompiler's implementation and SymbolLog cover all of them.
-/// <para>Stand-in numbers (buffered waves) never reach a body as a bare constant: a type id is emitted with Emitter.Tid
-/// (Instr.Ref a TypeIdRef); a table slot with Emitter.I32Fn (Instr.Ref the function itself, the marker the back end
-/// already reads for table constants); LinkSite and EhSite are addresses (Emitter.I32Addr); positions and inline scopes
+/// <para>Stand-in numbers (buffered waves) never reach a body as a bare constant: a type id is emitted with LowBuilder.Tid
+/// (Instr.Ref a TypeIdRef); a table slot with LowBuilder.I32Fn (Instr.Ref the function itself, the marker the back end
+/// already reads for table constants); LinkSite and EhSite are addresses (LowBuilder.I32Addr); positions and inline scopes
 /// live in Instr.Pos/Instr.Inl, fields of their own. A stand-in is negative; SymbolLog.Patch fails (throws) on any
 /// negative number it finds unmarked or any stand-in it has no answer for.</para></summary>
 internal interface ISymbols
@@ -35,16 +36,16 @@ internal interface ISymbols
     MethodDesc? At => null;
 
     // ---- functions
-    WasmFunction Function(MethodDesc m);                       // IlCompiler.FunctionFor
-    WasmFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v); // VariantFor
-    WasmFunction Dispatch(MethodDesc slot);                     // DispatchFor
-    WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested); // GuardFallback (the tested set is part of the key)
+    LowFunction Function(MethodDesc m);                       // IlCompiler.FunctionFor
+    LowFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v); // VariantFor
+    LowFunction Dispatch(MethodDesc slot);                     // DispatchFor
+    LowFunction GuardFallback(MethodDesc slot, TypeDesc[] tested); // GuardFallback (the tested set is part of the key)
     /// <summary>Every other maker of a function, by family and key (<see cref="SymbolKind"/>): the runtime's methods by
     /// name, the named compiler parts, the per-type and per-method parts.</summary>
-    WasmFunction Generated(SymbolKey key);
+    LowFunction Generated(SymbolKey key);
     /// <summary>A function lowering fills itself and the module holds (a filter: Filters.MakeFilterFn). Serially it is
     /// added at once; in a wave it is added at the request's place in queue order (the object is the same).</summary>
-    WasmFunction OwnFunction(string name, FuncType type);
+    LowFunction OwnFunction(string name, LowSig type);
 
     // ---- data, globals, numbers
     int TypeId(TypeDesc t);                                    // in a wave: a stand-in id, patched in TypeIdRef
@@ -55,13 +56,13 @@ internal interface ISymbols
     /// expression), by key: Kind Data, Type or Extra as the maker takes them.</summary>
     IAddress? Data(SymbolKey key);
     /// <summary>A module global lowering uses (CanonCtxGlobal, the TLS base): added to the module on first request.</summary>
-    WasmGlobal Global(SymbolKey key);
-    /// <summary>A function's table slot (Emitter.I32Fn): numbered in request order.</summary>
-    int TableSlot(WasmFunction f);
+    LowGlobal Global(SymbolKey key);
+    /// <summary>A function's table slot (LowBuilder.I32Fn): numbered in request order.</summary>
+    int TableSlot(LowFunction f);
     /// <summary>The numbers the compiler hands out in request order, as an i32.const's address (emit with
-    /// Emitter.I32Addr): LinkSite's description index, NewEhSite's clause table.</summary>
+    /// LowBuilder.I32Addr): LinkSite's description index, NewEhSite's clause table.</summary>
     IAddress LinkSite(string description);
-    IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses);
+    IAddress EhSite(IReadOnlyList<(TypeDesc? Type, LowFunction? Filter, bool OnePass)> clauses);
     /// <summary>Instr.Pos and Instr.Inl (PositionOf, InlineScopeOf): in a wave, stand-in numbers patched afterwards.</summary>
     int Position(MethodDesc m, int ilOffset);
     int InlineScope(Il2Native.IL.Ir.InlineFrame? frame, MethodDesc bodyMethod);
@@ -121,7 +122,7 @@ internal enum NoteKind : byte
     TypeOf,
     /// <summary>a: TypeDesc (Runtime2.Reflectable; also asks its type id).</summary>
     Reflectable,
-    /// <summary>a: (WasmFunction fn, FieldDesc f, IAddress slot) as a tuple; the method is At (IlCompiler.NoteStableStatic).</summary>
+    /// <summary>a: (LowFunction fn, FieldDesc f, IAddress slot) as a tuple; the method is At (IlCompiler.NoteStableStatic).</summary>
     StableStatic,
     /// <summary>a: the RcStats record (IlCompiler.RcStats, measuring mode only).</summary>
     RcStats,

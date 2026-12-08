@@ -4,9 +4,10 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection.Metadata;
-using Il2Native.Wasm;
 using Il2Native.IL.Types;
 using Internal.TypeSystem;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -27,8 +28,8 @@ namespace Il2Native.IL.Lower;
 /// </summary>
 public sealed partial class IlCompiler
 {
-    readonly Dictionary<WasmFunction, (MethodDesc Ctor, CustomAttributeValue<TypeDesc> Value)> _attributeValues = new();
-    readonly HashSet<WasmFunction> _attributeDataIds = [];
+    readonly Dictionary<LowFunction, (MethodDesc Ctor, CustomAttributeValue<TypeDesc> Value)> _attributeValues = new();
+    readonly HashSet<LowFunction> _attributeDataIds = [];
     Blob? _attributeData;
 
     /// <summary>TypeInfo.AttributeData: the table of attribute data (made when the code that reads it is lowered).</summary>

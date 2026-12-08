@@ -7,7 +7,15 @@ namespace Il2Native.IL.Ir;
 
 /// <summary>How a value is held: WASM's number types, a counted object reference, an uncounted address (a byref,
 /// a pointer, a native int: i32 on wasm32), or a struct (a copy of its own in the frame, named by its address).</summary>
-public enum VK : byte { Void, I32, I64, F32, F64, Ref, Ptr, Struct }
+public enum VK : byte
+{
+    Void, I32, I64, F32, F64, Ref, Ptr, Struct,
+    /// <summary>The low stage's 128-bit vector (the text scans' operations, LOp.I16x8*).</summary>
+    V128,
+    /// <summary>The low stage's caught exception: a handler's handle on the exception in flight, which a Rethrow of
+    /// that handler throws again unchanged (CatchVal with I = -1).</summary>
+    Exn,
+}
 
 /// <summary>ECMA-335's evaluation stack types (III.1.5), for the typed stack validation.</summary>
 public enum StackType : byte { None, Int32, Int64, NativeInt, Float, ObjRef, ByRef, ValueType }
@@ -18,6 +26,8 @@ public enum Opc : byte
     Const, Arg, Phi, Select, TypeIs, Bin, Un, Cmp, Conv, LdNull, LdStr, LdToken, Call, NewObj, NewArr, LdLen, LdElem, StElem, LdElemA,
     LdFld, StFld, LdFldA, LdSFld, StSFld, LdSFldA, LdInd, StInd, CastClass, IsInst, Box, UnboxAny, VarLd, VarSt,
     CatchVal, Intrinsic, CheckFinite, Retain, Release, LocA, LdObj, InitObj, Unbox, SizeOf, LocAlloc, TypeOf, InitArray, CreateSpan, LdFtn, LdVirtFtn, CallI, InitBlk, CpBlk, MkRefAny, RefAnyVal, RefAnyType,
+    // the low stage's machine operation (Node.L): Low/Ops.cs
+    Lo,
     // terminators
     Br, BrIf, Switch, Ret, Throw, Rethrow, Leave, EndFinally, EndFilter, Unreachable,
 }
@@ -31,7 +41,7 @@ public enum CallKind : byte { Direct, Virtual, Interface }
 
 /// <summary>The inlined call a node came from (Ir/Inline.cs): the callee, the call's IL offset in the method around
 /// it, and that method's own frame when it was inlined too (null: the body's method). A node's ILOffset is then in
-/// <see cref="Method"/>; lowering gives its code the callee's lines and the call's frame (WasmModule.InlineScopes), so
+/// <see cref="Method"/>; lowering gives its code the callee's lines and the call's frame (LowModule.InlineScopes), so
 /// a stack trace taken there shows the inlined frames as the calls would have.</summary>
 public sealed record InlineFrame(Internal.TypeSystem.MethodDesc Method, int CallILOffset, InlineFrame? Parent)
 {
@@ -77,6 +87,13 @@ public sealed class Node
     public bool Volatile;
     /// <summary>A direct call whose receiver an exact type test (TypeIs) has shown not null and of the callee's class (Ir/GuardedDevirt.cs): inlining it needs no null check of its own.</summary>
     public bool NonNullThis;
+    /// <summary>The low stage's machine operation (Op == Opc.Lo).</summary>
+    public LOp L;
+    /// <summary>The low stage: the source position the node's code has (an index into LowModule.Positions; -1 none)
+    /// and the inlined call it came with (an index into LowModule.InlineScopes; 0 none).</summary>
+    public int Pos = -1, Scope;
+    /// <summary>IL2NATIVE_COUNT_RC: a count call's cause, and the reference values the source pushed before it.</summary>
+    public ushort Cause, Probes;
     public Block Block = null!;
     public int Id;
     public int ILOffset = -1;
@@ -121,6 +138,10 @@ public sealed class Region
     /// <summary>A catch's exception type (null: catch everything); a filter handler's filter region.</summary>
     public TypeDesc? CatchType;
     public Region? Filter;
+    /// <summary>The low stage's catch: the exception kind it takes (a LowTag; null: every exception) and whether its
+    /// entry also gets the exception's handle (CatchVal I = -1) for a Rethrow.</summary>
+    public LowTag? Tag;
+    public bool CatchRef;
     public int Start, End;
     public readonly List<Region> Children = [];
     public readonly List<Block> Blocks = [];
@@ -147,9 +168,17 @@ public sealed class Block
 }
 
 /// <summary>A method's body in the IR: SSA values in blocks, with explicit exception regions.</summary>
+/// <summary>The stage a body is in (SPEC 2: one representation, lowered in stages). High: the importer's operations
+/// over .NET types. Low: machine operations over the low kinds only, every count, dispatch, check and layout explicit
+/// (Low/Verifier.cs states its rules); the only form a back end reads.</summary>
+public enum Stage : byte { High, Low }
+
 public sealed class Body
 {
     public MethodDesc Method = null!;
+    public Stage Stage;
+    /// <summary>The low stage: the function the body is (its signature, name and facts).</summary>
+    public LowFunction? Function;
     public readonly List<Block> Blocks = [];
     public Region Root = null!;
     public readonly List<Region> Regions = [];

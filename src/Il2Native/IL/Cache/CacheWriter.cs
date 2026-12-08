@@ -3,8 +3,9 @@ using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Il2Native.IL.Ir;
 
-// (the cache's codecs work on the back end's internal types, WasmFunction and its instructions; the cache tests check
+// (the cache's codecs work on the back end's internal types, LowFunction and its instructions; the cache tests check
 // them directly, as the back end's own tests do)
 [assembly: InternalsVisibleTo("Il2Native.IL.Tests")]
 

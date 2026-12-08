@@ -2,9 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -32,7 +32,7 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _finRequested = [];
     bool _marks;
     MethodDesc? _onDestroy, _onFinalize;
-    WasmFunction? _finEnter, _finLeave, _finEscaped;
+    LowFunction? _finEnter, _finLeave, _finEscaped;
 
     /// <summary>The finalizer an object of the type runs (the most derived override of Object.Finalize), or null.</summary>
     internal static MethodDesc? FinalizerOf(TypeDesc x) =>
@@ -71,38 +71,38 @@ public sealed partial class IlCompiler
     FieldDesc? _marksCount;
     /// <summary>ObjectMarks.OnDestroy(local 0), its result dropped, called only when some object has a mark (its own first test, ObjectMarks.s_count == 0,
     /// returns at once: a call for every object that dies, in a program that never marks one). IL2NATIVE_NO_INLINE_MARKS_CHECK=1: the call always.</summary>
-    void EmitOnDestroy(Emitter e)
+    void EmitOnDestroy(LowBuilder e)
     {
         if (!s_noInlineMarksCheck)
         {
             var t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes("Il2Native.Runtime"), System.Text.Encoding.UTF8.GetBytes("ObjectMarks"), throwIfNotFound: true);
             _marksCount ??= t.GetFields().FirstOrDefault(f => f.IsStatic && f.GetName() == "s_count");
         }
-        if (_marksCount != null && !s_noInlineMarksCheck) { EmitStaticAddr(e, _marksCount); e.Load(WOp.I32Load); e.If(); }
-        e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Op(WOp.Drop);
+        if (_marksCount != null && !s_noInlineMarksCheck) { EmitStaticAddr(e, _marksCount); e.Load(LOp.I32Load); e.If(); }
+        e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Drop();
         if (_marksCount != null && !s_noInlineMarksCheck) e.End();
     }
     /// <summary>The finalizer of the object in local 0, run as the finalizer thread: FinalizerThread.Enter, the call in a
     /// try_table whose catch reports the exception and ends the instance (FinalizerThread.Escaped), FinalizerThread.Leave.</summary>
-    void EmitFinalizerCall(Emitter e, MethodDesc fin)
+    void EmitFinalizerCall(LowBuilder e, MethodDesc fin)
     {
         if (_finEnter == null) { e.Get(0); e.Call(FunctionFor(fin)); return; }
         e.Call(_finEnter);
         var done = e.Block();
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(0); e.Call(FunctionFor(fin));
         e.End();
         e.Br(done);
         e.End();
-        e.Call(_finEscaped!); e.Op(WOp.Unreachable);
+        e.Call(_finEscaped!); e.Unreachable();
         e.End();
         e.Call(_finLeave!);
     }
 
-    WasmFunction? _finSwap;
+    LowFunction? _finSwap;
     /// <summary>Rt.FinSwap (FinalizerThread.Enter and Leave): its body is written once every block of thread statics is known (EmitFinSwapLate).</summary>
-    internal WasmFunction FinSwapFn => _finSwap ??= Module.AddFunction("rt.fin_swap", new FuncType([], []));
+    internal LowFunction FinSwapFn => _finSwap ??= Module.AddFunction("rt.fin_swap", new LowSig([], []));
 
     /// <summary>GenerateLate's end: rt.fin_swap exchanges each block of thread statics of a type outside Il2Native.Runtime (the
     /// runtime's own stay the real thread's: the code the finalizer interrupted is still under way there) with its place
@@ -119,14 +119,14 @@ public sealed partial class IlCompiler
                 if (x.ContainingType == null) return x.GetNamespace() == "Il2Native.Runtime";
             return false;
         }
-        var blocks = new List<(Func<Emitter, int> cur, int size)>();
+        var blocks = new List<(Func<LowBuilder, int> cur, int size)>();
         if (ThreadBuild)
         {
             foreach (var ((owner, kind), i) in _tlsBlockAt.OrderBy(kv => kv.Value))
             {
                 if (kind is not (2 or 3) || RuntimeOwned(owner) || _tlsBlocks[i].size <= 0) continue;
                 int j = i;
-                blocks.Add((em => { em.GGet(TlsBaseGlobal); em.I32Addr(new LateAddr(() => TlsOffsets()[j])); em.Op(WOp.I32Add); return 0; }, _tlsBlocks[i].size));
+                blocks.Add((em => { em.GGet(TlsBaseGlobal); em.I32Addr(new LateAddr(() => TlsOffsets()[j])); em.Op(LOp.I32Add); return 0; }, _tlsBlocks[i].size));
             }
         }
         else
@@ -143,30 +143,30 @@ public sealed partial class IlCompiler
         for (int k = 0; k < blocks.Count; k++) { at[k] = total; total += (blocks[k].size + 7) & ~7; }
         var save = NamedStatic("rt.fin.statics", Math.Max(8, total), 8);
         // rt.swap_bytes(a, b, n): n bytes at a and at b exchanged (words, then the bytes left)
-        var swap = Module.AddFunction("rt.swap_bytes", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+        var swap = Module.AddFunction("rt.swap_bytes", new LowSig([VK.I32, VK.I32, VK.I32], []));
         {
-            var w = new Emitter(swap);
-            int t = w.AddLocal(ValType.I32);
+            var w = new LowBuilder(swap);
+            int t = w.AddLocal(VK.I32);
             var exit = w.Block(); var top = w.Loop();
-            w.Get(2); w.I32(4); w.Op(WOp.I32LtU); w.BrIf(exit);
-            w.Get(0); w.Load(WOp.I32Load); w.Set(t);
-            w.Get(0); w.Get(1); w.Load(WOp.I32Load); w.Store(WOp.I32Store);
-            w.Get(1); w.Get(t); w.Store(WOp.I32Store);
-            w.Get(0); w.I32(4); w.Op(WOp.I32Add); w.Set(0);
-            w.Get(1); w.I32(4); w.Op(WOp.I32Add); w.Set(1);
-            w.Get(2); w.I32(4); w.Op(WOp.I32Sub); w.Set(2);
+            w.Get(2); w.I32(4); w.Op(LOp.I32LtU); w.BrIf(exit);
+            w.Get(0); w.Load(LOp.I32Load); w.Set(t);
+            w.Get(0); w.Get(1); w.Load(LOp.I32Load); w.Store(LOp.I32Store);
+            w.Get(1); w.Get(t); w.Store(LOp.I32Store);
+            w.Get(0); w.I32(4); w.Op(LOp.I32Add); w.Set(0);
+            w.Get(1); w.I32(4); w.Op(LOp.I32Add); w.Set(1);
+            w.Get(2); w.I32(4); w.Op(LOp.I32Sub); w.Set(2);
             w.Br(top); w.End(); w.End();
             var exit2 = w.Block(); var top2 = w.Loop();
-            w.Get(2); w.Op(WOp.I32Eqz); w.BrIf(exit2);
-            w.Get(0); w.Load(WOp.I32Load8U); w.Set(t);
-            w.Get(0); w.Get(1); w.Load(WOp.I32Load8U); w.Store(WOp.I32Store8);
-            w.Get(1); w.Get(t); w.Store(WOp.I32Store8);
-            w.Get(0); w.I32(1); w.Op(WOp.I32Add); w.Set(0);
-            w.Get(1); w.I32(1); w.Op(WOp.I32Add); w.Set(1);
-            w.Get(2); w.I32(1); w.Op(WOp.I32Sub); w.Set(2);
+            w.Get(2); w.Op(LOp.I32Eqz); w.BrIf(exit2);
+            w.Get(0); w.Load(LOp.I32Load8U); w.Set(t);
+            w.Get(0); w.Get(1); w.Load(LOp.I32Load8U); w.Store(LOp.I32Store8);
+            w.Get(1); w.Get(t); w.Store(LOp.I32Store8);
+            w.Get(0); w.I32(1); w.Op(LOp.I32Add); w.Set(0);
+            w.Get(1); w.I32(1); w.Op(LOp.I32Add); w.Set(1);
+            w.Get(2); w.I32(1); w.Op(LOp.I32Sub); w.Set(2);
             w.Br(top2); w.End(); w.End();
         }
-        var e = new Emitter(_finSwap);
+        var e = new LowBuilder(_finSwap);
         for (int k = 0; k < blocks.Count; k++)
         {
             blocks[k].cur(e);
@@ -180,7 +180,7 @@ public sealed partial class IlCompiler
 
     /// <summary>In a destroy function (the object in local 0): the finalizer and the weak handles, before the object's
     /// references are released. Leaves the destruction (EmitDestroyLeave) when the finalizer brought the object back.</summary>
-    void EmitFinalizeStep(Emitter e, TypeDesc x)
+    void EmitFinalizeStep(LowBuilder e, TypeDesc x)
     {
         var fin = FinalizerOf(x);
         if (fin == null)
@@ -191,19 +191,19 @@ public sealed partial class IlCompiler
         const int finalizedBit = 0x20000000;
         if (_marks) { e.Get(0); e.Call(FunctionFor(_onFinalize!)); } else e.I32(1);
         e.If();
-        e.Get(0); e.Load(WOp.I32Load, 8); e.I32(finalizedBit); e.Op(WOp.I32And); e.Op(WOp.I32Eqz);
+        e.Get(0); e.Load(LOp.I32Load, 8); e.I32(finalizedBit); e.Op(LOp.I32And); e.Op(LOp.I32Eqz);
         e.If();
-        e.Get(0); e.Get(0); e.Load(WOp.I32Load, 8); e.I32(finalizedBit); e.Op(WOp.I32Or); e.Store(WOp.I32Store, 8);
+        e.Get(0); e.Get(0); e.Load(LOp.I32Load, 8); e.I32(finalizedBit); e.Op(LOp.I32Or); e.Store(LOp.I32Store, 8);
         // (the finalizer runs with a temporary count: its own uses of the object count on it as on any)
-        e.Get(0); e.I32(1); e.Store(WOp.I32Store);
+        e.Get(0); e.I32(1); e.Store(LOp.I32Store);
         EmitFinalizerCall(e, fin);
         // (brought back: it lives on, and the temporary count goes like any other)
         // (threads: the temporary count taken back in one step, as another thread the finalizer handed the object to
         // may count it meanwhile: Threads.cs)
-        if (ThreadBuild) { e.Get(0); e.I32(1); e.I32(0); e.Load(WOp.I32AtomicRmwCmpxchg); e.I32(1); e.Op(WOp.I32Ne); }
-        else { e.Get(0); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Ne); }
+        if (ThreadBuild) { e.Get(0); e.I32(1); e.I32(0); e.Load(LOp.I32AtomicRmwCmpxchg); e.I32(1); e.Op(LOp.I32Ne); }
+        else { e.Get(0); e.Load(LOp.I32Load); e.I32(1); e.Op(LOp.I32Ne); }
         e.If(); e.Get(0); e.Call(Rt.Release); EmitDestroyLeave(e); e.End();
-        if (!ThreadBuild) { e.Get(0); e.I32(0); e.Store(WOp.I32Store); }
+        if (!ThreadBuild) { e.Get(0); e.I32(0); e.Store(LOp.I32Store); }
         e.End();
         e.End();
         if (_marks) EmitOnDestroy(e);

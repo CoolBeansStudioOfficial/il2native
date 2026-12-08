@@ -4,9 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -257,15 +255,15 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A runtime method of Il2Native.Runtime by its type and name.</summary>
-    internal WasmFunction CoreFn(string type, string name) => FunctionFor(CoreMethod("Il2Native.Runtime", type, name));
+    internal LowFunction CoreFn(string type, string name) => FunctionFor(CoreMethod("Il2Native.Runtime", type, name));
 
     // ------------------------------------------------------------------ globals
 
-    WasmGlobal? _threadId, _tlsBase;
+    LowGlobal? _threadId, _tlsBase;
     /// <summary>The current thread's managed id (1 for the main thread; a worker's from __thread_entry).</summary>
-    internal WasmGlobal ThreadIdGlobal { get { if (_threadId == null) { WasmModule.SerialOnly("a global"); _threadId = new WasmGlobal("__thread_id", ValType.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
+    internal LowGlobal ThreadIdGlobal { get { if (_threadId == null) { LowModule.SerialOnly("a global"); _threadId = new LowGlobal("__thread_id", VK.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
     /// <summary>The current thread's block of thread statics.</summary>
-    internal WasmGlobal TlsBaseGlobal { get { if (_tlsBase == null) { WasmModule.SerialOnly("a global"); _tlsBase = new WasmGlobal("__tls_base", ValType.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
+    internal LowGlobal TlsBaseGlobal { get { if (_tlsBase == null) { LowModule.SerialOnly("a global"); _tlsBase = new LowGlobal("__tls_base", VK.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
 
     // ------------------------------------------------------------------ thread statics
 
@@ -289,7 +287,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The address of a static field: in the threaded build a [ThreadStatic] one is the current thread's, at
     /// __tls_base; any other is its place in the statics.</summary>
-    internal void EmitStaticAddr(Emitter e, FieldDesc f)
+    internal void EmitStaticAddr(LowBuilder e, FieldDesc f)
     {
         if (!ThreadBuild || f.HasRva || f.IsLiteral) { e.I32Addr(StaticAddress(f)); return; }
         if (!f.IsThreadStatic)
@@ -301,19 +299,19 @@ public sealed partial class IlCompiler
             {
                 if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
                 // (a new thread-local block on a wave thread: lowered again serially, so the blocks keep the serial loop's order)
-                WasmModule.SerialOnly("a thread-local block");
+                LowModule.SerialOnly("a thread-local block");
                 at = _tlsBlocks.Count;
                 _tlsIntrinsicAt[f] = at;
                 _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
             }
             int j = at;
-            e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(WOp.I32Add);
+            e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(LOp.I32Add);
             return;
         }
         int idx = TlsBlockFor(f.OwningType, f.HasGCStaticBase ? 3 : 2);
-        if (!_tlsFieldSet.Contains(f)) { WasmModule.SerialOnly("a thread static's first use"); _tlsFieldSet.Add(f); _tlsFields.Add(f); }
+        if (!_tlsFieldSet.Contains(f)) { LowModule.SerialOnly("a thread static's first use"); _tlsFieldSet.Add(f); _tlsFields.Add(f); }
         int off = f.Offset.AsInt, i = idx;
-        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add);
+        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(LOp.I32Add);
     }
 
     /// <summary>The index of a type's block of thread statics among the thread-local blocks (made when first asked, before the layout).</summary>
@@ -323,7 +321,7 @@ public sealed partial class IlCompiler
         if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
         {
             if (_tlsOffsets != null) throw new InvalidOperationException($"a thread static of {owner} reached after the thread-local block was laid out");
-            WasmModule.SerialOnly("a thread-local block");
+            LowModule.SerialOnly("a thread-local block");
             var dt = (DefType)owner;
             int size = kind == 2 ? dt.ThreadNonGcStaticFieldSize.AsInt : dt.ThreadGcStaticFieldSize.AsInt;
             int align = kind == 2 ? Math.Max(8, dt.ThreadNonGcStaticFieldAlignment.AsInt) : 8;
@@ -374,20 +372,20 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>init: the main thread's block.</summary>
-    void EmitThreadInit(Emitter e)
+    void EmitThreadInit(LowBuilder e)
     {
         if (!ThreadBuild) return;
         e.I32Addr(_tlsMain!); e.GSet(TlsBaseGlobal);
     }
 
-    WasmFunction? _releaseThreadStatics;
-    WasmFunction ReleaseThreadStaticsFn => _releaseThreadStatics ??= Module.AddFunction("rt.release_thread_statics", new FuncType([], []));
+    LowFunction? _releaseThreadStatics;
+    LowFunction ReleaseThreadStaticsFn => _releaseThreadStatics ??= Module.AddFunction("rt.release_thread_statics", new LowSig([], []));
 
     // ------------------------------------------------------------------ intrinsics
 
     /// <summary>The threaded build's own lowering of the runtime's thread intrinsics (the single-threaded build's are in
     /// IlCompiler.TryIntrinsic).</summary>
-    bool TryThreadIntrinsic(Emitter e, string key)
+    bool TryThreadIntrinsic(LowBuilder e, string key)
     {
         if (!ThreadBuild) return false;
         switch (key)
@@ -397,7 +395,7 @@ public sealed partial class IlCompiler
             case "Rt.TlsSize": e.I32Addr(new LateAddr(() => TlsSize)); return true;
             case "Rt.RuntimeLock": e.Call(LockEnter); return true;
             case "Rt.RuntimeUnlock": e.Call(LockExit); return true;
-            case "Rt.RuntimeLockHeld": e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.GGet(ThreadIdGlobal); e.Op(WOp.I32Eq); return true;
+            case "Rt.RuntimeLockHeld": e.I32Addr(LockOwner); e.Load(LOp.I32AtomicLoad); e.GGet(ThreadIdGlobal); e.Op(LOp.I32Eq); return true;
             case "Rt.RefLock": e.Call(RefLockFn); return true;
             // (GroupLocks' store region takes a place's word itself: the same hash and table as rt.ref_lock's)
             case "Rt.PlaceLockWord": EmitPlaceWord(e); return true;
@@ -409,10 +407,10 @@ public sealed partial class IlCompiler
             case "Rt.StateSafePoint": if (WantsState) { StateFns(); e.Call(SafePointFn!); } return true;
             case "Rt.StateWorkerEnter": if (WantsState) { StateFns(); e.Call(WorkerEnter!); } return true;
             case "Rt.StateWorkerExit": if (WantsState) { StateFns(); e.Call(WorkerExit!); } return true;
-            case "Atomic.Wait32": e.Load(WOp.MemoryAtomicWait32); return true;
-            case "Atomic.Notify": e.Load(WOp.MemoryAtomicNotify); return true;
+            case "Atomic.Wait32": e.Load(LOp.MemoryAtomicWait32); return true;
+            case "Atomic.Notify": e.Load(LOp.MemoryAtomicNotify); return true;
             // (every count is atomic: a hand-off marks nothing)
-            case "Rt.Share": e.Op(WOp.Drop); return true;
+            case "Rt.Share": e.Drop(); return true;
             // (an object is destroyed when its count reaches zero, on every thread: no epoch to hold)
             case "Rt.HoldEpoch": case "Rt.ReleaseEpoch": return true;
         }
@@ -435,55 +433,55 @@ public sealed partial class IlCompiler
     /// <summary>A place lock's spins before it sleeps on the word.</summary>
     const int PlaceSpins = 128;
 
-    WasmFunction? _lockEnter, _lockExit, _refLock, _refUnlock, _bulkEnter, _bulkExit, _loadRetain, _storeRef;
+    LowFunction? _lockEnter, _lockExit, _refLock, _refUnlock, _bulkEnter, _bulkExit, _loadRetain, _storeRef;
 
     /// <summary>The runtime lock (allocator's slow paths, groups, marks): reentrant, owned by a thread id. A short spin,
     /// then a wait for the owner's leaving (the main thread, which may not block, spins on).</summary>
-    WasmFunction LockEnter
+    LowFunction LockEnter
     {
         get
         {
             if (_lockEnter != null) return _lockEnter;
-            _lockEnter = Module.AddFunction("rt.lock_enter", new FuncType([], []));
-            var e = new Emitter(_lockEnter);
-            int cur = e.AddLocal(ValType.I32), n = e.AddLocal(ValType.I32);
+            _lockEnter = Module.AddFunction("rt.lock_enter", new LowSig([], []));
+            var e = new LowBuilder(_lockEnter);
+            int cur = e.AddLocal(VK.I32), n = e.AddLocal(VK.I32);
             var tid = ThreadIdGlobal;
-            e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.GGet(tid); e.Op(WOp.I32Eq);
-            e.If(); e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store); e.Op(WOp.Return); e.End();
+            e.I32Addr(LockOwner); e.Load(LOp.I32AtomicLoad); e.GGet(tid); e.Op(LOp.I32Eq);
+            e.If(); e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(LOp.I32Load); e.I32(1); e.Op(LOp.I32Add); e.Store(LOp.I32Store); e.Return(); e.End();
             var brk = e.Block(); var top = e.Loop();
-            e.I32Addr(LockOwner); e.I32(0); e.GGet(tid); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(brk);
+            e.I32Addr(LockOwner); e.I32(0); e.GGet(tid); e.Load(LOp.I32AtomicRmwCmpxchg); e.Op(LOp.I32Eqz); e.BrIf(brk);
             e.I32(0); e.Set(n);
             {
                 var spin = e.Loop();
-                e.I32Addr(LockOwner); e.Load(WOp.I32AtomicLoad); e.Tee(cur); e.Op(WOp.I32Eqz); e.BrIf(top);
-                e.Get(n); e.I32(1); e.Op(WOp.I32Add); e.Tee(n); e.I32(200); e.Op(WOp.I32LtS); e.BrIf(spin);
+                e.I32Addr(LockOwner); e.Load(LOp.I32AtomicLoad); e.Tee(cur); e.Op(LOp.I32Eqz); e.BrIf(top);
+                e.Get(n); e.I32(1); e.Op(LOp.I32Add); e.Tee(n); e.I32(200); e.Op(LOp.I32LtS); e.BrIf(spin);
                 e.End();
             }
-            e.GGet(tid); e.I32(1); e.Op(WOp.I32Ne);
+            e.GGet(tid); e.I32(1); e.Op(LOp.I32Ne);
             e.If();
-            e.I32Addr(LockWaiters); e.I32(1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop);
-            e.I32Addr(LockOwner); e.Get(cur); e.I64(1000000); e.Load(WOp.MemoryAtomicWait32); e.Op(WOp.Drop);
-            e.I32Addr(LockWaiters); e.I32(1); e.Load(WOp.I32AtomicRmwSub); e.Op(WOp.Drop);
+            e.I32Addr(LockWaiters); e.I32(1); e.Load(LOp.I32AtomicRmwAdd); e.Drop();
+            e.I32Addr(LockOwner); e.Get(cur); e.I64(1000000); e.Load(LOp.MemoryAtomicWait32); e.Drop();
+            e.I32Addr(LockWaiters); e.I32(1); e.Load(LOp.I32AtomicRmwSub); e.Drop();
             e.End();
             e.Br(top); e.End(); e.End();
-            e.I32Addr(LockDepth); e.I32(1); e.Store(WOp.I32Store);
+            e.I32Addr(LockDepth); e.I32(1); e.Store(LOp.I32Store);
             return _lockEnter;
         }
     }
 
-    WasmFunction LockExit
+    LowFunction LockExit
     {
         get
         {
             if (_lockExit != null) return _lockExit;
-            _lockExit = Module.AddFunction("rt.lock_exit", new FuncType([], []));
-            var e = new Emitter(_lockExit);
-            e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(WOp.I32Load); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
-            e.I32Addr(LockDepth); e.Load(WOp.I32Load); e.Op(WOp.I32Eqz);
+            _lockExit = Module.AddFunction("rt.lock_exit", new LowSig([], []));
+            var e = new LowBuilder(_lockExit);
+            e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(LOp.I32Load); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store);
+            e.I32Addr(LockDepth); e.Load(LOp.I32Load); e.Op(LOp.I32Eqz);
             e.If();
-            e.I32Addr(LockOwner); e.I32(0); e.Store(WOp.I32AtomicStore);
-            e.I32Addr(LockWaiters); e.Load(WOp.I32AtomicLoad);
-            e.If(); e.I32Addr(LockOwner); e.I32(1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop); e.End();
+            e.I32Addr(LockOwner); e.I32(0); e.Store(LOp.I32AtomicStore);
+            e.I32Addr(LockWaiters); e.Load(LOp.I32AtomicLoad);
+            e.If(); e.I32Addr(LockOwner); e.I32(1); e.Load(LOp.MemoryAtomicNotify); e.Drop(); e.End();
             // (the group destructions this thread left for when it gives the lock back: Rt.RunDeferredDestroys; not
             // before the thread has its block of thread statics, where the list is)
             if (TryCoreMethod("Il2Native.Runtime", "Rt", "RunDeferredDestroys") is { } rdd && Groups.Any)
@@ -494,55 +492,55 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>(address on the stack) -> the address of its place's lock word (the hash of RefLocks).</summary>
-    void EmitPlaceWord(Emitter e)
+    void EmitPlaceWord(LowBuilder e)
     {
-        if (s_placeLines == 1) { e.Op(WOp.Drop); e.I32Addr(RefLocks); return; }
-        e.I32(unchecked((int)0x9E3779B1u)); e.Op(WOp.I32Mul); e.I32(32 - s_placeBits); e.Op(WOp.I32ShrU); e.I32(6); e.Op(WOp.I32Shl);
-        e.I32Addr(RefLocks); e.Op(WOp.I32Add);
+        if (s_placeLines == 1) { e.Drop(); e.I32Addr(RefLocks); return; }
+        e.I32(unchecked((int)0x9E3779B1u)); e.Op(LOp.I32Mul); e.I32(32 - s_placeBits); e.Op(LOp.I32ShrU); e.I32(6); e.Op(LOp.I32Shl);
+        e.I32Addr(RefLocks); e.Op(LOp.I32Add);
     }
 
     /// <summary>(place address) -> its lock's word, taken: one compare-and-swap, and on a held word rt.place_lock_wait
     /// (held for a few instructions, never across a call into the program).</summary>
-    void EmitRefLock(Emitter e, int addrLocal, int lockLocal)
+    void EmitRefLock(LowBuilder e, int addrLocal, int lockLocal)
     {
         e.Get(addrLocal); EmitPlaceWord(e); e.Set(lockLocal);
-        e.Get(lockLocal); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg);
+        e.Get(lockLocal); e.I32(0); e.I32(1); e.Load(LOp.I32AtomicRmwCmpxchg);
         e.If(); e.Get(lockLocal); e.Call(PlaceLockWaitFn); e.End();
     }
 
     /// <summary>The lock word given back: exchanged for 0, and one sleeper woken when it said 2.</summary>
-    void EmitRefUnlock(Emitter e, int lockLocal)
+    void EmitRefUnlock(LowBuilder e, int lockLocal)
     {
-        e.Get(lockLocal); e.I32(0); e.Load(WOp.I32AtomicRmwXchg); e.I32(2); e.Op(WOp.I32Eq);
-        e.If(); e.Get(lockLocal); e.I32(1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop); e.End();
+        e.Get(lockLocal); e.I32(0); e.Load(LOp.I32AtomicRmwXchg); e.I32(2); e.Op(LOp.I32Eq);
+        e.If(); e.Get(lockLocal); e.I32(1); e.Load(LOp.MemoryAtomicNotify); e.Drop(); e.End();
     }
 
-    WasmFunction? _placeLockWait;
+    LowFunction? _placeLockWait;
     /// <summary>(lock word) a held place lock taken: PlaceSpins reads for it to be free, then (a worker) the word set to 2 and
     /// a sleep on it until the holder's unlock wakes this thread, as a futex mutex (Drepper's third). The main thread spins
     /// on (it may not block in a browser). The sleep is bounded (a millisecond) because a store's region (GroupLocks'
     /// RegionExit) gives the word back by a plain store of 0, which wakes nobody.</summary>
-    WasmFunction PlaceLockWaitFn
+    LowFunction PlaceLockWaitFn
     {
         get
         {
             if (_placeLockWait != null) return _placeLockWait;
-            _placeLockWait = Module.AddFunction("rt.place_lock_wait", new FuncType([ValType.I32], []));
-            var e = new Emitter(_placeLockWait);
-            int n = e.AddLocal(ValType.I32);
+            _placeLockWait = Module.AddFunction("rt.place_lock_wait", new LowSig([VK.I32], []));
+            var e = new LowBuilder(_placeLockWait);
+            int n = e.AddLocal(VK.I32);
             var got = e.Block();
             {
                 var spin = e.Loop();
-                e.Get(0); e.Load(WOp.I32AtomicLoad); e.Op(WOp.I32Eqz);
-                e.If(); e.Get(0); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz); e.BrIf(got); e.End();
-                e.Get(n); e.I32(1); e.Op(WOp.I32Add); e.Tee(n); e.I32(PlaceSpins); e.Op(WOp.I32LtS); e.BrIf(spin);
-                e.GGet(ThreadIdGlobal); e.I32(1); e.Op(WOp.I32Eq); e.BrIf(spin);
+                e.Get(0); e.Load(LOp.I32AtomicLoad); e.Op(LOp.I32Eqz);
+                e.If(); e.Get(0); e.I32(0); e.I32(1); e.Load(LOp.I32AtomicRmwCmpxchg); e.Op(LOp.I32Eqz); e.BrIf(got); e.End();
+                e.Get(n); e.I32(1); e.Op(LOp.I32Add); e.Tee(n); e.I32(PlaceSpins); e.Op(LOp.I32LtS); e.BrIf(spin);
+                e.GGet(ThreadIdGlobal); e.I32(1); e.Op(LOp.I32Eq); e.BrIf(spin);
                 e.End();
             }
             {
                 var sleep = e.Loop();
-                e.Get(0); e.I32(2); e.Load(WOp.I32AtomicRmwXchg); e.Op(WOp.I32Eqz); e.BrIf(got);
-                e.Get(0); e.I32(2); e.I64(1000000); e.Load(WOp.MemoryAtomicWait32); e.Op(WOp.Drop);
+                e.Get(0); e.I32(2); e.Load(LOp.I32AtomicRmwXchg); e.Op(LOp.I32Eqz); e.BrIf(got);
+                e.Get(0); e.I32(2); e.I64(1000000); e.Load(LOp.MemoryAtomicWait32); e.Drop();
                 e.Br(sleep);
                 e.End();
             }
@@ -551,65 +549,65 @@ public sealed partial class IlCompiler
         }
     }
 
-    WasmFunction RefLockFn
+    LowFunction RefLockFn
     {
         get
         {
             if (_refLock != null) return _refLock;
-            _refLock = Module.AddFunction("rt.ref_lock", new FuncType([ValType.I32], [ValType.I32]));
-            var e = new Emitter(_refLock);
-            int s = e.AddLocal(ValType.I32);
+            _refLock = Module.AddFunction("rt.ref_lock", new LowSig([VK.I32], [VK.I32]));
+            var e = new LowBuilder(_refLock);
+            int s = e.AddLocal(VK.I32);
             EmitRefLock(e, 0, s); e.Get(s);
             return _refLock;
         }
     }
 
-    WasmFunction RefUnlockFn
+    LowFunction RefUnlockFn
     {
         get
         {
             if (_refUnlock != null) return _refUnlock;
-            _refUnlock = Module.AddFunction("rt.ref_unlock", new FuncType([ValType.I32], []));
-            EmitRefUnlock(new Emitter(_refUnlock), 0);
+            _refUnlock = Module.AddFunction("rt.ref_unlock", new LowSig([VK.I32], []));
+            EmitRefUnlock(new LowBuilder(_refUnlock), 0);
             return _refUnlock;
         }
     }
 
     /// <summary>Every place's lock, after the runtime lock (taken first, as everywhere): while they are held no
     /// reference anywhere is stored over, so a range of them can be read and counted, or taken out, as it is.</summary>
-    WasmFunction BulkEnterFn
+    LowFunction BulkEnterFn
     {
         get
         {
             if (_bulkEnter != null) return _bulkEnter;
-            _bulkEnter = Module.AddFunction("rt.bulk_enter", new FuncType([], []));
-            var e = new Emitter(_bulkEnter);
-            int p = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
+            _bulkEnter = Module.AddFunction("rt.bulk_enter", new LowSig([], []));
+            var e = new LowBuilder(_bulkEnter);
+            int p = e.AddLocal(VK.I32), end = e.AddLocal(VK.I32);
             e.Call(LockEnter);
-            e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(WOp.I32Add); e.Set(end);
+            e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(LOp.I32Add); e.Set(end);
             var done = e.Block(); var next = e.Loop();
-            e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(done);
-            e.Get(p); e.I32(0); e.I32(1); e.Load(WOp.I32AtomicRmwCmpxchg);
+            e.Get(p); e.Get(end); e.Op(LOp.I32GeU); e.BrIf(done);
+            e.Get(p); e.I32(0); e.I32(1); e.Load(LOp.I32AtomicRmwCmpxchg);
             e.If(); e.Get(p); e.Call(PlaceLockWaitFn); e.End();
-            e.Get(p); e.I32(64); e.Op(WOp.I32Add); e.Set(p);
+            e.Get(p); e.I32(64); e.Op(LOp.I32Add); e.Set(p);
             e.Br(next); e.End(); e.End();
             return _bulkEnter;
         }
     }
 
-    WasmFunction BulkExitFn
+    LowFunction BulkExitFn
     {
         get
         {
             if (_bulkExit != null) return _bulkExit;
-            _bulkExit = Module.AddFunction("rt.bulk_exit", new FuncType([], []));
-            var e = new Emitter(_bulkExit);
-            int p = e.AddLocal(ValType.I32), end = e.AddLocal(ValType.I32);
-            e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(WOp.I32Add); e.Set(end);
+            _bulkExit = Module.AddFunction("rt.bulk_exit", new LowSig([], []));
+            var e = new LowBuilder(_bulkExit);
+            int p = e.AddLocal(VK.I32), end = e.AddLocal(VK.I32);
+            e.I32Addr(RefLocks); e.Tee(p); e.I32(RefLockBytes); e.Op(LOp.I32Add); e.Set(end);
             var done = e.Block(); var next = e.Loop();
-            e.Get(p); e.Get(end); e.Op(WOp.I32GeU); e.BrIf(done);
+            e.Get(p); e.Get(end); e.Op(LOp.I32GeU); e.BrIf(done);
             EmitRefUnlock(e, p);
-            e.Get(p); e.I32(64); e.Op(WOp.I32Add); e.Set(p);
+            e.Get(p); e.I32(64); e.Op(LOp.I32Add); e.Set(p);
             e.Br(next); e.End(); e.End();
             e.Call(LockExit);
             return _bulkExit;
@@ -618,39 +616,39 @@ public sealed partial class IlCompiler
 
     /// <summary>(address) -> the reference there, counted: read and counted under the place's lock, so that a store
     /// over it (rt.store_ref) leaves it counted until this count is taken (the threaded build).</summary>
-    internal WasmFunction LoadRetainFn
+    internal LowFunction LoadRetainFn
     {
         get
         {
             if (_loadRetain != null) return _loadRetain;
-            _loadRetain = Module.AddFunction("rt.load_retain", new FuncType([ValType.I32], [ValType.I32]));
-            var e = new Emitter(_loadRetain);
-            int s = e.AddLocal(ValType.I32), p = e.AddLocal(ValType.I32), r = e.AddLocal(ValType.I32);
+            _loadRetain = Module.AddFunction("rt.load_retain", new LowSig([VK.I32], [VK.I32]));
+            var e = new LowBuilder(_loadRetain);
+            int s = e.AddLocal(VK.I32), p = e.AddLocal(VK.I32), r = e.AddLocal(VK.I32);
             bool groups = Groups.Any && TryCoreMethod("Il2Native.Runtime", "Rt", "LoadRetainSlow") != null;
             EmitRefLock(e, 0, s);
-            e.Get(0); e.Load(WOp.I32Load); e.Tee(p);
+            e.Get(0); e.Load(LOp.I32Load); e.Tee(p);
             e.If();
             // (a compare-and-swap: the object may change between a plain one and a group's member meanwhile, see
             // rt.retain; a member with outside references takes one more with no other lock)
             var counted = e.Block(); var again = e.Loop();
-            e.Get(p); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+            e.Get(p); e.Load(LOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(LOp.I32GtS);
             e.If();
-            e.Get(p); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(counted);
+            e.Get(p); e.Get(r); e.Get(r); e.I32(1); e.Op(LOp.I32Add); e.Load(LOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(LOp.I32Eq); e.BrIf(counted);
             e.Br(again);
             e.End();
             if (groups)
             {
-                e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+                e.Get(r); e.I32(-2); e.Op(LOp.I32LtS);
                 e.If();
-                e.Get(p); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(counted);
+                e.Get(p); e.Get(r); e.Get(r); e.I32(1); e.Op(LOp.I32Sub); e.Load(LOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(LOp.I32Eq); e.BrIf(counted);
                 e.Br(again);
                 e.End();
                 // (a member's first outside reference: under its group's lock, which is taken before a place's lock,
                 // never after: let go, Rt.LoadRetainSlow reads again under it)
-                e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
+                e.Get(r); e.I32(-2); e.Op(LOp.I32Eq);
                 e.If();
                 EmitRefUnlock(e, s);
-                e.Get(0); e.Call(CoreFn("Rt", "LoadRetainSlow")); e.Op(WOp.Return);
+                e.Get(0); e.Call(CoreFn("Rt", "LoadRetainSlow")); e.Return();
                 e.End();
             }
             e.End(); e.End();
@@ -663,54 +661,54 @@ public sealed partial class IlCompiler
 
     /// <summary>(address, value) -> the old value: the value stored under the place's lock (its count is the caller's:
     /// handed in; the old value's is handed out).</summary>
-    internal WasmFunction StoreRefFn
+    internal LowFunction StoreRefFn
     {
         get
         {
             if (_storeRef != null) return _storeRef;
-            _storeRef = Module.AddFunction("rt.store_ref", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
-            var e = new Emitter(_storeRef);
-            int s = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32);
+            _storeRef = Module.AddFunction("rt.store_ref", new LowSig([VK.I32, VK.I32], [VK.I32]));
+            var e = new LowBuilder(_storeRef);
+            int s = e.AddLocal(VK.I32), old = e.AddLocal(VK.I32);
             EmitRefLock(e, 0, s);
-            e.Get(0); e.Load(WOp.I32Load); e.Set(old); e.Get(0); e.Get(1); e.Store(WOp.I32Store);
+            e.Get(0); e.Load(LOp.I32Load); e.Set(old); e.Get(0); e.Get(1); e.Store(LOp.I32Store);
             EmitRefUnlock(e, s);
             e.Get(old);
             return _storeRef;
         }
     }
 
-    readonly Dictionary<(TypeDesc, int), WasmFunction> _structLocked = new();
+    readonly Dictionary<(TypeDesc, int), LowFunction> _structLocked = new();
 
     /// <summary>(dst, src): a struct with references stored into memory another thread may read (the threaded build):
     /// each reference exchanged under its place's lock (rt.store_ref: counted first unless the value is moved in, the
     /// old one released), the bytes between them copied. A plain copy of the whole struct raced with another thread's
     /// store into the same place: both released the one old value (FunctionLowering.Threads.cs).</summary>
-    internal WasmFunction StructStoreLockedFn(TypeDesc t, bool moved) => StructLockedFn(t, moved ? 1 : 0);
+    internal LowFunction StructStoreLockedFn(TypeDesc t, bool moved) => StructLockedFn(t, moved ? 1 : 0);
     /// <summary>(dst, src): a struct with references read from memory another thread may store into, into a copy of
     /// its own: the bytes copied, then each reference read again under its place's lock, counted (rt.load_retain).</summary>
-    internal WasmFunction StructLoadLockedFn(TypeDesc t) => StructLockedFn(t, 2);
+    internal LowFunction StructLoadLockedFn(TypeDesc t) => StructLockedFn(t, 2);
 
-    WasmFunction StructLockedFn(TypeDesc t, int kind)
+    LowFunction StructLockedFn(TypeDesc t, int kind)
     {
         if (_structLocked.TryGetValue((t, kind), out var f)) return f;
-        f = Module.AddFunction((kind == 2 ? "rt.load_struct_locked " : kind == 1 ? "rt.store_struct_moved " : "rt.store_struct_locked ") + t, new FuncType([ValType.I32, ValType.I32], []));
+        f = Module.AddFunction((kind == 2 ? "rt.load_struct_locked " : kind == 1 ? "rt.store_struct_moved " : "rt.store_struct_locked ") + t, new LowSig([VK.I32, VK.I32], []));
         _structLocked[(t, kind)] = f;
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         int size = ((DefType)t).InstanceFieldSize.AsInt;
         var leaves = ReferenceLeaves(t).Select(l => l.Off).OrderBy(o => o).ToList();
         if (kind == 2)
         {
-            e.Get(0); e.Get(1); e.I32(size); e.Emit(WOp.MemoryCopy);
-            foreach (int off in leaves) { e.Get(0); e.Get(1); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } e.Call(LoadRetainFn); e.Store(WOp.I32Store, off); }
+            e.Get(0); e.Get(1); e.I32(size); e.Emit(LOp.MemoryCopy);
+            foreach (int off in leaves) { e.Get(0); e.Get(1); if (off != 0) { e.I32(off); e.Op(LOp.I32Add); } e.Call(LoadRetainFn); e.Store(LOp.I32Store, off); }
             return f;
         }
         int at = 0;
-        void Gap(int to) { if (to > at) { e.Get(0); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.Get(1); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.I32(to - at); e.Emit(WOp.MemoryCopy); } }
+        void Gap(int to) { if (to > at) { e.Get(0); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); } e.Get(1); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); } e.I32(to - at); e.Emit(LOp.MemoryCopy); } }
         foreach (int off in leaves)
         {
             Gap(off);
-            e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); }
-            e.Get(1); e.Load(WOp.I32Load, off); if (kind == 0) e.Call(Rt.Retain);
+            e.Get(0); if (off != 0) { e.I32(off); e.Op(LOp.I32Add); }
+            e.Get(1); e.Load(LOp.I32Load, off); if (kind == 0) e.Call(Rt.Retain);
             e.Call(StoreRefFn); e.Call(Rt.Release);
             at = off + 4;
         }
@@ -722,28 +720,28 @@ public sealed partial class IlCompiler
     /// store through its address in a store's region (Rt.StoreLockAtIf; the exchange Rt.RegionExchange inside one,
     /// rt.store_ref outside), then only the bytes between the references copied or zeroed (a copy over a reference
     /// would undo another thread's store meanwhile).</summary>
-    void EmitLinkedStructThreaded(Emitter e, TypeDesc st, bool copy)
+    void EmitLinkedStructThreaded(LowBuilder e, TypeDesc st, bool copy)
     {
-        int v = e.AddLocal(ValType.I32), old = e.AddLocal(ValType.I32), took = e.AddLocal(ValType.I32);
+        int v = e.AddLocal(VK.I32), old = e.AddLocal(VK.I32), took = e.AddLocal(VK.I32);
         int size = ((DefType)st).InstanceFieldSize.AsInt;
         var leaves = ReferenceLeaves(st).Select(l => l.Off).OrderBy(o => o).ToList();
         int at = 0;
         void Gap(int to)
         {
             if (to <= at) return;
-            e.Get(0); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); }
-            if (copy) { e.Get(1); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); } e.I32(to - at); e.Emit(WOp.MemoryCopy); }
-            else { e.I32(0); e.I32(to - at); e.Emit(WOp.MemoryFill); }
+            e.Get(0); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); }
+            if (copy) { e.Get(1); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); } e.I32(to - at); e.Emit(LOp.MemoryCopy); }
+            else { e.I32(0); e.I32(to - at); e.Emit(LOp.MemoryFill); }
         }
         foreach (int off in leaves)
         {
             Gap(off);
-            void Slot() { e.Get(0); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); } }
+            void Slot() { e.Get(0); if (off != 0) { e.I32(off); e.Op(LOp.I32Add); } }
             Slot(); e.Call(CoreFn("Rt", "StoreLockAtIf")); e.Set(took);
-            if (copy) { e.Get(1); e.Load(WOp.I32Load, off); e.Call(Rt.Retain); } else e.I32(0);
+            if (copy) { e.Get(1); e.Load(LOp.I32Load, off); e.Call(Rt.Retain); } else e.I32(0);
             Slot(); e.Call(LinkAtFn); e.Set(v);
-            e.Get(took); e.I32(1); e.Op(WOp.I32Eq);
-            e.If(ValType.I32); Slot(); e.Get(v); e.Call(CoreFn("Rt", "RegionExchange"));
+            e.Get(took); e.I32(1); e.Op(LOp.I32Eq);
+            e.If(VK.I32); Slot(); e.Get(v); e.Call(CoreFn("Rt", "RegionExchange"));
             e.Else(); Slot(); e.Get(v); e.Call(StoreRefFn); e.End();
             e.Set(old);
             e.Get(old); Slot(); e.Call(UnlinkAtFn);
@@ -758,7 +756,7 @@ public sealed partial class IlCompiler
     /// <summary>Thread ids rt.cctor_enter notes waits for (beyond them a wait is not followed: a deadlock among
     /// initializers of threads made later than the 4096th is not seen).</summary>
     const int CctorWaitThreads = 4096;
-    WasmFunction? _cctorEnter, _cctorExit;
+    LowFunction? _cctorEnter, _cctorExit;
 
     /// <summary>(state word) -> 1 when this thread is to run the initializer (it claimed the word), 2 when it failed
     /// before, 0 when it is done, or is this thread's own (running further up its stack), or waiting would close a
@@ -766,48 +764,48 @@ public sealed partial class IlCompiler
     /// before it waits follows the owners: the owner of the one it waits for, what that owner waits for, and so on.
     /// Back at itself, waiting would never end: it goes on without waiting, the other type's statics as they are so
     /// far, as .NET does (and as one thread does for its own initializers).</summary>
-    WasmFunction CctorEnterFn
+    LowFunction CctorEnterFn
     {
         get
         {
             if (_cctorEnter != null) return _cctorEnter;
-            _cctorEnter = Module.AddFunction("rt.cctor_enter", new FuncType([ValType.I32], [ValType.I32]));
-            var e = new Emitter(_cctorEnter);
+            _cctorEnter = Module.AddFunction("rt.cctor_enter", new LowSig([VK.I32], [VK.I32]));
+            var e = new LowBuilder(_cctorEnter);
             var tid = ThreadIdGlobal;
-            int s = e.AddLocal(ValType.I32), o = e.AddLocal(ValType.I32), k = e.AddLocal(ValType.I32), w = e.AddLocal(ValType.I32), noted = e.AddLocal(ValType.I32);
+            int s = e.AddLocal(VK.I32), o = e.AddLocal(VK.I32), k = e.AddLocal(VK.I32), w = e.AddLocal(VK.I32), noted = e.AddLocal(VK.I32);
             var waits = NamedStatic("rt.cctor.waits", CctorWaitThreads * 4, 4);
-            void Slot(int t) { e.I32Addr(waits); e.Get(t); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); }
-            void Me() { e.I32Addr(waits); e.GGet(tid); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); }
-            void Unnote() { e.Get(noted); e.If(); Me(); e.I32(0); e.Store(WOp.I32AtomicStore); e.End(); }
+            void Slot(int t) { e.I32Addr(waits); e.Get(t); e.I32(2); e.Op(LOp.I32Shl); e.Op(LOp.I32Add); }
+            void Me() { e.I32Addr(waits); e.GGet(tid); e.I32(2); e.Op(LOp.I32Shl); e.Op(LOp.I32Add); }
+            void Unnote() { e.Get(noted); e.If(); Me(); e.I32(0); e.Store(LOp.I32AtomicStore); e.End(); }
             var top = e.Loop();
-            e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(s); e.I32(-2); e.Op(WOp.I32Eq);
-            e.If(); Unnote(); e.I32(2); e.Op(WOp.Return); e.End();
-            e.Get(s); e.I32(0); e.Op(WOp.I32LtS);
-            e.Get(s); e.GGet(tid); e.Op(WOp.I32Eq); e.Op(WOp.I32Or);
-            e.If(); Unnote(); e.I32(0); e.Op(WOp.Return); e.End();
-            e.Get(s); e.Op(WOp.I32Eqz);
+            e.Get(0); e.Load(LOp.I32AtomicLoad); e.Tee(s); e.I32(-2); e.Op(LOp.I32Eq);
+            e.If(); Unnote(); e.I32(2); e.Return(); e.End();
+            e.Get(s); e.I32(0); e.Op(LOp.I32LtS);
+            e.Get(s); e.GGet(tid); e.Op(LOp.I32Eq); e.Op(LOp.I32Or);
+            e.If(); Unnote(); e.I32(0); e.Return(); e.End();
+            e.Get(s); e.Op(LOp.I32Eqz);
             e.If();
-            e.Get(0); e.I32(0); e.GGet(tid); e.Load(WOp.I32AtomicRmwCmpxchg); e.Op(WOp.I32Eqz);
-            e.If(); Unnote(); e.I32(1); e.Op(WOp.Return); e.End();
+            e.Get(0); e.I32(0); e.GGet(tid); e.Load(LOp.I32AtomicRmwCmpxchg); e.Op(LOp.I32Eqz);
+            e.If(); Unnote(); e.I32(1); e.Return(); e.End();
             e.Else();
             // another thread (s) runs it: note the wait, then follow the owners
-            e.GGet(tid); e.I32(CctorWaitThreads); e.Op(WOp.I32LtU);
-            e.If(); Me(); e.Get(0); e.Store(WOp.I32AtomicStore); e.I32(1); e.Set(noted); e.End();
+            e.GGet(tid); e.I32(CctorWaitThreads); e.Op(LOp.I32LtU);
+            e.If(); Me(); e.Get(0); e.Store(LOp.I32AtomicStore); e.I32(1); e.Set(noted); e.End();
             e.Get(s); e.Set(o); e.I32(0); e.Set(k);
             {
                 var chainDone = e.Block(); var chain = e.Loop();
-                e.Get(o); e.GGet(tid); e.Op(WOp.I32Eq);
-                e.If(); Unnote(); e.I32(0); e.Op(WOp.Return); e.End();
-                e.Get(o); e.I32(1); e.Op(WOp.I32LtS); e.Get(o); e.I32(CctorWaitThreads); e.Op(WOp.I32GeU); e.Op(WOp.I32Or);
-                e.Get(k); e.I32(64); e.Op(WOp.I32GeU); e.Op(WOp.I32Or); e.BrIf(chainDone);
-                Slot(o); e.Load(WOp.I32AtomicLoad); e.Tee(w); e.Op(WOp.I32Eqz); e.BrIf(chainDone);
-                e.Get(w); e.Load(WOp.I32AtomicLoad); e.Set(o);
-                e.Get(k); e.I32(1); e.Op(WOp.I32Add); e.Set(k);
+                e.Get(o); e.GGet(tid); e.Op(LOp.I32Eq);
+                e.If(); Unnote(); e.I32(0); e.Return(); e.End();
+                e.Get(o); e.I32(1); e.Op(LOp.I32LtS); e.Get(o); e.I32(CctorWaitThreads); e.Op(LOp.I32GeU); e.Op(LOp.I32Or);
+                e.Get(k); e.I32(64); e.Op(LOp.I32GeU); e.Op(LOp.I32Or); e.BrIf(chainDone);
+                Slot(o); e.Load(LOp.I32AtomicLoad); e.Tee(w); e.Op(LOp.I32Eqz); e.BrIf(chainDone);
+                e.Get(w); e.Load(LOp.I32AtomicLoad); e.Set(o);
+                e.Get(k); e.I32(1); e.Op(LOp.I32Add); e.Set(k);
                 e.Br(chain); e.End(); e.End();
             }
             // (workers sleep on the word, the main thread spins: it may not block)
-            e.GGet(tid); e.I32(1); e.Op(WOp.I32Ne);
-            e.If(); e.Get(0); e.Get(s); e.I64(1000000); e.Load(WOp.MemoryAtomicWait32); e.Op(WOp.Drop); e.End();
+            e.GGet(tid); e.I32(1); e.Op(LOp.I32Ne);
+            e.If(); e.Get(0); e.Get(s); e.I64(1000000); e.Load(LOp.MemoryAtomicWait32); e.Drop(); e.End();
             e.End();
             e.Br(top);
             e.End();
@@ -817,15 +815,15 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>(state word): the initializer ran: done, and the threads that wait for it woken.</summary>
-    WasmFunction CctorExitFn
+    LowFunction CctorExitFn
     {
         get
         {
             if (_cctorExit != null) return _cctorExit;
-            _cctorExit = Module.AddFunction("rt.cctor_exit", new FuncType([ValType.I32], []));
-            var e = new Emitter(_cctorExit);
-            e.Get(0); e.I32(-1); e.Store(WOp.I32AtomicStore);
-            e.Get(0); e.I32(-1); e.Load(WOp.MemoryAtomicNotify); e.Op(WOp.Drop);
+            _cctorExit = Module.AddFunction("rt.cctor_exit", new LowSig([VK.I32], []));
+            var e = new LowBuilder(_cctorExit);
+            e.Get(0); e.I32(-1); e.Store(LOp.I32AtomicStore);
+            e.Get(0); e.I32(-1); e.Load(LOp.MemoryAtomicNotify); e.Drop();
             return _cctorExit;
         }
     }
@@ -846,7 +844,7 @@ public sealed partial class IlCompiler
             var target = FunctionFor(CoreMethod("Il2Native.Runtime", "Threads", method));
             var w = Module.AddFunction("export " + name, target.Type);
             w.Exports.Add(name);
-            var we = new Emitter(w);
+            var we = new LowBuilder(w);
             for (int i = 0; i < target.Type.Params.Length; i++) we.Get(i);
             we.Call(target);
         }
@@ -861,25 +859,25 @@ public sealed partial class IlCompiler
         _ = LockExit;
         if (Solution != null) _ = Solution.ThreadEscape; // (IL2NATIVE_IL_THREADS_TRACE=1 reports it)
         var run = FunctionFor(CoreMethod("Il2Native.Runtime", "Threads", "Run"));
-        var f = Module.AddFunction("__thread_entry", new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []));
+        var f = Module.AddFunction("__thread_entry", new LowSig([VK.I32, VK.I32, VK.I32, VK.I32], []));
         f.Exports.Add("__thread_entry");
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         e.Get(0); e.GSet(StackPointer);
         e.Get(1); e.GSet(TlsBaseGlobal);
         e.Get(2); e.GSet(ThreadIdGlobal);
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(3); e.Call(run);
         // (the thread's stack and thread-local block are not used any more: Threads can reuse them)
-        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore); if (WantsState) { StateFns(); e.Call(WorkerExit!); }
-        e.Op(WOp.Return);
+        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(LOp.I32Add); e.I32(1); e.Store(LOp.I32AtomicStore); if (WantsState) { StateFns(); e.Call(WorkerExit!); }
+        e.Return();
         e.End();
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
-        int ex = e.AddLocal(ValType.I32);
+        int ex = e.AddLocal(VK.I32);
         e.Set(ex);
         if (TryCoreMethod("Il2Native.Runtime", "Rt", "ReportUnhandled") is { } report) { e.Get(ex); e.Call(FunctionFor(report)); }
-        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(WOp.I32Add); e.I32(1); e.Store(WOp.I32AtomicStore); if (WantsState) { StateFns(); e.Call(WorkerExit!); }
+        e.Get(1); e.I32Addr(new LateAddr(() => TlsSize)); e.Op(LOp.I32Add); e.I32(1); e.Store(LOp.I32AtomicStore); if (WantsState) { StateFns(); e.Call(WorkerExit!); }
     }
 
     /// <summary>GenerateLate's end, the threaded build: the counts made atomic (after the groups' rewrite, whose member
@@ -891,7 +889,7 @@ public sealed partial class IlCompiler
         AtomicCounts();
         if (_releaseThreadStatics != null)
         {
-            var e = new Emitter(_releaseThreadStatics);
+            var e = new LowBuilder(_releaseThreadStatics);
             foreach (var f in _tlsFields)
             {
                 var k = Kinds.Of(f.FieldType);
@@ -899,15 +897,15 @@ public sealed partial class IlCompiler
                 {
                     int i = _tlsBlockAt[(f.OwningType, 3)], off = f.Offset.AsInt;
                     var at = new LateAddr(() => TlsOffsets()[i] + off);
-                    int old = e.AddLocal(ValType.I32);
-                    e.GGet(TlsBaseGlobal); e.I32Addr(at); e.Op(WOp.I32Add); e.Load(WOp.I32Load); e.Set(old);
-                    e.GGet(TlsBaseGlobal); e.I32Addr(at); e.Op(WOp.I32Add); e.I32(0); e.Store(WOp.I32Store);
+                    int old = e.AddLocal(VK.I32);
+                    e.GGet(TlsBaseGlobal); e.I32Addr(at); e.Op(LOp.I32Add); e.Load(LOp.I32Load); e.Set(old);
+                    e.GGet(TlsBaseGlobal); e.I32Addr(at); e.Op(LOp.I32Add); e.I32(0); e.Store(LOp.I32Store);
                     e.Get(old); e.Call(Rt.Release);
                 }
                 else if (k == VK.Struct && Kinds.Counted(f.FieldType))
                 {
                     int i = _tlsBlockAt[(f.OwningType, 3)], off = f.Offset.AsInt;
-                    e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType));
+                    e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(LOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType));
                 }
             }
             // (the blocks a thread made for made instances of shared canonical code, DynTypes.ReleaseThreadBlocks)
@@ -926,7 +924,7 @@ public sealed partial class IlCompiler
         {
             if (f.IsImport || f.Name == "il2native.safepoint") continue;
             foreach (var ins in f.Body)
-                if (ins.Op is WOp.MemoryAtomicWait32 or WOp.MemoryAtomicWait64)
+                if (ins.Op is LOp.MemoryAtomicWait32 or LOp.MemoryAtomicWait64)
                     throw new InvalidOperationException($"memory.atomic.wait in {f.Name} of a module with unshared memory (IL2NATIVE_UNSHARED_MEMORY): it would trap");
         }
     }
@@ -962,7 +960,7 @@ public sealed partial class IlCompiler
             if (s_noStraightPlain) EmitRetain(_retainPlain, false, retainSlow);
             else
             {
-                var slow = Module.AddFunction("rt.retain_plain_slow", new FuncType([ValType.I32], [ValType.I32]));
+                var slow = Module.AddFunction("rt.retain_plain_slow", new LowSig([VK.I32], [VK.I32]));
                 EmitRetain(slow, false, retainSlow);
                 EmitRetainPlain(_retainPlain, slow);
             }
@@ -972,7 +970,7 @@ public sealed partial class IlCompiler
             if (s_noStraightPlain) EmitRelease(_releasePlain, false, releaseSlow);
             else
             {
-                var slow = Module.AddFunction("rt.release_plain_slow", new FuncType([ValType.I32], []));
+                var slow = Module.AddFunction("rt.release_plain_slow", new LowSig([VK.I32], []));
                 EmitRelease(slow, false, releaseSlow);
                 EmitReleasePlain(_releasePlain, slow);
             }
@@ -981,12 +979,12 @@ public sealed partial class IlCompiler
 
     /// <summary>A slow path of the threaded counts that tells a part from a group's member (Rt.PartUOff of its type): the
     /// part's own, else `other` (a group's, whose answer 0 means no member by then), else 1 (nothing more to do).</summary>
-    WasmFunction PartSlow(string name, WasmFunction part, WasmFunction? other)
+    LowFunction PartSlow(string name, LowFunction part, LowFunction? other)
     {
-        var f = Module.AddFunction(name, new FuncType([ValType.I32], [ValType.I32]));
-        var e = new Emitter(f);
-        e.Get(0); e.Load(WOp.I32Load, 4); e.Call(PartUOffFn);
-        e.If(ValType.I32);
+        var f = Module.AddFunction(name, new LowSig([VK.I32], [VK.I32]));
+        var e = new LowBuilder(f);
+        e.Get(0); e.Load(LOp.I32Load, 4); e.Call(PartUOffFn);
+        e.If(VK.I32);
         e.Get(0); e.Call(part); e.I32(1);
         e.Else();
         if (other != null) { e.Get(0); e.Call(other); } else e.I32(1);
@@ -996,10 +994,10 @@ public sealed partial class IlCompiler
 
     /// <summary>The count word exchanged for value (on the stack after the word's address and the old value r): a
     /// compare-and-swap that branches to done when it took, or (plain) a store that always takes.</summary>
-    static void Exchange(Emitter e, bool atomic, int r, Action value, Label done)
+    static void Exchange(LowBuilder e, bool atomic, int r, Action value, Label done)
     {
-        if (atomic) { e.Get(0); e.Get(r); value(); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Eq); e.BrIf(done); }
-        else { e.Get(0); value(); e.Store(WOp.I32Store); e.Br(done); }
+        if (atomic) { e.Get(0); e.Get(r); value(); e.Load(LOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(LOp.I32Eq); e.BrIf(done); }
+        else { e.Get(0); value(); e.Store(LOp.I32Store); e.Br(done); }
     }
 
     static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_STRAIGHT_PLAIN") == "1";
@@ -1007,38 +1005,38 @@ public sealed partial class IlCompiler
     /// <summary>The part-or-member branch of the plain counts' slow case as a function of its own: the plain bodies stay as small as the
     /// unthreaded rt.retain and rt.release, which the engine puts into its callers (a program with a part pair somewhere paid the
     /// dispatch's code in every count: churn 0.131 against 0.118 ms with no parts).</summary>
-    WasmFunction PartDispatch(string name, WasmFunction part, WasmFunction slow, bool retain)
+    LowFunction PartDispatch(string name, LowFunction part, LowFunction slow, bool retain)
     {
         if (_partDispatch.TryGetValue(name, out var f)) return f;
-        f = Module.AddFunction(name, new FuncType([ValType.I32], []));
-        var e = new Emitter(f);
-        IfPart(e, 0, () => { e.Get(0); e.Call(part); }, () => { e.Get(0); e.Call(slow); if (retain) e.Op(WOp.Drop); });
+        f = Module.AddFunction(name, new LowSig([VK.I32], []));
+        var e = new LowBuilder(f);
+        IfPart(e, 0, () => { e.Get(0); e.Call(part); }, () => { e.Get(0); e.Call(slow); if (retain) e.Drop(); });
         return _partDispatch[name] = f;
     }
-    readonly Dictionary<string, WasmFunction> _partDispatch = new();
+    readonly Dictionary<string, LowFunction> _partDispatch = new();
 
     /// <summary>rt.retain_plain without a loop: a plain object's count plus one, a member's outside count one more, anything
     /// else (a member with no outside reference: the group's lock) by the loop's function.</summary>
-    void EmitRetainPlain(WasmFunction f, WasmFunction slow)
+    void EmitRetainPlain(LowFunction f, LowFunction slow)
     {
         f.Body.Clear(); f.Locals.Clear();
-        var e = new Emitter(f);
-        int r = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int r = e.AddLocal(VK.I32);
         WatchEvent(e, 1);
         CheckedCount(e, false);
         e.Get(0); e.If();
-        e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.Get(0); e.Load(LOp.I32Load); e.Tee(r); e.I32(0); e.Op(LOp.I32GtS);
         e.If();
-        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Add); e.Store(LOp.I32Store);
         e.Else();
-        e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+        e.Get(r); e.I32(-2); e.Op(LOp.I32LtS);
         e.If();
-        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
+        e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store);
         e.Else();
-        e.Get(r); e.I32(-2); e.Op(WOp.I32Eq);
+        e.Get(r); e.I32(-2); e.Op(LOp.I32Eq);
         e.If();
         if (Parts) { e.Get(0); e.Call(PartDispatch("rt.retain_dispatch", PartRetainSlowFn, slow, true)); }
-        else { e.Get(0); e.Call(slow); e.Op(WOp.Drop); }
+        else { e.Get(0); e.Call(slow); e.Drop(); }
         e.End();
         e.End();
         e.End();
@@ -1047,25 +1045,25 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>rt.release_plain without a loop (see EmitRetainPlain).</summary>
-    void EmitReleasePlain(WasmFunction f, WasmFunction slow)
+    void EmitReleasePlain(LowFunction f, LowFunction slow)
     {
         f.Body.Clear(); f.Locals.Clear();
-        var e = new Emitter(f);
-        int r = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int r = e.AddLocal(VK.I32);
         WatchEvent(e, 2);
         CheckedCount(e, true);
         e.Get(0); e.If();
-        e.Get(0); e.Load(WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.Get(0); e.Load(LOp.I32Load); e.Tee(r); e.I32(0); e.Op(LOp.I32GtS);
         e.If();
-        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
-        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store);
+        e.Get(r); e.I32(1); e.Op(LOp.I32Eq);
         e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
         e.Else();
-        e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
+        e.Get(r); e.I32(-3); e.Op(LOp.I32LtS);
         e.If();
-        e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
+        e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Add); e.Store(LOp.I32Store);
         e.Else();
-        e.Get(r); e.I32(-1); e.Op(WOp.I32LtS);
+        e.Get(r); e.I32(-1); e.Op(LOp.I32LtS);
         e.If();
         if (Parts) { e.Get(0); e.Call(PartDispatch("rt.release_dispatch", PartReleaseSlowFn, slow, false)); }
         else { e.Get(0); e.Call(slow); }
@@ -1075,26 +1073,26 @@ public sealed partial class IlCompiler
         e.End();
     }
 
-    void EmitRetain(WasmFunction f, bool atomic, WasmFunction? slow)
+    void EmitRetain(LowFunction f, bool atomic, LowFunction? slow)
     {
         f.Body.Clear(); f.Locals.Clear();
-        var e = new Emitter(f);
-        int r = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int r = e.AddLocal(VK.I32);
         WatchEvent(e, 1);
         CheckedCount(e, false);
         e.Get(0); e.If();
         var done = e.Block(); var top = e.Loop();
-        e.Get(0); e.Load(atomic ? WOp.I32AtomicLoad : WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.Get(0); e.Load(atomic ? LOp.I32AtomicLoad : LOp.I32Load); e.Tee(r); e.I32(0); e.Op(LOp.I32GtS);
         e.If();
-        Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Add); }, done);
+        Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(LOp.I32Add); }, done);
         e.Br(top);
         e.End();
         if (slow != null)
         {
-            e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
-            e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
+            e.Get(r); e.I32(-1); e.Op(LOp.I32GeS); e.BrIf(done);
+            e.Get(r); e.I32(-2); e.Op(LOp.I32LtS);
             e.If();
-            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Sub); }, done);
+            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(LOp.I32Sub); }, done);
             e.Br(top);
             e.End();
             e.Get(0); e.Call(slow); e.BrIf(done);
@@ -1105,29 +1103,29 @@ public sealed partial class IlCompiler
         e.Get(0);
     }
 
-    void EmitRelease(WasmFunction f, bool atomic, WasmFunction? slow)
+    void EmitRelease(LowFunction f, bool atomic, LowFunction? slow)
     {
         f.Body.Clear(); f.Locals.Clear();
-        var e = new Emitter(f);
-        int r = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int r = e.AddLocal(VK.I32);
         WatchEvent(e, 2);
         CheckedCount(e, true);
         e.Get(0); e.If();
         var done = e.Block(); var top = e.Loop();
-        e.Get(0); e.Load(atomic ? WOp.I32AtomicLoad : WOp.I32Load); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
+        e.Get(0); e.Load(atomic ? LOp.I32AtomicLoad : LOp.I32Load); e.Tee(r); e.I32(0); e.Op(LOp.I32GtS);
         e.If();
-        if (atomic) { e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Load(WOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(WOp.I32Ne); e.BrIf(top); }
-        else { e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store); }
-        e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+        if (atomic) { e.Get(0); e.Get(r); e.Get(r); e.I32(1); e.Op(LOp.I32Sub); e.Load(LOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(LOp.I32Ne); e.BrIf(top); }
+        else { e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store); }
+        e.Get(r); e.I32(1); e.Op(LOp.I32Eq);
         e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
         e.Br(done);
         e.End();
         if (slow != null)
         {
-            e.Get(r); e.I32(-1); e.Op(WOp.I32GeS); e.BrIf(done);
-            e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
+            e.Get(r); e.I32(-1); e.Op(LOp.I32GeS); e.BrIf(done);
+            e.Get(r); e.I32(-3); e.Op(LOp.I32LtS);
             e.If();
-            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(WOp.I32Add); }, done);
+            Exchange(e, atomic, r, () => { e.Get(r); e.I32(1); e.Op(LOp.I32Add); }, done);
             e.Br(top);
             e.End();
             e.Get(0); e.Call(slow); e.BrIf(done);
@@ -1137,12 +1135,12 @@ public sealed partial class IlCompiler
         e.End();
     }
 
-    WasmFunction? _retainAdd, _releaseSub;
+    LowFunction? _retainAdd, _releaseSub;
     /// <summary>The loop-free atomic counts of objects that are never a group's member or a part
     /// (FunctionLowering.CountWithoutLoop): named as counts (Rc.IsRetain/IsRelease read "count Retain "/"count Release ") so
     /// the module's count passes treat them as rt.retain and rt.release.</summary>
-    internal WasmFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new FuncType([ValType.I32], [ValType.I32]));
-    internal WasmFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new FuncType([ValType.I32], []));
+    internal LowFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new LowSig([VK.I32], [VK.I32]));
+    internal LowFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new LowSig([VK.I32], []));
 
     /// <summary>Piece counts' fact, which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
     /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
@@ -1184,47 +1182,47 @@ public sealed partial class IlCompiler
 
     /// <summary>rt.retain_add: a positive count plus one by one atomic add; null, 0 (dead) and -1 (immortal) left. A positive
     /// count cannot fall to 0 between the read and the add: the caller holds one of its references.</summary>
-    void EmitRetainAdd(WasmFunction f)
+    void EmitRetainAdd(LowFunction f)
     {
-        var e = new Emitter(f);
-        int r = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int r = e.AddLocal(VK.I32);
         WatchEvent(e, 1);
         CheckedCount(e, false);
         e.Get(0); e.If();
-        e.Get(0); e.Load(WOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(WOp.I32GtS);
-        e.If(); e.Get(0); e.I32(1); e.Load(WOp.I32AtomicRmwAdd); e.Op(WOp.Drop); e.End();
+        e.Get(0); e.Load(LOp.I32AtomicLoad); e.Tee(r); e.I32(0); e.Op(LOp.I32GtS);
+        e.If(); e.Get(0); e.I32(1); e.Load(LOp.I32AtomicRmwAdd); e.Drop(); e.End();
         e.End();
         e.Get(0);
     }
 
     /// <summary>rt.release_sub: a positive count less one by one atomic sub, the object destroyed by the release that took
     /// it from 1; null, 0 and -1 left.</summary>
-    void EmitReleaseSub(WasmFunction f)
+    void EmitReleaseSub(LowFunction f)
     {
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         WatchEvent(e, 2);
         CheckedCount(e, true);
         e.Get(0); e.If();
-        e.Get(0); e.Load(WOp.I32AtomicLoad); e.I32(0); e.Op(WOp.I32GtS);
+        e.Get(0); e.Load(LOp.I32AtomicLoad); e.I32(0); e.Op(LOp.I32GtS);
         e.If();
-        e.Get(0); e.I32(1); e.Load(WOp.I32AtomicRmwSub); e.I32(1); e.Op(WOp.I32Eq);
+        e.Get(0); e.I32(1); e.Load(LOp.I32AtomicRmwSub); e.I32(1); e.Op(LOp.I32Eq);
         e.If(); e.Get(0); e.Call(Rt.Destroy); e.End();
         e.End();
         e.End();
     }
 
-    WasmFunction? _retainPlain, _releasePlain;
+    LowFunction? _retainPlain, _releasePlain;
     /// <summary>rt.retain_plain and rt.release_plain: the counts of objects no other thread can reach (the threaded
     /// build; Memory/Threads.cs); bodies written with rt.retain's (AtomicCounts).</summary>
-    internal WasmFunction RetainPlain => _retainPlain ??= Module.AddFunction("rt.retain_plain", new FuncType([ValType.I32], [ValType.I32]));
-    internal WasmFunction ReleasePlain => _releasePlain ??= Module.AddFunction("rt.release_plain", new FuncType([ValType.I32], []));
+    internal LowFunction RetainPlain => _retainPlain ??= Module.AddFunction("rt.retain_plain", new LowSig([VK.I32], [VK.I32]));
+    internal LowFunction ReleasePlain => _releasePlain ??= Module.AddFunction("rt.release_plain", new LowSig([VK.I32], []));
 
     /// <summary>The release of what a slot holds (its type set, or its declared type's cone): rt.release_plain where no
     /// object of those types can be reached by another thread, else rt.release (always rt.release without threads).</summary>
-    internal WasmFunction ReleaseOfHeldField(FieldDesc f) =>
+    internal LowFunction ReleaseOfHeldField(FieldDesc f) =>
         ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType, counts: true) ? ReleasePlain : Rt.Release;
 
-    internal WasmFunction ReleaseOfHeldElements(TypeDesc elementType) =>
+    internal LowFunction ReleaseOfHeldElements(TypeDesc elementType) =>
         ThreadBuild && Solution is { } sol && !sol.ThreadEscape.MayShareElements(elementType, false, elementType, counts: true) ? ReleasePlain : Rt.Release;
 
     /// <summary>Objects of this declared type may be reached by another thread.</summary>

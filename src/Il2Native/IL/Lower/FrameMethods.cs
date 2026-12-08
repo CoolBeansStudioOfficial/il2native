@@ -4,10 +4,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Il2Native.IL.Reach;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -21,7 +21,7 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     Blob? _frameMethodsTable, _throwSitesTable;
-    WasmGlobal? _throwSiteGlobal;
+    LowGlobal? _throwSiteGlobal;
     readonly List<MethodDesc> _throwSites = [];
     readonly Dictionary<MethodDesc, int> _throwSiteNotes = new();
     /// <summary>The generic type definitions whose methods are frames' methods: their records are made on the definition itself.</summary>
@@ -34,11 +34,11 @@ public sealed partial class IlCompiler
     /// <summary>(the entries are of the member records, which are made once the types' records are: TypeInfo.Meta's table, MemberRecords.cs)</summary>
     Blob WithRecords(Blob table) { _ = TypeTable("meta"); return table; }
     /// <summary>The note of the last throw in a hidden method (1-based, 0 none); a thread's own (a global is the instance's).</summary>
-    internal WasmGlobal ThrowSiteGlobal
+    internal LowGlobal ThrowSiteGlobal
     {
         get
         {
-            if (_throwSiteGlobal == null) { WasmModule.SerialOnly("a global"); _throwSiteGlobal = new WasmGlobal("__throw_site", ValType.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
+            if (_throwSiteGlobal == null) { LowModule.SerialOnly("a global"); _throwSiteGlobal = new LowGlobal("__throw_site", VK.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
             return _throwSiteGlobal;
         }
     }
@@ -49,7 +49,7 @@ public sealed partial class IlCompiler
         if (!Ir.Constants.Frames || m.GetTypicalMethodDefinition() is not EcmaMethod em) return 0;
         var def = (MethodDesc)em;
         if (_throwSiteNotes.TryGetValue(def, out int note)) return note;
-        WasmModule.SerialOnly("a throw site's note"); // numbered in lowering order (f547)
+        LowModule.SerialOnly("a throw site's note"); // numbered in lowering order (f547)
         bool hidden = HasHidden(em);
         for (var t = (MetadataType?)em.OwningType; t != null; t = t.ContainingType)
         {

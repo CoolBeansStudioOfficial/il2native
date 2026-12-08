@@ -1,7 +1,7 @@
 #nullable enable
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -20,10 +20,10 @@ namespace Il2Native.IL.Lower;
 // threads at once) goes on without waiting, as .NET does (RuntimeFns2.EmitCctorSupport's protocol, rt.cctor_enter).
 public sealed partial class IlCompiler
 {
-    WasmFunction? _cctorFailed, _cctorCheck;
+    LowFunction? _cctorFailed, _cctorCheck;
 
     /// <summary>The type's static constructor runs before this access, once.</summary>
-    internal void CctorCheck(Emitter e, TypeDesc t)
+    internal void CctorCheck(LowBuilder e, TypeDesc t)
     {
         if (t.GetStaticConstructor() is not { } cctor) return;
         _cctorTypes.Add(t);
@@ -31,16 +31,16 @@ public sealed partial class IlCompiler
         if (Preinit(t) != null) { PreinitCountTrigger(e, t); return; }
         if (!_init.TryGetValue(t, out var f))
         {
-            f = Module.AddFunction("static init " + t, new FuncType([], []));
+            f = Module.AddFunction("static init " + t, new LowSig([], []));
             _init[t] = f;
-            EmitInit(new Emitter(f), t, cctor);
+            EmitInit(new LowBuilder(f), t, cctor);
         }
-        e.I32Addr(InitFlag(t)); e.Load(WOp.I32Load); e.I32(-1); e.Op(WOp.I32Ne); e.If(); e.Call(f); e.End();
+        e.I32Addr(InitFlag(t)); e.Load(LOp.I32Load); e.I32(-1); e.Op(LOp.I32Ne); e.If(); e.Call(f); e.End();
     }
 
     /// <summary>A call that triggers the initializer of a type without beforefieldinit: a static method, a constructor,
     /// a value type's instance method (ECMA-335 II.10.5.3.1).</summary>
-    internal void CctorCheckForCall(Emitter e, MethodDesc m)
+    internal void CctorCheckForCall(LowBuilder e, MethodDesc m)
     {
         if (m.IsStaticConstructor) return;
         if (!(m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType)) return;
@@ -56,78 +56,78 @@ public sealed partial class IlCompiler
         return def.GetNamespace().Length > 0 ? def.GetNamespace() + "." + def.GetName() : def.GetName();
     }
 
-    void EmitInit(Emitter e, TypeDesc t, MethodDesc cctor)
+    void EmitInit(LowBuilder e, TypeDesc t, MethodDesc cctor)
     {
         var flag = InitFlag(t);
         var saved = NamedStatic("tie:" + t, 4, 4);
         if (_cctorFailed == null)
         {
             // (flag, saved, name, inner exception: owned): wraps it, keeps the wrapper for later accesses, throws it
-            _cctorFailed = Module.AddFunction("rt.cctor_failed", new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []));
-            var f = new Emitter(_cctorFailed);
+            _cctorFailed = Module.AddFunction("rt.cctor_failed", new LowSig([VK.I32, VK.I32, VK.I32, VK.I32], []));
+            var f = new LowBuilder(_cctorFailed);
             // (a core library without the wrapper, the tests' stub: the inner exception itself)
             if (TryCoreMethod("Il2Native.Runtime", "ThrowHelpers", "TypeInitFailed") is { } wrap)
             {
                 f.Get(1); f.Get(2); f.Get(3);
                 f.Call(FunctionFor(wrap));
-                f.Store(WOp.I32Store);
+                f.Store(LOp.I32Store);
                 f.Get(3); f.Call(Rt.Release);
             }
-            else { f.Get(1); f.Get(3); f.Store(WOp.I32Store); }
+            else { f.Get(1); f.Get(3); f.Store(LOp.I32Store); }
             // (threads: atomic, and the threads that wait for the initializer woken, Threads.cs)
-            f.Get(0); f.I32(-2); f.Store(ThreadBuild ? WOp.I32AtomicStore : WOp.I32Store);
-            if (ThreadBuild) { f.Get(0); f.I32(-1); f.Load(WOp.MemoryAtomicNotify); f.Op(WOp.Drop); }
-            f.Get(1); f.Load(WOp.I32Load); f.Call(Rt.Retain);
+            f.Get(0); f.I32(-2); f.Store(ThreadBuild ? LOp.I32AtomicStore : LOp.I32Store);
+            if (ThreadBuild) { f.Get(0); f.I32(-1); f.Load(LOp.MemoryAtomicNotify); f.Drop(); }
+            f.Get(1); f.Load(LOp.I32Load); f.Call(Rt.Retain);
             EmitThrow(f);
             // (flag, saved): the type's initializer failed before: its exception again
-            _cctorCheck = Module.AddFunction("rt.cctor_check", new FuncType([ValType.I32, ValType.I32], []));
-            var c = new Emitter(_cctorCheck);
-            c.Get(0); c.Load(WOp.I32Load); c.I32(-2); c.Op(WOp.I32Eq);
-            c.If(); c.Get(1); c.Load(WOp.I32Load); c.Call(Rt.Retain); EmitThrow(c); c.End();
+            _cctorCheck = Module.AddFunction("rt.cctor_check", new LowSig([VK.I32, VK.I32], []));
+            var c = new LowBuilder(_cctorCheck);
+            c.Get(0); c.Load(LOp.I32Load); c.I32(-2); c.Op(LOp.I32Eq);
+            c.If(); c.Get(1); c.Load(LOp.I32Load); c.Call(Rt.Retain); EmitThrow(c); c.End();
         }
         if (ThreadBuild)
         {
             // (threads: rt.cctor_enter says 1 run it, 0 done or this thread's own or a cycle, 2 failed before)
-            int r = e.AddLocal(ValType.I32);
-            e.I32Addr(flag); e.Call(CctorEnterFn); e.Tee(r); e.I32(2); e.Op(WOp.I32Eq);
+            int r = e.AddLocal(VK.I32);
+            e.I32Addr(flag); e.Call(CctorEnterFn); e.Tee(r); e.I32(2); e.Op(LOp.I32Eq);
             e.If(); e.I32Addr(flag); e.I32Addr(saved); e.Call(_cctorCheck!); e.End();
-            e.Get(r); e.I32(1); e.Op(WOp.I32Eq);
+            e.Get(r); e.I32(1); e.Op(LOp.I32Eq);
             e.If();
         }
         else
         {
-            e.I32Addr(flag); e.Load(WOp.I32Load); e.Op(WOp.I32Eqz);
+            e.I32Addr(flag); e.Load(LOp.I32Load); e.Op(LOp.I32Eqz);
             e.If();
-            e.I32Addr(flag); e.I32(-1); e.Store(WOp.I32Store);
+            e.I32Addr(flag); e.I32(-1); e.Store(LOp.I32Store);
         }
         // (a boundary for the first pass: what the initializer throws is the runtime's to wrap, Filters.cs)
-        int rec = e.AddLocal(ValType.I32);
+        int rec = e.AddLocal(VK.I32);
         e.I32(0); e.I32(0); e.Call(EhPush); e.Set(rec);
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Call(FunctionFor(cctor));
         e.End();
         e.Get(rec); e.Call(EhPop);
         if (ThreadBuild) { e.I32Addr(flag); e.Call(CctorExitFn); }
-        e.Op(WOp.Return);
+        e.Return();
         e.End();
         // (the inner exception on the stack, owned: wrapped and thrown)
-        int inner = e.AddLocal(ValType.I32);
+        int inner = e.AddLocal(VK.I32);
         e.Set(inner);
         e.Get(rec); e.Call(EhPop);
         e.I32Addr(flag); e.I32Addr(saved); e.I32Addr(StringLiteral(InitName(t))); e.Get(inner);
         e.Call(_cctorFailed);
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         if (!ThreadBuild) { e.Else(); e.I32Addr(flag); e.I32Addr(saved); e.Call(_cctorCheck!); }
         e.End();
     }
 
     /// <summary>Throws the exception object on the stack (it holds the count the exception in flight keeps).</summary>
-    internal void EmitThrow(Emitter e)
+    internal void EmitThrow(LowBuilder e)
     {
         // (the first pass of the throw: Filters.cs)
-        int x = e.AddLocal(ValType.I32);
+        int x = e.AddLocal(VK.I32);
         e.Tee(x); e.Call(ThrowHook);
-        e.Get(x); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.Get(x); e.Throw(ExceptionTag);
     }
 }

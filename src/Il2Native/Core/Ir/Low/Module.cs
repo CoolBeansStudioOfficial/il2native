@@ -1,0 +1,283 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Il2Native.IL.Ir;
+
+/// <summary>A value whose address is fixed only when the program's data is laid out (statics, literals, tables): a
+/// low constant's symbol (Node.X), the address plus Node.I.</summary>
+public interface IAddress { int Address { get; } bool Immortal => false; }
+
+/// <summary>An address known now.</summary>
+public sealed class FixedAddress(int a) : IAddress { public int Address { get; } = a; }
+
+/// <summary>A type id as a low constant's symbol: the compiler numbers the types the program needs only at the end
+/// (IlCompiler's type ids), and a back end writes that number (<see cref="LowModule.TypeIdMap"/>).</summary>
+public sealed class TypeIdRef
+{
+    public readonly int Id;
+    TypeIdRef(int id) { Id = id; }
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, TypeIdRef> s_all = new();
+    public static TypeIdRef Of(int id) => s_all.GetOrAdd(id, i => new TypeIdRef(i));
+    public override string ToString() => "type#" + Id;
+}
+
+/// <summary>A low function's signature: the low kinds of its parameters and results.</summary>
+public sealed class LowSig : IEquatable<LowSig>
+{
+    public readonly VK[] Params;
+    public readonly VK[] Results;
+    public LowSig(VK[] p, VK[] r)
+    {
+        foreach (var k in p) if (k is VK.Void || !LOps.IsLowKind(k)) throw new ArgumentException("a parameter of kind " + k);
+        foreach (var k in r) if (k is VK.Void || !LOps.IsLowKind(k)) throw new ArgumentException("a result of kind " + k);
+        Params = p; Results = r;
+    }
+    public VK Result => Results.Length == 0 ? VK.Void : Results[0];
+    public bool Equals(LowSig? o) => o is not null && Params.AsSpan().SequenceEqual(o.Params) && Results.AsSpan().SequenceEqual(o.Results);
+    public override bool Equals(object? obj) => Equals(obj as LowSig);
+    public override int GetHashCode()
+    {
+        var h = new HashCode();
+        foreach (var p in Params) h.Add(p);
+        h.Add(-1);
+        foreach (var r in Results) h.Add(r);
+        return h.ToHashCode();
+    }
+    public override string ToString() => "(" + string.Join(" ", Params.Select(LowText.KindName)) + ") -> (" + string.Join(" ", Results.Select(LowText.KindName)) + ")";
+}
+
+/// <summary>A function of the low stage: a body of low operations, or an import the host provides. Its facts are the
+/// middle end's, for the middle end's own passes and for a back end's names and traces; none is a target's.</summary>
+public sealed class LowFunction
+{
+    public string Name;
+    public LowSig Sig;
+    /// <summary>The body (Stage.Low); null for an import and before the function is lowered.</summary>
+    public Body? Body;
+    public string? ImportModule, ImportName;
+    public List<string> Exports = [];
+    /// <summary>Creation order, for reproducible tie-breaking.</summary>
+    public int Order;
+    /// <summary>In the module's function table (a delegate's, a virtual slot's or a function pointer's target): its index there.</summary>
+    public bool InTable; public int TableIndex = -1;
+    /// <summary>In the table because data refers to it (reflection thunks, attribute factories): always live.</summary>
+    public bool TableRoot;
+    /// <summary>Allocates an object as Rt.AllocObject does (size, type id): the copy of it for one kind of type.</summary>
+    public bool IsObjectAlloc;
+    public bool IsImport => ImportName != null;
+    /// <summary>If set, every call to this function is a call to the target (pure forwarders).</summary>
+    public LowFunction? ForwardTo;
+    /// <summary>The frame as .NET's StackTrace prints it; null for compiler-internal functions (hidden from traces).</summary>
+    public string? FrameName;
+    /// <summary>Shared generic code: the generic definition this function is an instantiation of (null: not generic).</summary>
+    public string? Family;
+    /// <summary>Every type argument of the instantiation is a reference type.</summary>
+    public bool RefFamily;
+    /// <summary>Compiled from the program's own code (named in the name section; the library's frames are named apart).</summary>
+    public bool ProgramCode;
+    /// <summary>A body shared by methods whose frame names differ: no frame of its own, its place shown in the frame of the
+    /// stub that called it.</summary>
+    public bool LendsLines;
+    /// <summary>The variables in the function's frame on the shadow stack (offset from the frame's base, size), for the
+    /// promotion of frame slots to values; null: no frame, or one that pass must leave alone.</summary>
+    public List<(int off, int size)>? FrameSlots;
+    public bool NoFramePromotion;
+    /// <summary>Marked AggressiveInlining.</summary>
+    public bool InlineHint;
+    /// <summary>Marked NoInlining: it stays a call, also into its only caller.</summary>
+    public bool NoInline;
+    /// <summary>The statics' slots (of references) that nothing this function runs can store, each with its type's
+    /// initialization flag (null: the type has no initializer).</summary>
+    public Dictionary<object, object?>? StableStatics;
+    /// <summary>The fields this function's own code stores: a set of FieldHoist (0: not known, 1: none).</summary>
+    public int FieldStoreSet;
+    /// <summary>Code went into this function whose place among its loops is not known.</summary>
+    public bool NoFieldHoist;
+    /// <summary>A back end's own index for the function (its place in the output), -1 before one is given.</summary>
+    public int Index = -1;
+    /// <summary>The builder of the body while it is open (LowBuilder.Finish closes it).</summary>
+    public LowBuilder? Builder;
+    public LowFunction(string name, LowSig sig) { Name = name; Sig = sig; }
+    public override string ToString() => Name;
+}
+
+/// <summary>A global variable of the low stage (the stack pointer, a flag, a thread's slot).</summary>
+public sealed class LowGlobal
+{
+    public string Name; public VK Kind; public bool Mutable; public long Init; public int Index = -1;
+    public string? Export;
+    public LowGlobal(string name, VK kind, bool mutable, long init) { Name = name; Kind = kind; Mutable = mutable; Init = init; }
+    public override string ToString() => Name;
+}
+
+/// <summary>A kind of exception the low stage throws and catches, with the values it carries (the runtime's: the
+/// exception object's address).</summary>
+public sealed class LowTag
+{
+    public LowSig Sig; public int Index = -1; public string Name;
+    /// <summary>The kind's export name, or null.</summary>
+    public string? Export;
+    public LowTag(string name, LowSig sig) { Name = name; Sig = sig; }
+    public override string ToString() => Name;
+}
+
+/// <summary>Bytes the memory starts with at an address, or a passive segment that MemoryInit copies in on demand.</summary>
+public sealed class LowData
+{
+    public List<byte> Bytes = [];
+    /// <summary>Where the bytes go when the program starts; -1 for a passive segment.</summary>
+    public int Address = -1;
+    public int Index;
+}
+
+/// <summary>A named section of metadata the output carries (the frames' names, a version, a plugin's data).</summary>
+public sealed class LowSection(string name, byte[] data)
+{
+    public string Name { get; } = name;
+    public byte[] Data { get; } = data;
+}
+
+/// <summary>The low stage's module: every function, global, exception kind, data and section of the program, and the
+/// facts of the whole program its passes read. It is what the middle end hands a back end (SPEC 2), and the only thing
+/// a back end reads.</summary>
+public sealed class LowModule
+{
+    public readonly List<LowFunction> Functions = [];
+    public readonly List<LowGlobal> Globals = [];
+    public readonly List<LowTag> Tags = [];
+    public readonly List<LowData> Data = [];
+    public readonly List<LowSection> Sections = [];
+    /// <summary>The function table: the targets of indirect calls, by index.</summary>
+    public readonly List<LowFunction> Table = [];
+    /// <summary>The linear memory: imported from MemoryModule.MemoryName, in pages of 64 KiB, shared between threads.</summary>
+    public string MemoryModule = "env", MemoryName = "memory";
+    public int MemoryMinPages = 256, MemoryMaxPages = 16384;
+    public bool MemoryShared = true;
+    /// <summary>When set, the function table is exported under this name and has no greatest size.</summary>
+    public string? TableExport;
+    /// <summary>The program can start threads.</summary>
+    public bool UsesThreads = true;
+    /// <summary>False: no count fast paths (a checked build's counts check every object).</summary>
+    public bool CountFastPaths = true;
+    /// <summary>The bytes a pointer takes on the target (layouts are computed for it).</summary>
+    public int PointerSize = 4;
+
+    /// <summary>The source positions low nodes name (Node.Pos): a method's file, line and column, by index.</summary>
+    public readonly List<(string file, int line, int column)> Positions = [];
+    /// <summary>Inlined calls (Node.Scope): the scope around, the function inlined (a holder with its frame name) and
+    /// the call's position. Entry 0 is none.</summary>
+    public readonly List<(int parent, LowFunction fn, int pos)> InlineScopes = [default];
+    readonly Dictionary<(int, object, int), int> _inlineScopeIds = [];
+    readonly Dictionary<(string, bool), LowFunction> _scopeHolders = [];
+    static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1";
+
+    /// <summary>A scope for code of <paramref name="fn"/> inlined at <paramref name="pos"/> inside <paramref name="parent"/>.
+    /// The exact instances of one generic definition share a holder by frame name, so their bodies stay alike for shared code
+    /// (IL2NATIVE_NO_SHARE_INSTANCES=1: a scope per function).</summary>
+    public int InlineScope(int parent, LowFunction fn, int pos)
+    {
+        SerialOnly("an inline scope");
+        object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
+        if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
+        if (!s_scopePerFunction)
+        {
+            var hk = ((string, bool))key;
+            if (!_scopeHolders.TryGetValue(hk, out var holder))
+                _scopeHolders[hk] = holder = new LowFunction("inline frame " + hk.Item1, new LowSig([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
+            fn = holder;
+        }
+        InlineScopes.Add((parent, fn, pos));
+        return _inlineScopeIds[(parent, key, pos)] = InlineScopes.Count - 1;
+    }
+
+    /// <summary>The module's number for each internal type id.</summary>
+    public Func<int, int>? TypeIdMap;
+    /// <summary>Whether a trace shows the line of a source position (the program's own files). Null: every one.</summary>
+    public Func<int, bool>? PosShown;
+    public LowGlobal? StackPointer;
+    public LowGlobal? StackLo;
+    /// <summary>The release function, and for a type's id the destruction of its objects when that only frees them.</summary>
+    public LowFunction? ReleaseFn;
+    public Func<int, LowFunction?>? LeafDestroy;
+    public Func<int, LowFunction?>? FlatDestroy;
+    public LowFunction? FreeFn, FreeFixedFn;
+    /// <summary>Shared generic code's canonical forms (the constant-sharing pass).</summary>
+    public Func<bool, LowFunction>? Canon;
+    /// <summary>Called with the functions once the middle end's module passes are done.</summary>
+    public Action<IEnumerable<LowFunction>>? AfterOptimize;
+    /// <summary>Check every body with the verifier between the passes (a checked build, IL2NATIVE_VALIDATE=1).</summary>
+    public bool ValidateAlways;
+    public readonly List<string> ValidationProblems = [];
+
+    /// <summary>Lowering's parallel waves: set on a thread that lowers a method of a wave. The module is the driver's:
+    /// a wave thread's table slots go to the method's log, and any other addition throws, so that the method is lowered
+    /// again serially in its place.</summary>
+    [ThreadStatic] public static IWaveRoute? Wave;
+
+    public interface IWaveRoute
+    {
+        int TableSlot(LowFunction f);
+    }
+
+    /// <summary>On a wave thread: a request lowering cannot buffer.</summary>
+    public static void SerialOnly(string what)
+    {
+        if (Wave != null) throw new WaveSerialOnlyException(what);
+    }
+
+    public LowFunction AddFunction(string name, LowSig sig)
+    {
+        SerialOnly("a function: " + name);
+        var f = new LowFunction(name, sig) { Order = Functions.Count };
+        Functions.Add(f);
+        return f;
+    }
+
+    public LowFunction AddImport(string module, string name, string debugName, LowSig sig)
+    {
+        var f = AddFunction(debugName, sig);
+        f.ImportModule = module; f.ImportName = name;
+        return f;
+    }
+
+    public int TableSlot(LowFunction f)
+    {
+        if (Wave is { } w && !f.InTable) return w.TableSlot(f);
+        if (!f.InTable) { f.InTable = true; f.TableIndex = Table.Count; Table.Add(f); }
+        return f.TableIndex;
+    }
+
+    /// <summary>Every body still open finished (LowBuilder.Finish): what lowering built is complete.</summary>
+    public void FinishBodies()
+    {
+        foreach (var f in Functions) f.Builder?.Finish();
+    }
+
+    /// <summary>Checks every body against the low stage's rules (Low/Verifier.cs); the problems are the build's errors.</summary>
+    public void Verify(string when)
+    {
+        int n = 0;
+        foreach (var f in Functions)
+        {
+            if (f.IsImport || f.ForwardTo != null || f.Body == null) continue;
+            if (LowVerifier.Check(f, this) is { } problem && n++ < 60) ValidationProblems.Add($"invalid low code ({when}): {problem}");
+        }
+    }
+
+    public static string EscapeLoneSurrogates(string s)
+    {
+        System.Text.StringBuilder? b = null;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            bool lone = char.IsHighSurrogate(c) ? !(i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) : char.IsLowSurrogate(c) && !(i > 0 && char.IsHighSurrogate(s[i - 1]));
+            if (lone) { b ??= new System.Text.StringBuilder(s, 0, i, s.Length + 8); b.Append("\\u").Append(((int)c).ToString("x4")); }
+            else b?.Append(c);
+        }
+        return b?.ToString() ?? s;
+    }
+}
+
+public sealed class WaveSerialOnlyException(string what) : Exception("serial only in a lowering wave: " + what);

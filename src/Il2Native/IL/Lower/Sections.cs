@@ -4,8 +4,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using Il2Native.Wasm;
 using Internal.TypeSystem.Ecma;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 

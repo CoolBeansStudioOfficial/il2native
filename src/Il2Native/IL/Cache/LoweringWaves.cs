@@ -1,7 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using Il2Native.Wasm;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Cache;
 
@@ -39,7 +40,7 @@ internal static class LoweringWaves
     /// Serial (the executor is serial, or the wave is shorter than <paramref name="parallelFrom"/>): each method with its
     /// real symbols, in order: today's loop. Measuring modes that read callee names at emission (IL2NATIVE_COUNT_RC,
     /// IL2NATIVE_STATS) must pass a serial executor.</summary>
-    public static Result Run<T>(IReadOnlyList<T> wave, Func<T, ISymbols> symbolsFor, Func<T, ISymbols, WasmFunction> lowerOne,
+    public static Result Run<T>(IReadOnlyList<T> wave, Func<T, ISymbols> symbolsFor, Func<T, ISymbols, LowFunction> lowerOne,
         IImportExecutor executor, Stats stats, Guard? guard = null, int parallelFrom = 2)
     {
         stats.Waves++;
@@ -55,7 +56,7 @@ internal static class LoweringWaves
         var syms = new ISymbols[wave.Count];
         for (int i = 0; i < syms.Length; i++) syms[i] = symbolsFor(wave[i]);
         var logs = new SymbolLog[wave.Count];
-        var fns = new WasmFunction[wave.Count];
+        var fns = new LowFunction[wave.Count];
         var index = new int[wave.Count];
         for (int i = 0; i < index.Length; i++) index[i] = i;
         executor.Run(index, i =>

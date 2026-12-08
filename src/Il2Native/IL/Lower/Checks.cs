@@ -1,6 +1,5 @@
+using Il2Native.IL.Ir;
 #nullable enable
-using Il2Native.Wasm;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -28,19 +27,19 @@ public sealed partial class IlCompiler
     /// object's count word is the poison), as a retain or release of it would. Without it such a read sees the poison bytes, or in the shipped build the
     /// old contents, silently.</summary>
     internal static readonly bool s_checkLive = System.Environment.GetEnvironmentVariable("IL2NATIVE_CHECK_LIVE") == "1";
-    WasmFunction? _checkLive;
+    LowFunction? _checkLive;
     internal bool CheckLiveOn => _checked && s_checkLive;
-    internal WasmFunction CheckLive
+    internal LowFunction CheckLive
     {
         get
         {
             if (_checkLive != null) return _checkLive;
-            var f = Module.AddFunction("rt.check_live", new FuncType([ValType.I32], [ValType.I32]));
-            var e = new Emitter(f);
+            var f = Module.AddFunction("rt.check_live", new LowSig([VK.I32], [VK.I32]));
+            var e = new LowBuilder(f);
             e.Get(0);
             e.If();
-            e.Get(0); e.Load(WOp.I32Load); e.I32(PoisonedCount); e.Op(WOp.I32Eq);
-            e.If(); e.Op(WOp.Unreachable); e.End();
+            e.Get(0); e.Load(LOp.I32Load); e.I32(PoisonedCount); e.Op(LOp.I32Eq);
+            e.If(); e.Unreachable(); e.End();
             e.End();
             e.Get(0);
             return _checkLive = f;
@@ -48,15 +47,15 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>At the start of rt.retain (release false) or rt.release: the checked build's trap.</summary>
-    internal void CheckedCount(Emitter e, bool release)
+    internal void CheckedCount(LowBuilder e, bool release)
     {
         if (!_checked) return;
-        int t = e.AddLocal(ValType.I32);
+        int t = e.AddLocal(VK.I32);
         e.Get(0);
         e.If();
-        e.Get(0); e.Load(WOp.I32Load); e.Tee(t); e.I32(PoisonedCount); e.Op(WOp.I32Eq);
-        if (release) { e.Get(t); e.Op(WOp.I32Eqz); e.Op(WOp.I32Or); }
-        e.If(); e.Op(WOp.Unreachable); e.End();
+        e.Get(0); e.Load(LOp.I32Load); e.Tee(t); e.I32(PoisonedCount); e.Op(LOp.I32Eq);
+        if (release) { e.Get(t); e.Op(LOp.I32Eqz); e.Op(LOp.I32Or); }
+        e.If(); e.Unreachable(); e.End();
         e.End();
     }
 }

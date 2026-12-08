@@ -3,10 +3,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 using TF = Internal.TypeSystem.TypeFlags;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 

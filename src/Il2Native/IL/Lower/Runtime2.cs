@@ -6,10 +6,8 @@ using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -35,32 +33,32 @@ public sealed partial class IlCompiler
 
     internal Blob DataBlob(byte[] bytes, int align, List<(int, IAddress)>? relocs = null)
     {
-        WasmModule.SerialOnly("a data blob");
+        LowModule.SerialOnly("a data blob");
         var b = new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [], Why = s_reachFile ? GeneratedBy() : null };
         _blobs.Add(b);
         return b;
     }
 
-    WasmFunction? _trace;
+    LowFunction? _trace;
     /// <summary>IL2NATIVE_IL_TRACE's import (a debugging aid): il2native_trace.enter(a, b, c).</summary>
-    internal WasmFunction TraceImport => _trace ??= Module.AddImport("il2native_trace", "enter", "trace", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+    internal LowFunction TraceImport => _trace ??= Module.AddImport("il2native_trace", "enter", "trace", new LowSig([VK.I32, VK.I32, VK.I32], []));
 
     static readonly int? s_watch = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH"), out int w) ? w : null;
     static readonly int s_watchAt = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH_AT"), out int wa) ? wa : -1;
-    WasmGlobal? _watchCount;
+    LowGlobal? _watchCount;
 
     /// <summary>IL2NATIVE_IL_WATCH=address (a debugging aid): each event on the object at that address logged through
     /// the trace import as (kind, its count word, the event's number); kind 1 retain, 2 release, 3 allocated, 4 freed.
     /// IL2NATIVE_IL_WATCH_AT=n traps at event n (its stack shows who).</summary>
-    internal void WatchEvent(Emitter e, int kind, int addrLocal = 0)
+    internal void WatchEvent(LowBuilder e, int kind, int addrLocal = 0)
     {
         if (s_watch is not int watch) return;
-        if (_watchCount == null) { WasmModule.SerialOnly("a global"); _watchCount = new WasmGlobal("il2native.watch", ValType.I32, true, 0); Module.Globals.Add(_watchCount); }
-        e.Get(addrLocal); e.I32(watch); e.Op(WOp.I32Eq);
+        if (_watchCount == null) { LowModule.SerialOnly("a global"); _watchCount = new LowGlobal("il2native.watch", VK.I32, true, 0); Module.Globals.Add(_watchCount); }
+        e.Get(addrLocal); e.I32(watch); e.Op(LOp.I32Eq);
         e.If();
-        e.GGet(_watchCount); e.I32(1); e.Op(WOp.I32Add); e.GSet(_watchCount);
-        e.I32(kind * 1000); e.Get(addrLocal); e.Load(WOp.I32Load, 4); e.I32(65536); e.Op(WOp.I32Mul); e.Get(addrLocal); e.Load(WOp.I32Load); e.Op(WOp.I32Add); e.Op(WOp.I32Add); e.GGet(_watchCount); e.I32(0); e.Call(TraceImport);
-        e.GGet(_watchCount); e.I32(s_watchAt); e.Op(WOp.I32Eq); e.If(); e.Op(WOp.Unreachable); e.End();
+        e.GGet(_watchCount); e.I32(1); e.Op(LOp.I32Add); e.GSet(_watchCount);
+        e.I32(kind * 1000); e.Get(addrLocal); e.Load(LOp.I32Load, 4); e.I32(65536); e.Op(LOp.I32Mul); e.Get(addrLocal); e.Load(LOp.I32Load); e.Op(LOp.I32Add); e.Op(LOp.I32Add); e.GGet(_watchCount); e.I32(0); e.Call(TraceImport);
+        e.GGet(_watchCount); e.I32(s_watchAt); e.Op(LOp.I32Eq); e.If(); e.Unreachable(); e.End();
         e.End();
     }
 
@@ -140,7 +138,7 @@ public sealed partial class IlCompiler
         return null;
     }
 
-    WasmFunction? NativeFunction(MethodDesc m, EcmaMethod em)
+    LowFunction? NativeFunction(MethodDesc m, EcmaMethod em)
     {
         if (em.IsPInvoke)
         {
@@ -169,17 +167,17 @@ public sealed partial class IlCompiler
         ? gp.AssociatedTypeOrMethod switch { TypeDesc owner => owner, MethodDesc m => m.OwningType, _ => null }
         : null;
 
-    WasmFunction Thrower(MethodDesc m, string ns, string type, string message)
+    LowFunction Thrower(MethodDesc m, string ns, string type, string message)
     {
         var f = Module.AddFunction(m.ToString(), Sig(m));
         var t = (MetadataType)_ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type));
         var ctor = t.GetMethods().First(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString);
         Constructed(t);
-        var e = new Emitter(f);
-        int ex = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int ex = e.AddLocal(VK.I32);
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(ex);
         e.Get(ex); e.I32Addr(StringLiteral(message)); e.Call(FunctionFor(ctor));
-        e.Get(ex); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.Get(ex); e.Throw(ExceptionTag);
         return f;
     }
 
@@ -208,7 +206,7 @@ public sealed partial class IlCompiler
     public static bool IsUpstreamIntrinsic(MethodDesc m) => m.OwningType is MetadataType ot
         && s_upstreamIntrinsics.Contains((ot.GetNamespace().Length > 0 ? ot.GetNamespace() + "." : "") + ot.GetName() + "." + m.GetName());
 
-    internal bool TryUpstreamIntrinsic(Emitter e, MethodDesc m, Node n, FunctionLowering fl)
+    internal bool TryUpstreamIntrinsic(LowBuilder e, MethodDesc m, Node n, FunctionLowering fl)
     {
         if (m.OwningType is not MetadataType ot || ot.Module != _ctx.SystemModule) return false;
         if (TryActivation(e, m, n, fl)) return true;
@@ -232,40 +230,40 @@ public sealed partial class IlCompiler
                 // (As<T>(object): the reference as T, a count of its own unless the plan borrows it, 2.1's forwarding)
                 if (n.Kind == VK.Ref && fl.LoadRetains(n)) e.Call(Rt.Retain);
                 break;
-            case "System.Runtime.CompilerServices.Unsafe.AreSame": fl.PushArgs(n); e.Op(WOp.I32Eq); break;
-            case "System.Runtime.CompilerServices.Unsafe.IsAddressGreaterThan": fl.PushArgs(n); e.Op(WOp.I32GtU); break;
-            case "System.Runtime.CompilerServices.Unsafe.IsAddressLessThan": fl.PushArgs(n); e.Op(WOp.I32LtU); break;
-            case "System.Runtime.CompilerServices.Unsafe.AddByteOffset": fl.PushArgs(n); e.Op(WOp.I32Add); break;
-            case "System.Runtime.CompilerServices.Unsafe.SubtractByteOffset": fl.PushArgs(n); e.Op(WOp.I32Sub); break;
+            case "System.Runtime.CompilerServices.Unsafe.AreSame": fl.PushArgs(n); e.Op(LOp.I32Eq); break;
+            case "System.Runtime.CompilerServices.Unsafe.IsAddressGreaterThan": fl.PushArgs(n); e.Op(LOp.I32GtU); break;
+            case "System.Runtime.CompilerServices.Unsafe.IsAddressLessThan": fl.PushArgs(n); e.Op(LOp.I32LtU); break;
+            case "System.Runtime.CompilerServices.Unsafe.AddByteOffset": fl.PushArgs(n); e.Op(LOp.I32Add); break;
+            case "System.Runtime.CompilerServices.Unsafe.SubtractByteOffset": fl.PushArgs(n); e.Op(LOp.I32Sub); break;
             case "System.Runtime.CompilerServices.Unsafe.ByteOffset":
             {
                 // (origin, target): target - origin
                 fl.PushArgs(n);
-                int t = e.AddLocal(ValType.I32);
-                e.Set(t); e.I32(-1); e.Op(WOp.I32Mul); e.Get(t); e.Op(WOp.I32Add);
+                int t = e.AddLocal(VK.I32);
+                e.Set(t); e.I32(-1); e.Op(LOp.I32Mul); e.Get(t); e.Op(LOp.I32Add);
                 break;
             }
             case "System.Runtime.CompilerServices.Unsafe.Copy":
                 if (Kinds.Counted(T0()!)) throw new NotSupportedException($"Unsafe.Copy of {T0()} (counted)");
-                fl.PushArgs(n); e.I32(SizeOfAny(T0()!)); e.Emit(WOp.MemoryCopy); break;
+                fl.PushArgs(n); e.I32(SizeOfAny(T0()!)); e.Emit(LOp.MemoryCopy); break;
             case "System.Runtime.CompilerServices.Unsafe.CopyBlock":
             case "System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned":
-                fl.PushArgs(n); e.Emit(WOp.MemoryCopy); break;
+                fl.PushArgs(n); e.Emit(LOp.MemoryCopy); break;
             case "System.Runtime.CompilerServices.Unsafe.InitBlock":
             case "System.Runtime.CompilerServices.Unsafe.InitBlockUnaligned":
-                fl.PushArgs(n); e.Emit(WOp.MemoryFill); break;
-            case "System.Runtime.CompilerServices.Unsafe.SkipInit": fl.PushArgs(n); e.Op(WOp.Drop); break;
-            case "System.Runtime.CompilerServices.Unsafe.Unbox": fl.PushArgs(n); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); break;
+                fl.PushArgs(n); e.Emit(LOp.MemoryFill); break;
+            case "System.Runtime.CompilerServices.Unsafe.SkipInit": fl.PushArgs(n); e.Drop(); break;
+            case "System.Runtime.CompilerServices.Unsafe.Unbox": fl.PushArgs(n); e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); break;
             case "System.Runtime.CompilerServices.Unsafe.SizeOf": e.I32(SizeOfAny(T0()!)); break;
             case "System.SpanHelpers.memmove": case "System.SpanHelpers.Memmove":
                 if (m.HasInstantiation) return false;
-                fl.PushArgs(n); e.Emit(WOp.MemoryCopy); break;
-            case "System.SpanHelpers.memset": fl.PushArgs(n); e.Emit(WOp.MemoryFill); break;
+                fl.PushArgs(n); e.Emit(LOp.MemoryCopy); break;
+            case "System.SpanHelpers.memset": fl.PushArgs(n); e.Emit(LOp.MemoryFill); break;
             case "System.SpanHelpers.ClearWithoutReferences":
             {
                 fl.PushArgs(n);
-                int len = e.AddLocal(ValType.I32);
-                e.Set(len); e.I32(0); e.Get(len); e.Emit(WOp.MemoryFill);
+                int len = e.AddLocal(VK.I32);
+                e.Set(len); e.I32(0); e.Get(len); e.Emit(LOp.MemoryFill);
                 break;
             }
             // (byte and ushort: upstream's "must expand intrinsic" calls itself; the 8- and 16-bit atomics)
@@ -273,26 +271,26 @@ public sealed partial class IlCompiler
             {
                 // (a null location throws NullReferenceException before the exchange: the location checked, as upstream's)
                 fl.PushArgs(n);
-                int val = e.AddLocal(ValType.I32);
+                int val = e.AddLocal(VK.I32);
                 e.Set(val); e.Call(Rt.NonNull); e.Get(val);
-                e.Emit(m.Signature[1].Category == TypeFlags.Byte ? WOp.I32AtomicRmw8XchgU : WOp.I32AtomicRmw16XchgU, 0, m.Signature[1].Category == TypeFlags.Byte ? 0 : 1);
+                e.Emit(m.Signature[1].Category == TypeFlags.Byte ? LOp.I32AtomicRmw8XchgU : LOp.I32AtomicRmw16XchgU, 0, m.Signature[1].Category == TypeFlags.Byte ? 0 : 1);
                 break;
             }
             case "System.Threading.Interlocked.CompareExchange" when m.Signature[1].Category is TypeFlags.Byte or TypeFlags.UInt16:
             {
                 // (location, value, comparand) -> the instruction's (address, expected, replacement)
                 fl.PushArgs(n);
-                int cmp = e.AddLocal(ValType.I32), val = e.AddLocal(ValType.I32);
+                int cmp = e.AddLocal(VK.I32), val = e.AddLocal(VK.I32);
                 e.Set(cmp); e.Set(val); e.Call(Rt.NonNull); e.Get(cmp); e.Get(val);
-                e.Emit(m.Signature[1].Category == TypeFlags.Byte ? WOp.I32AtomicRmw8CmpxchgU : WOp.I32AtomicRmw16CmpxchgU, 0, m.Signature[1].Category == TypeFlags.Byte ? 0 : 1);
+                e.Emit(m.Signature[1].Category == TypeFlags.Byte ? LOp.I32AtomicRmw8CmpxchgU : LOp.I32AtomicRmw16CmpxchgU, 0, m.Signature[1].Category == TypeFlags.Byte ? 0 : 1);
                 break;
             }
             case "System.Threading.Interlocked.MemoryBarrier":
             case "System.Threading.Volatile.ReadBarrier":
             case "System.Threading.Volatile.WriteBarrier":
-                if (ThreadBuild) e.Emit(WOp.AtomicFence); // (one thread: nothing; threads: Threads.cs)
+                if (ThreadBuild) e.Emit(LOp.AtomicFence); // (one thread: nothing; threads: Threads.cs)
                 break;
-            case "System.Runtime.CompilerServices.RuntimeHelpers.GetRawData": fl.PushArgs(n); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); break;
+            case "System.Runtime.CompilerServices.RuntimeHelpers.GetRawData": fl.PushArgs(n); e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); break;
             case "System.Runtime.CompilerServices.RuntimeHelpers.IsBitwiseEquatable":
                 e.I32(T0() is { } bt && (bt.IsPrimitive || bt.IsEnum || bt.IsPointer) && bt.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0); break;
             case "System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences":
@@ -301,7 +299,7 @@ public sealed partial class IlCompiler
             {
                 // a string or an array
                 fl.PushArgs(n);
-                e.Load(WOp.I32Load, 4); e.Call(HasComponentSizeFn()); break;
+                e.Load(LOp.I32Load, 4); e.Call(HasComponentSizeFn()); break;
             }
             // (Stream: whether the exact type overrides BeginRead or EndRead, BeginWrite or EndWrite, as the CLR answers it: ReadAsync and
             // WriteAsync then go through the overrides, not the Read and Write the base class would run)
@@ -316,7 +314,7 @@ public sealed partial class IlCompiler
             }
             case "System.Object.GetType":
                 fl.PushArgs(n);
-                e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(WOp.I32Load, 4); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
+                e.Call(Rt.NonNull); if (CanonActive) e.Call(ExactTidFn); else e.Load(LOp.I32Load, 4); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
                 break;
             case "System.Double.ConvertToIntegerNative": case "System.Single.ConvertToIntegerNative":
             {
@@ -324,17 +322,17 @@ public sealed partial class IlCompiler
                 bool d = ot.GetName() == "Double";
                 var to = T0()!;
                 bool i64 = Kinds.Of(to) == VK.I64, un = !Kinds.IsSigned(to);
-                e.Op(i64 ? (d ? (un ? WOp.I64TruncSatF64U : WOp.I64TruncSatF64S) : (un ? WOp.I64TruncSatF32U : WOp.I64TruncSatF32S))
-                    : (d ? (un ? WOp.I32TruncSatF64U : WOp.I32TruncSatF64S) : (un ? WOp.I32TruncSatF32U : WOp.I32TruncSatF32S)));
+                e.Op(i64 ? (d ? (un ? LOp.I64TruncSatF64U : LOp.I64TruncSatF64S) : (un ? LOp.I64TruncSatF32U : LOp.I64TruncSatF32S))
+                    : (d ? (un ? LOp.I32TruncSatF64U : LOp.I32TruncSatF64S) : (un ? LOp.I32TruncSatF32U : LOp.I32TruncSatF32S)));
                 int sz = Kinds.SizeOf(to);
                 if (sz < 4)
                 {
                     // clamped to the narrow type's range
-                    int t = e.AddLocal(ValType.I32);
+                    int t = e.AddLocal(VK.I32);
                     int lo = un ? 0 : -(1 << (sz * 8 - 1)), hi = un ? (1 << (sz * 8)) - 1 : (1 << (sz * 8 - 1)) - 1;
                     e.Set(t);
-                    e.Get(t); e.I32(lo); e.Get(t); e.I32(lo); e.Op(WOp.I32GtS); e.Op(WOp.Select); e.Set(t);
-                    e.Get(t); e.I32(hi); e.Get(t); e.I32(hi); e.Op(WOp.I32LtS); e.Op(WOp.Select);
+                    e.Get(t); e.I32(lo); e.Get(t); e.I32(lo); e.Op(LOp.I32GtS); e.Select(); e.Set(t);
+                    e.Get(t); e.I32(hi); e.Get(t); e.I32(hi); e.Op(LOp.I32LtS); e.Select();
                 }
                 break;
             }
@@ -348,19 +346,19 @@ public sealed partial class IlCompiler
                 if (name == "Log2")
                 {
                     // 31 - clz(v | 1) (63 for a 64-bit value)
-                    if (l) { e.I64(1); e.Op(WOp.I64Or); e.Op(WOp.I64Clz); e.Op(WOp.I32WrapI64); e.I32(63); }
-                    else { e.I32(1); e.Op(WOp.I32Or); e.Op(WOp.I32Clz); e.I32(31); }
-                    int t = e.AddLocal(ValType.I32);
-                    e.Set(t); e.Get(t); e.Op(WOp.I32Xor); // (31 - x == 31 ^ x for x in 0..31)
+                    if (l) { e.I64(1); e.Op(LOp.I64Or); e.Op(LOp.I64Clz); e.Op(LOp.I32WrapI64); e.I32(63); }
+                    else { e.I32(1); e.Op(LOp.I32Or); e.Op(LOp.I32Clz); e.I32(31); }
+                    int t = e.AddLocal(VK.I32);
+                    e.Set(t); e.Get(t); e.Op(LOp.I32Xor); // (31 - x == 31 ^ x for x in 0..31)
                     break;
                 }
                 e.Op(name switch
                 {
-                    "LeadingZeroCount" => l ? WOp.I64Clz : WOp.I32Clz,
-                    "TrailingZeroCount" => l ? WOp.I64Ctz : WOp.I32Ctz,
-                    _ => l ? WOp.I64Popcnt : WOp.I32Popcnt,
+                    "LeadingZeroCount" => l ? LOp.I64Clz : LOp.I32Clz,
+                    "TrailingZeroCount" => l ? LOp.I64Ctz : LOp.I32Ctz,
+                    _ => l ? LOp.I64Popcnt : LOp.I32Popcnt,
                 });
-                if (l) e.Op(WOp.I32WrapI64);
+                if (l) e.Op(LOp.I32WrapI64);
                 break;
             }
             case "System.Numerics.BitOperations.RotateLeft":
@@ -368,8 +366,8 @@ public sealed partial class IlCompiler
             {
                 fl.PushArgs(n);
                 bool l = Kinds.Of(m.Signature[0]) == VK.I64;
-                if (l) e.Op(WOp.I64ExtendI32U);
-                e.Op(name == "RotateLeft" ? (l ? WOp.I64Rotl : WOp.I32Rotl) : (l ? WOp.I64Rotr : WOp.I32Rotr));
+                if (l) e.Op(LOp.I64ExtendI32U);
+                e.Op(name == "RotateLeft" ? (l ? LOp.I64Rotl : LOp.I32Rotl) : (l ? LOp.I64Rotr : LOp.I32Rotr));
                 break;
             }
             default: return false;
@@ -417,12 +415,12 @@ public sealed partial class IlCompiler
         ? (t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal) ? 0 : ((DefType)t).InstanceFieldSize.AsInt)
         : Kinds.SizeOf(t);
 
-    WasmFunction? _hasComponentSize;
-    WasmFunction HasComponentSizeFn() => _hasComponentSize ??= Module.AddFunction("rt.has_component_size", new FuncType([ValType.I32], [ValType.I32]));
+    LowFunction? _hasComponentSize;
+    LowFunction HasComponentSizeFn() => _hasComponentSize ??= Module.AddFunction("rt.has_component_size", new LowSig([VK.I32], [VK.I32]));
 
     // ------------------------------------------------------------------ type tables (TypeInfo.*)
 
-    readonly Dictionary<string, WasmFunction> _typeTables = new();
+    readonly Dictionary<string, LowFunction> _typeTables = new();
 
     Blob? _typeNames, _programTypes;
     /// <summary>The names of the types the program can ask for by name (TypeInfo.NameTable; Type.GetType(string),
@@ -463,14 +461,14 @@ public sealed partial class IlCompiler
     internal Blob MdArraysTable => _mdArrays ??= DataBlob(new byte[4], 4);
 
     /// <summary>A table by type id, filled when the module's types are known.</summary>
-    internal WasmFunction TypeTable(string kind) =>
-        _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new FuncType([ValType.I32], [ValType.I32]));
+    internal LowFunction TypeTable(string kind) =>
+        _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new LowSig([VK.I32], [VK.I32]));
 
-    internal bool TryTypeInfo(Emitter e, string name)
+    internal bool TryTypeInfo(LowBuilder e, string name)
     {
         if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
         // (IL2NATIVE_NO_MADE_POINTERS=1: no table; every answer is -2, and DynTypes.PointerFor throws as before)
-        if (name == "PointerOf" && s_noMadePointers) { e.Op(WOp.Drop); e.I32(-2); return true; }
+        if (name == "PointerOf" && s_noMadePointers) { e.Drop(); e.I32(-2); return true; }
         string? kind = name switch
         {
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
@@ -871,8 +869,8 @@ public sealed partial class IlCompiler
         foreach (var (kind, fn) in _typeTables)
         {
             // (no type has a record: the table is not made, and Meta reads 0)
-            if (kind == "meta" && _typeAttributes.Count == 0 && _typeMembers.Count == 0) { new Emitter(fn).I32(0); continue; }
-            if (kind == "marshal" && _marshalWanted.Count == 0) { new Emitter(fn).I32(0); continue; }
+            if (kind == "meta" && _typeAttributes.Count == 0 && _typeMembers.Count == 0) { new LowBuilder(fn).I32(0); continue; }
+            if (kind == "marshal" && _marshalWanted.Count == 0) { new LowBuilder(fn).I32(0); continue; }
             Func<TypeDesc, (IAddress?, int)> entry = kind switch
             {
                 "name" => t => (StringLiteral(TypeName(t)), 0),
@@ -917,34 +915,34 @@ public sealed partial class IlCompiler
                 else BitConverter.GetBytes(vals[i].v).CopyTo(blob, i * 4);
             }
             var table = DataBlob(blob, 4, relocs);
-            var e = new Emitter(fn);
-            int id = e.AddLocal(ValType.I32);
+            var e = new LowBuilder(fn);
+            int id = e.AddLocal(VK.I32);
             e.Get(0); e.Set(id);
             // (a by-ref type: its element's entry, except what differs for a by-ref)
-            e.Get(0); e.I32(0x40000000); e.Op(WOp.I32And);
+            e.Get(0); e.I32(0x40000000); e.Op(LOp.I32And);
             e.If();
             switch (kind)
             {
-                case "cor": e.I32(0x10); e.Op(WOp.Return); break;
-                case "element": e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Op(WOp.Return); break;
-                case "flags2" or "attrs" or "rank" or "size" or "box_offset" or "flags": e.I32(0); e.Op(WOp.Return); break;
-                case "base" or "declaring" or "array_of" or "array_decl" or "pointer_of": e.I32(-1); e.Op(WOp.Return); break;
-                default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(WOp.I32And); e.Set(id); break;
+                case "cor": e.I32(0x10); e.Return(); break;
+                case "element": e.Get(0); e.I32(0x3FFFFFFF); e.Op(LOp.I32And); e.Return(); break;
+                case "flags2" or "attrs" or "rank" or "size" or "box_offset" or "flags": e.I32(0); e.Return(); break;
+                case "base" or "declaring" or "array_of" or "array_decl" or "pointer_of": e.I32(-1); e.Return(); break;
+                default: e.Get(0); e.I32(0x3FFFFFFF); e.Op(LOp.I32And); e.Set(id); break;
             }
             e.End();
             // (an id above the program's: a made instance or a made array, DynTypes.cs; it answers some kinds itself, the others as its template or
             // definition does)
             if (_dynEntry != null)
             {
-                e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If();
+                e.Get(id); e.I32(count); e.Op(LOp.I32GeU); e.If();
                 int dk = DynKind(kind);
 
-                if (dk >= 0) { e.I32(dk); e.Get(id); e.Call(_dynEntry!); e.Op(WOp.Return); }
+                if (dk >= 0) { e.I32(dk); e.Get(id); e.Call(_dynEntry!); e.Return(); }
                 else { e.Get(id); e.Call(_dynForward!); e.Set(id); }
                 e.End();
             }
-            e.Get(id); e.I32(count); e.Op(WOp.I32GeU); e.If(); e.I32(0); e.Set(id); e.End();
-            e.Get(id); e.I32(2); e.Op(WOp.I32Shl); e.I32Addr(table); e.Op(WOp.I32Add); e.Load(WOp.I32Load);
+            e.Get(id); e.I32(count); e.Op(LOp.I32GeU); e.If(); e.I32(0); e.Set(id); e.End();
+            e.Get(id); e.I32(2); e.Op(LOp.I32Shl); e.I32Addr(table); e.Op(LOp.I32Add); e.Load(LOp.I32Load);
         }
     }
 
@@ -994,17 +992,17 @@ public sealed partial class IlCompiler
     // ------------------------------------------------------------------ arrays (Il2NativeArrays.*)
 
     static readonly bool s_noSameArrayMove = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SAME_ARRAY_MOVE") == "1";
-    readonly Dictionary<string, WasmFunction> _arrayFns = new();
+    readonly Dictionary<string, LowFunction> _arrayFns = new();
     /// <summary>IL2NATIVE_NO_CLEAR_IN_ORDER=1: Array.Clear of references releases them all before the zeros (as before).</summary>
     static readonly bool s_noClearInOrder = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLEAR_IN_ORDER") == "1";
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear, assign.</summary>
-    internal WasmFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
+    internal LowFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
     {
-        "copy" => new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32, ValType.I32, ValType.I32], []),
-        "clear" => new FuncType([ValType.I32, ValType.I32, ValType.I32, ValType.I32], []),
-        "assign" => new FuncType([ValType.I32, ValType.I32, ValType.I32], [ValType.I32]),
-        _ => new FuncType([ValType.I32], [ValType.I32]),
+        "copy" => new LowSig([VK.I32, VK.I32, VK.I32, VK.I32, VK.I32, VK.I32], []),
+        "clear" => new LowSig([VK.I32, VK.I32, VK.I32, VK.I32], []),
+        "assign" => new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]),
+        _ => new LowSig([VK.I32], [VK.I32]),
     });
 
     void EmitArrayFns(Func<TypeDesc, int> final)
@@ -1012,10 +1010,10 @@ public sealed partial class IlCompiler
         var arrays = _constructedOrder.OfType<ArrayType>().ToList();
         foreach (var (kind, fn) in _arrayFns)
         {
-            var e = new Emitter(fn);
-            int tid = e.AddLocal(ValType.I32);
+            var e = new LowBuilder(fn);
+            int tid = e.AddLocal(VK.I32);
             // (copy: the destination's type, its third argument)
-            e.Get(kind == "copy" ? 2 : 0); e.Load(WOp.I32Load, 4); e.Set(tid);
+            e.Get(kind == "copy" ? 2 : 0); e.Load(LOp.I32Load, 4); e.Set(tid);
             var cases = new List<(TypeDesc, int, Action)>();
             foreach (var a in arrays)
             {
@@ -1028,41 +1026,41 @@ public sealed partial class IlCompiler
                 var d = kind is "copy" or "clear" ? DataAtCase(e, a, tid) : default;
                 switch (kind)
                 {
-                    case "rank" when RankGeneric(a): e.Get(tid); EmitTemplateRankOfId(e); e.I32(1); e.Op(WOp.I32Shl); e.I32(1); e.Op(WOp.I32Or); e.Op(WOp.Return); break;
-                    case "rank": e.I32(ArrayLayoutCode(a)); e.Op(WOp.Return); break;
-                    case "elem_size": e.I32(es); e.Op(WOp.Return); break;
-                    case "counted": e.I32(Kinds.Counted(et) ? 1 : 0); e.Op(WOp.Return); break;
+                    case "rank" when RankGeneric(a): e.Get(tid); EmitTemplateRankOfId(e); e.I32(1); e.Op(LOp.I32Shl); e.I32(1); e.Op(LOp.I32Or); e.Return(); break;
+                    case "rank": e.I32(ArrayLayoutCode(a)); e.Return(); break;
+                    case "elem_size": e.I32(es); e.Return(); break;
+                    case "counted": e.I32(Kinds.Counted(et) ? 1 : 0); e.Return(); break;
                     case "copy" when _groups is { } g3 && g3.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
                         // (an array of structs whose references are Inside: element by element, each a struct's copy)
                         Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4);
-                        e.Call(MoveStructsFn(et)); e.Op(WOp.Drop); e.Op(WOp.Return);
+                        e.Call(MoveStructsFn(et)); e.Drop(); e.Return();
                         break;
                     case "assign" when _groups is { } g5 && g5.IsInsideElements(a) && Kinds.Of(et) == VK.Struct && Kinds.Counted(et):
                         // (arr, element address, the new bytes) -> 1: Array.SetValue's store of a struct, linked (CopyAssignFn); other arrays 0
-                        e.Get(1); e.Get(2); e.Call(CopyAssignFn(et)); e.I32(1); e.Op(WOp.Return);
+                        e.Get(1); e.Get(2); e.Call(CopyAssignFn(et)); e.I32(1); e.Return();
                         break;
-                    case "assign": e.I32(0); e.Op(WOp.Return); break;
+                    case "assign": e.I32(0); e.Return(); break;
                     case "clear" when _groups is { } g4 && g4.IsInsideElements(a) && Kinds.Of(et) == VK.Struct:
-                        Elem(e, 0, 1, es, d); e.Get(2); e.Call(ClearStructsFn(et)); e.Op(WOp.Return);
+                        Elem(e, 0, 1, es, d); e.Get(2); e.Call(ClearStructsFn(et)); e.Return();
                         break;
                     case "copy" when _groups is { } g1 && g1.IsInsideElements(a):
                         // (an array whose elements can close a cycle: element by element, as stores, Lower/Groups.cs)
                         for (int k = 0; k < 5; k++) e.Get(k);
                         d.Push(e);
-                        e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", "ArenaArrayCopy"))); e.Op(WOp.Return);
+                        e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", "ArenaArrayCopy"))); e.Return();
                         break;
                     case "clear" when _groups is { } g2 && g2.IsInsideElements(a):
                         for (int k = 0; k < 3; k++) e.Get(k);
                         d.Push(e);
-                        e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", "ArenaArrayClear"))); e.Op(WOp.Return);
+                        e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", "ArenaArrayClear"))); e.Return();
                         break;
                     case "copy" when LockedElements(et):
                         EmitLockedCopy(e, a, et, es, d);
-                        e.Op(WOp.Return);
+                        e.Return();
                         break;
                     case "clear" when LockedElements(et) && Kinds.Of(et) == VK.Struct:
                         EmitLockedStructClear(e, a, et, es, d);
-                        e.Op(WOp.Return);
+                        e.Return();
                         break;
                     case "copy":
                         // (src, si, dst, di, length, size): the source's elements counted, the destination's old ones
@@ -1074,32 +1072,32 @@ public sealed partial class IlCompiler
                             // overwritten slot's, the same object by position), so only the ends count: the slots the move overwrites
                             // that nothing is moved from lose theirs, and the slots it vacates that something is moved to are still
                             // there, one more. Retained before released, as for any copy, both before the bytes move)
-                            int ab = e.AddLocal(ValType.I32), ix = e.AddLocal(ValType.I32);
-                            e.Get(0); e.Get(2); e.Op(WOp.I32Eq); e.If();
+                            int ab = e.AddLocal(VK.I32), ix = e.AddLocal(VK.I32);
+                            e.Get(0); e.Get(2); e.Op(LOp.I32Eq); e.If();
                             {
                                 // (onto itself: nothing changes)
-                                e.Get(1); e.Get(3); e.Op(WOp.I32Eq); e.If(); e.Op(WOp.Return); e.End();
-                                e.Get(1); e.Get(3); e.Op(WOp.I32Sub); e.Set(ab);
-                                e.Get(ab); e.I32(0); e.Op(WOp.I32LtS); e.If(); e.I32(0); e.Get(ab); e.Op(WOp.I32Sub); e.Set(ab); e.End();
-                                e.Get(ab); e.Get(4); e.Op(WOp.I32LtU); e.If();
+                                e.Get(1); e.Get(3); e.Op(LOp.I32Eq); e.If(); e.Return(); e.End();
+                                e.Get(1); e.Get(3); e.Op(LOp.I32Sub); e.Set(ab);
+                                e.Get(ab); e.I32(0); e.Op(LOp.I32LtS); e.If(); e.I32(0); e.Get(ab); e.Op(LOp.I32Sub); e.Set(ab); e.End();
+                                e.Get(ab); e.Get(4); e.Op(LOp.I32LtU); e.If();
                                 {
-                                    e.Get(3); e.Get(1); e.Op(WOp.I32LtS); e.If();
+                                    e.Get(3); e.Get(1); e.Op(LOp.I32LtS); e.If();
                                     {
                                         // (to the left: [d, d + k) overwritten, [d + n, s + n) vacated)
-                                        e.Get(3); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
+                                        e.Get(3); e.Get(4); e.Op(LOp.I32Add); e.Set(ix);
                                         Elem(e, 0, ix, es, d); e.Get(ab); e.Call(Rt.Range(et, true));
                                         Elem(e, 2, 3, es, d); e.Get(ab); e.Call(Rt.Range(et, false));
                                     }
                                     e.Else();
                                     {
                                         // (to the right: [s, s + k) vacated, [s + n, d + n) overwritten)
-                                        e.Get(1); e.Get(4); e.Op(WOp.I32Add); e.Set(ix);
+                                        e.Get(1); e.Get(4); e.Op(LOp.I32Add); e.Set(ix);
                                         Elem(e, 0, 1, es, d); e.Get(ab); e.Call(Rt.Range(et, true));
                                         Elem(e, 2, ix, es, d); e.Get(ab); e.Call(Rt.Range(et, false));
                                     }
                                     e.End();
-                                    Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
-                                    e.Op(WOp.Return);
+                                    Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(LOp.I32Mul); e.Emit(LOp.MemoryCopy);
+                                    e.Return();
                                 }
                                 e.End();
                             }
@@ -1110,30 +1108,30 @@ public sealed partial class IlCompiler
                             Elem(e, 0, 1, es, d); e.Get(4); e.Call(Rt.Range(et, true));
                             Elem(e, 2, 3, es, d); e.Get(4); e.Call(Rt.Range(et, false));
                         }
-                        Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryCopy);
-                        e.Op(WOp.Return);
+                        Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(LOp.I32Mul); e.Emit(LOp.MemoryCopy);
+                        e.Return();
                         break;
                     case "clear" when Kinds.Of(et) == VK.Ref && !s_noClearInOrder:
                         // (each slot null before its reference is released: Rt.ClearRange)
                         Elem(e, 0, 1, es, d); e.Get(2); e.Call(Rt.ClearRange(et));
-                        e.Op(WOp.Return);
+                        e.Return();
                         break;
                     case "clear":
                         if (Kinds.Counted(et)) { Elem(e, 0, 1, es, d); e.Get(2); e.Call(Rt.Range(et, false)); }
-                        Elem(e, 0, 1, es, d); e.I32(0); e.Get(2); e.I32(es); e.Op(WOp.I32Mul); e.Emit(WOp.MemoryFill);
-                        e.Op(WOp.Return);
+                        Elem(e, 0, 1, es, d); e.I32(0); e.Get(2); e.I32(es); e.Op(LOp.I32Mul); e.Emit(LOp.MemoryFill);
+                        e.Return();
                         break;
                 }
                 }));
             }
             EmitIdCases(e, tid, cases);
-            if (kind is "copy" or "clear") e.Op(WOp.Unreachable); else e.I32(0);
+            if (kind is "copy" or "clear") e.Unreachable(); else e.I32(0);
         }
         if (_hasComponentSize != null)
         {
-            var e = new Emitter(_hasComponentSize);
+            var e = new LowBuilder(_hasComponentSize);
             var ids = arrays.Select(final).Append(1).ToList();
-            int t = e.AddLocal(ValType.I32);
+            int t = e.AddLocal(VK.I32);
             e.Get(0); e.Set(t);
             EmitIdTest(e, t, ids);
         }
@@ -1150,74 +1148,74 @@ public sealed partial class IlCompiler
     /// <summary>rt.array_copy's locked form (src, si, dst, di, length, size): element by element, backwards when the
     /// ranges overlap with the destination after the source in one array; each reference read and counted under its
     /// place's lock, exchanged into the destination under its own, the old one released; the bytes between copied.</summary>
-    void EmitLockedCopy(Emitter e, ArrayType a, TypeDesc et, int es, DataAt d)
+    void EmitLockedCopy(LowBuilder e, ArrayType a, TypeDesc et, int es, DataAt d)
     {
-        int k = e.AddLocal(ValType.I32), idx = e.AddLocal(ValType.I32), back = e.AddLocal(ValType.I32), sa = e.AddLocal(ValType.I32), da = e.AddLocal(ValType.I32);
+        int k = e.AddLocal(VK.I32), idx = e.AddLocal(VK.I32), back = e.AddLocal(VK.I32), sa = e.AddLocal(VK.I32), da = e.AddLocal(VK.I32);
         var leaves = Kinds.Of(et) == VK.Ref ? [0] : ReferenceLeaves(et).Select(l => l.Off).OrderBy(o => o).ToList();
-        e.Get(0); e.Get(2); e.Op(WOp.I32Eq); e.Get(1); e.Get(3); e.Op(WOp.I32LtS); e.Op(WOp.I32And); e.Set(back);
+        e.Get(0); e.Get(2); e.Op(LOp.I32Eq); e.Get(1); e.Get(3); e.Op(LOp.I32LtS); e.Op(LOp.I32And); e.Set(back);
         var brk = e.Block(); var loop = e.Loop();
-        e.Get(k); e.Get(4); e.Op(WOp.I32GeU); e.BrIf(brk);
-        e.Get(back); e.If(); e.Get(4); e.I32(1); e.Op(WOp.I32Sub); e.Get(k); e.Op(WOp.I32Sub); e.Set(idx); e.Else(); e.Get(k); e.Set(idx); e.End();
-        e.Get(1); e.Get(idx); e.Op(WOp.I32Add); e.Set(sa); Elem(e, 0, sa, es, d); e.Set(sa);
-        e.Get(3); e.Get(idx); e.Op(WOp.I32Add); e.Set(da); Elem(e, 2, da, es, d); e.Set(da);
+        e.Get(k); e.Get(4); e.Op(LOp.I32GeU); e.BrIf(brk);
+        e.Get(back); e.If(); e.Get(4); e.I32(1); e.Op(LOp.I32Sub); e.Get(k); e.Op(LOp.I32Sub); e.Set(idx); e.Else(); e.Get(k); e.Set(idx); e.End();
+        e.Get(1); e.Get(idx); e.Op(LOp.I32Add); e.Set(sa); Elem(e, 0, sa, es, d); e.Set(sa);
+        e.Get(3); e.Get(idx); e.Op(LOp.I32Add); e.Set(da); Elem(e, 2, da, es, d); e.Set(da);
         int at = 0;
         void Gap(int to)
         {
             if (to <= at) return;
-            e.Get(da); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); }
-            e.Get(sa); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); }
-            e.I32(to - at); e.Emit(WOp.MemoryCopy);
+            e.Get(da); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); }
+            e.Get(sa); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); }
+            e.I32(to - at); e.Emit(LOp.MemoryCopy);
         }
         foreach (int off in leaves)
         {
             Gap(off);
-            e.Get(da); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); }
-            e.Get(sa); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); }
+            e.Get(da); if (off != 0) { e.I32(off); e.Op(LOp.I32Add); }
+            e.Get(sa); if (off != 0) { e.I32(off); e.Op(LOp.I32Add); }
             e.Call(LoadRetainFn);
             e.Call(StoreRefFn); e.Call(Rt.Release);
             at = off + 4;
         }
         Gap(es);
-        e.Get(k); e.I32(1); e.Op(WOp.I32Add); e.Set(k); e.Br(loop);
+        e.Get(k); e.I32(1); e.Op(LOp.I32Add); e.Set(k); e.Br(loop);
         e.End(); e.End();
     }
 
     /// <summary>rt.array_clear's locked form for structs with references (a, index, length): each reference exchanged for
     /// null under its place's lock and released, the bytes between zeroed (a fill over a reference would undo another
     /// thread's store meanwhile).</summary>
-    void EmitLockedStructClear(Emitter e, ArrayType a, TypeDesc et, int es, DataAt d)
+    void EmitLockedStructClear(LowBuilder e, ArrayType a, TypeDesc et, int es, DataAt d)
     {
-        int k = e.AddLocal(ValType.I32), ea = e.AddLocal(ValType.I32);
+        int k = e.AddLocal(VK.I32), ea = e.AddLocal(VK.I32);
         var leaves = ReferenceLeaves(et).Select(l => l.Off).OrderBy(o => o).ToList();
         var brk = e.Block(); var loop = e.Loop();
-        e.Get(k); e.Get(2); e.Op(WOp.I32GeU); e.BrIf(brk);
-        e.Get(1); e.Get(k); e.Op(WOp.I32Add); e.Set(ea); Elem(e, 0, ea, es, d); e.Set(ea);
+        e.Get(k); e.Get(2); e.Op(LOp.I32GeU); e.BrIf(brk);
+        e.Get(1); e.Get(k); e.Op(LOp.I32Add); e.Set(ea); Elem(e, 0, ea, es, d); e.Set(ea);
         int at = 0;
         void Gap(int to)
         {
             if (to <= at) return;
-            e.Get(ea); if (at != 0) { e.I32(at); e.Op(WOp.I32Add); }
-            e.I32(0); e.I32(to - at); e.Emit(WOp.MemoryFill);
+            e.Get(ea); if (at != 0) { e.I32(at); e.Op(LOp.I32Add); }
+            e.I32(0); e.I32(to - at); e.Emit(LOp.MemoryFill);
         }
         foreach (int off in leaves)
         {
             Gap(off);
-            e.Get(ea); if (off != 0) { e.I32(off); e.Op(WOp.I32Add); }
+            e.Get(ea); if (off != 0) { e.I32(off); e.Op(LOp.I32Add); }
             e.I32(0); e.Call(StoreRefFn); e.Call(Rt.Release);
             at = off + 4;
         }
         Gap(es);
-        e.Get(k); e.I32(1); e.Op(WOp.I32Add); e.Set(k); e.Br(loop);
+        e.Get(k); e.I32(1); e.Op(LOp.I32Add); e.Set(k); e.Br(loop);
         e.End(); e.End();
     }
 
     /// <summary>The address of element (local i) of the array in local a.</summary>
-    static void Elem(Emitter e, int a, int i, int es, DataAt data) { e.Get(a); data.Push(e); e.Op(WOp.I32Add); e.Get(i); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); }
-    static void Elem(Emitter e, int a, int i, int es, int data = 16) { e.Get(a); e.I32(data); e.Op(WOp.I32Add); e.Get(i); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); }
+    static void Elem(LowBuilder e, int a, int i, int es, DataAt data) { e.Get(a); data.Push(e); e.Op(LOp.I32Add); e.Get(i); e.I32(es); e.Op(LOp.I32Mul); e.Op(LOp.I32Add); }
+    static void Elem(LowBuilder e, int a, int i, int es, int data = 16) { e.Get(a); e.I32(data); e.Op(LOp.I32Add); e.Get(i); e.I32(es); e.Op(LOp.I32Mul); e.Op(LOp.I32Add); }
 
     // ------------------------------------------------------------------ delegates
 
-    readonly Dictionary<MethodDesc, WasmFunction> _invokes = new(), _thunks = new();
+    readonly Dictionary<MethodDesc, LowFunction> _invokes = new(), _thunks = new();
 
     internal static FieldDesc DelegateFieldOf(TypeDesc d, string name) => DelegateField(d, name);
 
@@ -1230,7 +1228,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A delegate type's Invoke: each function of its invocation list in order (the last one's result), or its
     /// one function, called with the target first.</summary>
-    internal WasmFunction DelegateInvoke(MethodDesc invoke)
+    internal LowFunction DelegateInvoke(MethodDesc invoke)
     {
         if (_invokes.TryGetValue(invoke, out var f)) return f;
         var sig = Sig(invoke);
@@ -1238,57 +1236,57 @@ public sealed partial class IlCompiler
         _invokes[invoke] = f;
         var d = invoke.OwningType;
         int target = IlContext.FieldOffset(DelegateField(d, "_target")), fn = IlContext.FieldOffset(DelegateField(d, "_fn")), list = IlContext.FieldOffset(DelegateField(d, "_list"));
-        var e = new Emitter(f);
-        int l = e.AddLocal(ValType.I32), i = e.AddLocal(ValType.I32), n = e.AddLocal(ValType.I32);
-        e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, list); e.Set(l);
+        var e = new LowBuilder(f);
+        int l = e.AddLocal(VK.I32), i = e.AddLocal(VK.I32), n = e.AddLocal(VK.I32);
+        e.Get(0); e.Call(Rt.NonNull); e.Load(LOp.I32Load, list); e.Set(l);
         e.Get(l);
         e.If();
         {
             // the list: all but the last for their effects, the last for the result
-            e.Get(l); e.Load(WOp.I32Load, 12); e.I32(1); e.Op(WOp.I32Sub); e.Set(n);
+            e.Get(l); e.Load(LOp.I32Load, 12); e.I32(1); e.Op(LOp.I32Sub); e.Set(n);
             var brk = e.Block(); var loop = e.Loop();
-            e.Get(i); e.Get(n); e.Op(WOp.I32GeU); e.BrIf(brk);
-            e.Get(l); e.Get(i); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16);
+            e.Get(i); e.Get(n); e.Op(LOp.I32GeU); e.BrIf(brk);
+            e.Get(l); e.Get(i); e.I32(2); e.Op(LOp.I32Shl); e.Op(LOp.I32Add); e.Load(LOp.I32Load, 16);
             for (int p = 1; p < sig.Params.Length; p++) e.Get(p);
             e.Call(f);
-            foreach (var _ in sig.Results) e.Op(WOp.Drop);
-            e.Get(i); e.I32(1); e.Op(WOp.I32Add); e.Set(i); e.Br(loop);
+            foreach (var _ in sig.Results) e.Drop();
+            e.Get(i); e.I32(1); e.Op(LOp.I32Add); e.Set(i); e.Br(loop);
             e.End(); e.End();
-            e.Get(l); e.Get(n); e.I32(2); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16);
+            e.Get(l); e.Get(n); e.I32(2); e.Op(LOp.I32Shl); e.Op(LOp.I32Add); e.Load(LOp.I32Load, 16);
             for (int p = 1; p < sig.Params.Length; p++) e.Get(p);
             e.Call(f);
-            e.Op(WOp.Return);
+            e.Return();
         }
         e.End();
-        e.Get(0); e.Load(WOp.I32Load, target);
+        e.Get(0); e.Load(LOp.I32Load, target);
         for (int p = 1; p < sig.Params.Length; p++) e.Get(p);
-        e.Get(0); e.Load(WOp.I32Load, fn);
-        e.Emit(WOp.CallIndirect, 0, 0, sig);
+        e.Get(0); e.Load(LOp.I32Load, fn);
+        e.CallIndirect(sig);
         return f;
     }
 
     /// <summary>The function a delegate of this method holds (called with the target first, as Invoke calls it): the
     /// method itself for an instance method of a class; a thunk that drops the target for a static method, or that
     /// passes a boxed struct's data.</summary>
-    internal WasmFunction DelegateTargetFn(MethodDesc m, bool virtualCall, TypeDesc? delegateType = null)
+    internal LowFunction DelegateTargetFn(MethodDesc m, bool virtualCall, TypeDesc? delegateType = null)
     {
         var fn = DelegateTargetFn0(m, virtualCall, delegateType);
         // (Delegate.Method: the method a delegate's function calls, kept for the program that asks: DelegateMethods.cs)
-        if (WasmModule.Wave != null) { if (!_delegateFnMethods.ContainsKey(fn)) WasmModule.SerialOnly("a delegate's method"); }
+        if (LowModule.Wave != null) { if (!_delegateFnMethods.ContainsKey(fn)) LowModule.SerialOnly("a delegate's method"); }
         else _delegateFnMethods.TryAdd(fn, m);
         return fn;
     }
 
-    WasmFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
+    LowFunction DelegateTargetFn0(MethodDesc m, bool virtualCall, TypeDesc? delegateType)
     {
         // (an instance generic method over type arguments, shared code: a thunk unpacks the closure that is the delegate's target (DynTypes.DynClosure))
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any) && !virtualCall)
         {
             if (_thunks.TryGetValue(m, out var gf)) return gf;
             var gin = Sig(m);
-            gf = Module.AddFunction("delegate thunk " + m, new FuncType(gin.Params, gin.Results));
+            gf = Module.AddFunction("delegate thunk " + m, new LowSig(gin.Params, gin.Results));
             _thunks[m] = gf;
-            var ge = new Emitter(gf);
+            var ge = new LowBuilder(gf);
             ge.Get(0); ge.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ClosureContext"))); ge.GSet(CanonCtxGlobal());
             ge.Get(0); ge.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ClosureTarget")));
             for (int p = 1; p < gin.Params.Length; p++) ge.Get(p);
@@ -1301,9 +1299,9 @@ public sealed partial class IlCompiler
         {
             if (_openThunks.TryGetValue(m, out var of)) return of;
             var oin = Sig(m);
-            of = Module.AddFunction("open delegate thunk " + m, new FuncType([ValType.I32, .. oin.Params], oin.Results));
+            of = Module.AddFunction("open delegate thunk " + m, new LowSig([VK.I32, .. oin.Params], oin.Results));
             _openThunks[m] = of;
-            var oe = new Emitter(of);
+            var oe = new LowBuilder(of);
             oe.Get(1); oe.Call(Rt.NonNull);
             for (int p = 2; p <= oin.Params.Length; p++) oe.Get(p);
             oe.Call(FunctionFor(m));
@@ -1316,18 +1314,18 @@ public sealed partial class IlCompiler
             return FunctionFor(m);
         if (_thunks.TryGetValue(m, out var f)) return f;
         var inner = Sig(m);
-        var ps = new List<ValType>();
-        if (m.Signature.IsStatic) ps.Add(ValType.I32);
+        var ps = new List<VK>();
+        if (m.Signature.IsStatic) ps.Add(VK.I32);
         ps.AddRange(inner.Params);
-        f = Module.AddFunction("delegate thunk " + m, new FuncType(ps.ToArray(), inner.Results));
+        f = Module.AddFunction("delegate thunk " + m, new LowSig(ps.ToArray(), inner.Results));
         _thunks[m] = f;
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         // (the first call through the delegate runs the declaring type's static constructor, as the call of the method itself does)
         CctorCheckForCall(e, m);
         for (int p = m.Signature.IsStatic ? 1 : 0; p < ps.Count; p++)
         {
             e.Get(p);
-            if (p == 0 && !m.Signature.IsStatic) { e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); }
+            if (p == 0 && !m.Signature.IsStatic) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); }
         }
         // (a static method of a template: the delegate's target is the Type of the instance it was made for)
         if (m.Signature.IsStatic && (IlContext.IsCanonTemplate(m.OwningType) || m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any))) { e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ContextOf"))); e.GSet(CanonCtxGlobal()); }
@@ -1335,7 +1333,7 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    readonly Dictionary<MethodDesc, WasmFunction> _openThunks = new();
+    readonly Dictionary<MethodDesc, LowFunction> _openThunks = new();
 
     /// <summary>A delegate over an instance method whose Invoke takes the receiver as its first parameter (an open
     /// instance delegate: Delegate.CreateDelegate's, or IL's newobj with a null target).</summary>
@@ -1343,37 +1341,37 @@ public sealed partial class IlCompiler
         !m.Signature.IsStatic && delegateType != null && delegateType.GetMethods().FirstOrDefault(x => x.GetName() == "Invoke") is { } inv
         && inv.Signature.Length == m.Signature.Length + 1;
 
-    WasmFunction? _delegateNullThis;
+    LowFunction? _delegateNullThis;
     /// <summary>Throws what the CLR's delegate constructor throws for an instance method with a null target.</summary>
-    internal WasmFunction DelegateNullThis()
+    internal LowFunction DelegateNullThis()
     {
         if (_delegateNullThis != null) return _delegateNullThis;
-        var f = _delegateNullThis = Module.AddFunction("rt.delegate_null_this", new FuncType([], []));
+        var f = _delegateNullThis = Module.AddFunction("rt.delegate_null_this", new LowSig([], []));
         var at = (DefType)_ctx.SystemModule.GetType("System"u8, "ArgumentException"u8);
         var ctor = at.GetMethods().First(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString);
         Constructed(at);
-        var e = new Emitter(f);
-        int o = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int o = e.AddLocal(VK.I32);
         e.I32(IlContext.InstanceSize(at)); e.Tid(TypeId(at)); e.Call(Rt.AllocObject); e.Set(o);
         e.Get(o); e.I32Addr(StringLiteral("Delegate to an instance method cannot have null 'this'.")); e.Call(FunctionFor(ctor));
-        e.Get(o); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.Get(o); e.Throw(ExceptionTag);
         return f;
     }
 
-    readonly Dictionary<string, WasmFunction> _throwNew = new();
+    readonly Dictionary<string, LowFunction> _throwNew = new();
     /// <summary>Throws a new System.{name}() (its parameterless constructor: .NET's default message).</summary>
-    internal WasmFunction ThrowNew(string name)
+    internal LowFunction ThrowNew(string name)
     {
         if (_throwNew.TryGetValue(name, out var f)) return f;
-        f = _throwNew[name] = Module.AddFunction("rt.throw_new " + name, new FuncType([], []));
+        f = _throwNew[name] = Module.AddFunction("rt.throw_new " + name, new LowSig([], []));
         var at = (DefType)_ctx.SystemModule.GetType("System"u8, System.Text.Encoding.UTF8.GetBytes(name));
         var ctor = at.GetMethods().First(x => x.IsConstructor && x.Signature.Length == 0);
         Constructed(at);
-        var e = new Emitter(f);
-        int o = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int o = e.AddLocal(VK.I32);
         e.I32(IlContext.InstanceSize(at)); e.Tid(TypeId(at)); e.Call(Rt.AllocObject); e.Set(o);
         e.Get(o); e.Call(FunctionFor(ctor));
-        e.Get(o); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.Get(o); e.Throw(ExceptionTag);
         return f;
     }
 

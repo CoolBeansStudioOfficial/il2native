@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -16,7 +14,7 @@ namespace Il2Native.IL.Lower;
 // primitive result is read back from its buffer. Reference-type arguments are the __Canon templates' (CanonicalSpecs.TemplateDispatch).
 public sealed partial class IlCompiler
 {
-    readonly Dictionary<(MethodDesc Slot, MethodDesc Impl), WasmFunction> _univAdapters = new();
+    readonly Dictionary<(MethodDesc Slot, MethodDesc Impl), LowFunction> _univAdapters = new();
 
     /// <summary>The adapters made so far (report: bounded by slots reached × universal templates implementing them).</summary>
     internal int UniversalAdapterCount => _univAdapters.Count;
@@ -24,9 +22,9 @@ public sealed partial class IlCompiler
     /// <summary>The dispatch cases a slot of an exact owner over value types (IGet&lt;Point&gt;.Get, IList&lt;int&gt;.get_Item) gets for the universal
     /// templates whose universal form implements it: the template and the function to call with the slot's own parameters (the implementation
     /// itself when the conventions agree, else its adapter). The dispatch writer adds them through IDispatchCases.</summary>
-    internal IReadOnlyList<(TypeDesc Template, WasmFunction Fn)> UniversalCases(MethodDesc slot)
+    internal IReadOnlyList<(TypeDesc Template, LowFunction Fn)> UniversalCases(MethodDesc slot)
     {
-        var cases = new List<(TypeDesc Template, WasmFunction Fn)>();
+        var cases = new List<(TypeDesc Template, LowFunction Fn)>();
         foreach (var p in UniversalImplementations(slot)) cases.Add((p.Template, AdapterFor(slot, p.Impl)));
         return cases;
     }
@@ -55,7 +53,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The function a call of the exact slot's signature makes to the universal implementation: the implementation itself, or an adapter.</summary>
-    WasmFunction AdapterFor(MethodDesc slot, MethodDesc impl)
+    LowFunction AdapterFor(MethodDesc slot, MethodDesc impl)
     {
         var target = FunctionFor(impl);
         var es = slot.Signature; var us = impl.Signature;
@@ -66,15 +64,15 @@ public sealed partial class IlCompiler
         if (_univAdapters.TryGetValue((slot, impl), out var have)) return have;
         var f = Module.AddFunction("usg adapter " + slot + " -> " + impl, Sig(slot));
         _univAdapters[(slot, impl)] = f;
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         int first = es.IsStatic ? 0 : 1;
         bool retConv = !es.ReturnType.IsVoid && Converts(es.ReturnType, us.ReturnType);
         // (the slots: 8 bytes each, for every converted parameter and the result, below the stack pointer for the call's length)
         var slots = new List<int>();
         for (int i = 0; i < es.Length; i++) if (Converts(es[i], us[i])) slots.Add(i);
         int total = 8 * (slots.Count + (retConv ? 1 : 0));
-        int sp = e.AddLocal(ValType.I32);
-        e.GGet(StackPointer); e.I32(total); e.Op(WOp.I32Sub); e.Tee(sp); e.GSet(StackPointer);
+        int sp = e.AddLocal(VK.I32);
+        e.GGet(StackPointer); e.I32(total); e.Op(LOp.I32Sub); e.Tee(sp); e.GSet(StackPointer);
         for (int k = 0; k < slots.Count; k++)
         {
             int i = slots[k];
@@ -84,7 +82,7 @@ public sealed partial class IlCompiler
         for (int i = 0; i < es.Length; i++)
         {
             int k = slots.IndexOf(i);
-            if (k >= 0) { e.Get(sp); if (k != 0) { e.I32(8 * k); e.Op(WOp.I32Add); } }
+            if (k >= 0) { e.Get(sp); if (k != 0) { e.I32(8 * k); e.Op(LOp.I32Add); } }
             else e.Get(first + i);
         }
         // (a struct result's buffer is the slot's own last parameter; a primitive's is the adapter's slot)
@@ -92,27 +90,27 @@ public sealed partial class IlCompiler
         else if (retConv)
         {
             // (zeroed first: the callee writes the value's own bytes, which a narrow type leaves short of the word)
-            e.Get(sp); e.I64(0); e.Store(WOp.I64Store, 8 * slots.Count);
-            e.Get(sp); e.I32(8 * slots.Count); e.Op(WOp.I32Add);
+            e.Get(sp); e.I64(0); e.Store(LOp.I64Store, 8 * slots.Count);
+            e.Get(sp); e.I32(8 * slots.Count); e.Op(LOp.I32Add);
         }
         e.Call(target);
         if (retConv) { e.Get(sp); e.Load(ResultLoad(es.ReturnType), 8 * slots.Count); }
-        e.Get(sp); e.I32(total); e.Op(WOp.I32Add); e.GSet(StackPointer);
+        e.Get(sp); e.I32(total); e.Op(LOp.I32Add); e.GSet(StackPointer);
         return f;
     }
 
-    static WOp StoreOp(VK k) => k switch { VK.I64 => WOp.I64Store, VK.F32 => WOp.F32Store, VK.F64 => WOp.F64Store, _ => WOp.I32Store };
+    static LOp StoreOp(VK k) => k switch { VK.I64 => LOp.I64Store, VK.F32 => LOp.F32Store, VK.F64 => LOp.F64Store, _ => LOp.I32Store };
     /// <summary>A primitive result read from its buffer as the exact convention has it in a wasm value (narrow types extended as their sign says).</summary>
-    static WOp ResultLoad(TypeDesc t)
+    static LOp ResultLoad(TypeDesc t)
     {
         var u = t.IsEnum ? t.UnderlyingType : t;
         return u.Category switch
         {
-            TypeFlags.Boolean or TypeFlags.Byte => WOp.I32Load8U,
-            TypeFlags.SByte => WOp.I32Load8S,
-            TypeFlags.Int16 => WOp.I32Load16S,
-            TypeFlags.UInt16 or TypeFlags.Char => WOp.I32Load16U,
-            _ => Kinds.Of(t) switch { VK.I64 => WOp.I64Load, VK.F32 => WOp.F32Load, VK.F64 => WOp.F64Load, _ => WOp.I32Load },
+            TypeFlags.Boolean or TypeFlags.Byte => LOp.I32Load8U,
+            TypeFlags.SByte => LOp.I32Load8S,
+            TypeFlags.Int16 => LOp.I32Load16S,
+            TypeFlags.UInt16 or TypeFlags.Char => LOp.I32Load16U,
+            _ => Kinds.Of(t) switch { VK.I64 => LOp.I64Load, VK.F32 => LOp.F32Load, VK.F64 => LOp.F64Load, _ => LOp.I32Load },
         };
     }
 }

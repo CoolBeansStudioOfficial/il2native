@@ -6,9 +6,10 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Text;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -32,7 +33,7 @@ public sealed partial class IlCompiler
     readonly Dictionary<EcmaModule, MetadataReader?> _pdbs = new();
     readonly List<MetadataReaderProvider> _pdbProviders = [];
     readonly Dictionary<MethodDesc, (int[] offsets, int[] pos)?> _seqPoints = new();
-    WasmFunction? _onCatch;
+    LowFunction? _onCatch;
 
     MetadataReader? PdbOf(EcmaModule m)
     {
@@ -112,9 +113,9 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<(Il2Native.IL.Ir.InlineFrame, MethodDesc), int> _inlineScopes = new();
-    readonly Dictionary<MethodDesc, WasmFunction?> _frameHolders = new();
+    readonly Dictionary<MethodDesc, LowFunction?> _frameHolders = new();
 
-    /// <summary>The back end's scope (WasmModule.InlineScopes) of an IR inline frame (Node.Inl): the callee's frame name
+    /// <summary>The back end's scope (LowModule.InlineScopes) of an IR inline frame (Node.Inl): the callee's frame name
     /// on a stand-in function (it is no function of the module), the call's position in the method around it. A
     /// hidden frame (DebugInfo.IsHiddenFrame) has no scope of its own: its code is its caller's, as a trace shows it.</summary>
     internal int InlineScopeOf(Il2Native.IL.Ir.InlineFrame? f, MethodDesc bodyMethod)
@@ -126,7 +127,7 @@ public sealed partial class IlCompiler
         if (!_frameHolders.TryGetValue(f.Method, out var holder))
         {
             holder = null;
-            if (!IsHiddenFrame(f.Method)) { holder = new WasmFunction("inline frame " + f.Method, new FuncType([], [])); SetFrame(holder, f.Method); }
+            if (!IsHiddenFrame(f.Method)) { holder = new LowFunction("inline frame " + f.Method, new LowSig([], [])); SetFrame(holder, f.Method); }
             _frameHolders[f.Method] = holder;
         }
         s = holder == null ? parent : Module.InlineScope(parent, holder, f.CallILOffset >= 0 ? PositionOf(f.Parent?.Method ?? bodyMethod, f.CallILOffset) : -1);
@@ -134,7 +135,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A method's function: its frame name (null: no frame of a trace) and whether it is the program's.</summary>
-    internal void SetFrame(WasmFunction f, MethodDesc m)
+    internal void SetFrame(LowFunction f, MethodDesc m)
     {
         if (IsHiddenFrame(m)) return;
         f.FrameName = FrameName(m);
@@ -254,34 +255,34 @@ public sealed partial class IlCompiler
 
     /// <summary>(ex): a catch took the exception: its trace ends at this frame.</summary>
     /// <summary>(ex): a catch in an async method's MoveNext took the exception (Rt.OnAsyncCatch: its trace ends at an async frame).</summary>
-    internal WasmFunction OnAsyncCatchFn => _onAsyncCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn;
-    WasmFunction? _onAsyncCatch;
-    internal WasmFunction OnCatchFn => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new FuncType([ValType.I32], []));
+    internal LowFunction OnAsyncCatchFn => _onAsyncCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn;
+    LowFunction? _onAsyncCatch;
+    internal LowFunction OnCatchFn => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new LowSig([VK.I32], []));
 
     /// <summary>The functions that can be on the stack when a trace is taken: those that call the host's capture_stack
     /// or stack_depth, and their callers at any depth (through the table: every function that calls indirectly).</summary>
-    static HashSet<WasmFunction> FramesSeenByTraces(List<WasmFunction> fns)
+    static HashSet<LowFunction> FramesSeenByTraces(List<LowFunction> fns)
     {
-        var callers = new Dictionary<WasmFunction, List<WasmFunction>>();
-        var indirect = new List<WasmFunction>();
-        var inTable = new HashSet<WasmFunction>();
-        var targets = new List<WasmFunction>();
+        var callers = new Dictionary<LowFunction, List<LowFunction>>();
+        var indirect = new List<LowFunction>();
+        var inTable = new HashSet<LowFunction>();
+        var targets = new List<LowFunction>();
         foreach (var f in fns)
             foreach (var ins in f.Body)
             {
                 if (ins.Op == Op.CallIndirect) indirect.Add(f);
-                else if (ins.Op == Op.Call && ins.Ref is WasmFunction g)
+                else if (ins.Op == Op.Call && ins.Ref is LowFunction g)
                 {
                     if (!callers.TryGetValue(g, out var l)) callers[g] = l = [];
                     l.Add(f);
                     if (g.IsImport && (g.Name.Contains("CaptureStack") || g.Name.Contains("StackDepth"))) targets.Add(f);
                 }
-                else if (ins.Op == Op.I32Const && ins.Ref is WasmFunction t) inTable.Add(t);
+                else if (ins.Op == Op.I32Const && ins.Ref is LowFunction t) inTable.Add(t);
             }
         foreach (var f in fns) if (f.TableRoot) inTable.Add(f);
-        var seen = new HashSet<WasmFunction>();
-        var work = new Stack<WasmFunction>();
-        void Mark(WasmFunction f)
+        var seen = new HashSet<LowFunction>();
+        var work = new Stack<LowFunction>();
+        void Mark(LowFunction f)
         {
             if (!seen.Add(f)) return;
             work.Push(f);
@@ -328,7 +329,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The encoded module with the frames and lines sections after it.</summary>
-    byte[] WithDebugSections(WasmModule.Encoded enc)
+    byte[] WithDebugSections(LowModule.Encoded enc)
     {
         var fr = new Writer();
         int nfn = enc.FunctionOrder.Count == 0 ? 0 : enc.FunctionOrder.Max(f => f.Index) + 1;

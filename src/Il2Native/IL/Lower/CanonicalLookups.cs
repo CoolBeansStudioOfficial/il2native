@@ -5,9 +5,7 @@ using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Il2Native.IL.Reach.Dataflow;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -49,7 +47,7 @@ sealed partial class FunctionLowering
         if ((_body.Method.Signature.IsStatic && (IlContext.IsCanonTemplate(_body.Method.OwningType) || IlContext.IsUniversalTemplate(_body.Method.OwningType) /* HOOK(B) */) || GenericCtx || StructCtx) && (AnyCode(x => x.I != 0) || UniversalMethodLevel))
         {
             // (a static method of a template: the instance it runs for is in the context global the caller set)
-            _rdCtx = E.AddLocal(ValType.I32);
+            _rdCtx = E.AddLocal(VK.I32);
             E.GGet(C.CanonCtxGlobal()); E.Set(_rdCtx);
         }
         // (the dictionary of the instance, found once: every lookup below is then a load of a slot)
@@ -80,7 +78,7 @@ sealed partial class FunctionLowering
         var def = m.OwningType.GetTypeDefinition();
         C.Reflectable(def);
         if (_dict >= 0) { _ = C.RdExpression(rdType); return DictSlotLocal(new DictSlot(DictSlotKind.TypeId, rdType)); }
-        int tid = E.AddLocal(ValType.I32);
+        int tid = E.AddLocal(VK.I32);
         if (StructCtx && GenericCtx)
         {
             // (a generic method of a shared generic struct: the record holds the struct's arguments, then the method's)
@@ -122,7 +120,7 @@ sealed partial class FunctionLowering
         bool refBlock = Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType);
         E.Get(tid); E.I32(f.IsThreadStatic ? (f.HasGCStaticBase ? 3 : 2) : refBlock ? 1 : 0);
         E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "StaticBase")));
-        E.I32(f.Offset.AsInt); E.Op(WOp.I32Add);
+        E.I32(f.Offset.AsInt); E.Op(LOp.I32Add);
         return true;
     }
 
@@ -143,7 +141,7 @@ sealed partial class FunctionLowering
         {
             // (a shared generic struct's method: the record of the struct's type arguments, chained like a generic method's)
             int stotal = sowner.Instantiation.Length, schunks = (stotal + 2) / 3;
-            int smore = E.AddLocal(ValType.I32);
+            int smore = E.AddLocal(VK.I32);
             E.I32(0); E.Set(smore);
             for (int k = schunks - 1; k >= 0; k--)
             {
@@ -170,7 +168,7 @@ sealed partial class FunctionLowering
             if (gm.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } gown) for (int i = 0; i < gown.Instantiation.Length; i++) gids.Add(gown.Instantiation[i]);
             for (int i = 0; i < gm.Instantiation.Length; i++) gids.Add(gm.Instantiation[i]);
             int total = gids.Count, chunks = (total + 2) / 3;
-            int more = E.AddLocal(ValType.I32);
+            int more = E.AddLocal(VK.I32);
             E.I32(0); E.Set(more);
             void Id(int i)
             {
@@ -236,21 +234,21 @@ sealed partial class FunctionLowering
                 return true;
             default:
             {
-                int o = E.AddLocal(ValType.I32);
+                int o = E.AddLocal(VK.I32);
                 var isInst = C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "IsInstance"));
                 Get(n.A[0]); E.Set(o);
                 if (n.Op == Opc.CastClass)
                 {
                     E.Get(o); E.If();
-                    E.Get(o); E.Get(tid); E.Call(isInst); E.Op(WOp.I32Eqz);
+                    E.Get(o); E.Get(tid); E.Call(isInst); E.Op(LOp.I32Eqz);
                     E.If(); E.Get(o); E.Get(tid); E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "CastFailed"))); E.End();
                     E.End();
                     E.Get(o);
                 }
                 else
                 {
-                    E.Get(o); E.If(ValType.I32);
-                    E.Get(o); E.Get(tid); E.Call(isInst); E.If(ValType.I32); E.Get(o); E.Else(); E.I32(0); E.End();
+                    E.Get(o); E.If(VK.I32);
+                    E.Get(o); E.Get(tid); E.Call(isInst); E.If(VK.I32); E.Get(o); E.Else(); E.I32(0); E.End();
                     E.Else(); E.I32(0); E.End();
                 }
                 if (LoadRetains(n)) { CountRetain(n, RcCategory.Generic, n); }

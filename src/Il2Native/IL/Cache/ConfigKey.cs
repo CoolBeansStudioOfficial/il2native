@@ -7,6 +7,8 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
+using Il2Native.IL.Ir;
+
 namespace Il2Native.IL.Cache;
 
 /// <summary>What every cached computation of one compile is a function of besides its own key and its recorded reads:
@@ -28,7 +30,7 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
     /// <summary>The compiler's build: the MVIDs of the front end and the back end assemblies, hashed together.</summary>
     public static Guid CompilerBuild()
     {
-        var ids = typeof(ConfigKey).Assembly.ManifestModule.ModuleVersionId.ToString("N") + typeof(Il2Native.Wasm.WasmModule).Assembly.ManifestModule.ModuleVersionId.ToString("N");
+        var ids = typeof(ConfigKey).Assembly.ManifestModule.ModuleVersionId.ToString("N") + "";
         return new Guid(SHA256.HashData(Encoding.ASCII.GetBytes(ids)).AsSpan(0, 16));
     }
 

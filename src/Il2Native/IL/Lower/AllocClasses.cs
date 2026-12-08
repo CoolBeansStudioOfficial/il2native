@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using Op = Il2Native.Wasm.Op;
+using Op = Il2Native.IL.Ir.LOp;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -22,9 +23,9 @@ public sealed partial class IlCompiler
     static readonly bool s_noAllocClasses = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_CLASSES") == "1";
     /// <summary>The largest size (bytes) that gets a class function: its clearing is unrolled (a store of 8 bytes each).</summary>
     const int AllocClassMax = 128;
-    readonly Dictionary<int, WasmFunction> _allocClass = new();
+    readonly Dictionary<int, LowFunction> _allocClass = new();
     /// <summary>The Rt.AllocObject copy that the calls with a type that has no arena prefix go to (PrefixAlloc), if any.</summary>
-    WasmFunction? _plainAlloc;
+    LowFunction? _plainAlloc;
 
     void AllocClasses()
     {
@@ -55,16 +56,16 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The class function of `size`: the same parameters as Rt.AllocObject (the size is not read).</summary>
-    WasmFunction AllocClassFunction(int size, WasmFunction target, IAddress hotAt, IAddress allocatedAt)
+    LowFunction AllocClassFunction(int size, LowFunction target, IAddress hotAt, IAddress allocatedAt)
     {
         const int MaxSmallClasses = 2048 / 4 + 1; // Rt.Classes: the hot table's three arrays are this many words apart
         int s = (size + 3) & ~3;
         int slot = (s >> 2) * 4, runAt = slot + MaxSmallClasses * 4, runEnd = slot + 2 * MaxSmallClasses * 4;
         var fn = Module.AddFunction("rt.alloc" + size, target.Type);
         fn.IsObjectAlloc = true;
-        var e = new Emitter(fn);
-        int hot = e.AddLocal(ValType.I32), head = e.AddLocal(ValType.I32), run = e.AddLocal(ValType.I32);
-        var done = e.Block(ValType.I32);
+        var e = new LowBuilder(fn);
+        int hot = e.AddLocal(VK.I32), head = e.AddLocal(VK.I32), run = e.AddLocal(VK.I32);
+        var done = e.Block(VK.I32);
         // (s_allocated += size, as Rt.AllocObject does first, in the paths that return here; the fallback's call adds its own)
         void Counted() { e.I32Addr(allocatedAt); e.I32Addr(allocatedAt); e.Load(Op.I64Load); e.I64(size); e.Op(Op.I64Add); e.Store(Op.I64Store); }
         e.I32Addr(hotAt); e.Load(Op.I32Load); e.Tee(hot);

@@ -3,9 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Reach;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -19,15 +19,15 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     bool _delegateMethodUsed;
-    WasmFunction? _delegateMethodFn;
-    readonly Dictionary<WasmFunction, MethodDesc> _delegateFnMethods = new();
+    LowFunction? _delegateMethodFn;
+    readonly Dictionary<LowFunction, MethodDesc> _delegateFnMethods = new();
     /// <summary>The entry (its address, fixed when the module is laid out) of each listed method, preferring the record of the
     /// method's own type.</summary>
     readonly Dictionary<MethodDesc, Func<int>> _entryOf = new();
     /// <summary>The generic method instances the records list (they are not found by the scan of a type's methods), by owner.</summary>
     readonly Dictionary<TypeDesc, List<MethodDesc>> _extraMethods = new();
 
-    readonly HashSet<WasmFunction> _delegateVirtual = new();
+    readonly HashSet<LowFunction> _delegateVirtual = new();
 
     readonly Dictionary<FieldDesc, Func<int>> _fieldEntryOf = new();
     readonly Dictionary<MethodDesc, Func<int>> _ctorEntryOf = new();
@@ -82,7 +82,7 @@ public sealed partial class IlCompiler
         }
     }
 
-    internal WasmFunction DelegateMethodFn => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new FuncType([ValType.I32], [ValType.I32]));
+    internal LowFunction DelegateMethodFn => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new LowSig([VK.I32], [VK.I32]));
 
     /// <summary>The queries the delegates' methods make: the method by name in its own type, with its own scope.</summary>
     void DelegateMethodQueries(List<MemberQuery> queries)
@@ -114,13 +114,13 @@ public sealed partial class IlCompiler
     void EmitDelegateMethods()
     {
         if (_delegateMethodFn == null) return;
-        var e = new Emitter(_delegateMethodFn);
+        var e = new LowBuilder(_delegateMethodFn);
         foreach (var (fn, m) in _delegateFnMethods)
         {
             if (!_entryOf.TryGetValue(m, out var at)) continue;
-            e.Get(0); e.I32Fn(Module, fn); e.Op(WOp.I32Eq);
+            e.Get(0); e.I32Fn(Module, fn); e.Op(LOp.I32Eq);
             bool virt = _delegateVirtual.Contains(fn);
-            e.If(); e.I32Addr(new LateAddr(virt ? () => at() | 1 : at)); e.Op(WOp.Return); e.End();
+            e.If(); e.I32Addr(new LateAddr(virt ? () => at() | 1 : at)); e.Return(); e.End();
         }
         e.I32(0);
     }

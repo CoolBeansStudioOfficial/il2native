@@ -5,9 +5,7 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -26,45 +24,45 @@ namespace Il2Native.IL.Lower;
 /// IL2NATIVE_NO_PARTS=1: no pair is found (Memory/Groups.cs), and none of this is emitted.</summary>
 public sealed partial class IlCompiler
 {
-    WasmFunction? _partUOffFn;
+    LowFunction? _partUOffFn;
 
     /// <summary>Some class has a part pair this round.</summary>
     internal bool Parts => Groups.AnyParts;
 
-    internal WasmFunction PartUOffFn => LateFn(ref _partUOffFn, "rt.part_uoff", s_i_i);
-    WasmFunction? _partListInfoFn;
-    internal WasmFunction PartListInfoFn => LateFn(ref _partListInfoFn, "rt.part_list_info", s_i_i);
-    internal WasmFunction PartListSlotAttachFn => PartRt("PartListSlotAttach");
-    internal WasmFunction PartListSlotDetachFn => PartRt("PartListSlotDetach");
-    internal WasmFunction PartRt(string name) => FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", name));
-    internal WasmFunction PartAttachFn => PartRt("PartAttach");
-    internal WasmFunction PartDetachFn => PartRt("PartDetach");
-    internal WasmFunction UpStoreFn => PartRt("UpStore");
-    internal WasmFunction PartRetainSlowFn => PartRt("PartRetainSlow");
-    internal WasmFunction PartReleaseSlowFn => PartRt("PartReleaseSlow");
+    internal LowFunction PartUOffFn => LateFn(ref _partUOffFn, "rt.part_uoff", s_i_i);
+    LowFunction? _partListInfoFn;
+    internal LowFunction PartListInfoFn => LateFn(ref _partListInfoFn, "rt.part_list_info", s_i_i);
+    internal LowFunction PartListSlotAttachFn => PartRt("PartListSlotAttach");
+    internal LowFunction PartListSlotDetachFn => PartRt("PartListSlotDetach");
+    internal LowFunction PartRt(string name) => FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", name));
+    internal LowFunction PartAttachFn => PartRt("PartAttach");
+    internal LowFunction PartDetachFn => PartRt("PartDetach");
+    internal LowFunction UpStoreFn => PartRt("UpStore");
+    internal LowFunction PartRetainSlowFn => PartRt("PartRetainSlow");
+    internal LowFunction PartReleaseSlowFn => PartRt("PartReleaseSlow");
 
     /// <summary>The release of the reference field of the object `obj` pushes: the part's detach for a part slot, else
     /// the release of the old value.</summary>
-    internal void ReleaseField(Emitter e, Action obj, FieldDesc fd)
+    internal void ReleaseField(LowBuilder e, Action obj, FieldDesc fd)
     {
         if (Groups.AnyParts && Groups.PartListOfSlot(fd) != null)
         {
             // (an attached list nobody holds, count -2: let go as any, inline; any other, the call)
-            int l = e.AddLocal(ValType.I32);
-            obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Set(l);
+            int l = e.AddLocal(VK.I32);
+            obj(); e.Load(LOp.I32Load, IlContext.FieldOffset(fd)); e.Set(l);
             e.Get(l); e.If();
-            e.Get(l); e.Load(WOp.I32Load); e.I32(-2); e.Op(WOp.I32Eq);
-            e.If(); e.Get(l); e.I32(1); e.Store(WOp.I32Store); e.Get(l); e.Call(ReleaseOfHeldField(fd));
+            e.Get(l); e.Load(LOp.I32Load); e.I32(-2); e.Op(LOp.I32Eq);
+            e.If(); e.Get(l); e.I32(1); e.Store(LOp.I32Store); e.Get(l); e.Call(ReleaseOfHeldField(fd));
             e.Else(); obj(); e.Get(l); e.Call(PartListSlotDetachFn); e.End();
             e.End();
             return;
         }
         if (Groups.AnyParts && Groups.UpOfSlot(fd) is { } up)
         {
-            obj(); obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.I32(IlContext.FieldOffset(up)); e.Call(PartDetachFn);
+            obj(); obj(); e.Load(LOp.I32Load, IlContext.FieldOffset(fd)); e.I32(IlContext.FieldOffset(up)); e.Call(PartDetachFn);
             return;
         }
-        obj(); e.Load(WOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeldField(fd));
+        obj(); e.Load(LOp.I32Load, IlContext.FieldOffset(fd)); e.Call(ReleaseOfHeldField(fd));
     }
 
     /// <summary>Rt.PartUOff's table (by final type id): the Up field's offset of each part type.</summary>
@@ -91,28 +89,28 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>In rt.retain's and rt.release's slow branches (a count below -2 or -1): the part's or the member's.</summary>
-    void IfPart(Emitter e, int obj, Action part, Action? other)
+    void IfPart(LowBuilder e, int obj, Action part, Action? other)
     {
-        e.Get(obj); e.Load(WOp.I32Load, 4); e.Call(PartUOffFn);
+        e.Get(obj); e.Load(LOp.I32Load, 4); e.Call(PartUOffFn);
         e.If(); part();
         if (other != null) { e.Else(); other(); }
         e.End();
     }
 
     /// <summary>The part branches of rt.retain (no groups): count below -2, one more outside reference; -2, the first.</summary>
-    void PartRetainTail(Emitter e, int r)
+    void PartRetainTail(LowBuilder e, int r)
     {
-        e.Get(r); e.I32(-2); e.Op(WOp.I32LtS);
-        e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Sub); e.Store(WOp.I32Store);
-        e.Else(); e.Get(r); e.I32(-2); e.Op(WOp.I32Eq); e.If(); e.Get(0); e.Call(PartRetainSlowFn); e.End(); e.End();
+        e.Get(r); e.I32(-2); e.Op(LOp.I32LtS);
+        e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store);
+        e.Else(); e.Get(r); e.I32(-2); e.Op(LOp.I32Eq); e.If(); e.Get(0); e.Call(PartRetainSlowFn); e.End(); e.End();
     }
 
     /// <summary>The part branches of rt.release (no groups): count below -3, one outside reference fewer; below -1, the
     /// last, or one too many.</summary>
-    void PartReleaseTail(Emitter e, int r)
+    void PartReleaseTail(LowBuilder e, int r)
     {
-        e.Get(r); e.I32(-3); e.Op(WOp.I32LtS);
-        e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(WOp.I32Add); e.Store(WOp.I32Store);
-        e.Else(); e.Get(r); e.I32(-1); e.Op(WOp.I32LtS); e.If(); e.Get(0); e.Call(PartReleaseSlowFn); e.End(); e.End();
+        e.Get(r); e.I32(-3); e.Op(LOp.I32LtS);
+        e.If(); e.Get(0); e.Get(r); e.I32(1); e.Op(LOp.I32Add); e.Store(LOp.I32Store);
+        e.Else(); e.Get(r); e.I32(-1); e.Op(LOp.I32LtS); e.If(); e.Get(0); e.Call(PartReleaseSlowFn); e.End(); e.End();
     }
 }

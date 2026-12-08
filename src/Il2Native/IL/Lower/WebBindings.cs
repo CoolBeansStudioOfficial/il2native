@@ -5,10 +5,8 @@ using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -36,9 +34,9 @@ public sealed partial class IlCompiler
     WebOutput _webOutput = new();
 
     readonly Dictionary<string, WebBinding> _webBindings = new(StringComparer.Ordinal);
-    readonly Dictionary<string, WasmFunction> _webImports = new(StringComparer.Ordinal);
+    readonly Dictionary<string, LowFunction> _webImports = new(StringComparer.Ordinal);
     readonly Dictionary<TypeDesc, WebCallback> _webCallbacks = new();
-    readonly Dictionary<string, WasmFunction> _webExports = new(StringComparer.Ordinal);
+    readonly Dictionary<string, LowFunction> _webExports = new(StringComparer.Ordinal);
 
     /// <summary>The generated host files (name, content) a host needs beside the module.</summary>
     public IEnumerable<(string Name, byte[] Content)> GeneratedFilesBesideModule() => _webOutput.Files;
@@ -48,7 +46,7 @@ public sealed partial class IlCompiler
     static bool IsWebBinding(EcmaMethod em) => em.HasCustomAttribute(InteropNs, "WebMemberAttribute") || em.HasCustomAttribute(InteropNs, "JSBodyAttribute");
 
     /// <summary>A Web API binding's stub, or what it throws when the binding cannot be made.</summary>
-    WasmFunction WebBindingFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
+    LowFunction WebBindingFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
     {
         var b = new WebBinding { Method = m, Entry = entry };
         if (em.GetDecodedCustomAttribute(InteropNs, "WebMemberAttribute") is { } wm)
@@ -111,7 +109,7 @@ public sealed partial class IlCompiler
         return EmitWebStub(m, b, import);
     }
 
-    WasmFunction WebUnsupported(MethodDesc m, string what)
+    LowFunction WebUnsupported(MethodDesc m, string what)
     {
         Warn(DiagnosticIds.WebBindingUnsupported, $"P/Invoke {m}: il2native does not bind {what}; the call throws NotSupportedException", m);
         return Thrower(m, "System", "NotSupportedException", $"il2native does not bind {what} ({m}).");
@@ -219,38 +217,38 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The import's wasm type: each parameter's crossing, then the result's.</summary>
-    static FuncType WebImportType(WebBinding b)
+    static LowSig WebImportType(WebBinding b)
     {
-        var ps = new List<ValType>();
+        var ps = new List<VK>();
         foreach (var p in b.Params) ps.AddRange(p.Crossing);
-        return new FuncType(ps.ToArray(), b.Result.Kind == WT.Void ? [] : b.Result.Crossing);
+        return new LowSig(ps.ToArray(), b.Result.Kind == WT.Void ? [] : b.Result.Crossing);
     }
 
     // ------------------------------------------------------------------ the stub
 
     int SpanField(TypeDesc span, string name) => IlContext.FieldOffset(((MetadataType)span).GetField(Encoding.UTF8.GetBytes(name))!);
 
-    WasmFunction EmitWebStub(MethodDesc m, WebBinding b, WasmFunction import)
+    LowFunction EmitWebStub(MethodDesc m, WebBinding b, LowFunction import)
     {
         var f = Module.AddFunction("web " + m, Sig(m));
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         int n = m.Signature.Length;
         for (int i = 0; i < n; i++)
         {
             var p = b.Params[i];
             switch (p.Kind)
             {
-                case WT.Handle: e.Get(i); e.Load(WOp.I32Load); break; // (the struct's address: its one int)
+                case WT.Handle: e.Get(i); e.Load(LOp.I32Load); break; // (the struct's address: its one int)
                 case WT.Span when p.IsArray:
                     {
                         // (the data's address and the length; null is (0, 0))
-                        e.Get(i); e.I32(ArrayDataOffset((ArrayType)p.Type)); e.Op(WOp.I32Add); e.I32(0); e.Get(i); e.Op(WOp.Select);
-                        e.Get(i); e.If(ValType.I32); e.Get(i); e.Load(WOp.I32Load, IlContext.ObjectHeader); e.Else(); e.I32(0); e.End();
+                        e.Get(i); e.I32(ArrayDataOffset((ArrayType)p.Type)); e.Op(LOp.I32Add); e.I32(0); e.Get(i); e.Select();
+                        e.Get(i); e.If(VK.I32); e.Get(i); e.Load(LOp.I32Load, IlContext.ObjectHeader); e.Else(); e.I32(0); e.End();
                         break;
                     }
                 case WT.Span:
-                    e.Get(i); e.Load(WOp.I32Load, SpanField(p.Type, "_reference"));
-                    e.Get(i); e.Load(WOp.I32Load, SpanField(p.Type, "_length"));
+                    e.Get(i); e.Load(LOp.I32Load, SpanField(p.Type, "_reference"));
+                    e.Get(i); e.Load(LOp.I32Load, SpanField(p.Type, "_length"));
                     break;
                 case WT.Delegate: e.Get(i); e.Call(Rt.Retain); break; // (kept for the host until it lets go: il2native_web_release_ref)
                 default: e.Get(i); break;
@@ -259,12 +257,12 @@ public sealed partial class IlCompiler
         e.Call(import);
         switch (b.Result.Kind)
         {
-            case WT.Bool: e.I32(0); e.Op(WOp.I32Ne); break;
+            case WT.Bool: e.I32(0); e.Op(LOp.I32Ne); break;
             case WT.Handle:
                 {
                     // (a struct result: the caller's buffer, the last parameter)
-                    int v = e.AddLocal(ValType.I32);
-                    e.Set(v); e.Get(n); e.Get(v); e.Store(WOp.I32Store);
+                    int v = e.AddLocal(VK.I32);
+                    e.Set(v); e.Get(n); e.Get(v); e.Store(LOp.I32Store);
                     break;
                 }
             case WT.Task: e.Call(FunctionFor(WebTrack(b.Result.Inner!))); break;
@@ -285,24 +283,24 @@ public sealed partial class IlCompiler
     // ------------------------------------------------------------------ the exports the host code calls
 
     /// <summary>An export wrapped as [UnmanagedCallersOnly] ones are (Exports.cs): an exception is reported, the result is 0.</summary>
-    WasmFunction WebExport(string name, FuncType type, Action<Emitter> body)
+    LowFunction WebExport(string name, LowSig type, Action<LowBuilder> body)
     {
         if (_webExports.TryGetValue(name, out var have)) return have;
         var inner = Module.AddFunction("web export body " + name, type);
         _webExports[name] = inner;
-        body(new Emitter(inner));
+        body(new LowBuilder(inner));
         ExportWrapped(name, inner);
         return inner;
     }
 
     /// <summary>il2native_web_string(length) -> a new string (owned by the host until it gives it to the module).</summary>
-    internal string WebStringExport() { WebExport("il2native_web_string", new FuncType([ValType.I32], [ValType.I32]), e => { e.Get(0); e.Call(FunctionFor(WebRuntime("NewString", 1, false))); }); return "il2native_web_string"; }
+    internal string WebStringExport() { WebExport("il2native_web_string", new LowSig([VK.I32], [VK.I32]), e => { e.Get(0); e.Call(FunctionFor(WebRuntime("NewString", 1, false))); }); return "il2native_web_string"; }
 
     /// <summary>il2native_web_release_ref(object): lets go of a reference the host held.</summary>
-    internal string WebReleaseRefExport() { WebExport("il2native_web_release_ref", new FuncType([ValType.I32], []), e => { e.Get(0); e.Call(Rt.Release); }); return "il2native_web_release_ref"; }
+    internal string WebReleaseRefExport() { WebExport("il2native_web_release_ref", new LowSig([VK.I32], []), e => { e.Get(0); e.Call(Rt.Release); }); return "il2native_web_release_ref"; }
 
     /// <summary>il2native_web_thread() -> the current thread's id.</summary>
-    internal string WebThreadExport() { WebExport("il2native_web_thread", new FuncType([], [ValType.I32]), e => e.Call(FunctionFor(WebRuntime("ThreadId", 0, false)))); return "il2native_web_thread"; }
+    internal string WebThreadExport() { WebExport("il2native_web_thread", new LowSig([], [VK.I32]), e => e.Call(FunctionFor(WebRuntime("ThreadId", 0, false)))); return "il2native_web_thread"; }
 
     /// <summary>il2native_web_error(kind, message) -> an exception (owned) for the host to throw with the module's tag:
     /// kind 0 InvalidOperationException, 1 Il2Native.Interop.JSException (System.Exception when the program has none).
@@ -310,11 +308,11 @@ public sealed partial class IlCompiler
     internal string WebErrorExport()
     {
         ExceptionTag.Export ??= "il2native_exception";
-        WebExport("il2native_web_error", new FuncType([ValType.I32, ValType.I32], [ValType.I32]), e =>
+        WebExport("il2native_web_error", new LowSig([VK.I32, VK.I32], [VK.I32]), e =>
         {
             var invalid = (MetadataType)_ctx.SystemModule.GetType("System"u8, "InvalidOperationException"u8);
             var js = WebProgramType(InteropNs, "JSException") ?? (MetadataType)_ctx.SystemModule.GetType("System"u8, "Exception"u8);
-            int ex = e.AddLocal(ValType.I32);
+            int ex = e.AddLocal(VK.I32);
             e.Get(0);
             e.If();
             NewException(e, js, ex);
@@ -327,7 +325,7 @@ public sealed partial class IlCompiler
         return "il2native_web_error";
     }
 
-    void NewException(Emitter e, MetadataType t, int ex)
+    void NewException(LowBuilder e, MetadataType t, int ex)
     {
         var ctor = t.GetMethods().First(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString);
         Constructed(t);
@@ -347,18 +345,18 @@ public sealed partial class IlCompiler
     internal string WebRejectExport()
     {
         WebErrorExport();
-        WebExport("il2native_web_reject", new FuncType([ValType.I32, ValType.I32], []), e =>
+        WebExport("il2native_web_reject", new LowSig([VK.I32, VK.I32], []), e =>
         {
             var tryEnd = e.Block();
-            var caught = e.Block(ValType.I32);
+            var caught = e.Block(VK.I32);
             e.TryTable(null, (0, ExceptionTag, caught));
             e.Get(0); e.Get(1); e.Call(FunctionFor(WebRuntime("Reject", 2, false)));
             e.Br(tryEnd);
             e.End();
-            e.Op(WOp.Unreachable);
+            e.Unreachable();
             e.End();
-            int x = e.AddLocal(ValType.I32);
-            e.Set(x); e.Get(1); e.Call(Rt.Release); e.Get(x); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+            int x = e.AddLocal(VK.I32);
+            e.Set(x); e.Get(1); e.Call(Rt.Release); e.Get(x); e.Throw(ExceptionTag);
             e.End();
             e.Get(1); e.Call(Rt.Release);
         });
@@ -375,7 +373,7 @@ public sealed partial class IlCompiler
         var name = "il2native_web_resolve" + _webResolve.Count;
         _webResolve[key] = name;
         var target = inner.Kind == WT.Void ? WebRuntime("Resolve", 1, false) : WebRuntime("Resolve", 2, true).MakeInstantiatedMethod(inner.Type);
-        WebExport(name, new FuncType([ValType.I32, .. inner.Kind == WT.Void ? Array.Empty<ValType>() : inner.Crossing], []), e =>
+        WebExport(name, new LowSig([VK.I32, .. inner.Kind == WT.Void ? Array.Empty<VK>() : inner.Crossing], []), e =>
         {
             int v = inner.Kind != WT.Void ? WebArgIn(e, inner, 1) : -1;
             WebGuarded(e, () => { e.Get(0); if (v >= 0) e.Get(v); e.Call(FunctionFor(target)); }, () => { if (inner.Kind == WT.String) { e.Get(1); e.Call(Rt.Release); } }, null);
@@ -389,53 +387,53 @@ public sealed partial class IlCompiler
     /// <summary>A host value (the parameter `local`) as the managed argument it is, in a local: a handle in a struct on
     /// the module's stack (the call takes its address), a bool made 0 or 1, anything else as it is (a string the host
     /// made stays owned by the caller, which releases it after the call).</summary>
-    int WebArgIn(Emitter e, WebType t, int local)
+    int WebArgIn(LowBuilder e, WebType t, int local)
     {
         if (t.Kind == WT.Handle)
         {
             int at = WebStackSlot(e, 16);
-            e.Get(at); e.Get(local); e.Store(WOp.I32Store);
+            e.Get(at); e.Get(local); e.Store(LOp.I32Store);
             return at;
         }
-        if (t.Kind == WT.Bool) { int b = e.AddLocal(ValType.I32); e.Get(local); e.I32(0); e.Op(WOp.I32Ne); e.Set(b); return b; }
+        if (t.Kind == WT.Bool) { int b = e.AddLocal(VK.I32); e.Get(local); e.I32(0); e.Op(LOp.I32Ne); e.Set(b); return b; }
         return local;
     }
 
     /// <summary>size bytes on the module's stack (the stack pointer saved first, put back by WebRestoreStack); a local with the address.</summary>
-    int WebStackSlot(Emitter e, int size)
+    int WebStackSlot(LowBuilder e, int size)
     {
-        if (_webSavedSp < 0 || _webSavedSpFn != e.Fn) { _webSavedSp = e.AddLocal(ValType.I32); _webSavedSpFn = e.Fn; e.GGet(StackPointer); e.Set(_webSavedSp); }
-        int at = e.AddLocal(ValType.I32);
-        e.GGet(StackPointer); e.I32((size + 15) / 16 * 16); e.Op(WOp.I32Sub); e.Tee(at); e.GSet(StackPointer);
+        if (_webSavedSp < 0 || _webSavedSpFn != e.Fn) { _webSavedSp = e.AddLocal(VK.I32); _webSavedSpFn = e.Fn; e.GGet(StackPointer); e.Set(_webSavedSp); }
+        int at = e.AddLocal(VK.I32);
+        e.GGet(StackPointer); e.I32((size + 15) / 16 * 16); e.Op(LOp.I32Sub); e.Tee(at); e.GSet(StackPointer);
         return at;
     }
 
-    WasmFunction? _webSavedSpFn;
+    LowFunction? _webSavedSpFn;
 
-    void WebRestoreStack(Emitter e)
+    void WebRestoreStack(LowBuilder e)
     {
         if (_webSavedSp >= 0 && _webSavedSpFn == e.Fn) { e.Get(_webSavedSp); e.GSet(StackPointer); }
         _webSavedSp = -1; _webSavedSpFn = null;
     }
 
     /// <summary>call(), with after() run whether it returns or throws (an exception goes on); result: the call's result's type.</summary>
-    void WebGuarded(Emitter e, Action call, Action after, ValType? result)
+    void WebGuarded(LowBuilder e, Action call, Action after, VK? result)
     {
         int r = result is { } rt ? e.AddLocal(rt) : -1;
         var done = e.Block();
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         call();
         if (r >= 0) e.Set(r);
         e.Br(done);
         e.End();
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
-        int x = e.AddLocal(ValType.I32);
+        int x = e.AddLocal(VK.I32);
         e.Set(x);
         after();
         if (_webSavedSp >= 0 && _webSavedSpFn == e.Fn) { e.Get(_webSavedSp); e.GSet(StackPointer); }
-        e.Get(x); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.Get(x); e.Throw(ExceptionTag);
         e.End();
         after();
         if (r >= 0) e.Get(r);
@@ -445,9 +443,9 @@ public sealed partial class IlCompiler
     /// callee's; strings the host made are released after the call; a string result is owned by the host (it releases it).</summary>
     internal string WebCallbackExport(WebCallback cb)
     {
-        var ps = new List<ValType> { ValType.I32 };
+        var ps = new List<VK> { VK.I32 };
         foreach (var p in cb.Params) ps.AddRange(p.Crossing);
-        var type = new FuncType(ps.ToArray(), cb.Result.Kind == WT.Void ? [] : cb.Result.Crossing);
+        var type = new LowSig(ps.ToArray(), cb.Result.Kind == WT.Void ? [] : cb.Result.Crossing);
         WebExport(cb.Export, type, e =>
         {
             var invoke = FunctionFor(cb.Invoke);
@@ -459,14 +457,14 @@ public sealed partial class IlCompiler
                 if (cb.Params[i].Kind == WT.String) strings.Add(i + 1);
             }
             int buffer = cb.Result.Kind == WT.Handle ? WebStackSlot(e, 16) : -1;
-            ValType? rt = cb.Result.Kind is WT.Void or WT.Handle ? null : cb.Result.Crossing[0];
+            VK? rt = cb.Result.Kind is WT.Void or WT.Handle ? null : cb.Result.Crossing[0];
             WebGuarded(e, () => { e.Get(0); foreach (var a in args) e.Get(a); if (buffer >= 0) e.Get(buffer); e.Call(invoke); },
                 () => { foreach (var s in strings) { e.Get(s); e.Call(Rt.Release); } }, rt);
-            if (cb.Result.Kind == WT.Handle) { e.Get(buffer); e.Load(WOp.I32Load); }
-            if (cb.Result.Kind == WT.Bool) { e.I32(0); e.Op(WOp.I32Ne); }
+            if (cb.Result.Kind == WT.Handle) { e.Get(buffer); e.Load(LOp.I32Load); }
+            if (cb.Result.Kind == WT.Bool) { e.I32(0); e.Op(LOp.I32Ne); }
             if (_webSavedSp >= 0 && _webSavedSpFn == e.Fn)
             {
-                int keep = rt is { } k ? e.AddLocal(k) : cb.Result.Kind == WT.Handle ? e.AddLocal(ValType.I32) : -1;
+                int keep = rt is { } k ? e.AddLocal(k) : cb.Result.Kind == WT.Handle ? e.AddLocal(VK.I32) : -1;
                 if (keep >= 0) e.Set(keep);
                 WebRestoreStack(e);
                 if (keep >= 0) e.Get(keep);
@@ -517,14 +515,14 @@ internal sealed record WebType(WT Kind, TypeDesc Type, char Letter)
     };
 
     /// <summary>The wasm values it crosses as.</summary>
-    public ValType[] Crossing => Kind switch
+    public VK[] Crossing => Kind switch
     {
         WT.Void => [],
-        WT.I64 => [ValType.I64],
-        WT.F32 => [ValType.F32],
-        WT.F64 => [ValType.F64],
-        WT.Span => [ValType.I32, ValType.I32],
-        _ => [ValType.I32],
+        WT.I64 => [VK.I64],
+        WT.F32 => [VK.F32],
+        WT.F64 => [VK.F64],
+        WT.Span => [VK.I32, VK.I32],
+        _ => [VK.I32],
     };
 }
 

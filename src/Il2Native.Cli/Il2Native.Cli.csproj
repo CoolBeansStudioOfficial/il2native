@@ -9,6 +9,6 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Il2Native/IL/Il2Native.IL.csproj" />
+    <ProjectReference Include="../Il2Native/Driver/Il2Native.csproj" />
   </ItemGroup>
 </Project>

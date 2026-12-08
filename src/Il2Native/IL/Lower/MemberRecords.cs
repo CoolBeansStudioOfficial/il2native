@@ -7,11 +7,9 @@ using System.Reflection.Metadata.Ecma335;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Reach;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.IL.Stubs;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -28,10 +26,10 @@ public sealed partial class IlCompiler
     const int MethodEntryWords = 14, FieldEntryWords = 8, CtorEntryWords = 11, PropEntryWords = 9;
 
     /// <summary>A method a type's record lists: its name, its parameters, and its invoke thunk (0: none).</summary>
-    sealed record MethodRecord(MethodDesc Method, string Name, ParamInfo Params, TypeDesc Ret, WasmFunction? Thunk, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
-    sealed record FieldRecord(FieldDesc Field, WasmFunction? Thunk, int Flags, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
-    sealed record CtorRecord(MethodDesc Ctor, ParamInfo Params, WasmFunction? Thunk, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
-    sealed record PropRecord(string Name, TypeDesc Type, int Flags, MethodDesc? Get, MethodDesc? Set, TypeDesc Declaring, int Token, List<(TypeDesc Type, WasmFunction Factory)> Attrs);
+    sealed record MethodRecord(MethodDesc Method, string Name, ParamInfo Params, TypeDesc Ret, LowFunction? Thunk, List<(TypeDesc Type, LowFunction Factory)> Attrs);
+    sealed record FieldRecord(FieldDesc Field, LowFunction? Thunk, int Flags, List<(TypeDesc Type, LowFunction Factory)> Attrs);
+    sealed record CtorRecord(MethodDesc Ctor, ParamInfo Params, LowFunction? Thunk, List<(TypeDesc Type, LowFunction Factory)> Attrs);
+    sealed record PropRecord(string Name, TypeDesc Type, int Flags, MethodDesc? Get, MethodDesc? Set, TypeDesc Declaring, int Token, List<(TypeDesc Type, LowFunction Factory)> Attrs);
     sealed class TypeMembers
     {
         public readonly List<FieldRecord> Fields = [];
@@ -46,14 +44,14 @@ public sealed partial class IlCompiler
     sealed record ParamInfo(string?[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
     {
         /// <summary>The attributes of each parameter an attribute query can ask for (null: none has any).</summary>
-        public List<(TypeDesc Type, WasmFunction Factory)>[]? Attrs;
+        public List<(TypeDesc Type, LowFunction Factory)>[]? Attrs;
     }
 
     readonly Dictionary<TypeDesc, TypeMembers> _typeMembers = new();
     readonly Dictionary<TypeDesc, string> _typeMembersKey = new();
-    readonly Dictionary<MethodDesc, WasmFunction> _methodThunks = new();
-    readonly Dictionary<FieldDesc, WasmFunction?> _fieldThunks = new();
-    readonly Dictionary<MethodDesc, WasmFunction?> _ctorThunks = new();
+    readonly Dictionary<MethodDesc, LowFunction> _methodThunks = new();
+    readonly Dictionary<FieldDesc, LowFunction?> _fieldThunks = new();
+    readonly Dictionary<MethodDesc, LowFunction?> _ctorThunks = new();
     readonly HashSet<string> _flowWarned = [];
     List<MemberQuery>? _memberQueries;
     List<MemberQuery>? _carriedQueries;
@@ -704,7 +702,7 @@ public sealed partial class IlCompiler
         foreach (var p in pi.Types) Reflectable(p);
         foreach (var a in m.Instantiation) Reflectable(a);
         if (m.IsGenericMethodDefinition) foreach (var gp in m.Instantiation) if (gp is GenericParameterDesc gpd) _gpMethod[gpd] = m;
-        WasmFunction? thunk = null;
+        LowFunction? thunk = null;
         if (!s_noMethodThunks && RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic))
         {
             if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
@@ -719,7 +717,7 @@ public sealed partial class IlCompiler
         Reflectable(c.OwningType);
         var pi = ParamInfoOf(c);
         foreach (var p in pi.Types) Reflectable(p);
-        WasmFunction? thunk = null;
+        LowFunction? thunk = null;
         if (NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
         {
@@ -818,7 +816,7 @@ public sealed partial class IlCompiler
             if (p.SequenceNumber < 1 || p.SequenceNumber > pi.Types.Length) continue;
             var l = MemberAttributes(em.Module, p.GetCustomAttributes());
             if (l.Count == 0) continue;
-            pi.Attrs ??= new List<(TypeDesc, WasmFunction)>[pi.Types.Length];
+            pi.Attrs ??= new List<(TypeDesc, LowFunction)>[pi.Types.Length];
             pi.Attrs[p.SequenceNumber - 1] = l;
         }
     }
@@ -834,9 +832,9 @@ public sealed partial class IlCompiler
         return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }
 
-    List<(TypeDesc Type, WasmFunction Factory)> MemberAttributes(EcmaModule m, CustomAttributeHandleCollection handles)
+    List<(TypeDesc Type, LowFunction Factory)> MemberAttributes(EcmaModule m, CustomAttributeHandleCollection handles)
     {
-        var list = new List<(TypeDesc, WasmFunction)>();
+        var list = new List<(TypeDesc, LowFunction)>();
         if (handles.Count == 0) return list;
         var md = m.MetadataReader;
         bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType || _attrAll;
@@ -909,7 +907,7 @@ public sealed partial class IlCompiler
         return l.Count == 0 ? null : DataBlob([.. l.SelectMany(BitConverter.GetBytes)], 4);
     }
 
-    IAddress? AttrList(List<(TypeDesc Type, WasmFunction Factory)> attrs, Func<TypeDesc, int> final)
+    IAddress? AttrList(List<(TypeDesc Type, LowFunction Factory)> attrs, Func<TypeDesc, int> final)
         => attrs.Count == 0 ? null : DataBlob([.. attrs.SelectMany(a => new[] { final(a.Type), Module.TableSlot(a.Factory) + 1 }).SelectMany(BitConverter.GetBytes)], 4);
 
     /// <summary>The parameters' type words, names and defaults of an entry (relocations at the words given).</summary>

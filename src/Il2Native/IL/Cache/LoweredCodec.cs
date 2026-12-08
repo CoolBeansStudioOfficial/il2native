@@ -2,12 +2,13 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using Il2Native.Wasm;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Cache;
 
 /// <summary>What a lowered body refers to beyond its own instructions, as the writer knows it: every object an
-/// instruction or a field of the function holds (a WasmFunction, WasmGlobal, WasmTag, IAddress, FieldTag, TypeIdRef,
+/// instruction or a field of the function holds (a LowFunction, LowGlobal, LowTag, IAddress, FieldTag, TypeIdRef,
 /// DataSegment, ...) by its symbol key, and the compile-wide numbers a body holds (source positions, inlined-call
 /// scopes) by their stable parts. Filled by whoever made the requests (piece 3's SymbolLog). An object with no key
 /// makes the body uncacheable (<see cref="CacheUnsupportedException"/>, not an error).</summary>
@@ -19,8 +20,8 @@ internal sealed class SymbolMap
     public int Count => _keys.Count;
     /// <summary>Instr.Pos (an index into the compile's position list) to its source file and line.</summary>
     public Func<int, (string File, int Line)>? Position;
-    /// <summary>Instr.Inl (an index into WasmModule.InlineScopes) to its parent scope, inlined function and position.</summary>
-    public Func<int, (int Parent, WasmFunction Fn, int Pos)>? InlineScope;
+    /// <summary>Instr.Inl (an index into LowModule.InlineScopes) to its parent scope, inlined function and position.</summary>
+    public Func<int, (int Parent, LowFunction Fn, int Pos)>? InlineScope;
 }
 
 /// <summary>The reading side's counterpart of <see cref="SymbolMap"/> for what <see cref="ISymbols"/> has no request
@@ -31,14 +32,14 @@ internal interface ISymbolObjects
 {
     object Resolve(SymbolKey key);
     int Position(string file, int line);
-    int InlineScope(int parent, WasmFunction fn, int pos);
-    int TableSlot(WasmFunction fn);
+    int InlineScope(int parent, LowFunction fn, int pos);
+    int TableSlot(LowFunction fn);
 }
 
-/// <summary>Symbolic lowered bodies: a WasmFunction's signature, locals, body and every
+/// <summary>Symbolic lowered bodies: a LowFunction's signature, locals, body and every
 /// attribute lowering sets, with each reference by its symbol key, read back through the ISymbols of another compile.
 /// Not written: what the module assigns later (Index, Order, TableIndex: a table slot in an i32.const is re-asked
-/// through <see cref="ISymbolObjects.TableSlot"/>). Internal (not public as 4.2 writes it) because WasmFunction is
+/// through <see cref="ISymbolObjects.TableSlot"/>). Internal (not public as 4.2 writes it) because LowFunction is
 /// internal to the back end.
 ///
 /// Layout: version; name, type, locals; import and exports; flags and the attribute fields; the ref table (each
@@ -81,7 +82,7 @@ internal static class LoweredCodec
             {
                 case TryTableInfo tt: Ref(tt.BlockType); foreach (var c in tt.Catches) Ref(c.Tag); break;
                 case FieldStoreMark m: Ref(m.Tag); break;
-                case ValType: case FuncType: case int[]: break;
+                case VK: case LowSig: case int[]: break;
                 default:
                     if (!Map.TryGet(o, out _)) throw new CacheUnsupportedException($"{o.GetType().Name} '{o}' has no symbol");
                     break;
@@ -111,7 +112,7 @@ internal static class LoweredCodec
         }
     }
 
-    public static void Write(ref CacheWriter w, SymbolCodec s, WasmFunction f, SymbolMap map)
+    public static void Write(ref CacheWriter w, SymbolCodec s, LowFunction f, SymbolMap map)
     {
         // (the tables first, from a walk of everything the function holds; then everything in order)
         var t = new WriteTables(map);
@@ -170,7 +171,7 @@ internal static class LoweredCodec
             if (ins.Cause != 0) fl |= ICause;
             if (ins.Imm2 != 0) fl |= IImm2;
             // (an i32.const of a function's table slot or of a type id: a number of this compile, asked again on reading)
-            if (ins.Op == Op.I32Const && ins.Ref is WasmFunction g && g.InTable && ins.Imm == g.TableIndex) fl |= IImmSlot;
+            if (ins.Op == Op.I32Const && ins.Ref is LowFunction g && g.InTable && ins.Imm == g.TableIndex) fl |= IImmSlot;
             else if (ins.Op == Op.I32Const && ins.Ref is TypeIdRef tr && ins.Imm == tr.Id) fl |= IImmTypeId;
             w.U32((uint)ins.Op);
             w.Byte(fl);
@@ -180,7 +181,7 @@ internal static class LoweredCodec
             if ((fl & IPos) != 0) w.Count(t.Pos[ins.Pos]);
             if ((fl & IInl) != 0) w.Count(t.Inl[ins.Inl]);
             if ((fl & IProbes) != 0) w.U32(ins.Probes);
-            if ((fl & ICause) != 0) w.String(ins.Cause <= Emitter.RcCauses.Count ? Emitter.RcCauses[ins.Cause - 1] : throw new CacheUnsupportedException($"count cause {ins.Cause}"));
+            if ((fl & ICause) != 0) w.String(ins.Cause <= LowBuilder.RcCauses.Count ? LowBuilder.RcCauses[ins.Cause - 1] : throw new CacheUnsupportedException($"count cause {ins.Cause}"));
         }
     }
 
@@ -188,8 +189,8 @@ internal static class LoweredCodec
     {
         switch (o)
         {
-            case ValType v: w.Byte(RValType); w.Byte((byte)v); break;
-            case FuncType ft: w.Byte(RFuncType); WriteFuncType(ref w, ft); break;
+            case VK v: w.Byte(RValType); w.Byte((byte)v); break;
+            case LowSig ft: w.Byte(RFuncType); WriteFuncType(ref w, ft); break;
             case int[] a: w.Byte(RInts); w.Count(a.Length); foreach (var x in a) w.S32(x); break;
             case TryTableInfo tt:
                 w.Byte(RTryTable); w.Count(t.Ref(tt.BlockType));
@@ -212,7 +213,7 @@ internal static class LoweredCodec
         w.String(k.Extra);
     }
 
-    static void WriteFuncType(ref CacheWriter w, FuncType ft)
+    static void WriteFuncType(ref CacheWriter w, LowSig ft)
     {
         w.Count(ft.Params.Length); foreach (var p in ft.Params) w.Byte((byte)p);
         w.Count(ft.Results.Length); foreach (var r in ft.Results) w.Byte((byte)r);
@@ -220,13 +221,13 @@ internal static class LoweredCodec
 
     // ---- reading
 
-    public static void Read(ref CacheReader r, SymbolCodec s, ISymbols into, WasmFunction f)
+    public static void Read(ref CacheReader r, SymbolCodec s, ISymbols into, LowFunction f)
     {
         if (r.Byte() != Version) throw new CacheFormatException("lowered body of another format version");
         var name = r.StringNotNull();
         var type = ReadFuncType(ref r);
         int nl = r.Count(1);
-        var locals = new List<ValType>(nl);
+        var locals = new List<VK>(nl);
         for (int i = 0; i < nl; i++) locals.Add(ReadValType(ref r));
         var importModule = r.String(); var importName = r.String();
         int ne = r.Count(1);
@@ -256,12 +257,12 @@ internal static class LoweredCodec
         for (int i = 1; i <= ni; i++)
         {
             int parent = r.Count(); if (parent >= i) throw new CacheFormatException("scope before its parent");
-            var fn = RefAt(ref r, false) as WasmFunction ?? throw new CacheFormatException("scope of a non-function");
+            var fn = RefAt(ref r, false) as LowFunction ?? throw new CacheFormatException("scope of a non-function");
             int p = r.Count(); if (p > np) throw new CacheFormatException("scope position out of range");
             inl[i] = Objects(into).InlineScope(inl[parent], fn, pos[p]);
         }
 
-        WasmFunction? forward = (flags & FForward) != 0 ? RefAt(ref r, false) as WasmFunction ?? throw new CacheFormatException("forward to a non-function") : null;
+        LowFunction? forward = (flags & FForward) != 0 ? RefAt(ref r, false) as LowFunction ?? throw new CacheFormatException("forward to a non-function") : null;
         List<(int, int)>? frameSlots = null;
         if ((flags & FFrameSlots) != 0)
         {
@@ -289,8 +290,8 @@ internal static class LoweredCodec
             if ((fl & IPos) != 0) { int p = r.Count(); if (p <= 0 || p > np) throw new CacheFormatException("position out of range"); ins.Pos = pos[p]; }
             if ((fl & IInl) != 0) { int p = r.Count(); if (p <= 0 || p > ni) throw new CacheFormatException("scope out of range"); ins.Inl = inl[p]; }
             if ((fl & IProbes) != 0) { uint p = r.U32(); if (p > ushort.MaxValue) throw new CacheFormatException("probes"); ins.Probes = (ushort)p; }
-            if ((fl & ICause) != 0) ins.Cause = Emitter.CauseOf(r.StringNotNull());
-            if ((fl & IImmSlot) != 0) ins.Imm = Objects(into).TableSlot(ins.Ref as WasmFunction ?? throw new CacheFormatException("table slot of a non-function"));
+            if ((fl & ICause) != 0) ins.Cause = LowBuilder.CauseOf(r.StringNotNull());
+            if ((fl & IImmSlot) != 0) ins.Imm = Objects(into).TableSlot(ins.Ref as LowFunction ?? throw new CacheFormatException("table slot of a non-function"));
             if ((fl & IImmTypeId) != 0) ins.Imm = (ins.Ref as TypeIdRef ?? throw new CacheFormatException("type id without its type")).Id;
             body.Add(ins);
         }
@@ -331,13 +332,13 @@ internal static class LoweredCodec
             case RTryTable:
                 {
                     var tt = new TryTableInfo { BlockType = Earlier(ref r) };
-                    if (tt.BlockType is not (null or ValType or FuncType)) throw new CacheFormatException("bad block type");
+                    if (tt.BlockType is not (null or VK or LowSig)) throw new CacheFormatException("bad block type");
                     int n = r.Count(3);
                     for (int i = 0; i < n; i++)
                     {
                         var c = new CatchClause { Kind = r.Byte() };
                         var tag = Earlier(ref r);
-                        c.Tag = tag as WasmTag ?? (tag == null ? null : throw new CacheFormatException("catch of a non-tag"));
+                        c.Tag = tag as LowTag ?? (tag == null ? null : throw new CacheFormatException("catch of a non-tag"));
                         c.Label = r.S32();
                         tt.Catches.Add(c);
                     }
@@ -372,17 +373,17 @@ internal static class LoweredCodec
         };
     }
 
-    static ValType ReadValType(ref CacheReader r)
+    static VK ReadValType(ref CacheReader r)
     {
         byte b = r.Byte();
-        var v = (ValType)b;
-        return v is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 or ValType.ExnRef ? v : throw new CacheFormatException($"bad value type {b}");
+        var v = (VK)b;
+        return v is VK.I32 or VK.I64 or VK.F32 or VK.F64 or VK.Exn ? v : throw new CacheFormatException($"bad value type {b}");
     }
 
-    static FuncType ReadFuncType(ref CacheReader r)
+    static LowSig ReadFuncType(ref CacheReader r)
     {
-        int np = r.Count(1); var ps = new ValType[np]; for (int i = 0; i < np; i++) ps[i] = ReadValType(ref r);
-        int nr = r.Count(1); var rs = new ValType[nr]; for (int i = 0; i < nr; i++) rs[i] = ReadValType(ref r);
-        return new FuncType(ps, rs);
+        int np = r.Count(1); var ps = new VK[np]; for (int i = 0; i < np; i++) ps[i] = ReadValType(ref r);
+        int nr = r.Count(1); var rs = new VK[nr]; for (int i = 0; i < nr; i++) rs[i] = ReadValType(ref r);
+        return new LowSig(ps, rs);
     }
 }

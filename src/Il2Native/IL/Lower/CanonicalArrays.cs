@@ -4,17 +4,15 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
 /// <summary>An array's offset of element 0 as a dispatcher's case has it: a constant, or a local (CanonicalArrays.cs DataAtCase).</summary>
 readonly record struct DataAt(int Const, int Local = -1)
 {
-    public void Push(Emitter e) { if (Local >= 0) e.Get(Local); else e.I32(Const); }
+    public void Push(LowBuilder e) { if (Local >= 0) e.Get(Local); else e.I32(Const); }
 }
 
 // Arrays of any element and rank, the compiler's half; the run time's is Boundary/DynArrays.cs.
@@ -38,7 +36,7 @@ public sealed partial class IlCompiler
     /// <summary>rt.exact_tid's cases for made arrays (CanonicalSpecs.cs EmitExactTid's hook): a made vector's exact id is the word after its elements
     /// (the vector templates: __Canon[], the arrays of shared structs); any other array's is in its header, so only the templates of made
     /// arrays that are not vectors (__Canon[,], ...) need a case: every other array's word is its own id, which the header says too.</summary>
-    partial void EmitMadeArrayExactTidHook(Emitter e, int tid, Func<TypeDesc, int> final, ref bool emitted)
+    partial void EmitMadeArrayExactTidHook(LowBuilder e, int tid, Func<TypeDesc, int> final, ref bool emitted)
     {
         emitted = true;
         var cases = new List<(TypeDesc, int, Action)>();
@@ -46,11 +44,11 @@ public sealed partial class IlCompiler
             cases.Add((cat, final(cat), () =>
             {
                 if (IsUnivArray(cat)) { EmitUnivArrayExactTid(e); return; }
-                if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
+                if (cat.IsSzArray) { e.Get(0); e.Get(0); e.Load(LOp.I32Load, 12); e.I32(es); e.Op(LOp.I32Mul); e.Op(LOp.I32Add); e.Load(LOp.I32Load, 16); }
                 // (a rank-generic template: the exact id at 16 + 8 rank)
-                else if (RankGeneric(cat)) { e.Get(0); e.Get(tid); EmitTemplateRankOfId(e); e.I32(3); e.Op(WOp.I32Shl); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); }
-                else { e.Get(0); e.Load(WOp.I32Load, MdExactIdAt(cat.Rank)); }
-                e.Op(WOp.Return);
+                else if (RankGeneric(cat)) { e.Get(0); e.Get(tid); EmitTemplateRankOfId(e); e.I32(3); e.Op(LOp.I32Shl); e.Op(LOp.I32Add); e.Load(LOp.I32Load, 16); }
+                else { e.Get(0); e.Load(LOp.I32Load, MdExactIdAt(cat.Rank)); }
+                e.Return();
             }));
         EmitIdCases(e, tid, cases);
     }
@@ -87,7 +85,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The rank of the template whose id is on the stack (one of RankGeneric's): its byte in the table, by id.</summary>
-    void EmitTemplateRankOfId(Emitter e)
+    void EmitTemplateRankOfId(LowBuilder e)
     {
         if (_mdRankTable == null)
         {
@@ -105,18 +103,18 @@ public sealed partial class IlCompiler
             foreach (var (id, rank) in ids) bytes[id - _mdRankMin] = (byte)rank;
             _mdRankTable = DataBlob(bytes, 1);
         }
-        e.I32(_mdRankMin); e.Op(WOp.I32Sub); e.I32Addr(_mdRankTable); e.Op(WOp.I32Add); e.Load(WOp.I32Load8U);
+        e.I32(_mdRankMin); e.Op(LOp.I32Sub); e.I32Addr(_mdRankTable); e.Op(LOp.I32Add); e.Load(LOp.I32Load8U);
     }
 
     /// <summary>The rank of the array in local obj, of a rank-generic template (its header's id).</summary>
-    void EmitTemplateRank(Emitter e, int obj) { e.Get(obj); e.Load(WOp.I32Load, 4); EmitTemplateRankOfId(e); }
+    void EmitTemplateRank(LowBuilder e, int obj) { e.Get(obj); e.Load(LOp.I32Load, 4); EmitTemplateRankOfId(e); }
 
     /// <summary>From a rank on the stack: the offset of element 0 (MdDataOffset), (20 + 8 rank + 7) rounded down to 8.</summary>
-    static void EmitMdDataOffsetOfRank(Emitter e) { e.I32(3); e.Op(WOp.I32Shl); e.I32(27); e.Op(WOp.I32Add); e.I32(-8); e.Op(WOp.I32And); }
+    static void EmitMdDataOffsetOfRank(LowBuilder e) { e.I32(3); e.Op(LOp.I32Shl); e.I32(27); e.Op(LOp.I32Add); e.I32(-8); e.Op(LOp.I32And); }
 
     /// <summary>The offset of element 0 in the array in local obj, an array of type at: a constant, or for a rank-generic template computed
     /// from its rank.</summary>
-    internal void EmitDataOffset(Emitter e, ArrayType at, int obj = 0)
+    internal void EmitDataOffset(LowBuilder e, ArrayType at, int obj = 0)
     {
         if (RankGeneric(at)) { EmitTemplateRank(e, obj); EmitMdDataOffsetOfRank(e); }
         else e.I32(ArrayDataOffset(at));
@@ -124,17 +122,17 @@ public sealed partial class IlCompiler
 
     /// <summary>A dispatcher's data offset for a case of array type a, with the case's id in local tid: the constant, or (a rank-generic
     /// template) a local set here from the id's rank, so both arrays of a copy (same rank) take it.</summary>
-    internal DataAt DataAtCase(Emitter e, ArrayType a, int tid)
+    internal DataAt DataAtCase(LowBuilder e, ArrayType a, int tid)
     {
         if (!RankGeneric(a)) return new DataAt(ArrayDataOffset(a));
-        int l = e.AddLocal(ValType.I32);
+        int l = e.AddLocal(VK.I32);
         e.Get(tid); EmitTemplateRankOfId(e); EmitMdDataOffsetOfRank(e); e.Set(l);
         return new DataAt(0, l);
     }
 
     /// <summary>An if-chain dispatcher's cases by final type id (`tid == id: body`). The rank-generic templates' cases are one case per class
     /// of identical bodies (SameCases), their ids tested together, at the place of the first; every other case as it was.</summary>
-    internal void EmitIdCases(Emitter e, int tid, List<(TypeDesc x, int id, Action body)> cases)
+    internal void EmitIdCases(LowBuilder e, int tid, List<(TypeDesc x, int id, Action body)> cases)
     {
         var gen = new List<(TypeDesc x, int id, Action body)>();
         foreach (var c in cases) if (RankGeneric(c.x)) gen.Add(c);
@@ -158,7 +156,7 @@ public sealed partial class IlCompiler
                 continue;
             }
             if (grouped && gen.Count >= 2 && RankGeneric(c.x)) continue;
-            e.Get(tid); e.I32(c.id); e.Op(WOp.I32Eq); e.If(); c.body(); e.End();
+            e.Get(tid); e.I32(c.id); e.Op(LOp.I32Eq); e.If(); c.body(); e.End();
         }
     }
 
@@ -378,7 +376,7 @@ public sealed partial class IlCompiler
 
     /// <summary>newobj of an array that is not a vector in shared code (`new T[n, m]`, the canonical form __Canon[,]): the constructor's arguments, then
     /// the exact array type's id (the lookup's); MdArrays.cs MdArrayCtor's shared form.</summary>
-    internal WasmFunction MdArrayCtorShared(ArrayType at, int nArgs)
+    internal LowFunction MdArrayCtorShared(ArrayType at, int nArgs)
     {
         Reflectable(at);
         return MdArrayCtor(at, nArgs, shared: true);

@@ -2,9 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -25,46 +23,46 @@ namespace Il2Native.IL.Lower;
 // Threads: the IL front end compiles one thread today; the records then need a stack per thread.
 public sealed partial class IlCompiler
 {
-    sealed record EhClauseInfo(TypeDesc? Type, WasmFunction? Filter, bool OnePassFilter);
+    sealed record EhClauseInfo(TypeDesc? Type, LowFunction? Filter, bool OnePassFilter);
     readonly List<List<EhClauseInfo>> _ehSites = [[]]; // (site 0: a boundary, it takes everything)
     bool _anyFilter;
-    WasmGlobal? _ehTop, _ehRecord, _ehClause;
-    WasmFunction? _ehPush, _ehPop, _firstPass, _firstPassFrom, _ehDecide, _ehTest, _throwHook;
+    LowGlobal? _ehTop, _ehRecord, _ehClause;
+    LowFunction? _ehPush, _ehPop, _firstPass, _firstPassFrom, _ehDecide, _ehTest, _throwHook;
     const int EhRecordsSize = 1 << 17;
 
-    WasmGlobal EhGlobal(ref WasmGlobal? g, string name) { if (g == null) { WasmModule.SerialOnly("a global"); g = new WasmGlobal(name, ValType.I32, true, 0); Module.Globals.Add(g); } return g; }
-    static readonly ValType I = ValType.I32;
+    LowGlobal EhGlobal(ref LowGlobal? g, string name) { if (g == null) { LowModule.SerialOnly("a global"); g = new LowGlobal(name, VK.I32, true, 0); Module.Globals.Add(g); } return g; }
+    static readonly VK I = VK.I32;
 
-    internal WasmFunction EhPush => _ehPush ??= Module.AddFunction("rt.eh_push", new FuncType([I, I], [I]));
-    internal WasmFunction EhPop => _ehPop ??= Module.AddFunction("rt.eh_pop", new FuncType([I], []));
-    internal WasmFunction FirstPass => _firstPass ??= Module.AddFunction("rt.first_pass", new FuncType([I], []));
-    internal WasmFunction EhDecide => _ehDecide ??= Module.AddFunction("rt.eh_decide", new FuncType([I, I], [I]));
+    internal LowFunction EhPush => _ehPush ??= Module.AddFunction("rt.eh_push", new LowSig([I, I], [I]));
+    internal LowFunction EhPop => _ehPop ??= Module.AddFunction("rt.eh_pop", new LowSig([I], []));
+    internal LowFunction FirstPass => _firstPass ??= Module.AddFunction("rt.first_pass", new LowSig([I], []));
+    internal LowFunction EhDecide => _ehDecide ??= Module.AddFunction("rt.eh_decide", new LowSig([I, I], [I]));
     // (a finally block that runs during an unwind keeps the first pass's decision for the exception in flight: what is thrown and caught
     // inside it decides for itself, and the decision comes back when the block ends and the unwind goes on)
-    WasmFunction? _ehSaveRecord, _ehSaveClause, _ehRestore;
-    internal WasmFunction EhSaveRecord => _ehSaveRecord ??= Module.AddFunction("rt.eh_save_record", new FuncType([], [I]));
-    internal WasmFunction EhSaveClause => _ehSaveClause ??= Module.AddFunction("rt.eh_save_clause", new FuncType([], [I]));
-    internal WasmFunction EhRestore => _ehRestore ??= Module.AddFunction("rt.eh_restore", new FuncType([I, I], []));
+    LowFunction? _ehSaveRecord, _ehSaveClause, _ehRestore;
+    internal LowFunction EhSaveRecord => _ehSaveRecord ??= Module.AddFunction("rt.eh_save_record", new LowSig([], [I]));
+    internal LowFunction EhSaveClause => _ehSaveClause ??= Module.AddFunction("rt.eh_save_clause", new LowSig([], [I]));
+    internal LowFunction EhRestore => _ehRestore ??= Module.AddFunction("rt.eh_restore", new LowSig([I, I], []));
     /// <summary>(ex): before a throw, the exception's trace and the first pass.</summary>
-    internal WasmFunction ThrowHook
+    internal LowFunction ThrowHook
     {
         get
         {
             if (_throwHook != null) return _throwHook;
-            _throwHook = Module.AddFunction("rt.throw_hook", new FuncType([I], []));
+            _throwHook = Module.AddFunction("rt.throw_hook", new LowSig([I], []));
             // (the trace: DebugInfo.cs)
             if (TryCoreMethod("Il2Native.Runtime", "Rt", "OnThrow") is { } ot) _onThrow = FunctionFor(ot);
             return _throwHook;
         }
     }
-    WasmFunction? _onThrow;
+    LowFunction? _onThrow;
     /// <summary>Rt.RaiseFirstChance (ex), for a rethrow when the program can add a first-chance handler (Ir.Constants.FirstChance).</summary>
-    internal WasmFunction? RaiseFirstChanceFn => _raiseFirstChance ??= TryCoreMethod("Il2Native.Runtime", "Rt", "RaiseFirstChance") is { } m ? FunctionFor(m) : null;
-    WasmFunction? _raiseFirstChance;
+    internal LowFunction? RaiseFirstChanceFn => _raiseFirstChance ??= TryCoreMethod("Il2Native.Runtime", "Rt", "RaiseFirstChance") is { } m ? FunctionFor(m) : null;
+    LowFunction? _raiseFirstChance;
 
-    internal int NewEhSite(List<(TypeDesc? type, WasmFunction? filter, bool onePass)> clauses)
+    internal int NewEhSite(List<(TypeDesc? type, LowFunction? filter, bool onePass)> clauses)
     {
-        WasmModule.SerialOnly("an exception site");
+        LowModule.SerialOnly("an exception site");
         _ehSites.Add(clauses.Select(c => new EhClauseInfo(c.type, c.filter, c.onePass)).ToList());
         if (clauses.Any(c => c.filter != null || c.onePass)) _anyFilter = true;
         return _ehSites.Count - 1;
@@ -75,11 +73,11 @@ public sealed partial class IlCompiler
     {
         if (!_anyFilter)
         {
-            if (_ehPush != null) new Emitter(_ehPush).I32(0);
-            if (_ehDecide != null) new Emitter(_ehDecide).I32(0);
-            if (_ehSaveRecord != null) new Emitter(_ehSaveRecord).I32(0);
-            if (_ehSaveClause != null) new Emitter(_ehSaveClause).I32(0);
-            if (_ehRestore != null) { var er = new Emitter(_ehRestore); }
+            if (_ehPush != null) new LowBuilder(_ehPush).I32(0);
+            if (_ehDecide != null) new LowBuilder(_ehDecide).I32(0);
+            if (_ehSaveRecord != null) new LowBuilder(_ehSaveRecord).I32(0);
+            if (_ehSaveClause != null) new LowBuilder(_ehSaveClause).I32(0);
+            if (_ehRestore != null) { var er = new LowBuilder(_ehRestore); }
             if (_throwHook != null) EmitThrowHookBody();
             return;
         }
@@ -88,83 +86,83 @@ public sealed partial class IlCompiler
         var clauseG = EhGlobal(ref _ehClause, "__eh_clause");
         var records = ThreadBuild ? null : NamedStatic("rt.eh.records", EhRecordsSize, 8);
         // (the threaded build: the records stack is in the thread's own block, after its thread statics: one per thread)
-        void RecBase(Emitter em) { if (records != null) em.I32Addr(records); else { em.GGet(TlsBaseGlobal); em.I32Addr(new LateAddr(() => { TlsOffsets(); return _ehTlsOff; })); em.Op(WOp.I32Add); } }
+        void RecBase(LowBuilder em) { if (records != null) em.I32Addr(records); else { em.GGet(TlsBaseGlobal); em.I32Addr(new LateAddr(() => { TlsOffsets(); return _ehTlsOff; })); em.Op(LOp.I32Add); } }
         _ = EhPush; _ = EhPop; _ = FirstPass; _ = EhDecide; _ = EhSaveRecord; _ = EhSaveClause; _ = EhRestore;
-        new Emitter(_ehSaveRecord!).GGet(record);
-        new Emitter(_ehSaveClause!).GGet(clauseG);
-        { var er = new Emitter(_ehRestore!); er.Get(0); er.GSet(record); er.Get(1); er.GSet(clauseG); }
-        _ehTest = Module.AddFunction("rt.eh_test", new FuncType([I, I, I], [I]));
-        _firstPassFrom = Module.AddFunction("rt.first_pass_from", new FuncType([I, I], []));
+        new LowBuilder(_ehSaveRecord!).GGet(record);
+        new LowBuilder(_ehSaveClause!).GGet(clauseG);
+        { var er = new LowBuilder(_ehRestore!); er.Get(0); er.GSet(record); er.Get(1); er.GSet(clauseG); }
+        _ehTest = Module.AddFunction("rt.eh_test", new LowSig([I, I, I], [I]));
+        _firstPassFrom = Module.AddFunction("rt.first_pass_from", new LowSig([I, I], []));
         {
             // eh_push(site, frame base) -> the record
-            var e = new Emitter(_ehPush!);
+            var e = new LowBuilder(_ehPush!);
             int r = e.AddLocal(I);
-            e.GGet(top); e.Op(WOp.I32Eqz); e.If(); RecBase(e); e.GSet(top); e.End();
+            e.GGet(top); e.Op(LOp.I32Eqz); e.If(); RecBase(e); e.GSet(top); e.End();
             e.GGet(top); e.Set(r);
             // (more tries under way than the records hold: the stack overflows, as .NET's would long before)
-            e.Get(r); RecBase(e); e.Op(WOp.I32Sub); e.I32(EhRecordsSize - 8); e.Op(WOp.I32GeU); e.If(); e.Op(WOp.Unreachable); e.End();
-            e.Get(r); e.Get(0); e.Store(WOp.I32Store);
-            e.Get(r); e.Get(1); e.Store(WOp.I32Store, 4);
-            e.Get(r); e.I32(8); e.Op(WOp.I32Add); e.GSet(top);
+            e.Get(r); RecBase(e); e.Op(LOp.I32Sub); e.I32(EhRecordsSize - 8); e.Op(LOp.I32GeU); e.If(); e.Unreachable(); e.End();
+            e.Get(r); e.Get(0); e.Store(LOp.I32Store);
+            e.Get(r); e.Get(1); e.Store(LOp.I32Store, 4);
+            e.Get(r); e.I32(8); e.Op(LOp.I32Add); e.GSet(top);
             e.Get(r);
         }
         {
             // eh_pop(record): the records from it on are gone (twice is harmless)
-            var e = new Emitter(_ehPop!);
+            var e = new LowBuilder(_ehPop!);
             e.Get(0); e.GSet(top);
         }
         {
             // first_pass_from(ex, record): from that record down, the first whose test takes the exception
-            var e = new Emitter(_firstPassFrom);
+            var e = new LowBuilder(_firstPassFrom);
             int c = e.AddLocal(I);
             var brk = e.Block(); var loop = e.Loop();
-            e.Get(1); RecBase(e); e.Op(WOp.I32LtS); e.BrIf(brk);
-            e.Get(1); e.Load(WOp.I32Load); e.Get(1); e.Load(WOp.I32Load, 4); e.Get(0); e.Call(_ehTest); e.Tee(c);
-            e.If(); e.Get(1); e.GSet(record); e.Get(c); e.GSet(clauseG); e.Op(WOp.Return); e.End();
-            e.Get(1); e.I32(8); e.Op(WOp.I32Sub); e.Set(1);
+            e.Get(1); RecBase(e); e.Op(LOp.I32LtS); e.BrIf(brk);
+            e.Get(1); e.Load(LOp.I32Load); e.Get(1); e.Load(LOp.I32Load, 4); e.Get(0); e.Call(_ehTest); e.Tee(c);
+            e.If(); e.Get(1); e.GSet(record); e.Get(c); e.GSet(clauseG); e.Return(); e.End();
+            e.Get(1); e.I32(8); e.Op(LOp.I32Sub); e.Set(1);
             e.Br(loop);
             e.End(); e.End();
             e.I32(-1); e.GSet(record); e.I32(0); e.GSet(clauseG);
         }
         {
-            var e = new Emitter(_firstPass!);
-            e.GGet(top); e.Op(WOp.I32Eqz); e.If(); e.I32(-1); e.GSet(record); e.Op(WOp.Return); e.End();
-            e.Get(0); e.GGet(top); e.I32(8); e.Op(WOp.I32Sub); e.Call(_firstPassFrom);
+            var e = new LowBuilder(_firstPass!);
+            e.GGet(top); e.Op(LOp.I32Eqz); e.If(); e.I32(-1); e.GSet(record); e.Return(); e.End();
+            e.Get(0); e.GGet(top); e.I32(8); e.Op(LOp.I32Sub); e.Call(_firstPassFrom);
         }
         {
             // eh_decide(ex, record) -> the clause this record's try takes (0: none)
-            var e = new Emitter(_ehDecide!);
+            var e = new LowBuilder(_ehDecide!);
             int r = e.AddLocal(I), c = e.AddLocal(I);
             e.GGet(record); e.Set(r);
-            e.Get(r); e.Get(1); e.Op(WOp.I32Ne);
+            e.Get(r); e.Get(1); e.Op(LOp.I32Ne);
             e.If();
             // (none, nothing found, or a stale decision for a record above this one: decided again from here)
-            e.Get(r); e.Op(WOp.I32Eqz); e.Get(r); e.I32(-1); e.Op(WOp.I32Eq); e.Op(WOp.I32Or); e.Get(r); e.Get(1); e.Op(WOp.I32GtU); e.Op(WOp.I32Or);
+            e.Get(r); e.Op(LOp.I32Eqz); e.Get(r); e.I32(-1); e.Op(LOp.I32Eq); e.Op(LOp.I32Or); e.Get(r); e.Get(1); e.Op(LOp.I32GtU); e.Op(LOp.I32Or);
             e.If(); e.Get(0); e.Get(1); e.Call(_firstPassFrom); e.End();
             e.End();
             e.I32(0); e.Set(c);
-            e.GGet(record); e.Get(1); e.Op(WOp.I32Eq);
+            e.GGet(record); e.Get(1); e.Op(LOp.I32Eq);
             e.If(); e.GGet(clauseG); e.Set(c); e.I32(0); e.GSet(record); e.End();
             e.Get(c);
         }
         {
             // eh_test(site, frame base, ex) -> the clause (1-based) the site's try would take, or 0
-            var e = new Emitter(_ehTest);
-            e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(1); e.Op(WOp.Return); e.End();
+            var e = new LowBuilder(_ehTest);
+            e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.I32(1); e.Return(); e.End();
             for (int s = 1; s < _ehSites.Count; s++)
             {
-                e.Get(0); e.I32(s); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.I32(s); e.Op(LOp.I32Eq); e.If();
                 var cl = _ehSites[s];
                 for (int k = 0; k < cl.Count; k++)
                 {
                     var c = cl[k];
                     // (a filter this method keeps in one pass: the site says it may take it, and decides when reached)
-                    if (c.OnePassFilter || c.Filter == null && (c.Type == null || c.Type.IsObject)) { e.I32(k + 1); e.Op(WOp.Return); break; }
+                    if (c.OnePassFilter || c.Filter == null && (c.Type == null || c.Type.IsObject)) { e.I32(k + 1); e.Return(); break; }
                     if (c.Filter != null) { e.Get(1); e.Get(2); e.Call(c.Filter); }
                     else { e.Get(2); e.Call(IsInstFn(c.Type!)); }
-                    e.If(); e.I32(k + 1); e.Op(WOp.Return); e.End();
+                    e.If(); e.I32(k + 1); e.Return(); e.End();
                 }
-                e.I32(0); e.Op(WOp.Return);
+                e.I32(0); e.Return();
                 e.End();
             }
             e.I32(0);
@@ -174,7 +172,7 @@ public sealed partial class IlCompiler
 
     void EmitThrowHookBody()
     {
-        var e = new Emitter(_throwHook!);
+        var e = new LowBuilder(_throwHook!);
         if (_onThrow != null) { e.Get(0); e.Call(_onThrow); }
         if (_anyFilter) { e.Get(0); e.Call(FirstPass); }
     }
@@ -188,14 +186,14 @@ sealed partial class FunctionLowering
     int EhEnter(Region tr)
     {
         bool twoPass = tr.Handlers.Any(h => h.Filter != null) && !_body.FiltersOnePass;
-        var clauses = new List<(TypeDesc?, WasmFunction?, bool)>();
+        var clauses = new List<(TypeDesc?, LowFunction?, bool)>();
         foreach (var h in tr.Handlers)
         {
             if (h.Filter != null) clauses.Add(twoPass ? (null, MakeFilterFn(h.Filter), false) : (null, null, true));
             else clauses.Add((h.CatchType is { IsObject: false } ct ? ct : null, null, false));
         }
         int site = C.NewEhSite(clauses);
-        int rec = E.AddLocal(ValType.I32);
+        int rec = E.AddLocal(VK.I32);
         E.I32(site); if (_fb >= 0) { E.Get(_fb); _frameBaseEscapes = true; } else E.I32(0); E.Call(C.EhPush); E.Set(rec);
         _twoPass[tr] = twoPass;
         return rec;
@@ -205,7 +203,7 @@ sealed partial class FunctionLowering
     int EhCaught(Region tr, int rec, int obj)
     {
         int clause = -1;
-        if (_twoPass[tr]) { clause = E.AddLocal(ValType.I32); E.Get(obj); E.Get(rec); E.Call(C.EhDecide); E.Set(clause); }
+        if (_twoPass[tr]) { clause = E.AddLocal(VK.I32); E.Get(obj); E.Get(rec); E.Call(C.EhDecide); E.Set(clause); }
         E.Get(rec); E.Call(C.EhPop);
         return clause;
     }
@@ -213,9 +211,9 @@ sealed partial class FunctionLowering
     void EhLeave(int rec) { E.Get(rec); E.Call(C.EhPop); }
 
     /// <summary>A filter as a function of its own: (the method's frame base, the exception) -> whether it takes it.</summary>
-    WasmFunction MakeFilterFn(Region f)
+    LowFunction MakeFilterFn(Region f)
     {
-        var fn = C.OwnFunction($"filter {f.Start:x} in {_body.Method}", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+        var fn = C.OwnFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
         new FunctionLowering(C, _body, _own, fn).RunFilter(f);
         return fn;
     }
@@ -225,13 +223,13 @@ sealed partial class FunctionLowering
         // (the method's frame: what the filter uses is there; its own struct values have their slots there too)
         _fb = 0;
         _handlerLocals[f] = (1, -1);
-        int fr = E.AddLocal(ValType.I32);
+        int fr = E.AddLocal(VK.I32);
         _filterResult[f] = fr;
         // (a boundary: a throw inside the filter is decided here)
-        int brec = E.AddLocal(ValType.I32);
+        int brec = E.AddLocal(VK.I32);
         E.I32(0); E.I32(0); E.Call(C.EhPush); E.Set(brec);
         var done = E.Block();
-        var caught = E.Block(ValType.I32);
+        var caught = E.Block(VK.I32);
         E.TryTable(null, (0, C.ExceptionTag, caught));
         var fe = E.Block();
         _filterEnd[f] = fe;
@@ -239,7 +237,7 @@ sealed partial class FunctionLowering
         E.End();
         E.Br(done);
         E.End();
-        E.Op(WOp.Unreachable);
+        E.Unreachable();
         E.End();
         // an exception out of the filter: swallowed, the filter is false; what the filter held let go
         E.Call(C.Rt.Release);

@@ -2,8 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Il2Native.Wasm;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -41,10 +41,10 @@ public sealed partial class IlCompiler
 
     /// <summary>The same as <c>foreach case: if (tid is one of Ids) Body();</c>, then on to what follows. Each Body leaves
     /// (a return or a trap) and never falls through, as the chains' bodies already do.</summary>
-    internal static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null);
+    internal static void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null);
 
     /// <summary>force: true, the table wherever it fits; false, the chain; null, by the rule (IdSwitchProbe's modes).</summary>
-    static void EmitIdSwitch(Emitter e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what, bool? force)
+    static void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what, bool? force)
     {
         // the first case that lists an id owns it
         var owner = new Dictionary<int, int>();
@@ -68,11 +68,11 @@ public sealed partial class IlCompiler
         Array.Fill(targets, dflt);
         foreach (var (id, k) in owner) targets[id - lo] = labels[k];
         // (unsigned: an id below lo wraps past the table, to the default)
-        e.Get(tid); if (lo != 0) { e.I32(lo); e.Op(WOp.I32Sub); }
+        e.Get(tid); if (lo != 0) { e.I32(lo); e.Op(LOp.I32Sub); }
         e.BrTable(targets, dflt);
         // (a case that owns no id keeps its body, unreached, so what it calls is still asked for; after each body a trap,
         // dead when the body leaves as it must, so one that fell through would trap rather than run the next case's body)
-        foreach (var (_, body) in cases) { e.End(); body(); e.Op(WOp.Unreachable); }
+        foreach (var (_, body) in cases) { e.End(); body(); e.Unreachable(); }
         e.End();
     }
 
@@ -104,20 +104,20 @@ public sealed partial class IlCompiler
     /// past the switch, per named list of cases; whether each took the table.</summary>
     public static byte[] IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases, bool? Force)> switches, out bool[] tables)
     {
-        var m = new WasmModule();
+        var m = new LowModule();
         tables = new bool[switches.Count];
         for (int s = 0; s < switches.Count; s++)
         {
             var (name, cs, force) = switches[s];
-            var f = m.AddFunction(name, new FuncType([ValType.I32], [ValType.I32]));
+            var f = m.AddFunction(name, new LowSig([VK.I32], [VK.I32]));
             f.Exports.Add(name);
-            var e = new Emitter(f);
+            var e = new LowBuilder(f);
             var list = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
-            for (int k = 0; k < cs.Length; k++) { int kk = k; list.Add((cs[k], () => { e.I32(kk); e.Op(WOp.Return); })); }
+            for (int k = 0; k < cs.Length; k++) { int kk = k; list.Add((cs[k], () => { e.I32(kk); e.Return(); })); }
             EmitIdSwitch(e, 0, list, null, force);
             e.I32(-1);
             bool hasTable = false;
-            foreach (var i in f.Body) if (i.Op == WOp.BrTable) { hasTable = true; break; }
+            foreach (var i in f.Body) if (i.Op == LOp.BrTable) { hasTable = true; break; }
             tables[s] = hasTable;
         }
         return m.Encode(optimize: false).Bytes;

@@ -6,6 +6,8 @@ using System.Linq;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
+using Il2Native.IL.Ir;
+
 namespace Il2Native.IL
 {
     public enum DiagnosticSeverity { Info, Warning, Error }
@@ -72,7 +74,7 @@ namespace Il2Native.IL.Lower
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
         {
-            Il2Native.Wasm.WasmModule.SerialOnly("a diagnostic");
+            Il2Native.IL.Ir.LowModule.SerialOnly("a diagnostic");
             var d = Locate(new Diagnostic(severity, id, message), at, ilOffset);
             Diagnostics.Add(d);
             if (s_diagNow) Console.Error.WriteLine($"diag: {d}");

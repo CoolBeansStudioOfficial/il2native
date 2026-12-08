@@ -6,10 +6,8 @@ using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -48,7 +46,7 @@ public sealed partial class IlCompiler
     {
         public required string Name, Path;
         public int MemorySize, MemoryAlign, TableSize;
-        public readonly Dictionary<string, FuncType> Functions = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, LowSig> Functions = new(StringComparer.Ordinal);
         public readonly List<string> Unresolved = [];
         public IAddress? Base;
         public bool Used;
@@ -128,7 +126,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A P/Invoke into a linked library: the function that marshals, calls the library's export and
     /// marshals back; or what .NET throws when the library cannot be loaded or has no such entry point.</summary>
-    WasmFunction? LinkedNativeFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
+    LowFunction? LinkedNativeFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
     {
         if (IsWebBinding(em)) return WebBindingFunction(m, em, md, entry); // (a Web API binding: WebBindings.cs)
         if (em.HasCustomAttribute("System.Runtime.InteropServices", "WasmImportLinkageAttribute")) return HostImportFunction(m, em, md, entry);
@@ -150,7 +148,7 @@ public sealed partial class IlCompiler
             Warn(DiagnosticIds.MarshallingUnsupported, $"P/Invoke {m}: il2native does not marshal {plan.Unsupported} yet; the call throws NotSupportedException", m);
             return Thrower(m, "System", "NotSupportedException", $"il2native does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
         }
-        var wanted = new FuncType((plan.Return.Kind == MK.StructIndirect ? [ValType.I32] : Array.Empty<ValType>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
+        var wanted = new LowSig((plan.Return.Kind == MK.StructIndirect ? [VK.I32] : Array.Empty<VK>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
         if (!wanted.Equals(nativeType))
         {
             Warn(DiagnosticIds.EntryPointSignature, $"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException", m);
@@ -163,7 +161,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A [WasmImportLinkage] P/Invoke: an import of the host's module `md.Module`, marshalled as a linked
     /// library's call is.</summary>
-    WasmFunction HostImportFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
+    LowFunction HostImportFunction(MethodDesc m, EcmaMethod em, PInvokeMetadata md, string entry)
     {
         var plan = PlanMarshalling(m, em, md.Flags);
         if (plan.Unsupported != null)
@@ -171,7 +169,7 @@ public sealed partial class IlCompiler
             Warn(DiagnosticIds.MarshallingUnsupported, $"P/Invoke {m}: il2native does not marshal {plan.Unsupported} yet; the call throws NotSupportedException", m);
             return Thrower(m, "System", "NotSupportedException", $"il2native does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
         }
-        var wanted = new FuncType((plan.Return.Kind == MK.StructIndirect ? [ValType.I32] : Array.Empty<ValType>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
+        var wanted = new LowSig((plan.Return.Kind == MK.StructIndirect ? [VK.I32] : Array.Empty<VK>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
         _hostModules.Add(md.Module);
         _nativeSection = true;
         var import = Module.AddImport(md.Module, entry, $"host {md.Module}.{entry}", wanted);
@@ -217,7 +215,7 @@ public sealed partial class IlCompiler
 
     enum MK { Direct, Bool, Char, StringUtf8, StringUtf16, Array, StructScalar, StructIndirect, Void }
 
-    sealed record MParam(MK Kind, ValType[] Native, TypeDesc Type, int BoolBytes = 4, bool AnsiChar = false, int Size = 0, ValType Scalar = ValType.I32, Op ScalarLoad = WOp.I32Load);
+    sealed record MParam(MK Kind, VK[] Native, TypeDesc Type, int BoolBytes = 4, bool AnsiChar = false, int Size = 0, VK Scalar = VK.I32, LOp ScalarLoad = LOp.I32Load);
 
     sealed class MarshalPlan
     {
@@ -259,16 +257,16 @@ public sealed partial class IlCompiler
             case TypeFlags.Boolean:
                 return native switch
                 {
-                    NativeTypeKind.U1 or NativeTypeKind.I1 => new MParam(MK.Bool, [ValType.I32], t, BoolBytes: 1),
-                    NativeTypeKind.VariantBool => new MParam(MK.Bool, [ValType.I32], t, BoolBytes: 2),
-                    NativeTypeKind.Default or NativeTypeKind.Boolean => new MParam(MK.Bool, [ValType.I32], t, BoolBytes: 4),
+                    NativeTypeKind.U1 or NativeTypeKind.I1 => new MParam(MK.Bool, [VK.I32], t, BoolBytes: 1),
+                    NativeTypeKind.VariantBool => new MParam(MK.Bool, [VK.I32], t, BoolBytes: 2),
+                    NativeTypeKind.Default or NativeTypeKind.Boolean => new MParam(MK.Bool, [VK.I32], t, BoolBytes: 4),
                     _ => Fail(out why, $"bool as {native}"),
                 };
             case TypeFlags.Char:
                 {
                     bool wide = native is NativeTypeKind.U2 or NativeTypeKind.I2 || native == NativeTypeKind.Default && unicode;
                     if (!wide && isReturn) return Fail(out why, "an ANSI char result");
-                    return new MParam(MK.Char, [ValType.I32], t, AnsiChar: !wide);
+                    return new MParam(MK.Char, [VK.I32], t, AnsiChar: !wide);
                 }
             case TypeFlags.SByte: case TypeFlags.Byte: case TypeFlags.Int16: case TypeFlags.UInt16: case TypeFlags.Int32: case TypeFlags.UInt32:
             case TypeFlags.Int64: case TypeFlags.UInt64: case TypeFlags.Single: case TypeFlags.Double: case TypeFlags.IntPtr: case TypeFlags.UIntPtr:
@@ -278,20 +276,20 @@ public sealed partial class IlCompiler
                 {
                     var e = ((ByRefType)t).ParameterType;
                     if (!IsBlittable(e)) return Fail(out why, "a byref of a type that is not blittable");
-                    return new MParam(MK.Direct, [ValType.I32], t);
+                    return new MParam(MK.Direct, [VK.I32], t);
                 }
             case TypeFlags.SzArray:
                 {
                     var e = ((ArrayType)t).ElementType;
                     if (isReturn) return Fail(out why, "an array result");
                     if (!IsBlittable(e)) return Fail(out why, "an array of a type that is not blittable");
-                    return new MParam(MK.Array, [ValType.I32], t);
+                    return new MParam(MK.Array, [VK.I32], t);
                 }
             case TypeFlags.Class when t.IsString:
                 {
                     bool wide = native == NativeTypeKind.LPWStr || native == NativeTypeKind.Default && unicode;
                     if (native is not (NativeTypeKind.Default or NativeTypeKind.LPWStr or NativeTypeKind.LPStr or NativeTypeKind.LPUTF8Str)) return Fail(out why, $"a string as {native}");
-                    return new MParam(wide ? MK.StringUtf16 : MK.StringUtf8, [ValType.I32], t);
+                    return new MParam(wide ? MK.StringUtf16 : MK.StringUtf8, [VK.I32], t);
                 }
             case TypeFlags.ValueType:
                 {
@@ -304,13 +302,13 @@ public sealed partial class IlCompiler
                         var vt = FunctionLowering.ValOf(Kinds.Of(s));
                         var load = s.Category switch
                         {
-                            TypeFlags.SByte => WOp.I32Load8S, TypeFlags.Byte or TypeFlags.Boolean => WOp.I32Load8U, TypeFlags.Int16 => WOp.I32Load16S,
-                            TypeFlags.UInt16 or TypeFlags.Char => WOp.I32Load16U, TypeFlags.Int64 or TypeFlags.UInt64 => WOp.I64Load, TypeFlags.Single => WOp.F32Load,
-                            TypeFlags.Double => WOp.F64Load, _ => WOp.I32Load,
+                            TypeFlags.SByte => LOp.I32Load8S, TypeFlags.Byte or TypeFlags.Boolean => LOp.I32Load8U, TypeFlags.Int16 => LOp.I32Load16S,
+                            TypeFlags.UInt16 or TypeFlags.Char => LOp.I32Load16U, TypeFlags.Int64 or TypeFlags.UInt64 => LOp.I64Load, TypeFlags.Single => LOp.F32Load,
+                            TypeFlags.Double => LOp.F64Load, _ => LOp.I32Load,
                         };
                         return new MParam(MK.StructScalar, [vt], t, Size: size, Scalar: vt, ScalarLoad: load);
                     }
-                    return new MParam(MK.StructIndirect, isReturn ? [] : [ValType.I32], t, Size: size);
+                    return new MParam(MK.StructIndirect, isReturn ? [] : [VK.I32], t, Size: size);
                 }
             default:
                 return Fail(out why, null);
@@ -346,10 +344,10 @@ public sealed partial class IlCompiler
         return SingleScalar(fs[0].FieldType);
     }
 
-    WasmFunction EmitNativeStub(MethodDesc m, MarshalPlan plan, WasmFunction import, bool setLastError)
+    LowFunction EmitNativeStub(MethodDesc m, MarshalPlan plan, LowFunction import, bool setLastError)
     {
         var f = Module.AddFunction("pinvoke " + m, Sig(m));
-        var e = new Emitter(f);
+        var e = new LowBuilder(f);
         int nParams = m.Signature.Length;
         bool sret = plan.Return.Kind == MK.StructIndirect;
         // (the structure result's buffer: the managed signature's last parameter; the C ABI's first)
@@ -361,20 +359,20 @@ public sealed partial class IlCompiler
         for (int i = 0; i < nParams; i++)
         {
             var p = plan.Params[i];
-            int l = e.AddLocal(p.Native.Length == 0 ? ValType.I32 : p.Native[0]);
+            int l = e.AddLocal(p.Native.Length == 0 ? VK.I32 : p.Native[0]);
             switch (p.Kind)
             {
                 case MK.Direct: e.Get(i); break;
                 case MK.Bool:
                     // (true is 1 as BOOL and as U1; VARIANT_BOOL's true is -1)
-                    e.Get(i); if (p.BoolBytes == 2) { e.I32(0); e.Op(WOp.I32Ne); e.I32(-1); e.Op(WOp.I32Mul); } break;
+                    e.Get(i); if (p.BoolBytes == 2) { e.I32(0); e.Op(LOp.I32Ne); e.I32(-1); e.Op(LOp.I32Mul); } break;
                 case MK.Char:
                     e.Get(i);
                     if (p.AnsiChar)
                     {
                         // (ANSI is UTF-8 here: a char past ASCII has no one-byte form and goes as '?', as the CLR's best fit does)
-                        int c = e.AddLocal(ValType.I32);
-                        e.Set(c); e.Get(c); e.I32(0x3F); e.Get(c); e.I32(0x80); e.Op(WOp.I32LtU); e.Op(WOp.Select);
+                        int c = e.AddLocal(VK.I32);
+                        e.Set(c); e.Get(c); e.I32(0x3F); e.Get(c); e.I32(0x80); e.Op(LOp.I32LtU); e.Select();
                     }
                     break;
                 case MK.StringUtf8:
@@ -388,7 +386,7 @@ public sealed partial class IlCompiler
                 case MK.Array:
                     {
                         // (the address of the first element; null is a null pointer)
-                        e.Get(i); e.Get(i); e.I32(ArrayDataOffset((ArrayType)p.Type)); e.Op(WOp.I32Add); e.Get(i); e.Op(WOp.I32Eqz); e.Op(WOp.Select);
+                        e.Get(i); e.Get(i); e.I32(ArrayDataOffset((ArrayType)p.Type)); e.Op(LOp.I32Add); e.Get(i); e.Op(LOp.I32Eqz); e.Select();
                         // (select picks its first operand when the condition is non-zero: null -> the null itself)
                         break;
                     }
@@ -396,9 +394,9 @@ public sealed partial class IlCompiler
                 case MK.StructIndirect:
                     {
                         // (by value: a copy the callee may change, on the module's stack)
-                        if (savedSp < 0) { savedSp = e.AddLocal(ValType.I32); e.GGet(StackPointer); e.Set(savedSp); }
-                        e.GGet(StackPointer); e.I32((p.Size + 15) / 16 * 16); e.Op(WOp.I32Sub); e.Tee(l); e.GSet(StackPointer);
-                        e.Get(l); e.Get(i); e.I32(p.Size); e.Emit(WOp.MemoryCopy);
+                        if (savedSp < 0) { savedSp = e.AddLocal(VK.I32); e.GGet(StackPointer); e.Set(savedSp); }
+                        e.GGet(StackPointer); e.I32((p.Size + 15) / 16 * 16); e.Op(LOp.I32Sub); e.Tee(l); e.GSet(StackPointer);
+                        e.Get(l); e.Get(i); e.I32(p.Size); e.Emit(LOp.MemoryCopy);
                         e.Get(l);
                         break;
                     }
@@ -415,11 +413,11 @@ public sealed partial class IlCompiler
         switch (plan.Return.Kind)
         {
             case MK.Bool:
-                if (plan.Return.BoolBytes == 1) { e.I32(0xFF); e.Op(WOp.I32And); }
-                else if (plan.Return.BoolBytes == 2) { e.I32(0xFFFF); e.Op(WOp.I32And); }
-                e.I32(0); e.Op(WOp.I32Ne);
+                if (plan.Return.BoolBytes == 1) { e.I32(0xFF); e.Op(LOp.I32And); }
+                else if (plan.Return.BoolBytes == 2) { e.I32(0xFFFF); e.Op(LOp.I32And); }
+                e.I32(0); e.Op(LOp.I32Ne);
                 break;
-            case MK.Char: e.I32(0xFFFF); e.Op(WOp.I32And); break;
+            case MK.Char: e.I32(0xFFFF); e.Op(LOp.I32And); break;
             case MK.StringUtf8:
             case MK.StringUtf16:
                 {
@@ -436,8 +434,8 @@ public sealed partial class IlCompiler
                     e.Get(nParams); e.Get(result);
                     e.Store(plan.Return.ScalarLoad switch
                     {
-                        WOp.I32Load8S or WOp.I32Load8U => WOp.I32Store8, WOp.I32Load16S or WOp.I32Load16U => WOp.I32Store16, WOp.I64Load => WOp.I64Store,
-                        WOp.F32Load => WOp.F32Store, WOp.F64Load => WOp.F64Store, _ => WOp.I32Store,
+                        LOp.I32Load8S or LOp.I32Load8U => LOp.I32Store8, LOp.I32Load16S or LOp.I32Load16U => LOp.I32Store16, LOp.I64Load => LOp.I64Store,
+                        LOp.F32Load => LOp.F32Store, LOp.F64Load => LOp.F64Store, _ => LOp.I32Store,
                     });
                     break;
                 }
@@ -482,7 +480,7 @@ public sealed partial class IlCompiler
         if (lib.Name.StartsWith("lib", StringComparison.Ordinal) && lib.Name.Length > 3) lib.Name = lib.Name[3..];
         int pos = 8;
         bool dylink = false;
-        var types = new List<FuncType>();
+        var types = new List<LowSig>();
         var funcTypes = new List<int>();
         int importedFuncs = 0;
         var exports = new List<(string name, int index)>();
@@ -491,7 +489,7 @@ public sealed partial class IlCompiler
         uint U() { uint r = 0; int s = 0; while (true) { byte x = b[pos++]; r |= (uint)(x & 0x7F) << s; if ((x & 0x80) == 0) return r; s += 7; } }
         string Name() { int n = (int)U(); var s = Encoding.UTF8.GetString(b, pos, n); pos += n; return s; }
         void Limits() { byte flag = b[pos++]; U(); if ((flag & 1) != 0) U(); }
-        ValType Val() => (ValType)b[pos++];
+        VK Val() => (VK)b[pos++];
         while (pos < b.Length)
         {
             byte id = b[pos++];
@@ -518,9 +516,9 @@ public sealed partial class IlCompiler
                     for (uint n = U(), i = 0; i < n; i++)
                     {
                         pos++; // 0x60
-                        var ps = new ValType[U()]; for (int k = 0; k < ps.Length; k++) ps[k] = Val();
-                        var rs = new ValType[U()]; for (int k = 0; k < rs.Length; k++) rs[k] = Val();
-                        types.Add(new FuncType(ps, rs));
+                        var ps = new VK[U()]; for (int k = 0; k < ps.Length; k++) ps[k] = Val();
+                        var rs = new VK[U()]; for (int k = 0; k < rs.Length; k++) rs[k] = Val();
+                        types.Add(new LowSig(ps, rs));
                     }
                     break;
                 case 2:

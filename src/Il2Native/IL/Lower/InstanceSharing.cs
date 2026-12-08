@@ -1,8 +1,9 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -11,7 +12,7 @@ namespace Il2Native.IL.Lower;
 // Phase 1: the instance families. Wasm/ShareConstants.cs merges the instantiations of one generic definition whose
 // bodies differ only in constants and in which function of one signature they call (through the table, the callee's
 // index a hidden parameter, as .NET's shared code takes its generic dictionary). It finds the members of such a
-// family by WasmFunction.Family, which the operation-tree front end set (Lowering.GenericFamily) and the IL front end
+// family by LowFunction.Family, which the operation-tree front end set (Lowering.GenericFamily) and the IL front end
 // never did: every family was a set of unrelated functions to the pass, so an instance calling its own sibling
 // (IntroSort<R1> calling PickPivotAndPartition<R1>, Select<R1,int> making SelectListIterator<R1,int>) kept a body per
 // instance. SetFamily is called where a method's function is made (IlCompiler.FunctionFor, VariantFor), beside
@@ -24,7 +25,7 @@ public sealed partial class IlCompiler
     /// <summary>The generic definition a method's function is an instantiation of (a generic method, or a method of
     /// a generic type, at any nesting), with the variant's suffix: functions of one family may share one body
     /// (ShareConstants). Not generic: no family.</summary>
-    internal static void SetFamily(WasmFunction f, MethodDesc m, string suffix = "")
+    internal static void SetFamily(LowFunction f, MethodDesc m, string suffix = "")
     {
         if (s_noShareInstances) return;
         bool generic = m.HasInstantiation;
@@ -51,13 +52,13 @@ public sealed partial class IlCompiler
     // ------------------------------------------------------------------ the dataflow engine's hooks (declared in IlCompiler.cs)
 
     /// <summary>SetFamilyHook, called after SetFrame where a method's function is made (FunctionFor, VariantFor).</summary>
-    static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix) => SetFamily(f, m, suffix);
+    static partial void SetFamilyHook(LowFunction f, MethodDesc m, string suffix) => SetFamily(f, m, suffix);
 
     IDispatchCases? _dispatchCases;
 
     /// <summary>DispatchCasesHook, asked by the dispatch writer for a stub's cases (Lower/DispatchCases.cs: one per class of
     /// identical implementations, then universal adapters). IL2NATIVE_NO_SHARE_INSTANCES=1: one case per
     /// implementation, in the writer's order, as before.</summary>
-    partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases)
+    partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? cases)
         => cases = (_dispatchCases ??= new DispatchCases(t => _finalIds[_typeIds[t]], FunctionFor, this)).Cases(slot, candidates);
 }

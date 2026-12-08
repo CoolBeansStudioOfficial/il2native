@@ -5,10 +5,8 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -94,7 +92,7 @@ sealed partial class FunctionLowering
     };
 
     /// <summary>The function a direct call or a constructor calls: the entry the plan chose (4.4).</summary>
-    WasmFunction Direct(Node n, MethodDesc m)
+    LowFunction Direct(Node n, MethodDesc m)
     {
         if (_own.Callees.IsEmpty) return C.FunctionFor(m);
         var v = _own.Callees[n];
@@ -121,7 +119,7 @@ sealed partial class FunctionLowering
             var a = n.A[i];
             if (a.Kind != VK.Ref) { if (a.Kind == VK.Struct && Conv(n, i) != ArgConv.Lend) throw new PlanVerifyException($"{_body.Method}: a struct argument of the intrinsic {m} is not lent"); continue; }
             if (ArgMoves(n, i)) Clear(a);
-            else if (Conv(n, i) == ArgConv.KeepAlive && !CountElided(a)) { Rc(n, RcCategory.OwnedConvention); Get(a); E.Call(RetainFn(a)); E.Op(WOp.Drop); }
+            else if (Conv(n, i) == ArgConv.KeepAlive && !CountElided(a)) { Rc(n, RcCategory.OwnedConvention); Get(a); E.Call(RetainFn(a)); E.Drop(); }
         }
         return true;
     }
@@ -351,7 +349,7 @@ sealed partial class FunctionLowering
         FrameAddr(off); E.I32(size); E.Tid(C.TypeId(type));
         E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "Rt", "InitFrameObject")));
         Set(n);
-        if (type is ArrayType) { E.Get(L(n)); E.I32((int)n.A[0].I); E.Store(WOp.I32Store, 12); }
+        if (type is ArrayType) { E.Get(L(n)); E.I32((int)n.A[0].I); E.Store(LOp.I32Store, 12); }
     }
 
     /// <summary>A frame object's children released and its slot emptied (zero: its count reads as none, so a retain or
@@ -363,7 +361,7 @@ sealed partial class FunctionLowering
         {
             if (Kinds.Counted(at.ElementType))
             {
-                FrameAddr(off + IlCompiler.ArrayDataOffset(at)); FrameAddr(off); E.Load(WOp.I32Load, 12);
+                FrameAddr(off + IlCompiler.ArrayDataOffset(at)); FrameAddr(off); E.Load(LOp.I32Load, 12);
                 E.Call(C.Rt.Range(at.ElementType, false));
             }
         }
@@ -376,6 +374,6 @@ sealed partial class FunctionLowering
                     if (Kinds.Of(fd.FieldType) == VK.Ref) C.ReleaseField(E, () => FrameAddr(off), fd);
                     else if (Kinds.Of(fd.FieldType) == VK.Struct && Kinds.Counted(fd.FieldType)) { FrameAddr(off + IlContext.FieldOffset(fd)); E.Call(C.Rt.ReleaseStruct(fd.FieldType)); }
                 }
-        FrameAddr(off); E.I32(0); E.I32(size); E.Emit(WOp.MemoryFill);
+        FrameAddr(off); E.I32(0); E.I32(size); E.Emit(LOp.MemoryFill);
     }
 }
