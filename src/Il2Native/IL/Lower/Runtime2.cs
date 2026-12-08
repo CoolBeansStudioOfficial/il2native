@@ -703,6 +703,8 @@ public sealed partial class IlCompiler
     static int NullableInfoOf(TypeDesc t)
     {
         if (!t.IsNullable || t is not DefType dt || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return 0;
+        // (a universal template, Nullable<__UniversalCanon>: no compile-time layout; a made instance's is its run-time one, DynLayout)
+        if (IlContext.HasUniversal(t)) return 0;
         int has = -1, val = -1;
         foreach (var f in dt.GetFields())
         {

@@ -196,6 +196,46 @@ public sealed class ProgramFacts : ISccpOracle
 
     /// <summary>The implementation a virtual slot has on an object of this exact type (the compiler's dispatch).</summary>
     public Func<TypeDesc, MethodDesc, MethodDesc?>? Resolve;
+
+    /// <summary>IL2NATIVE_NO_EXACT_DEVIRT=1: a virtual call on a receiver of a known exact type stays a dispatch (its value is still
+    /// the one implementation's, once the slot's dispatch finds it).</summary>
+    public static bool NoExactDevirt = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_DEVIRT") == "1";
+    /// <summary>IL2NATIVE_NO_GETTYPE_EXACT=1: GetType() of an object of no known type is any reference, not a RuntimeType.</summary>
+    public static readonly bool NoGetTypeExact = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GETTYPE_EXACT") == "1";
+
+    /// <summary>Devirtualization by exact type (NativeAOT's devirtualization of a call whose receiver's exact type is known, inside
+    /// the engine): a virtual or interface call whose receiver the values know to be an object of one exact class (a new
+    /// object, a literal, a Type object: always a RuntimeType) calls that class's implementation directly (ImportFacts.Devirt):
+    /// the call keeps its null check (a no-op on a receiver known not null), and the slot is not dispatched by it, so the implementations of the other constructed types
+    /// are not reached through it (an exception's default message, GetType().ToString(), no longer compiles every type's
+    /// ToString). Only in the engine and lowering's final view (RoundFacts.Current), whose import facts both read it.
+    /// Not a generic virtual method, a value type's, an abstract one, nor anything shared or open.</summary>
+    public MethodDesc? Devirtualize(Node call, Val[] args)
+    {
+        if (NoExactDevirt || RoundFacts.Current == null || (CallKind)call.Sub == CallKind.Direct || call.X is not MethodDesc m || args.Length == 0
+            || m.Signature.IsStatic || m.HasInstantiation || Resolve == null) return null;
+        if (ExactClass(args[0], m.Context) is not { } t) return null;
+        if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any)
+            || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
+        if (Resolve(t, m) is not { } one || one.IsAbstract || one.OwningType.IsValueType || one.HasInstantiation
+            || one.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) || one.Signature.Length != m.Signature.Length) return null;
+        return one;
+    }
+
+    /// <summary>The exact class of a reference the values know not null: an object of exactly that type; a Type object is a
+    /// RuntimeType. Not null-or-that-type (Typed): a receiver's cell goes from null to Typed as it descends, and its dispatch
+    /// would go from a slot use to a direct call, losing an edge (a source must be monotone); from Top it goes to an exact
+    /// object, then to anything, so its edges go from none (MethodSource.ExecutableCalls) to the direct call to the slot.</summary>
+    internal static TypeDesc? ExactClass(Val v, TypeSystemContext ctx)
+    {
+        if (v.State != Val.S.NonNull) return null;
+        if (v.Type is { IsValueType: false } t && !t.IsInterface) return t;
+        if (v.Type == null && v.Obj is TypeDesc) return RuntimeTypeOf(ctx);
+        if (v.Type == null && v.Obj is string) return ctx.GetWellKnownType(WellKnownType.String);
+        return null;
+    }
+
+    static TypeDesc? RuntimeTypeOf(TypeSystemContext ctx) => ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false);
     /// <summary>The runtime's method that serves a P/Invoke or an internal call (il2native.natives.txt), or null: its
     /// arguments and value are the call's. Off by default (IL2NATIVE_NATIVE_FACTS=1 to use them: they pay only with more
     /// rounds than the default six).</summary>
@@ -272,6 +312,8 @@ public sealed class ProgramFacts : ISccpOracle
         { removable = false; return Val.Top; }
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
+        // (GetType() of any object: its Type object, always a RuntimeType, never null; the call stays (a null receiver throws))
+        if (!NoGetTypeExact && !Sccp.s_noTypeObjects && RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(rtt);
         if ((CallKind)call.Sub == CallKind.Direct)
         {
             if (Previous != null && Opaque(m) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
@@ -280,6 +322,8 @@ public sealed class ProgramFacts : ISccpOracle
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
         // (the live view: a virtual call on a receiver that is null now never returns, which is Top; a later receiver of a type is below it)
         if (Previous is { Optimistic: true } && args.Length > 0 && args[0].Equals(Val.Null)) return Val.Top;
+        // (devirtualized by exact type: a direct call of the one implementation, which the import's edge reaches)
+        if (Devirtualize(call, args) is { } dv) return Previous != null && !Opaque(dv) ? Previous.Return(dv) : Val.Bottom;
         // a virtual call on an object of a known exact type: its one implementation's value
         if (args.Length > 0 && args[0].Type is { IsValueType: false } exact && Resolve?.Invoke(exact, m) is { } one)
         {
@@ -322,6 +366,8 @@ public sealed class ProgramFacts : ISccpOracle
     /// the Type object of a type whose name is plain (not generic, not an array, a pointer or a by-ref: the namespace,
     /// the containing types joined with '+', the name, as .NET's RuntimeType gives them) are its text. Both calls have
     /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects; IL2NATIVE_NO_TYPE_OBJECTS=1: not).</summary>
+    static bool IsObjectGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic && m.OwningType.IsObject;
+
     static Val? TypeObjectCall(MethodDesc m, Val[] args)
     {
         if (!Sccp.s_noTypeObjects && GetTypeOfConstantName(m, args) is { } named) return named;

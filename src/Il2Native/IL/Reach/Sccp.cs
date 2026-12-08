@@ -263,6 +263,13 @@ public sealed class Sccp
                     for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
                     f.Sites.Add((slot, a));
                 }
+                // (a virtual call on a receiver of one exact class: a direct call of its implementation, ProgramFacts.Devirtualize)
+                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.ILOffset >= 0 && s._oracle is ProgramFacts dpf && n.A.Length > 0)
+                {
+                    var a = new Val[n.A.Length];
+                    for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
+                    if (dpf.Devirtualize(n, a) is { } dv) f.Devirt[n.ILOffset] = dv;
+                }
                 if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.ILOffset >= 0 && n.X is TypeDesc ct && CastProven(s.Operand(n, 0), ct))
                 {
                     f.Casts.Add(n.ILOffset);
@@ -549,12 +556,30 @@ public sealed class Sccp
             {
                 var args = new Val[n.A.Length];
                 for (int i = 0; i < args.Length; i++) { args[i] = A(i); if (args[i].State == Val.S.Top) return Val.Top; }
+                if (TypeEquality(n, args) is { } eq) { _removable.Add(n); return eq; }
                 var v = _oracle.Call(n, args, out bool removable);
                 if (removable) _removable.Add(n); else _removable.Remove(n);
                 return v;
             }
             default: return Val.Bottom;
         }
+    }
+
+    /// <summary>IL2NATIVE_NO_TYPE_EQUALITY_FOLD=1: Type's == and != of two known type objects stay calls.</summary>
+    public static bool NoTypeEqualityFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_EQUALITY_FOLD") == "1";
+
+    /// <summary>Type.op_Equality and op_Inequality of two type objects the values know (typeof, through arguments and
+    /// variables: CultureInfo.GetFormat(typeof(NumberFormatInfo)) never reaches its DateTimeFormat): a constant, as the importer
+    /// folds two typeof operands next to the call. Each exact type has one type object, so the same type is the same object
+    /// and two types are two objects. Null: not such a call.</summary>
+    static Val? TypeEquality(Node n, Val[] args)
+    {
+        if (NoTypeEqualityFold || args.Length != 2 || n.X is not MethodDesc m || m.GetName() is not ("op_Equality" or "op_Inequality")
+            || m.OwningType is not Internal.TypeSystem.MetadataType mt || mt.GetName() != "Type" || mt.GetNamespace() != "System") return null;
+        if (args[0].Obj is not Internal.TypeSystem.TypeDesc a || args[1].Obj is not Internal.TypeSystem.TypeDesc b) return null;
+        if (a.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || b.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any)) return null;
+        bool same = a == b;
+        return Val.Of((m.GetName() == "op_Equality") == same ? 1 : 0);
     }
 
     Val VarValue(int slot)

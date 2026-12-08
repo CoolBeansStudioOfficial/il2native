@@ -159,7 +159,11 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 if (n.X is not MethodDesc md) continue;
                 calls.Add(md);
                 if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) calls.Add(_host.ConstructorTarget(md));
-                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn) slots.Add(md);
+                // (a dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use. Once the receiver has a value the
+                // call is a dispatch, or a direct call when the value is of one exact class (ProgramFacts.Devirtualize): either way the edges
+                // only grow, Top to a direct call to a dispatch, so the source stays monotone)
+                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
+                    if (!(n.Op == Opc.Call && n.A.Length > 0 && !ProgramFacts.NoExactDevirt && sccp.Operand(n, 0).State == Val.S.Top)) slots.Add(md);
                 if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct)
                 {
                     // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)

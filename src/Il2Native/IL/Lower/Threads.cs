@@ -49,7 +49,16 @@ public sealed partial class IlCompiler
         if (!_keepGenerations) { s_solveSaw.Clear(); s_threadedSolve = false; }
         for (int pass = 0; ; pass++)
         {
-            var (bytes, early) = CompilePass(entry);
+            byte[] bytes; List<string> early;
+            try { (bytes, early) = CompilePass(entry); }
+            catch (PredictionMissed) when (!_keepGenerations && pass == 0)
+            {
+                s_predicted = false;
+                if (s_traceThreads) Console.Error.WriteLine($"features: {Seen.FirstChance} predicted and not reached by the first solve: compiled again without the guess");
+                s_speculationOff = true;
+                try { return CompilePass(entry).Bytes; }
+                finally { s_speculationOff = false; }
+            }
             // (a feature or the threads turned on when the reach marked its method (EarlyStop), and no solve found it reached: the
             // program is compiled again with no early stop, so that the module is the one the solve's stops make)
             if (_keepGenerations || pass > 0 || s_speculationOff || early.Count == 0 || Confirmed(early)) return bytes;
@@ -76,13 +85,34 @@ public sealed partial class IlCompiler
     static bool s_threadsKnown;
     static readonly bool s_noThreadedFeatureRestart = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADED_FEATURE_RESTART") == "1";
 
+    /// <summary>The modules loaded when the top-level compile began, which RefersTo reads in a pass compiled again (Compile):
+    /// the pass before loaded more, and a fresh compile would not have seen their references.</summary>
+    static List<ModuleDesc>? s_refersModules;
+    /// <summary>The first-chance feature is on as a guess no solve has confirmed yet.</summary>
+    static bool s_predicted;
+    sealed class PredictionMissed : Exception;
+
     (byte[] Bytes, List<string> Early) CompilePass(MethodDesc entry)
     {
+        if (!_keepGenerations) s_predicted = false;
+        if (!_keepGenerations && !s_speculationOff) s_refersModules = null;
+        if (!_keepGenerations && !s_speculationOff && !s_noFeaturePrediction) s_refersModules = [.. _ctx.Modules];
         if (!_keepGenerations) { s_early.Clear(); s_threadsKnown = false; }
         if (!_keepGenerations)
         {
             Ir.Constants.Generations = AsksGeneration();
             Ir.Constants.FirstChance = RefersTo(("System", "AppDomain", "add_FirstChanceException"));
+            // (a library the program's assemblies refer to, loaded or not yet, that refers to it: the build starts with it on as
+            // a speculation a solve must confirm (s_early), else the program is compiled again without (Compile). The
+            // self-compile reached it through System.Diagnostics.DiagnosticSource 88 s into its reach, and threw that reach away)
+            if (!Ir.Constants.FirstChance && !s_speculationOff && !s_noFeaturePrediction
+                && ClosureRefersTo(("System", "AppDomain", "add_FirstChanceException"), ("System", "AppContext", "add_FirstChanceException")))
+            {
+                Ir.Constants.FirstChance = true;
+                s_early.Add(Seen.FirstChance);
+                s_predicted = true;
+                if (s_traceThreads) Console.Error.WriteLine($"features: {Seen.FirstChance} predicted from a library's references, on until a solve says otherwise");
+            }
             Ir.Constants.Frames = RefersTo(FrameAskers);
             if (s_traceThreads) Console.Error.WriteLine($"features: generations {Ir.Constants.Generations}, first-chance {Ir.Constants.FirstChance}, frames {Ir.Constants.Frames} from the program's references");
         }
@@ -152,6 +182,10 @@ public sealed partial class IlCompiler
         if (Solution.AsksGeneration) s_solveSaw.Add(Seen.Generations);
         if (Solution.Reaches("System", "AppContext", "add_FirstChanceException")) s_solveSaw.Add(Seen.FirstChance);
         if (Solution.Reaches("Il2Native.Runtime", "Meta", "FrameMethod")) s_solveSaw.Add(Seen.Frames);
+        // (a predicted feature (ClosureRefersTo) the first solve does not find reached: the guess was wrong, and the compile stops
+        // here rather than after its lowering; Compile compiles again without the guess)
+        if (s_predicted && !Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new PredictionMissed();
+        s_predicted = false;
         if (!Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen(Seen.Generations);
         if (!Ir.Constants.FirstChance && Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new GenerationsSeen(Seen.FirstChance);
         if (!Ir.Constants.Frames && Solution.Reaches("Il2Native.Runtime", "Meta", "FrameMethod")) throw new GenerationsSeen(Seen.Frames);
@@ -167,7 +201,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether a program assembly (not the core library) refers to one of these members.</summary>
     bool RefersTo(params (string Ns, string Type, string Name)[] members)
     {
-        foreach (var m in _ctx.Modules)
+        foreach (var m in s_refersModules ?? (IEnumerable<ModuleDesc>)_ctx.Modules)
         {
             if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
             var md = em.MetadataReader;
@@ -181,6 +215,50 @@ public sealed partial class IlCompiler
             }
         }
         return false;
+    }
+
+    /// <summary>IL2NATIVE_NO_FEATURE_PREDICTION=1: a feature reached through a library is found by the reach, which then starts
+    /// again (the same module, later).</summary>
+    static readonly bool s_noFeaturePrediction = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FEATURE_PREDICTION") == "1";
+
+    /// <summary>Whether an assembly of the program's reference closure (the loaded modules and every assembly they refer to,
+    /// transitively, read from its file without loading it into the context), not the core library, refers to one of these.</summary>
+    bool ClosureRefersTo(params (string Ns, string Type, string Name)[] members)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var work = new Queue<System.Reflection.Metadata.MetadataReader>();
+        var readers = new List<System.Reflection.PortableExecutable.PEReader>();
+        string coreName = _ctx.SystemModule is Internal.TypeSystem.Ecma.EcmaModule cm ? cm.MetadataReader.GetString(cm.MetadataReader.GetAssemblyDefinition().Name) : "System.Private.CoreLib";
+        seen.Add(coreName);
+        try
+        {
+            foreach (var m in _ctx.Modules)
+                if (m is Internal.TypeSystem.Ecma.EcmaModule em && !ReferenceEquals(em, _ctx.SystemModule)
+                    && seen.Add(em.MetadataReader.IsAssembly ? em.MetadataReader.GetString(em.MetadataReader.GetAssemblyDefinition().Name) : em.ToString()!))
+                    work.Enqueue(em.MetadataReader);
+            while (work.Count > 0)
+            {
+                var md = work.Dequeue();
+                foreach (var h in md.MemberReferences)
+                {
+                    var mr = md.GetMemberReference(h);
+                    if (mr.Parent.Kind != System.Reflection.Metadata.HandleKind.TypeReference) continue;
+                    var tr = md.GetTypeReference((System.Reflection.Metadata.TypeReferenceHandle)mr.Parent);
+                    foreach (var (ns, type, name) in members)
+                        if (md.StringComparer.Equals(mr.Name, name) && md.StringComparer.Equals(tr.Name, type) && md.StringComparer.Equals(tr.Namespace, ns)) return true;
+                }
+                foreach (var ah in md.AssemblyReferences)
+                {
+                    var an = md.GetString(md.GetAssemblyReference(ah).Name);
+                    if (!seen.Add(an) || _ctx.PathOf(an) is not { } path || !System.IO.File.Exists(path)) continue;
+                    var pe = new System.Reflection.PortableExecutable.PEReader(System.IO.File.OpenRead(path));
+                    readers.Add(pe);
+                    if (pe.HasMetadata) work.Enqueue(System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe));
+                }
+            }
+            return false;
+        }
+        finally { foreach (var r in readers) r.Dispose(); }
     }
 
     /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
@@ -197,7 +275,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether a program assembly (not the core library) refers to System.GC.GetGeneration.</summary>
     bool AsksGeneration()
     {
-        foreach (var m in _ctx.Modules)
+        foreach (var m in s_refersModules ?? (IEnumerable<ModuleDesc>)_ctx.Modules)
         {
             if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
             var md = em.MetadataReader;

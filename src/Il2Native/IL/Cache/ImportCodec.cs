@@ -41,7 +41,7 @@ internal sealed class ImportCodec
     /// these with the types' declared instance fields.</summary>
     public static readonly IReadOnlyDictionary<Type, string[]> Covered = new Dictionary<Type, string[]>
     {
-        [typeof(ImportFacts)] = ["BranchTo", "Calls", "Objects", "FormatArgs", "Casts", "Sites", "Receivers"],
+        [typeof(ImportFacts)] = ["BranchTo", "Calls", "Objects", "FormatArgs", "Casts", "Sites", "Receivers", "Devirt"],
         [typeof(MethodSummary)] =
         [
             "Method", "Direct", "ArgMeets", "FieldStores", "Return", "StaticsWritten", "TypeObjects", "FunctionPointers",
@@ -156,6 +156,9 @@ internal sealed class ImportCodec
             Mark(ref w, "ImportFacts.Receivers");
             w.Count(facts.Receivers.Count);
             foreach (var (m, v) in facts.Receivers) { M(ref w, m); V(ref w, v); }
+            Mark(ref w, "ImportFacts.Devirt");
+            w.Count(facts.Devirt.Count);
+            foreach (var (k, m) in facts.Devirt) { w.S32(k); M(ref w, m); }
         }
         Summary(ref w, s);
     }
@@ -173,6 +176,7 @@ internal sealed class ImportCodec
             for (int i = 0, n = r.Count(1); i < n; i++) facts.Casts.Add(r.S32());
             for (int i = 0, n = r.Count(2); i < n; i++) { var slot = _s.ReadMethod(ref r); facts.Sites.Add((slot, ReadVals(ref r))); }
             for (int i = 0, n = r.Count(2); i < n; i++) { var m = _s.ReadMethod(ref r); facts.Receivers.Add((m, ReadV(ref r))); }
+            for (int i = 0, n = r.Count(2); i < n; i++) { int k = r.S32(); facts.Devirt.Add(k, _s.ReadMethod(ref r)); }
         }
         return (facts, ReadSummary(ref r));
     }
