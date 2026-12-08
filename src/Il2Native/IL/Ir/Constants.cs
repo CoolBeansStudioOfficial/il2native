@@ -107,7 +107,8 @@ public static class Constants
         // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
         // cuts it. All on; IL2NATIVE_NO_DROP_CHECK=1, IL2NATIVE_NO_OWNED_CHAIN=1, IL2NATIVE_NO_CHAIN_WALK=1 and IL2NATIVE_NO_NODE_PATH=1
         // turn each off, to measure)
-        if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" ? 1 : 0;
+        // (IL2NATIVE_OWNED_CHAIN_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
+        if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" || Env("OWNED_CHAIN_BREAK") == "1" ? 1 : 0;
         // (the walk up the owner chain for up-references, Rt.OnChain)
         if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" ? 0 : 1;
         if (name == "NoNodePath") return Env("NO_NODE_PATH") == "1" ? 1 : 0;
