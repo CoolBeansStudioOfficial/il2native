@@ -63,6 +63,9 @@ public static class Groups
     /// <summary>IL2NATIVE_DELEGATE_TARGET_BREAK=1, IL2NATIVE_EXACT_LISTS_BREAK=1 (SPEC 7 twins, the rules broken): a
     /// delegate's target hub, a delegate array's elements lead nowhere (f1011 leaks).</summary>
     public static readonly bool DelegateTargetBreak = Flag("IL2NATIVE_DELEGATE_TARGET_BREAK"), ExactListsBreak = Flag("IL2NATIVE_EXACT_LISTS_BREAK");
+    /// <summary>IL2NATIVE_DELEGATE_FIELD_TARGETS_BREAK=1 (SPEC 7 twin): an init-only delegate field's targets are none
+    /// (f1011 leaks).</summary>
+    public static readonly bool DelegateFieldTargetsBreak = Flag("IL2NATIVE_DELEGATE_FIELD_TARGETS_BREAK");
     /// <summary>IL2NATIVE_DECLARED_FILTER_BREAK=1 (SPEC 7 twin): a slot's set keeps the types its declared type does not
     /// admit, not those it does (f980 leaks).</summary>
     public static readonly bool DeclaredFilterBreak = Flag("IL2NATIVE_DECLARED_FILTER_BREAK");
@@ -2204,7 +2207,7 @@ public sealed partial class ProgramSolution
                 if (r == null) return null;
                 acc = S.Pool.Join(acc, r.Value);
             }
-            return acc;
+            return Groups.DelegateFieldTargetsBreak ? IdSet.Empty : acc;
         }
 
         IdSet? ResolveDelegateTargets(MethodDesc m, Node v, int hops)
