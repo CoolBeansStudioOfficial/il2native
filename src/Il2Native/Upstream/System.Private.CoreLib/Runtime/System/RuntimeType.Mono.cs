@@ -2624,6 +2624,19 @@ namespace System
                 throw new InvalidOperationException(SR.InvalidOperation_NotFunctionPointer);
             }
 
+            // il2native: the compiler lists a function pointer's return and parameter types as its generic arguments' entry
+            // ([count, return id, parameter ids...], a byref one with Meta.ByRef)
+            {
+                int t = Il2Native.Runtime.TypeInfo.GenericArgs(type.TypeId), n = Il2Native.Runtime.Mem.LoadI32(t);
+                var r = new Type[returnType ? 1 : n - 1];
+                for (int i = returnType ? 0 : 1, k = 0; i < (returnType ? 1 : n); i++, k++)
+                {
+                    int id = Il2Native.Runtime.Mem.LoadI32(t + 4 + 4 * i);
+                    r[k] = (id & Il2Native.Runtime.Meta.ByRef) != 0 ? FromId(id & ~Il2Native.Runtime.Meta.ByRef).MakeByRefType() : FromId(id);
+                }
+                return r;
+            }
+#pragma warning disable CS0162
             using (var arrayOfTypeHandles = new Mono.SafeGPtrArrayHandle(FunctionPointerReturnAndParameterTypes(new QCallTypeHandle(ref type))))
             {
                 int typeNum = returnType ? 1 : arrayOfTypeHandles.Length - 1;

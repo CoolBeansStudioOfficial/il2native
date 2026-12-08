@@ -568,7 +568,7 @@ public sealed partial class IlCompiler
             var declaredVirtual = new List<string>();
             foreach (var m in b.GetMethods())
             {
-                if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor && !_tokenCctors.Contains(m) || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
+                if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor && !_tokenCctors.Contains(m) || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() is not ("Invoke" or "BeginInvoke" or "EndInvoke")) continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
                 // (a member the runtime boundary adds that .NET's type does not have: not listed, Boundary/Runtime.cs NotReflectedAttribute)
                 if (em.HasCustomAttribute("Il2Native.Runtime", "NotReflectedAttribute")) continue;

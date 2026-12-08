@@ -1208,6 +1208,14 @@ public sealed partial class IlCompiler
             case ArrayType a: return TypeName(a.ElementType) + (a.IsSzArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]");
             case PointerType p: return TypeName(p.ParameterType) + "*";
             case ByRefType r: return TypeName(r.ParameterType) + "&";
+            // (a function pointer as CoreCLR's TypeString writes it: "System.Int32(System.String, System.Int32&)", "..." last for varargs)
+            case FunctionPointerType fp:
+            {
+                var sb = new System.Text.StringBuilder(TypeName(fp.Signature.ReturnType)).Append('(');
+                for (int i = 0; i < fp.Signature.Length; i++) { if (i > 0) sb.Append(", "); sb.Append(TypeName(fp.Signature[i])); }
+                if ((fp.Signature.Flags & MethodSignatureFlags.UnmanagedCallingConventionMask) == MethodSignatureFlags.CallingConventionVarargs) sb.Append(fp.Signature.Length > 0 ? ", ..." : "...");
+                return sb.Append(')').ToString();
+            }
             case MetadataType m:
             {
                 var def = (MetadataType)m.GetTypeDefinition();

@@ -616,6 +616,12 @@ public sealed partial class IlCompiler
         if (table("element") && t is ParameterizedType p) add(p.ParameterType);
         if (table("interfaces")) foreach (var it in t.RuntimeInterfaces) add(it);
         if (table("generic_args")) foreach (var a in t.Instantiation) add(a);
+        // (a function pointer's return and parameter types: its generic_args entry, FunctionPointerReturnAndParameterTypes)
+        if (table("generic_args") && t is FunctionPointerType fpt)
+        {
+            add(fpt.Signature.ReturnType is ByRefType rr ? rr.ParameterType : fpt.Signature.ReturnType);
+            for (int i = 0; i < fpt.Signature.Length; i++) add(fpt.Signature[i] is ByRefType pr ? pr.ParameterType : fpt.Signature[i]);
+        }
         if (definitions && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) add(gi.GetTypeDefinition());
         if (table("declaring") && t is MetadataType { ContainingType: { } ct }) add(ct);
         if (table("declaring") && GenericParameterOwner(t) is { } gpo) add(gpo);
@@ -713,6 +719,7 @@ public sealed partial class IlCompiler
         PointerType p => ShortName(p.ParameterType) + "*",
         ByRefType r => ShortName(r.ParameterType) + "&",
         MetadataType m => m.GetName(),
+        FunctionPointerType => "", // (CoreCLR: a function pointer's Name is empty)
         _ => t.ToString()!,
     };
 
@@ -893,6 +900,15 @@ public sealed partial class IlCompiler
             return a;
         }
         int IdOr(TypeDesc? t) => t != null && _typeIds.ContainsKey(t) ? final(t) : -1;
+        // (a function pointer's [count, return id, parameter ids...]: a byref one as its type's id with Meta.ByRef, -1 for a type with no id)
+        Blob FnPtrIds(FunctionPointerType fp)
+        {
+            var b = new List<byte>(BitConverter.GetBytes(fp.Signature.Length + 1));
+            void One(TypeDesc x) => b.AddRange(BitConverter.GetBytes(x is ByRefType br ? (IdOr(br.ParameterType) is var bi and >= 0 ? bi | 0x40000000 : -1) : IdOr(x)));
+            One(fp.Signature.ReturnType);
+            for (int i = 0; i < fp.Signature.Length; i++) One(fp.Signature[i]);
+            return DataBlob([.. b], 4);
+        }
         // (a generic parameter's DeclaringType: the generic type it belongs to, or the declaring type of its generic method)
         if (_typeNames != null)
         {
@@ -974,7 +990,7 @@ public sealed partial class IlCompiler
                 "size" => t => (null, t is DefType dt && !t.IsInterface && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? (t.IsValueType ? SizeOfAny(t) : IlContext.InstanceSize(dt)) : 0),
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),
                 "interfaces" => t => (Ids(t.RuntimeInterfaces), 0),
-                "generic_args" => t => (Ids(Enumerable.Range(0, t.Instantiation.Length).Select(i => t.Instantiation[i])), 0),
+                "generic_args" => t => (t is FunctionPointerType fpt ? FnPtrIds(fpt) : Ids(Enumerable.Range(0, t.Instantiation.Length).Select(i => t.Instantiation[i])), 0),
                 "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType ?? GenericParameterOwner(t))),
                 "attrs" => t => (null, Attributes(t)),
                 "array_of" => t => (null, IdOr(ArrayOfTable().GetValueOrDefault(t))),

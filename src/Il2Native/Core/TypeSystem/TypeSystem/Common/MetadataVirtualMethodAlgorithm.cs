@@ -356,6 +356,39 @@ namespace Internal.TypeSystem
             return FindSlotDefiningMethodForVirtualMethod(foundMethodImpls[resultIndex].Body);
         }
 
+        /// <summary>il2native: IL2NATIVE_NO_OPEN_INTERFACE_MATCH=1: the name/sig match is made on the instantiated type only.</summary>
+        private static readonly bool s_noOpenInterfaceMatch = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_INTERFACE_MATCH") == "1";
+
+        /// <summary>il2native: the name/sig match of an interface method on a generic instance that declares the interface, made as
+        /// CoreCLR makes it: on the generic definition, whose layout every instance shares, against the interface as the definition
+        /// names it. In <c>class D&lt;U, V&gt; : B&lt;int&gt;, I&lt;U&gt;</c> with <c>Method(int)</c> and <c>Method(U)</c>, D&lt;int, string&gt;
+        /// implements I&lt;int&gt;.Method(int) with Method(U), where a match on the instance finds Method(int) first (Roslyn's
+        /// TestImplicitImplementationInBaseGenericType3). Null when there is no instance, or no match on the definition (then the
+        /// instance's match stands).</summary>
+        private static MethodDesc FindOnOpenDefinition(MethodDesc interfaceMethod, MetadataType currentType)
+        {
+            if (s_noOpenInterfaceMatch || !currentType.HasInstantiation || currentType.IsGenericDefinition)
+                return null;
+            var def = (MetadataType)currentType.GetTypeDefinition();
+            foreach (TypeDesc openIface in def.ExplicitlyImplementedInterfaces)
+            {
+                if (!openIface.HasSameTypeDefinition(interfaceMethod.OwningType)
+                    || openIface.InstantiateSignature(currentType.Instantiation, default(Instantiation)) != interfaceMethod.OwningType)
+                    continue;
+                MethodDesc openDecl = openIface.FindMethodOnTypeWithMatchingTypicalMethod(interfaceMethod.GetTypicalMethodDefinition());
+                if (openDecl == null)
+                    return null;
+                MethodDesc found = FindMatchingVirtualMethodOnTypeByNameAndSig(openDecl, def, reverseMethodSearch: false, nameSigMatchMethodIsValidCandidate: s_VerifyMethodIsPublic);
+                if (found == null)
+                    return null;
+                MethodDesc onInstance = currentType.FindMethodOnTypeWithMatchingTypicalMethod(found.GetTypicalMethodDefinition());
+                if (onInstance != null && interfaceMethod.HasInstantiation && !interfaceMethod.IsGenericMethodDefinition)
+                    return null; // (an instantiated generic method: the instance's own match handles it)
+                return onInstance;
+            }
+            return null;
+        }
+
         private static bool IsInterfaceExplicitlyImplementedOnType(MetadataType type, MetadataType interfaceType)
         {
             foreach (TypeDesc iface in type.ExplicitlyImplementedInterfaces)
@@ -716,7 +749,8 @@ namespace Internal.TypeSystem
 
             if (foundExplicitInterface)
             {
-                MethodDesc foundOnCurrentType = FindMatchingVirtualMethodOnTypeByNameAndSig(interfaceMethod, currentType,
+                MethodDesc foundOnCurrentType = FindOnOpenDefinition(interfaceMethod, currentType)
+                    ?? FindMatchingVirtualMethodOnTypeByNameAndSig(interfaceMethod, currentType,
                     reverseMethodSearch: false, /* When searching for name/sig overrides on a type that explicitly defines an interface, search through the type in the forward direction*/
                     nameSigMatchMethodIsValidCandidate: s_VerifyMethodIsPublic);
                 foundOnCurrentType = FindSlotDefiningMethodForVirtualMethod(foundOnCurrentType);
