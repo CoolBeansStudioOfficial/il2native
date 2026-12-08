@@ -1025,6 +1025,27 @@ namespace Il2Native.Runtime
         /// allocation as a collection, as a runtime that collects before every allocation does (NetWasm's cases of that name).
         /// A counter and no collector: nothing is freed at another time. Folded: a build without it has no code for it.</summary>
         [Intrinsic] public static extern bool GcStress();
+        /// <summary>The module is built with --no-determinism (IL2NATIVE_NO_DETERMINISM=1, SPEC 8): the run-time rules that cost
+        /// speed for bit-identical results across machines are off. Folded.</summary>
+        [Intrinsic] public static extern bool NoDeterminism();
+        /// <summary>string.GetHashCode's seed (Marvin.DefaultSeed, the manifest's substitution of Marvin.GenerateSeed). SPEC 8: a
+        /// fixed seed, so a string's hash is the same on every machine and in every run, whatever the program drew from the
+        /// platform's randomness before its first hash; with --no-determinism, from the platform's randomness, as .NET's.</summary>
+        public static unsafe ulong StringHashSeed()
+        {
+            if (!NoDeterminism()) return 0x9E3779B97F4A7C15UL;
+            ulong seed;
+            Interop.GetRandomBytes((byte*)&seed, sizeof(ulong));
+            return seed;
+        }
+        /// <summary>System.HashCode's seed (the manifest's substitution of HashCode.GenerateGlobalSeed), as StringHashSeed.</summary>
+        public static unsafe uint HashCodeSeed()
+        {
+            if (!NoDeterminism()) return 0x85EBCA6BU;
+            uint seed;
+            Interop.GetRandomBytes((byte*)&seed, sizeof(uint));
+            return seed;
+        }
         static class Stress { public static long Allocations; }
         // (a method of its own: a build without collection stress never reaches it, so the counter takes no place in its statics)
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
