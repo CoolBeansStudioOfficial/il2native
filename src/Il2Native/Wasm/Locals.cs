@@ -33,6 +33,9 @@ static partial class Locals
     /// live at the entry; IL2NATIVE_LOCALS_BREAK=1, a local's value goes straight to its next read on the stack even when it is
     /// read again later.</summary>
     static readonly bool s_coalesceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_COALESCE_BREAK") == "1";
+    /// <summary>IL2NATIVE_PARAM_REUSE_BREAK=1 (SPEC 7 twin, f1003): a local joins a parameter of its type whether or not
+    /// the parameter is still live where the local is written.</summary>
+    static readonly bool s_paramReuseBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PARAM_REUSE_BREAK") == "1";
     static readonly bool s_localsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOCALS_BREAK") == "1";
 
     /// <summary>Locals of one type whose values are never live at once share one local: x and y interfere when one is
@@ -84,6 +87,7 @@ static partial class Locals
             {
                 if (TypeOf(r) != t) continue;
                 bool ok = true;
+                if (!(s_paramReuseBreak && r < np))
                 foreach (var m in list) if (Has(inter[x], m)) { ok = false; break; }
                 if (!ok) continue;
                 list.Add(x); rep[x] = r; any = true;
