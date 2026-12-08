@@ -768,6 +768,9 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_SLOT_WALK_BREAK=1 (at compile time, tools/slot-walk-breaks.sh): the walk leaves the
         /// member's first counted slot out.</summary>
         [Intrinsic] static extern bool SlotWalkBreak();
+        /// <summary>IL2NATIVE_DROP_CHECK_BREAK=1 (the drop check's break twin, f984): a trial whose members code still holds
+        /// is taken as dead too.</summary>
+        [Intrinsic] static extern bool DropCheckBreak();
         // IL2NATIVE_DROP_STATS=1 (a diagnosis, at compile time): the check at the drop counts what it does and says so
         [Intrinsic] static extern bool DropStats();
         /// <summary>IL2NATIVE_STALE_HOLDS=1 (at compile time, an experiment): an owned member keeps a hold once made, without
@@ -4260,7 +4263,7 @@ namespace Il2Native.Runtime
                     if (left != 0) { inside = false; outside += left; }
                 }
                 TrVisit(15);
-                dead = inside && held == 0;
+                dead = inside && (held == 0 || DropCheckBreak());
                 if (DropStats() && dead) DsEdgesSay(x);
                 if (ArenaReport()) RepEv(1, x, dead ? 1 : inside ? 2 : 3, (s_trExt << 16) | (inside ? held : outside));
                 if (dead || s_trExt <= 1) break;
