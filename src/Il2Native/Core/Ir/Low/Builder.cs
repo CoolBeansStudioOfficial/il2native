@@ -562,6 +562,12 @@ public sealed class LowBuilder
 
     /// <summary>The label's block starts here, in the current region: the code before falls into it (unless no path
     /// reaches that code), and the code after is reached as the branches to the label are.</summary>
+    static void RemoveLast(List<Block> list, Block b)
+    {
+        int i = list.LastIndexOf(b);
+        if (i >= 0) list.RemoveAt(i);
+    }
+
     public void Place(Label l)
     {
         if (!l.Free) throw new InvalidOperationException("Place of a construct's label: " + l.Name);
@@ -572,7 +578,8 @@ public sealed class LowBuilder
         if (_stack.Count > f.Height) _stack.RemoveRange(f.Height, _stack.Count - f.Height);
         var b = l.Target;
         b.Region = _region; b.Id = Body.Blocks.Count; Body.Blocks.Add(b); _region.Blocks.Add(b);
-        if (f.Dead && _cur.Code.Count == 0 && _cur.Preds.Count == 0) { Body.Blocks.Remove(_cur); _cur.Region.Blocks.Remove(_cur); _cur = b; }
+        // (the dead block is near the lists' ends: looked for from there, as a method of 65k labels made a search from the start quadratic)
+        if (f.Dead && _cur.Code.Count == 0 && _cur.Preds.Count == 0) { RemoveLast(Body.Blocks, _cur); RemoveLast(_cur.Region.Blocks, _cur); _cur = b; }
         else ContinueIn(b);
         f.Dead = _frames.Count > 1 && _frames[^2].Dead;
     }

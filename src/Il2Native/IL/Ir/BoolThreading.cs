@@ -29,15 +29,21 @@ static class BoolThreading
     public static void Run(Body body)
     {
         if (s_off) return;
+        // (the blocks a pass takes away leave the list at the pass's end: a test of the list for each block was quadratic)
+        var gone = new HashSet<Block>();
         for (bool changed = true; changed;)
         {
             changed = false;
-            foreach (var m in body.Blocks.ToList())
-                if (body.Blocks.Contains(m) && Thread(body, m)) changed = true;
+            var snapshot = new List<Block>(body.Blocks);
+            foreach (var m in snapshot)
+                if (!gone.Contains(m) && Thread(body, m, gone)) changed = true;
+            if (gone.Count == 0) continue;
+            body.Blocks.RemoveAll(gone.Contains);
+            gone.Clear();
         }
     }
 
-    static bool Thread(Body body, Block m)
+    static bool Thread(Body body, Block m, HashSet<Block> gone)
     {
         if (m.Phis.Count != 1 || m.Succs.Count != 2 || m.Preds.Count < 2) return false;
         var p = m.Phis[0];
@@ -55,6 +61,7 @@ static class BoolThreading
         if (term.A.Length != 1 || !pure.Contains(term.A[0])) return false;
         foreach (var b in body.Blocks)
         {
+            if (gone.Contains(b)) continue;
             if (b != m && (b.Phis.Concat(b.Code).Any(n => n.A.Any(pure.Contains)))) return false;
             if (b == m) foreach (var n in b.Code) if (!pure.Contains(n) && n != term && n.A.Any(pure.Contains)) return false;
         }
@@ -85,7 +92,7 @@ static class BoolThreading
             }
             else if (m.Preds.Count == 0)
             {
-                body.Blocks.Remove(m);
+                gone.Add(m);
                 foreach (var s in m.Succs)
                 {
                     int ix = s.Preds.IndexOf(m);
