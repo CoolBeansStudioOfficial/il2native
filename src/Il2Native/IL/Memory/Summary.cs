@@ -120,6 +120,10 @@ public sealed class MethodSummary
     public readonly List<TypeDesc> Aliased = [];
     /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
     public readonly List<(TypeDesc From, TypeDesc To)> AliasedPairs = [];
+    /// <summary>The types an address may be viewed as that need not be its location's declared type (byrefs are otherwise
+    /// invariant): Unsafe.As&lt;TFrom, TTo&gt;(ref)'s TTo; AsRef&lt;T&gt;(void*), Read/Write/Copy's T, AddByteOffset/SubtractByteOffset's T.
+    /// ProgramBorrows.RefCastTarget.</summary>
+    public readonly List<TypeDesc> RefViews = [];
 
     // ---- reach edges (from the body lowering lowers)
     /// <summary>Direct calls, constructors and function pointers lowering makes a function for.</summary>
@@ -314,6 +318,18 @@ public sealed class MethodSummary
                         ArgMeets.Add((cm, n.A.Select((_, i) => s.Operand(n, i)).ToArray()));
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe")
                             for (int k = 0; k < cm.Instantiation.Length; k++) Aliased.Add(cm.Instantiation[k]);
+                        // (GetArrayDataReference's view is of an array's elements, which keep the castability test)
+                        if (cm.HasInstantiation && cm.OwningType is MetadataType { Name: var _ } ut3 && ut3.GetName() == "Unsafe" && ut3.GetNamespace() == "System.Runtime.CompilerServices"
+                            && body.Method.GetName() != "GetArrayDataReference")
+                        {
+                            var nm = cm.GetName();
+                            // (a local's address viewed as another type: writes through it reach the local, no field or element)
+                            if (nm == "As" && cm.Instantiation.Length == 2) { if (n.A.Length == 0 || n.A[0].Op != Opc.LocA) RefViews.Add(cm.Instantiation[1]); }
+                            // (As<T>(object) is taken to view a T, or a mirror of another object's layout of value fields
+                            // only, as RawData and RawArrayData are: so its fields' addresses are of their declared types)
+                            else if (nm is "AsRef" && cm.Signature.Length == 1 && cm.Signature[0].IsPointer || nm is "Read" or "ReadUnaligned" or "Write" or "WriteUnaligned" or "Copy" or "AddByteOffset" or "SubtractByteOffset")
+                                RefViews.Add(cm.Instantiation[0]);
+                        }
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut2 && ut2.GetName() == "Unsafe")
                         {
                             var from = n.A.Length > 0 ? n.A[0].Type : null; if (from is ByRefType fb) from = fb.ParameterType;

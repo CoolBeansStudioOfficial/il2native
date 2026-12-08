@@ -1204,17 +1204,70 @@ sealed class ProgramBorrows
         _ => null,
     };
 
-    bool MayAlias(TypeDesc a, TypeDesc b)
+    bool MayAlias(TypeDesc a, TypeDesc b, bool byRef = false)
     {
         if (a == b) return true;
         // (__UniversalCanon stands for any type, reference or value)
         if (a == a.Context.UniversalCanonType || b == b.Context.UniversalCanonType) return true;
         if (a.IsValueType || b.IsValueType || a.IsPointer || b.IsPointer || a.IsByRef || b.IsByRef) return false;
+        if (byRef && s_refInvarianceBreak) return false;
+        if (byRef && !s_noRefInvariance) return SameLocationType(a, b) || SameLocationType(b, a) || RefCastTarget(a) || RefCastTarget(b);
         if (AnyUnsafeAs) return true;
         if (a.IsInterface || b.IsInterface || a.IsObject || b.IsObject || a.IsGenericParameter || b.IsGenericParameter) return true;
         // (a field key's type is its typical definition's: List<T>._items is a T[], which may be any array of references)
         if (OpenType(a) || OpenType(b)) return true;
         return a.CanCastTo(b) || b.CanCastTo(a);
+    }
+
+    /// <summary>IL2NATIVE_NO_REF_INVARIANCE=1: a write through an address (a slot key) may write any location of a type
+    /// castable to or from its own, as any other key. By default byrefs are invariant (ECMA-335 III.1.8.1.2.2: a ref T
+    /// points at a location declared T): a slot of a reference type aliases only a field or static of that type (or of an
+    /// open type that may be it), unless Unsafe.As reinterprets something as it (RefCastTarget). Array elements keep the
+    /// castability test: covariance and GetArrayDataReference give a ref T into an array of another element type. So Dictionary's _entries (an Entry[]) is not written by the array
+    /// pool's ref Array writes (word_count's FindValue keeper). IL2NATIVE_REF_INVARIANCE_BREAK=1, the break twin (f999):
+    /// a slot aliases nothing of another type, Unsafe.As ignored.</summary>
+    static readonly bool s_noRefInvariance = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REF_INVARIANCE") == "1";
+    static readonly bool s_refInvarianceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_REF_INVARIANCE_BREAK") == "1";
+
+    /// <summary>A location declared <paramref name="decl"/> (open: the typical definition's type, any instantiation of it)
+    /// may be one declared <paramref name="t"/>.</summary>
+    static bool SameLocationType(TypeDesc decl, TypeDesc t)
+    {
+        if (decl == t) return true;
+        if (decl.IsGenericParameter || decl.IsSignatureVariable || decl.Context.IsCanonicalDefinitionType(decl, CanonicalFormKind.Any)) return true;
+        if (decl is ArrayType da) return t is ArrayType ta && da.IsSzArray == ta.IsSzArray && da.Rank == ta.Rank && SameLocationType(da.ElementType, ta.ElementType);
+        if (decl is ByRefType or PointerType) return t.GetType() == decl.GetType() && SameLocationType(((ParameterizedType)decl).ParameterType, ((ParameterizedType)t).ParameterType);
+        if (decl.HasInstantiation && OpenType(decl))
+        {
+            if (!t.HasInstantiation || t.GetTypeDefinition() != decl.GetTypeDefinition()) return false;
+            for (int i = 0; i < decl.Instantiation.Length; i++) if (!SameLocationType(decl.Instantiation[i], t.Instantiation[i])) return false;
+            return true;
+        }
+        return false;
+    }
+
+    HashSet<TypeDesc>? _refCastTargets;
+    bool _refCastAny;
+    /// <summary>A ref of type t may point at a location of another type: t is one of some summary's RefViews (Unsafe.As
+    /// and its kin), or one of them is open and may be t (a shared generic's).</summary>
+    bool RefCastTarget(TypeDesc t)
+    {
+        if (_refCastTargets == null)
+        {
+            var set = new HashSet<TypeDesc>();
+            bool any = false;
+            void Add(TypeDesc x)
+            {
+                if (x.IsGenericParameter || x.IsSignatureVariable || OpenType(x)) any = true;
+                else set.Add(x);
+            }
+            foreach (var m in _s.Methods.Items)
+                if (_s.Summary(m) is { } su) foreach (var v in su.RefViews) Add(v);
+            _refCastAny = any;
+            Thread.MemoryBarrier();
+            _refCastTargets = set;
+        }
+        return _refCastAny || _refCastTargets.Contains(t);
     }
 
     static bool OpenType(TypeDesc t) => t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any);
@@ -1242,12 +1295,12 @@ sealed class ProgramBorrows
             {
                 if (sk == k) continue;
                 if (sk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) continue;
-                if (MayAlias((TypeDesc)sk.Target!, t)) { ids.Add(id); set.Add(sk); }
+                if (MayAlias((TypeDesc)sk.Target!, t, sk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)) { ids.Add(id); set.Add(sk); }
             }
         }
         bool any = keys.Any(k => k.Kind != KeyKind.Var);
         return new AliasSet(_s.Pool.Of(ids), any, mk => set.Contains(mk) || mk.Kind is KeyKind.Slot or KeyKind.Elem && keys.Any(k => k.Kind != KeyKind.Var && TypeOfKey(k) is { } kt
-            && !(mk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) && MayAlias((TypeDesc)mk.Target!, kt)));
+            && !(mk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) && MayAlias((TypeDesc)mk.Target!, kt, mk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)));
     }
 
     // ---- init-only keys (InitOnlyFields.InitOnlyKey on the IR)
