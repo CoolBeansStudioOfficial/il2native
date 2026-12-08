@@ -34,5 +34,8 @@ public sealed class ImportFacts
     /// <summary>Each direct call of a primitive's instance method that can run, with the value behind its receiver (the
     /// engine only: Sccp.IsPrimitiveMethod, DispatchFacts). Not a decision either.</summary>
     public readonly List<(MethodDesc Method, Il2Native.IL.Reach.Val Value)> Receivers = new();
-    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0 && Casts.Count == 0;
+    /// <summary>The virtual and interface calls (by IL offset) whose receiver is null or an object of one exact class (the dataflow
+    /// engine only, Reach/ProgramFacts.cs Devirtualize): the importer makes each a direct call of that class's implementation.</summary>
+    public readonly Dictionary<int, MethodDesc> Devirt = new();
+    public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0 && Casts.Count == 0 && Devirt.Count == 0;
 }

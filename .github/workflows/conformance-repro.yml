@@ -1,0 +1,54 @@
+name: conformance-repro
+# Prints the inputs of chosen Roslyn conformance cases (each case's assemblies and the dependencies it names) into the
+# job log as a base64 tgz, for machines that can read logs but not artifacts:
+#   gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | sed -n 's/.*REPRO64 //p' | base64 -d > repro.tgz
+
+on:
+  workflow_dispatch:
+    inputs:
+      corpus_run:
+        description: the run with the roslyn-corpus-* artifacts
+        required: true
+      cases:
+        description: case ids (the triage's, without "#n"), separated by spaces
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: roslyn-corpus-*
+          path: ${{ runner.temp }}/corpus
+          merge-multiple: true
+          run-id: ${{ inputs.corpus_run }}
+          github-token: ${{ github.token }}
+      - name: pack the cases
+        env:
+          CASES: ${{ inputs.cases }}
+        run: |
+          C="$RUNNER_TEMP/c"; mkdir -p "$C"
+          for f in "$RUNNER_TEMP"/corpus/*.tgz; do tar -xzf "$f" -C "$C"; done
+          cd "$C"
+          : > list
+          for id in $CASES; do
+            for d in "$id" "$id"#*; do
+              [ -f "$d/case.json" ] || continue
+              echo "$d" >> list
+              # (the dependencies a case names, deduplicated by MVID one level up)
+              grep -o '"file": *"[^"]*"' "$d/case.json" | sed 's/.*"file": *"//; s/"$//' | while read -r f; do
+                p=$(realpath -m --relative-to="$C" "$d/$f"); [ -e "$p" ] && echo "$p" >> list
+              done
+            done
+          done
+          sort -u list -o list
+          echo "packing $(wc -l < list) paths"; cat list
+          tar -czf repro.tgz -T list
+          echo "size $(stat -c %s repro.tgz) bytes"
+          base64 -w 0 repro.tgz | sed 's/^/REPRO64 /'; echo

@@ -177,29 +177,7 @@ const h = harness({
   },
 });
 
-/** Cases of a runner group that did not compile with il2native: the case the error names (else every case of the group)
- *  goes into isolate.json, so the next runners step gives it a runner of its own and one case's failure costs only itself. */
-async function isolateCompileFails() {
-  const results = readJson(join(work, 'results.json'), {});
-  const asm = Object.fromEntries(projects().map((c) => [c.id, c.assemblyName]));
-  const isolate = new Set(readJson(join(work, 'isolate.json'), []));
-  const before = isolate.size;
-  for (const g of readJson(join(work, 'groups.json'), [])) {
-    if (g.kind !== 'runner' || g.cases.length < 2) continue;
-    const r = g.tests.flatMap((t) => modes.map((m) => results[`${t}|${m}`])).find((x) => x?.status === 'compile-fail' && x.group === g.name);
-    if (!r) continue;
-    const named = new Set([...String(r.detail).matchAll(/\[([^\]\s]+)\]/g)].map((m) => m[1].toLowerCase()));
-    const guilty = g.cases.filter((c) => named.has(String(asm[c]).toLowerCase()));
-    for (const c of guilty.length ? guilty : g.cases) isolate.add(c);
-    // (the group's results go: what is left of it, and its cases alone, run again)
-    for (const t of g.tests) for (const m of modes) delete results[`${t}|${m}`];
-  }
-  writeJson(join(work, 'results.json'), results);
-  writeJson(join(work, 'isolate.json'), [...isolate].sort());
-  console.log(`${isolate.size - before} cases of groups that did not compile get runners of their own (isolate.json: ${isolate.size})`);
-}
-
-const steps = { isolate: isolateCompileFails, fetch, extract, build, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
+const steps = { isolate: async () => h.isolate(Object.fromEntries(projects().map((c) => [c.id, c.assemblyName]))), fetch, extract, build, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
 if (command === 'all') { for (const s of ['fetch', 'extract', 'build', 'runners', 'oracle', 'run', 'report', 'triage']) await steps[s](); }
 else if (steps[command]) await steps[command]();
 else { console.error(`unknown command ${command}`); process.exit(2); }

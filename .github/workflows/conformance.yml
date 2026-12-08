@@ -144,6 +144,15 @@ jobs:
         with:
           name: ${{ matrix.suite }}-work
           path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        # (the Roslyn corpus: the isolate round below makes runners from it)
+        if: ${{ matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success' }}
+        with:
+          pattern: roslyn-corpus-*
+          path: ${{ runner.temp }}/corpus
+          merge-multiple: true
+          run-id: ${{ inputs.corpus_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: ${{ matrix.suite }} shard ${{ matrix.shard }}/10
         if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
         env:
@@ -152,18 +161,17 @@ jobs:
         run: |
           mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE"
           tar -xzf "$RUNNER_TEMP/${{ matrix.suite }}-work.tgz" -C "$IL2NATIVE_CONFORMANCE_CACHE"
+          if [ -d "$RUNNER_TEMP/corpus" ]; then mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"; for f in "$RUNNER_TEMP"/corpus/*.tgz; do tar -xzf "$f" -C "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"; done; fi
           F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
           T=tools/conformance/${{ matrix.suite }}-tests.mjs
           # (the oracle runs here, per shard: the long GC scenario tests under .NET would take one runner hours and its memory)
           node $T oracle --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
           node $T run --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
-          if [ "${{ matrix.suite }}" = runtime ]; then
-            # a case that il2native does not compile fails its whole runner: it gets a runner of its own, and the rest run again
-            node $T isolate --modes "$MODES" || true
-            node $T runners --shard ${{ matrix.shard }}/10 --par 2 || true
-            node $T oracle --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
-            node $T run --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
-          fi
+          # a case that il2native does not compile fails its whole runner: it gets a runner of its own, and the rest run again
+          node $T isolate --modes "$MODES" || true
+          node $T runners --shard ${{ matrix.shard }}/10 --par 2 || true
+          node $T oracle --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
+          node $T run --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
           W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
           tar -czf "$RUNNER_TEMP/oracle-${{ matrix.suite }}-${{ matrix.shard }}.tgz" -C "$W" oracle || true
           cp "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*/results.json "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json" || echo '{}' > "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json"
