@@ -2,7 +2,7 @@
 // long as the program), a store into a static that is not readonly does not, so the object it replaces is freed; and an
 // allocation goes straight to the arena allocation or the plain one by its type. Here self-looped nodes put in a static
 // one after the other, each replaced and collected, beside one kept in a readonly static.
-// IL2NATIVE_NO_STATIC_PIN=1, IL2NATIVE_NO_ALLOC_REDIRECT=1: the same output.
+// IL2NATIVE_NO_STATIC_PIN=1: the same output.
 // IL2NATIVE_ALLOC_REDIRECT_BREAK=1 (each allocation sent to the other function) loses the cycles.
 using System;
 using System.Collections.Generic;
