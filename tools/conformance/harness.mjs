@@ -225,6 +225,28 @@ export function harness(ctx) {
     console.log(`${ctx.label}: ${changed} recorded failures changed status when compared again`);
   }
 
+  /** Cases of a runner group that did not compile with il2native: the case the error names (else every case of the group)
+   *  goes into isolate.json, so the next runners step gives it a runner of its own and one case's failure costs only itself.
+   *  asmOf: case id -> its assembly's simple name. */
+  function isolate(asmOf) {
+    const results = readJson(join(work, 'results.json'), {});
+    const set = new Set(readJson(join(work, 'isolate.json'), []));
+    const before = set.size;
+    for (const g of readJson(join(work, 'groups.json'), [])) {
+      if (g.kind !== 'runner' || g.cases.length < 2) continue;
+      const r = g.tests.flatMap((t) => ctx.modes.map((m) => results[`${t}|${m}`])).find((x) => x?.status === 'compile-fail' && x.group === g.name);
+      if (!r) continue;
+      const named = new Set([...String(r.detail).matchAll(/\[([^\]\s]+)\]/g)].map((m) => m[1].toLowerCase()));
+      const guilty = g.cases.filter((c) => named.has(String(asmOf[c]).toLowerCase()));
+      for (const c of guilty.length ? guilty : g.cases) set.add(c);
+      // (the group's results go: what is left of it, and its cases alone, run again)
+      for (const t of g.tests) for (const m of ctx.modes) delete results[`${t}|${m}`];
+    }
+    writeJson(join(work, 'results.json'), results);
+    writeJson(join(work, 'isolate.json'), [...set].sort());
+    console.log(`${set.size - before} cases of groups that did not compile get runners of their own (isolate.json: ${set.size})`);
+  }
+
   /** Merges results files (from CI shards) into the work directory's results.json. */
   function merge(files) {
     const results = readJson(join(work, 'results.json'), {});
@@ -233,5 +255,5 @@ export function harness(ctx) {
     console.log(`${ctx.label}: merged ${files.length} results files, ${Object.keys(results).length} results`);
   }
 
-  return { oracle, run: runModules, report, triage, outcomes, merge, recompare };
+  return { oracle, run: runModules, report, triage, outcomes, merge, recompare, isolate };
 }
