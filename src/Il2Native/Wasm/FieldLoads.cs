@@ -121,7 +121,7 @@ internal sealed class FieldHoist(int count)
         return t;
     }
 
-    /// <summary>g's body went into f (FrameInline.Expand), inside the loops that start at `openLoops` in `body` (the
+    /// <summary>g's body went into f (the frame promotion's inlining, IL/Opt/FrameSlots.cs), inside the loops that start at `openLoops` in `body` (the
     /// innermost last; null: where is not known).</summary>
     public void Inlined(WasmFunction f, WasmFunction g, List<Instr>? body, List<int>? openLoops)
     {
@@ -155,8 +155,9 @@ internal sealed class FieldHoist(int count)
 /// got from a null is not used, but as the address of the next read before the loop (`a.B.C`: B read once, then C
 /// of it): the memory after address 0 holds the program's data, and a word of it taken for a reference would send
 /// that read anywhere, outside the memory too. A word-sized field read from a null is therefore made null (a
-/// select on the local), and every read before a loop is from null or from an object. LoopLoads.cs, which runs
-/// before this and reads before its loops as well, does the same while this pass is on (its `nullSafe`).
+/// select on the local), and every read before a loop is from null or from an object. IL/Opt/LoopLoads.cs, which runs
+/// before this and reads before its loops as well, must do the same while this pass is on (the back end's version had
+/// it as `nullSafe`; the middle end's has none, as nothing feeds this pass: FieldHoist is null).
 /// A place (a local, a load, an offset) is read before the loop only when one of its loads stands in no `if` of the
 /// loop, so that it runs on every turn that gets that far: a loop whose arms each read another field (a parser's
 /// loop over a switch) would pay for all of them at every entry (the self-hosted compiler ran a tenth slower that

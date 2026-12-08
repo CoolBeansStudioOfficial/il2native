@@ -39,7 +39,7 @@ static class Peephole
                 {
                     dst.RemoveAt(dst.Count - 1); continue;
                 }
-                // push ; push ; i32.add ; drop  =>  nothing   (an address nobody uses: FrameSlots.cs)
+                // push ; push ; i32.add ; drop  =>  nothing   (an address nobody uses)
                 if (ins.Op == Op.Drop && prev.Op == Op.I32Add && dst.Count >= 3 && dst[^2].Op is Op.LocalGet or Op.I32Const && dst[^3].Op is Op.LocalGet or Op.I32Const)
                 {
                     dst.RemoveRange(dst.Count - 3, 3); continue;
@@ -270,7 +270,7 @@ static class Peephole
     }
 
     /// <summary>A value that is computed, with no other effect, only to be dropped further on (an address whose use
-    /// became a local: FrameSlots.cs): the drop looks back for the instruction that made it, over instructions that
+    /// became a local: IL/Opt/FrameSlots.cs): the drop looks back for the instruction that made it, over instructions that
     /// leave it where it is, and both go; an operation with operands becomes the drop of them, looked at in turn.</summary>
     static void DeadValues(List<Instr> b)
     {

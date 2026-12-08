@@ -115,7 +115,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
     public IAddress Literal(string s) => (IAddress)Ask(R.Literal, [s], () => _inner.Literal(s))!;
     public IAddress StaticAddress(TypeDesc owner, int block) => (IAddress)Ask(R.StaticAddress, [owner, block], () => _inner.StaticAddress(owner, block))!;
     /// <summary>A static field's address (IStaticFields): one stand-in per field in this log, as the compiler keeps one
-    /// object per field (Wasm/StaticLoads.cs knows a slot by its object).</summary>
+    /// object per field (IL/Opt/StaticLoads.cs knows a slot by its object).</summary>
     public IAddress StaticField(FieldDesc f)
     {
         if (_staticFields.TryGetValue(f, out var a)) return a;

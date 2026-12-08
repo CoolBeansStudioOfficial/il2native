@@ -79,7 +79,7 @@ sealed partial class FunctionLowering
     static readonly bool SpAtCatchBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SP_AT_CATCH_BREAK") == "1";
 
     /// <summary>The frame's places (variables, value copies, argument copies, frame objects), for the back end's
-    /// promotion of frame slots to locals (Wasm/FrameSlots.cs).</summary>
+    /// promotion of frame slots to locals (IL/Opt/FrameSlots.cs).</summary>
     readonly List<(int off, int size)> _frameSlots = [];
     /// <summary>The frame's base went somewhere as a value (a try's record for the first pass, Filters.cs): its slots
     /// stay in memory.</summary>
@@ -279,7 +279,7 @@ sealed partial class FunctionLowering
             || !s_noArgCopyUnwind && _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
         if (_fb >= 0)
         {
-            // (the shape the back end's frame promotion knows: Wasm/FrameSlots.cs)
+            // (the shape the frame promotion knows: IL/Opt/FrameSlots.cs)
             E.GGet(C.StackPointer); E.Tee(_spEntry); E.I32(_frameSize); E.Op(LOp.I32Sub); E.Tee(_fb); E.GSet(C.StackPointer);
             E.Get(_fb); E.I32(0); E.I32(_frameSize); E.Emit(LOp.MemoryFill);
             if (_spLive >= 0) { E.Get(_fb); E.Set(_spLive); }

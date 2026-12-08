@@ -152,7 +152,7 @@ internal sealed class WasmFunction
     /// (lines, inlined calls) shown in the frame of the stub that called it (il2native.frames lists these).</summary>
     public bool LendsLines;
     /// <summary>The variables in the function's frame on the shadow stack (offset from the frame's base, size), for
-    /// FrameSlots.cs; null: no frame, or one that pass must leave alone.</summary>
+    /// IL/Opt/FrameSlots.cs; null: no frame, or one that pass must leave alone.</summary>
     public List<(int off, int size)>? FrameSlots;
     public bool NoFramePromotion;
     /// <summary>The method is marked AggressiveInlining: .NET folds it into its callers (and its frame is in no stack
@@ -162,7 +162,7 @@ internal sealed class WasmFunction
     /// stays small (List.AddWithResize). It stays a call, also into its only caller.</summary>
     public bool NoInline;
     /// <summary>The statics' slots (of references) that nothing this function runs can store, each with its type's
-    /// initialization flag (null: the type has no initializer): StaticLoads.cs reads them once before a loop.</summary>
+    /// initialization flag (null: the type has no initializer): IL/Opt/StaticLoads.cs reads them once before a loop.</summary>
     public Dictionary<object, object?>? StableStatics;
     /// <summary>The fields this function's own code stores (with what was inlined into it): a set of FieldHoist
     /// (0: not known, 1: none). Wasm/FieldLoads.cs.</summary>

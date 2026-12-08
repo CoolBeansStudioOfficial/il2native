@@ -114,7 +114,7 @@ public sealed partial class IlCompiler
         _ctx = ctx;
         Module.Tags.Add(ExceptionTag);
         Module.Globals.Add(StackPointer);
-        // (the back end's frame promotion follows it: Wasm/FrameSlots.cs; FunctionLowering records each frame's places)
+        // (the frame promotion follows it: IL/Opt/FrameSlots.cs; FunctionLowering records each frame's places)
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
         // (SPEC 8: every float stored to memory that is a NaN is stored with .NET's NaN, Wasm/FloatStores.cs; --no-determinism,
@@ -1120,7 +1120,7 @@ public sealed partial class IlCompiler
         if (f.IsLiteral) throw new NotSupportedException($"a load of the literal field {f}");
         // (a field with data in the image: "..."u8, array initializers: the data itself)
         if (f.HasRva) return FieldData(f);
-        // (one address object per field: Wasm/StaticLoads.cs knows a slot by its object)
+        // (one address object per field: IL/Opt/StaticLoads.cs knows a slot by its object)
         if (_staticAddrs.TryGetValue(f, out var known)) return known;
         // (F2: on a wave thread, a stand-in; the replay asks again in queue order, which makes the block where serial lowering would)
         if (Wave is { } wave) return wave.StaticField(f);
@@ -1134,7 +1134,7 @@ public sealed partial class IlCompiler
     static readonly bool s_staticHoistDebug = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_DEBUG") == "1";
 
     /// <summary>A plain load of a reference static (FunctionLowering's LdSFld): the function may read the slot once
-    /// before a loop (Wasm/StaticLoads.cs, the back end's pass the old front end fed through Driver.ResolveStaticLoads)
+    /// before a loop (IL/Opt/StaticLoads.cs, the pass the old front end fed through Driver.ResolveStaticLoads)
     /// when nothing but the field's own type's static constructor ever stores it or takes its address
     /// (ProgramSolution.WrittenOnlyByOwnCctor), the function is not that constructor, and the program starts no thread.
     /// The pass leaves a loop that refers to the type's initialization flag, so the constructor has run (or is running

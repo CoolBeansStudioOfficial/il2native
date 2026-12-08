@@ -5,7 +5,7 @@ namespace Il2Native.Wasm;
 /// arithmetic chose is ever in memory: not for code that reads the bits another way (a pointer cast, a struct with
 /// overlapping fields, a span of bytes), and not for the engine, which copies and compares an instance's memory
 /// (section 7.2). A constant and a value just loaded from memory are stored as they are. Runs on the final bodies: a
-/// value that stays in locals (FrameSlots.cs) is never in memory and pays nothing. In a loop the test is written out
+/// value that stays in locals (IL/Opt/FrameSlots.cs) is never in memory and pays nothing. In a loop the test is written out
 /// (a call there makes the engine keep the loop's values in memory); elsewhere it is a call of a two-byte helper.
 /// </summary>
 static class FloatStores
