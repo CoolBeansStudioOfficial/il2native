@@ -140,6 +140,7 @@ const h = harness({
   label: `Roslyn ${ROSLYN.slice(0, 12)} executing tests`, work, root, par, runs: +opt('--runs', 2),
   timeoutMs: +opt('--timeout', 300) * 1000, compileTimeoutMs: +opt('--compile-timeout', 900) * 1000,
   filter: opt('--filter') ? new RegExp(opt('--filter')) : null, shard: opt('--shard', '0/1'), modes: opt('--modes', 'shipped').split(','),
+  oracleArch: opt('--oracle-arch', ''), dotnet: opt('--dotnet', 'dotnet'),
   force: flag('--force'), heap: opt('--heap', '0x100000000'), oracleHeap: opt('--oracle-heap', '0xC0000000').replace(/^0$/, ''),
   compileCmd: opt('--compile', process.env.IL2NATIVE_COMPILE ?? `dotnet ${cli} {dll} -o {out} --framework ${join(root, 'artifacts', 'framework')} {checked}`),
 });

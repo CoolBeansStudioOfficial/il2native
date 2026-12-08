@@ -15,6 +15,8 @@ import { readJson, writeJson, run, pool, template, runSegments, mainSegment, sig
 export function shardOf(g, n) { let x = 0; for (const ch of g.from ?? g.name) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return x % n; }
 
 export function harness(ctx) {
+  // (.NET's records: oracle/ from the main oracle, linux-x64; oracle-x86/ from Windows x86, --oracle-arch x86)
+  const oracleDir = ctx.oracleArch ? `oracle-${ctx.oracleArch}` : 'oracle';
   const { work } = ctx;
   const hostRun = join(ctx.root, 'host', 'run.mjs');
   const gfile = (g) => g.name.replaceAll('/', '_');
@@ -25,6 +27,11 @@ export function harness(ctx) {
 
   function loadGroups() {
     const groups = readJson(join(work, 'groups.json'), null) ?? (console.error('run the runners step first'), process.exit(1));
+    // (a work directory made on another machine, a CI shard on Windows: its paths are rebased onto this one)
+    for (const g of groups) if (g.dll && !existsSync(g.dll)) {
+      const m = /[\\/](runners[\\/].*|proj[\\/].*)$/.exec(g.dll);
+      if (m) g.dll = join(work, ...m[1].split(/[\\/]/));
+    }
     const rs = readJson(join(work, 'runners.json'), {});
     const [si, sn] = (ctx.shard ?? '0/1').split('/').map(Number);
     return groups.filter((g) => shardOf(g, sn) === si && (!ctx.filter || g.cases.some((c) => ctx.filter.test(c))) && (g.kind === 'main' || rs[g.name]?.ok));
@@ -44,10 +51,12 @@ export function harness(ctx) {
 
   /** A test's status from .NET's output and ours. Where .NET's own output differs between runs (thread timing, heap
    *  sizes), only the exit code is compared: those tests check themselves and report through it. */
-  function judge(exp, actual) {
+  function judge(exp, actual, x86) {
     if (oracleTimedOut(exp.expected)) return { status: 'oracle-timeout' };
     if (oracleKilled(exp.expected)) return { status: 'oracle-killed' };
     if (normExit(actual) === normExit(exp.expected) || exp.others.some((x) => normExit(x) === normExit(actual))) return { status: 'pass' };
+    // (SPEC 16: where the output depends on the pointer size, 32-bit .NET is the oracle: Windows x86's records, when there are any)
+    if (x86 && [x86.expected, ...(x86.others ?? [])].some((x) => x != null && normExit(x) === normExit(actual))) return { status: 'pass', x86: true };
     const exit = (o) => /=> ([^\n]*)$/.exec(normExit(o ?? ''))?.[1];
     if (!exp.stable && exit(actual) != null && exit(actual) === exit(exp.expected)) return { status: 'pass', exitOnly: true };
     return { status: /=> (process ended[^\n]*timeout|timeout)$/.test(actual ?? '') ? 'timeout' : 'fail' };
@@ -58,8 +67,8 @@ export function harness(ctx) {
   async function oracle() {
     const groups = loadGroups();
     // (a record is for the group's tests as they are: a regenerated group of the same name is run again)
-    const todo = groups.filter((g) => ctx.force || !sameTests(readJson(join(work, 'oracle', gfile(g) + '.json'), null), g));
-    const wasKilled = (g) => readJson(join(work, 'oracle', gfile(g) + '.json'), { tests: [] }).tests.some((t) => oracleKilled(t.expected));
+    const todo = groups.filter((g) => ctx.force || !sameTests(readJson(join(work, oracleDir, gfile(g) + '.json'), null), g));
+    const wasKilled = (g) => readJson(join(work, oracleDir, gfile(g) + '.json'), { tests: [] }).tests.some((t) => oracleKilled(t.expected));
     // (and groups recorded as killed before, which are only run alone)
     const before = groups.filter((g) => !todo.includes(g) && wasKilled(g));
     console.log(`${ctx.label} oracle: ${todo.length} groups x ${ctx.runs} runs under .NET (${ctx.par} at once)`);
@@ -67,7 +76,7 @@ export function harness(ctx) {
       const cwd = dirname(g.dll);
       const all = [];
       for (let k = 0; k < ctx.runs; k++) {
-        all.push(await segmentsOf(g, (from) => run('dotnet', [g.dll, ...progArgs(g, from)], { cwd, env: dotnetEnv(g), timeout: ctx.timeoutMs })));
+        all.push(await segmentsOf(g, (from) => run(ctx.dotnet ?? 'dotnet', [g.dll, ...progArgs(g, from)], { cwd, env: dotnetEnv(g), timeout: ctx.timeoutMs })));
         // (a group that timed out under .NET is not run again: its timed-out tests have no expected output)
         if (all[k].runs.some((r) => r.timedOut)) break;
       }
@@ -75,7 +84,7 @@ export function harness(ctx) {
         const outs = all.map((a) => a.segs[i]);
         return { id, expected: outs[0], stable: outs.every((o) => o === outs[0]), others: [...new Set(outs.slice(1).filter((o) => o !== outs[0]))] };
       });
-      writeJson(join(work, 'oracle', gfile(g) + '.json'), { group: g.name, tests, runs: all.map((a) => a.runs) });
+      writeJson(join(work, oracleDir, gfile(g) + '.json'), { group: g.name, tests, runs: all.map((a) => a.runs) });
     };
     await pool(todo, ctx.par, one, 'oracle ');
     // groups that .NET was killed in are run again one at a time, so the memory is theirs alone
@@ -95,6 +104,7 @@ export function harness(ctx) {
     console.log(`${ctx.label} run: ${todo.length} group-modes, ${ctx.par} at once (${ctx.compileCmd})`);
     let lastWrite = 0;
     await pool(todo, ctx.par, async ({ g, o, mode }) => {
+      const o86 = readJson(join(work, 'oracle-x86', gfile(g) + '.json'), null);
       const out = join(work, 'modules', mode, gfile(g) + '.wasm');
       mkdirSync(dirname(out), { recursive: true });
       const words = template(ctx.compileCmd, { dll: g.dll, out, checked: mode === 'checked' ? '--checked' : '' });
@@ -108,7 +118,7 @@ export function harness(ctx) {
         g.tests.forEach((id, i) => {
           const exp = o.tests[i];
           const actual = got.segs[i];
-          const j = judge(exp, actual);
+          const j = judge(exp, actual, o86?.tests[i]?.id === id ? o86.tests[i] : null);
           results[`${id}|${mode}`] = j.status === 'pass'
             ? { ...j, group: g.name, stable: exp.stable, compileMs: c.ms }
             : { ...j, group: g.name, stable: exp.stable, expected: exp.expected?.slice(-2000), actual: actual?.slice(-2000), stderr: got.runs.at(-1)?.stderr, compileMs: c.ms };
@@ -138,7 +148,7 @@ export function harness(ctx) {
       if (g.kind === 'runner' && !rs[g.name]?.ok) { out.push({ id: t.id, case: t.case, status: 'runner-build-fail', detail: rs[g.name]?.reason ?? 'not built' }); continue; }
       const r = results[`${t.id}|${mode}`];
       if (!r) { out.push({ id: t.id, case: t.case, status: 'not-run', detail: '' }); continue; }
-      out.push({ id: t.id, case: t.case, status: r.status, detail: r.status === 'compile-fail' ? r.detail : r.status === 'pass' ? '' : `expected:\n${r.expected}\nactual:\n${r.actual}\nstderr:\n${r.stderr ?? ''}`, stable: r.stable, exitOnly: r.exitOnly });
+      out.push({ id: t.id, case: t.case, status: r.status, detail: r.status === 'compile-fail' ? r.detail : r.status === 'pass' ? '' : `expected:\n${r.expected}\nactual:\n${r.actual}\nstderr:\n${r.stderr ?? ''}`, stable: r.stable, exitOnly: r.exitOnly, x86: r.x86 });
     }
     return out;
   }
@@ -151,9 +161,10 @@ export function harness(ctx) {
       for (const x of o) counts[x.status] = (counts[x.status] ?? 0) + 1;
       // (passes where .NET's output varied between runs, so only the exit code was compared)
       const exitOnly = o.filter((x) => x.status === 'pass' && x.exitOnly).length;
+      const x86 = o.filter((x) => x.status === 'pass' && x.x86).length;
       const cases = o.filter((x) => x.status !== 'excluded');
-      rep.modes[mode] = { entries: o.length, counts, passExitCodeOnly: exitOnly, passRate: cases.length ? +(100 * (counts.pass ?? 0) / cases.length).toFixed(2) : 0 };
-      console.log(`== ${ctx.label}, ${mode}: ${o.length} entries; ` + Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(', ') + ` (pass ${rep.modes[mode].passRate}% of the non-excluded; ${exitOnly} passes compared by exit code only, .NET's output varying)`);
+      rep.modes[mode] = { entries: o.length, counts, passExitCodeOnly: exitOnly, passX86Oracle: x86, passRate: cases.length ? +(100 * (counts.pass ?? 0) / cases.length).toFixed(2) : 0 };
+      console.log(`== ${ctx.label}, ${mode}: ${o.length} entries; ` + Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(', ') + ` (pass ${rep.modes[mode].passRate}% of the non-excluded; ${exitOnly} passes compared by exit code only, .NET's output varying; ${x86} matching x86 .NET only)`);
       for (const x of o.filter((x) => !['pass', 'excluded'].includes(x.status)).slice(0, show)) console.log(`FAIL ${mode} ${x.status} ${x.id}\n  ${String(x.detail).split('\n').slice(0, 6).join('\n  ')}`);
     }
     writeJson(join(work, 'report.json'), rep);
@@ -214,9 +225,11 @@ export function harness(ctx) {
     for (const [k, r] of Object.entries(results)) {
       if (!['fail', 'timeout', 'oracle-killed'].includes(r.status) || r.actual == null) continue;
       const o = readJson(join(work, 'oracle', r.group.replaceAll('/', '_') + '.json'), null);
-      const exp = o?.tests.find((t) => t.id === k.slice(0, k.lastIndexOf('|')));
+      const id = k.slice(0, k.lastIndexOf('|'));
+      const exp = o?.tests.find((t) => t.id === id);
       if (!exp || r.actual.length >= 2000) continue;
-      const j = judge(exp, r.actual);
+      const x86 = readJson(join(work, 'oracle-x86', r.group.replaceAll('/', '_') + '.json'), null)?.tests.find((t) => t.id === id);
+      const j = judge(exp, r.actual, x86);
       if (j.status === r.status) continue;
       results[k] = j.status === 'pass' ? { ...j, group: r.group, stable: exp.stable, compileMs: r.compileMs } : { ...r, ...j, expected: exp.expected?.slice(-2000) };
       changed++;
