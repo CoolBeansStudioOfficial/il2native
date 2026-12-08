@@ -14,7 +14,9 @@ namespace Il2Native.IL.Lower;
 // racy programs are then not memory-safe).
 sealed partial class FunctionLowering
 {
-    static readonly bool s_noLockedRefs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCKED_REFS") == "1";
+    // (IL2NATIVE_LOCKED_REFS_BREAK=1, the SPEC 7 twin, is the same: plain loads and stores are the rule broken; t907)
+    static readonly bool s_noLockedRefs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCKED_REFS") == "1"
+        || System.Environment.GetEnvironmentVariable("IL2NATIVE_LOCKED_REFS_BREAK") == "1";
     static readonly bool s_traceLoads = System.Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREADS_LOADS") == "1";
     static readonly bool s_noArgAddresses = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARG_ADDRESSES") == "1";
     static readonly bool s_noPlainRegions = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLAIN_REGIONS") == "1";
