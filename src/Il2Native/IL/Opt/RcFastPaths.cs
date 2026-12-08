@@ -91,7 +91,9 @@ public static class RcFastPaths
                 sites.RemoveAll(n => !loops.Contains(n.Block));
                 if (sites.Count == 0) continue;
             }
-            foreach (var n in sites) Expand(f.Body, n, n.X == retain, destroy, threads);
+            var repl = new Dictionary<Node, Node>();
+            foreach (var n in sites) Expand(f.Body, n, n.X == retain, destroy, threads, repl);
+            Graph.ReplaceUses(f.Body, repl);
             if (s_debug) Console.Error.WriteLine($"rc fast {sites.Count} {f.Name}");
             Graph.Simplify(f.Body);
         }
@@ -100,7 +102,7 @@ public static class RcFastPaths
     /// <summary>One count written out: the object p, when it is one and its count is above the fast path's bound, the
     /// count changed in place; else the cases rt.release itself takes (the last reference, an immortal object) or the
     /// call. A retain's value is its object.</summary>
-    public static void Expand(Body body, Node call, bool isRetain, LowFunction? destroy, bool threads)
+    public static void Expand(Body body, Node call, bool isRetain, LowFunction? destroy, bool threads, Dictionary<Node, Node> repl)
     {
         var site = call.Block;
         int at = site.Code.IndexOf(call);
@@ -153,10 +155,13 @@ public static class RcFastPaths
         // without threads the extra test costs more than the call it skips, bench word_count 3.20 -> 3.49 ms)
         else if (isRetain && s_immortal && threads) BrIf(other, Lo(other, LOp.I32Ne, VK.I32, c, K(other, -1)), slow, cont);
         else Br(other, slow);
-        // (a retain's value is the object it was given)
+        // (a retain's value is the object it was given; the call keeps its own, as a new node: the uses of the old one
+        // go to the object, and the call's own operand may be such a use)
         if (isRetain && call.HasValue)
-            foreach (var b in body.Blocks)
-                foreach (var n in b.Phis.Concat(b.Code))
-                    for (int i = 0; i < n.A.Length; i++) if (n.A[i] == call) n.A[i] = p;
+        {
+            var keep = new Node { Op = Opc.Call, Kind = call.Kind, X = call.X, A = call.A, Block = slow, Id = body.NextId(), Pos = pos, Scope = scope, Cause = call.Cause, Probes = call.Probes };
+            slow.Code[slow.Code.IndexOf(call)] = keep;
+            repl[call] = p;
+        }
     }
 }

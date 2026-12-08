@@ -181,6 +181,20 @@ public static class Graph
                 if (n.A[i] == from) n.A[i] = to;
     }
 
+    /// <summary>Every operand that names a key of the map names its value instead (a value that is a key itself in turn),
+    /// in one pass over the body: for a pass that replaces many nodes.</summary>
+    public static void ReplaceUses(Body body, Dictionary<Node, Node> map)
+    {
+        if (map.Count == 0) return;
+        foreach (var n in body.Nodes())
+            for (int i = 0; i < n.A.Length; i++)
+                if (map.TryGetValue(n.A[i], out var to))
+                {
+                    for (int guard = 0; map.TryGetValue(to, out var next) && guard < 1 << 20; guard++) to = next;
+                    n.A[i] = to;
+                }
+    }
+
     // ------------------------------------------------------------------ dominators and loops
 
     /// <summary>The immediate dominators (exception edges included: Low/Verifier.cs); the entry is its own.</summary>
@@ -299,6 +313,7 @@ public static class Graph
                 if (n.Op == Opc.VarSt && n.I >= np) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
                 else if (n.Op == Opc.VarLd && n.I >= np) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
         Dictionary<Block, Block>? idom = null;
+        var repl = new Dictionary<Node, Node>();
         bool any = false;
         foreach (var (v, ls) in loads)
         {
@@ -318,10 +333,11 @@ public static class Graph
             {
                 var c = new Node { Op = Opc.Const, Kind = k.Kind, I = k.I, D = k.D, Block = l.Block, Id = body.NextId(), Pos = l.Pos, Scope = l.Scope };
                 l.Block.Code[l.Block.Code.IndexOf(l)] = c;
-                ReplaceUses(body, l, c);
+                repl[l] = c;
             }
             any = true;
         }
+        ReplaceUses(body, repl);
         return any;
     }
 

@@ -235,17 +235,21 @@ public static class Inliner
             // (which sites are in a loop, before the first copy splits their blocks)
             var loopBlocks = anyLoop ? Graph.LoopBlocks(body) : null;
             var inLoop = loopBlocks == null ? null : sites.Where(x => loopBlocks.Contains(x.Block)).ToHashSet();
+            // (each call's uses take its value at the end, in one pass: a call's operand may be an earlier call, copied
+            // as it is into later copies)
+            var repl = new Dictionary<Node, Node>();
             bool any = false;
             foreach (var x in sites)
             {
                 var g = (LowFunction)x.X!;
                 if (candidates.Contains(g) || inLoops.Contains(g) && inLoop!.Contains(x))
                 {
-                    if (Expand(m, f, x, g, framed.Contains(g))) any = true;
+                    if (Expand(m, f, x, g, framed.Contains(g), repl)) any = true;
                 }
-                else if (fast.TryGetValue(g, out var fp) && ExpandFastPath(f, x, g, fp)) any = true;
+                else if (fast.TryGetValue(g, out var fp) && ExpandFastPath(f, x, g, fp, repl)) any = true;
             }
             if (!any) continue;
+            Graph.ReplaceUses(body, repl);
             Tidy(body);
             changed.Add(f);
         }
@@ -324,7 +328,7 @@ public static class Inliner
     }
 
     /// <summary>The call of g in f becomes a copy of g's body (see the class). Returns false when the call stays.</summary>
-    public static bool Expand(LowModule m, LowFunction f, Node call, LowFunction g, bool framed = false)
+    public static bool Expand(LowModule m, LowFunction f, Node call, LowFunction g, bool framed = false, Dictionary<Node, Node>? repl = null)
     {
         var body = f.Body!;
         var gb = g.Body!;
@@ -449,7 +453,7 @@ public static class Inliner
                 result = Graph.Zero(body, call.Kind, cont, pos, siteScope) ?? throw new InvalidOperationException($"inlining {g.Name}: a value of kind {call.Kind} and no return");
                 cont.Code.Insert(0, result);
             }
-            Graph.ReplaceUses(body, call, result);
+            if (repl != null) repl[call] = result; else Graph.ReplaceUses(body, call, result);
         }
         // the call's block: the zeros the callee's variables start with, then the copy's entry
         foreach (var v in unwritten.OrderBy(v => v))
@@ -518,7 +522,7 @@ public static class Inliner
     /// <summary>The call of a function with a fast path becomes the path: its test (the parameters' reads the call's
     /// operands); when the value is not made yet, the call itself, its result the value; else the value as the function
     /// returns it.</summary>
-    static bool ExpandFastPath(LowFunction f, Node call, LowFunction g, FastPath fp)
+    static bool ExpandFastPath(LowFunction f, Node call, LowFunction g, FastPath fp, Dictionary<Node, Node> repl)
     {
         var body = f.Body!;
         var gb = g.Body!;
@@ -571,10 +575,11 @@ public static class Inliner
         Graph.Link(made, cont);
         var result = new Node { Op = Opc.VarLd, Kind = call.Kind, I = resultVar, Block = cont, Id = body.NextId(), Pos = pos, Scope = scope };
         cont.Code.Insert(0, result);
-        foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
-                if (n != slow.Code[1])
-                    for (int i = 0; i < n.A.Length; i++) if (n.A[i] == call) n.A[i] = result;
+        // (the call's uses read the variable; the store of the call's value keeps the call, as a new node in its place)
+        var keep = new Node { Op = Opc.Call, Kind = call.Kind, X = call.X, A = call.A, Block = slow, Id = body.NextId(), Pos = call.Pos, Scope = call.Scope, Cause = call.Cause, Probes = call.Probes };
+        slow.Code[0] = keep;
+        slow.Code[1].A[0] = keep;
+        repl[call] = result;
         Graph.SetTerminator(site, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [test], Id = body.NextId(), Pos = pos, Scope = scope }, slow, made);
         return true;
     }
