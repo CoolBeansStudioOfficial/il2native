@@ -3,7 +3,8 @@
 // replaces the field sees the old object still counted or the new one, never a freed one. Here two writers keep replacing
 // a static and a field while two readers, started together with them, read through them.
 // IL2NATIVE_LOCKED_REFS_BREAK=1 (plain loads and stores, as IL2NATIVE_NO_LOCKED_REFS=1, a measurement) lets a reader read
-// an object a writer just freed.
+// an object a writer just freed. IL2NATIVE_THREAD_ESCAPE_BREAK=1 (every value of the program's methods taken as one
+// thread's: plain counts and slots) fails the same way.
 using System;
 using System.Threading;
 

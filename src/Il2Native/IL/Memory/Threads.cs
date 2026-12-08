@@ -72,6 +72,9 @@ public interface IThreadFacts
 public sealed class ThreadEscape : IThreadFacts
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREAD_ESCAPE") == "1";
+    /// <summary>IL2NATIVE_THREAD_ESCAPE_BREAK=1 (SPEC 7 twin, the rule broken): every value of the program's own methods (not
+    /// CoreLib's) is taken as one thread's, so its counts and slots are plain (t907 fails).</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_THREAD_ESCAPE_BREAK") == "1";
     static readonly bool s_noFreshTakes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_TAKES") == "1";
     static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMPTY_ARRAY_STATICS") == "1";
     static readonly bool s_noImmortalEmpty = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_EMPTY") == "1";
@@ -144,6 +147,7 @@ public sealed class ThreadEscape : IThreadFacts
     {
         if (!_sol.Threaded) return false;
         if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
+        if (s_break && m.OwningType is MetadataType bmt && bmt.Module != bmt.Context.SystemModule) return false;
         if (All) return true;
         if (v.Op == Opc.LdNull) return false;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { } ids && !ids.IsEmpty)
