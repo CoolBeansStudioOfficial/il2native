@@ -1,5 +1,6 @@
 // The lookups of shared canonical code for an instance method: typeof(T), `o is T`, (T)o and new T[n] of a type argument the compiler never names,
 // and new Holder<T>() (a made instance inside made-instance code), each answered for the exact instance.
+// IL2NATIVE_DICT_BREAK=1 (every lookup reads the dictionary's first slot) answers with the wrong types.
 using System;
 
 sealed class Holder<T> where T : class

@@ -58,6 +58,9 @@ public sealed partial class IlCompiler
 {
     /// <summary>IL2NATIVE_NO_DICT=1: shared code calls the DynTypes lookups at every entry (the code before dictionaries).</summary>
     internal static readonly bool DictEnabled = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_DICT") != "1";
+    /// <summary>IL2NATIVE_DICT_BREAK=1 (SPEC 7 twin, the rule broken): every lookup of a shared method reads its dictionary's
+    /// first slot (f179 gets the wrong types).</summary>
+    internal static readonly bool DictBreak = System.Environment.GetEnvironmentVariable("IL2NATIVE_DICT_BREAK") == "1";
 
     readonly Dictionary<(int, TypeDesc?, int), DictionaryLayout> _dictLayouts = new();
     readonly List<DictionaryLayout> _dictLayoutOrder = [];
@@ -130,6 +133,7 @@ sealed partial class FunctionLowering
     {
         var m = _body.Method;
         int slot = _dictLayout!.SlotFor(s);
+        if (IlCompiler.DictBreak) slot = 0;
         int v = E.AddLocal(VK.I32);
         E.Get(_dict); E.Load(LOp.I32Load, 4 + 4 * slot); E.Set(v);
         E.Get(v); E.I32(0); E.Op(LOp.I32LtS);
