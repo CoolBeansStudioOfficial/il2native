@@ -19,7 +19,7 @@ internal sealed class WasmModule
     public string? TableExport;
     /// <summary>The program can start threads (another thread may drop a reference this one reads).</summary>
     public bool UsesThreads = true;
-    /// <summary>False: no count fast paths (RcFastPaths): a checked build's counts check for a poisoned object, a watched address's count is logged, in rt.retain and rt.release.</summary>
+    /// <summary>False: no count fast paths (IL/Opt/RcFastPaths.cs): a checked build's counts check for a poisoned object, a watched address's count is logged, in rt.retain and rt.release.</summary>
     public bool CountFastPaths = true;
 
     /// <summary>F2's waves (IL/Lower/ParallelLowering.cs): set on a thread that lowers a method of a parallel wave. The module is
@@ -178,7 +178,7 @@ internal sealed class WasmModule
     public WasmGlobal? StackLo;
     static readonly bool s_noLoops = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOPS") == "1";
 
-    /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (Inliner): the scope the call
+    /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (IL/Opt/Inliner.cs, FrameInline.cs): the scope the call
     /// was in (0: the function's own code), the method, and the call's source position. An instruction's Inl names
     /// the innermost; the engine rebuilds the frames from the table Encode makes of them (il2native.inline).
     /// A scope is what a trace shows of it, the frame name (taken when the scope is made, on a holder of its own: a

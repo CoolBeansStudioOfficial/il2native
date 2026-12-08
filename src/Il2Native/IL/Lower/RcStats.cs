@@ -44,9 +44,9 @@ public sealed class RcStats
     internal RcStats(IlCompiler c)
     {
         _c = c;
-        // (the back end writes the counts' common case out in loops, Wasm/RcFastPaths.cs, by default: a count done there
-        // is no call, so no site would see it. Measuring, every count stays a call; the pass reads the switch when the
-        // module is encoded, after this)
+        // (the middle end writes the counts' common case out in loops, IL/Opt/RcFastPaths.cs, by default: a count done
+        // there is no call, so no site would see it. Measuring, every count stays a call; the pass reads the switch when
+        // the low passes run, after this)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_RC_FAST") != "0")
         {
             if (Environment.GetEnvironmentVariable("IL2NATIVE_RC_FAST") is { Length: > 0 } v) Console.Error.WriteLine($"rcstats: IL2NATIVE_RC_FAST={v} ignored: the counts' fast paths are off while counting");

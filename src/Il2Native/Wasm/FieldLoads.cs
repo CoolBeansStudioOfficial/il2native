@@ -11,7 +11,7 @@ internal sealed class FieldTag
     /// <summary>Some code has the field's address, or sets it by reflection: stored by whoever holds that.</summary>
     public volatile bool Escaped;
     /// <summary>The fields this load may be of (one; several once bodies that differ only in their tags were made
-    /// one, WasmModule.MergeIdenticalBodies): numbers given by Driver.PrepareFieldLoads; none: not a candidate.</summary>
+    /// one, the merge of identical bodies): numbers given by Driver.PrepareFieldLoads; none: not a candidate.</summary>
     public int[] Ids = [];
     public readonly FieldStoreMark Mark;
     public FieldTag(string key, bool ro) { Key = key; Readonly = ro; Mark = new FieldStoreMark(this); }
@@ -121,7 +121,7 @@ internal sealed class FieldHoist(int count)
         return t;
     }
 
-    /// <summary>g's body went into f (Inliner.Expand), inside the loops that start at `openLoops` in `body` (the
+    /// <summary>g's body went into f (FrameInline.Expand), inside the loops that start at `openLoops` in `body` (the
     /// innermost last; null: where is not known).</summary>
     public void Inlined(WasmFunction f, WasmFunction g, List<Instr>? body, List<int>? openLoops)
     {
@@ -238,7 +238,7 @@ static class FieldLoads
         if (Without("calls")) return null;
         if (g.IsImport) return h.Stores.Host(id) ? "the host, " + g.Name : null;
         if (h.Stores.Knows(g)) return h.CallStores(g, id) ? "a call of " + g.Name : null;
-        // a function made since the summary (a type's release written out: WasmModule.ExpandLeafReleases): its
+        // a function made since the summary (a type's release written out: IL/Opt/LeafReleases.cs): its
         // own code stores no field unless it says so; what it calls is asked in turn
         if (g.FieldStoreSet == FieldHoist.Unknown || depth > 3) return "a call of " + g.Name + " (not known)";
         if (h.Contains(g.FieldStoreSet, id)) return "a call of " + g.Name;
