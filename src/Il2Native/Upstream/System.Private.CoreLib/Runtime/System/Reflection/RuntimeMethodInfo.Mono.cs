@@ -177,7 +177,11 @@ namespace System.Reflection
 
         internal static ParameterInfo GetReturnParameterInfo(RuntimeMethodInfo method)
         {
-            return RuntimeParameterInfo.New(GetReturnType(method.mhandle), method, get_retval_marshal(method.mhandle));
+            var rp = (RuntimeParameterInfo)RuntimeParameterInfo.New(GetReturnType(method.mhandle), method, get_retval_marshal(method.mhandle));
+            // il2native: the return value's attributes follow the parameters' (MemberRecords.ParamAttrsBlob)
+            int e = (int)method.mhandle, pa = Il2Native.Runtime.Meta.I(e, 13);
+            if (pa != 0) { int n = Il2Native.Runtime.Meta.I(e, 4); rp.attrCount = Il2Native.Runtime.Meta.I(pa, 2 * n); rp.attrList = Il2Native.Runtime.Meta.I(pa, 2 * n + 1); }
+            return rp;
         }
     }
 

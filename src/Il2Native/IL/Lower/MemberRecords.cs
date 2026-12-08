@@ -43,7 +43,8 @@ public sealed partial class IlCompiler
     /// ParamOut, ParamIn), the default values.</summary>
     sealed record ParamInfo(string?[] Names, TypeDesc[] Types, int[] Bits, (int Kind, long Value, string? Text)[] Defaults)
     {
-        /// <summary>The attributes of each parameter an attribute query can ask for (null: none has any).</summary>
+        /// <summary>The attributes of each parameter an attribute query can ask for, the return value's last (its Param row has
+        /// sequence 0: [return: A]); null: none has any.</summary>
         public List<(TypeDesc Type, LowFunction Factory)>[]? Attrs;
     }
 
@@ -813,21 +814,24 @@ public sealed partial class IlCompiler
         foreach (var ph in md.GetMethodDefinition(em.Handle).GetParameters())
         {
             var p = md.GetParameter(ph);
-            if (p.SequenceNumber < 1 || p.SequenceNumber > pi.Types.Length) continue;
+            if (p.SequenceNumber > pi.Types.Length || p.SequenceNumber == 0 && s_noReturnAttributes) continue;
             var l = MemberAttributes(em.Module, p.GetCustomAttributes());
             if (l.Count == 0) continue;
-            pi.Attrs ??= new List<(TypeDesc, LowFunction)>[pi.Types.Length];
-            pi.Attrs[p.SequenceNumber - 1] = l;
+            pi.Attrs ??= new List<(TypeDesc, LowFunction)>[pi.Types.Length + 1];
+            pi.Attrs[p.SequenceNumber == 0 ? pi.Types.Length : p.SequenceNumber - 1] = l;
         }
     }
 
-    /// <summary>The parameters' attribute lists: (count, list) per parameter.</summary>
+    /// <summary>IL2NATIVE_NO_RETURN_ATTRIBUTES=1: a return value's attributes are not listed (ReturnTypeCustomAttributes finds none).</summary>
+    static readonly bool s_noReturnAttributes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_ATTRIBUTES") == "1";
+
+    /// <summary>The parameters' attribute lists: (count, list) per parameter, then the return value's.</summary>
     IAddress? ParamAttrsBlob(ParamInfo pi, Func<TypeDesc, int> final)
     {
         if (pi.Attrs == null) return null;
         var relocs = new List<(int, IAddress)>();
-        var words = new int[2 * pi.Types.Length];
-        for (int i = 0; i < pi.Types.Length; i++)
+        var words = new int[2 * (pi.Types.Length + 1)];
+        for (int i = 0; i <= pi.Types.Length; i++)
             if (pi.Attrs[i] is { Count: > 0 } l && AttrList(l, final) is { } al) { words[2 * i] = l.Count; relocs.Add((8 * i + 4, al)); }
         return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }
