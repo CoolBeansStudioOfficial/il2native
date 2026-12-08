@@ -11,6 +11,9 @@ import { readJson, writeJson, run, pool, template, runSegments, mainSegment, sig
  * ctx: { label, work, root, par, runs, timeoutMs, compileTimeoutMs, filter (RegExp|null), shard "i/n", modes, force,
  *        heap, compileCmd, preOutcomes(mode) -> entries for cases that never reached a runner (excluded, build failures) }
  */
+/** A group's CI shard: by its name, or by the group a case was taken out of, so regenerated groups keep their shards. */
+export function shardOf(g, n) { let x = 0; for (const ch of g.from ?? g.name) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return x % n; }
+
 export function harness(ctx) {
   const { work } = ctx;
   const hostRun = join(ctx.root, 'host', 'run.mjs');
@@ -24,7 +27,7 @@ export function harness(ctx) {
     const groups = readJson(join(work, 'groups.json'), null) ?? (console.error('run the runners step first'), process.exit(1));
     const rs = readJson(join(work, 'runners.json'), {});
     const [si, sn] = (ctx.shard ?? '0/1').split('/').map(Number);
-    return groups.filter((g, i) => i % sn === si && (!ctx.filter || g.cases.some((c) => ctx.filter.test(c))) && (g.kind === 'main' || rs[g.name]?.ok));
+    return groups.filter((g) => shardOf(g, sn) === si && (!ctx.filter || g.cases.some((c) => ctx.filter.test(c))) && (g.kind === 'main' || rs[g.name]?.ok));
   }
 
   async function segmentsOf(g, startOne) {

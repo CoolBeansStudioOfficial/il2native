@@ -110,6 +110,8 @@ export function mainSegment(r) {
 /** The root-cause signature of a failure, for clustering: names, numbers and paths taken out. */
 export function signature(text) {
   return String(text ?? '').split('\n').find((l) => l.trim())?.trim()
+    // (the method an il2native error is in, "[asm]Type.Method(params): ", is where, not why)
+    .replace(/(\[[^\]\s]+\][^\s(]*\([^)]*\):\s*)+/g, '').replace(/\bIL_[0-9a-fA-F]+\b/g, 'IL_N')
     .replace(/'[^']*'/g, "'…'").replace(/"[^"]*"/g, '"…"').replace(/`[^`]*`/g, '`…`')
     .replace(/(\/|[A-Z]:\\)[^\s:]+/g, '<path>').replace(/0x[0-9a-fA-F]+/g, '<hex>').replace(/\b\d+\b/g, 'N')
     .replace(/\b[A-Za-z_][\w.]*\.[A-Z]\w*(`\d+)?(\[[^\]]*\])?::?\w*/g, (m) => m.split(/[.:]/).slice(-1)[0] ? '<member>' : m)

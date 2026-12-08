@@ -157,6 +157,13 @@ jobs:
           # (the oracle runs here, per shard: the long GC scenario tests under .NET would take one runner hours and its memory)
           node $T oracle --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
           node $T run --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
+          if [ "${{ matrix.suite }}" = runtime ]; then
+            # a case that il2native does not compile fails its whole runner: it gets a runner of its own, and the rest run again
+            node $T isolate --modes "$MODES" || true
+            node $T runners --shard ${{ matrix.shard }}/10 --par 2 || true
+            node $T oracle --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
+            node $T run --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
+          fi
           W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
           tar -czf "$RUNNER_TEMP/oracle-${{ matrix.suite }}-${{ matrix.shard }}.tgz" -C "$W" oracle || true
           cp "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*/results.json "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json" || echo '{}' > "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json"
