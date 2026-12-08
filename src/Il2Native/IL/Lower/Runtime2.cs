@@ -451,6 +451,64 @@ public sealed partial class IlCompiler
         return any;
     }
 
+    Blob? _memberTokens;
+    /// <summary>The program's members by metadata token (TypeInfo.MemberTokens; Module.ResolveMethod, ResolveField and ResolveMember
+    /// of the program's module): [count], then (token, handle) for each method, constructor and field of the program's assembly, by
+    /// token; the handle is the member's record entry, as ldtoken's (TokenAddress), 0 when it has none.</summary>
+    internal Blob MemberTokensBlob => _memberTokens ??= DataBlob(new byte[4], 4);
+    /// <summary>IL2NATIVE_NO_MEMBER_TOKENS=1: the table stays empty (Module.ResolveMethod and ResolveField throw).</summary>
+    static readonly bool s_noMemberTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MEMBER_TOKENS") == "1";
+    readonly List<(int Token, object Member)> _tokenTable = new();
+    /// <summary>The static constructors the token table lists: their records are made (a type's records leave them out otherwise,
+    /// MemberRecords.cs), as .cctor with no invoke thunk.</summary>
+    readonly HashSet<MethodDesc> _tokenCctors = new();
+
+    /// <summary>Once the program resolves a metadata token of its module (Module.ResolveMethod and the like read TypeInfo.MemberTokens),
+    /// every method, constructor and field of the program's assembly can be the answer, as NativeAOT keeps them when an assembly's
+    /// metadata is kept whole: each is a member the code takes the handle of (NoteToken), so its record is made. A member of a
+    /// generic type's definition has no record of its own and is left out. True when any is new.</summary>
+    bool RequestMemberTokens()
+    {
+        if (_memberTokens == null || s_noMemberTokens || _tokenTable.Count > 0 || (_programModule ?? ProgramModule) is not { } pm) return false;
+        foreach (var t in pm.GetAllTypes())
+        {
+            if (t is not Internal.TypeSystem.Ecma.EcmaType et || et.HasInstantiation) continue;
+            foreach (var m in et.GetMethods())
+                if (m is Internal.TypeSystem.Ecma.EcmaMethod em && !em.HasInstantiation)
+                {
+                    if (m.IsStaticConstructor) _tokenCctors.Add(m);
+                    _tokenTable.Add((System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(em.Handle), m));
+                    NoteToken(m);
+                }
+            foreach (var f in et.GetFields())
+                if (f is Internal.TypeSystem.Ecma.EcmaField ef)
+                {
+                    _tokenTable.Add((System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(ef.Handle), f));
+                    NoteToken(f);
+                }
+        }
+        _tokenTable.Sort((a, b) => a.Token.CompareTo(b.Token));
+        // (the records are made only with the table of each type's record: the members' handles are their entries in it)
+        TypeTable("meta");
+        return _tokenTable.Count > 0;
+    }
+
+    void EmitMemberTokens()
+    {
+        if (_memberTokens == null) return;
+        var bytes = new byte[4 + 8 * _tokenTable.Count];
+        BitConverter.GetBytes(_tokenTable.Count).CopyTo(bytes, 0);
+        var relocs = new List<(int, IAddress)>();
+        for (int i = 0; i < _tokenTable.Count; i++)
+        {
+            var (token, member) = _tokenTable[i];
+            BitConverter.GetBytes(token).CopyTo(bytes, 4 + 8 * i);
+            relocs.Add((8 + 8 * i, new LateAddr(() => TokenAddress(member))));
+        }
+        _memberTokens.Bytes = bytes;
+        _memberTokens.Relocs = relocs;
+    }
+
     static readonly bool s_noOpenInstanceEntries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_INSTANCE_ENTRIES") == "1";
     Blob? _instances;
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
@@ -865,6 +923,7 @@ public sealed partial class IlCompiler
                 }
             _programTypes.Bytes = [.. BitConverter.GetBytes(made), .. pb];
         }
+        EmitMemberTokens();
         if (_instances != null)
         {
             var ib = new List<byte>();

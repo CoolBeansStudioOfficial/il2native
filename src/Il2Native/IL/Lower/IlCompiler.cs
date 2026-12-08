@@ -404,7 +404,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
+        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 DrainQueue();
@@ -1283,6 +1283,7 @@ public sealed partial class IlCompiler
             case "TypeInfo.AttributeData": e.I32Addr(AttributeDataTable); fl.SetResult(n); return true;
             case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
             case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
+            case "TypeInfo.MemberTokens": e.I32Addr(MemberTokensBlob); fl.SetResult(n); return true;
             case "TypeInfo.GenericConstraints": e.Drop(); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)

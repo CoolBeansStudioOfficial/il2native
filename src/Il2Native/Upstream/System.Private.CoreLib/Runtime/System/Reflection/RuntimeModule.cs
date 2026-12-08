@@ -231,7 +231,7 @@ namespace System.Reflection
         {
             ResolveTokenError error;
 
-            IntPtr handle = ResolveFieldToken(monoModule, metadataToken, ptrs_from_types(genericTypeArguments), ptrs_from_types(genericMethodArguments), out error);
+            IntPtr handle = IsProgramModule(module) ? TokenHandle(metadataToken, 0x04, out error) : ResolveFieldToken(monoModule, metadataToken, ptrs_from_types(genericTypeArguments), ptrs_from_types(genericMethodArguments), out error);
             if (handle == IntPtr.Zero)
                 throw resolve_token_exception(module, metadataToken, error, "Field");
             else
@@ -250,6 +250,11 @@ namespace System.Reflection
         {
             ResolveTokenError error;
 
+            // il2native: a method's or a field's token of the program's module is found in its table (TypeInfo.MemberTokens)
+            if (IsProgramModule(module) && (metadataToken >>> 24) is 0x06)
+                return ResolveMethod(module, monoModule, metadataToken, genericTypeArguments, genericMethodArguments);
+            if (IsProgramModule(module) && (metadataToken >>> 24) is 0x04)
+                return ResolveField(module, monoModule, metadataToken, genericTypeArguments, genericMethodArguments);
             MemberInfo m = ResolveMemberToken(monoModule, metadataToken, ptrs_from_types(genericTypeArguments), ptrs_from_types(genericMethodArguments), out error);
             if (m == null)
                 throw resolve_token_exception(module, metadataToken, error, "MemberInfo");
@@ -269,7 +274,7 @@ namespace System.Reflection
         {
             ResolveTokenError error;
 
-            IntPtr handle = ResolveMethodToken(monoModule, metadataToken, ptrs_from_types(genericTypeArguments), ptrs_from_types(genericMethodArguments), out error);
+            IntPtr handle = IsProgramModule(module) ? TokenHandle(metadataToken, 0x06, out error) : ResolveMethodToken(monoModule, metadataToken, ptrs_from_types(genericTypeArguments), ptrs_from_types(genericMethodArguments), out error);
             if (handle == IntPtr.Zero)
                 throw resolve_token_exception(module, metadataToken, error, "MethodBase");
             else
@@ -368,6 +373,26 @@ namespace System.Reflection
 
         [UnconditionalSuppressMessage("SingleFile", "IL3002:RequiresAssemblyFiles",
             Justification = "Module Name is used only for diagnostic reporting message")]
+        /// <summary>il2native: the module of the program's own assembly, whose methods and fields the compiler lists by token.</summary>
+        static bool IsProgramModule(Module module) => module is RuntimeModule { assembly: RuntimeAssembly { Index: 0 } };
+
+        /// <summary>il2native: the handle (record entry) of the method or field of the program's module with this token, from the
+        /// compiler's table (TypeInfo.MemberTokens, sorted by token); 0 with the error .NET reports when there is none: a token of
+        /// another table is a bad table, a row that is not there is out of range.</summary>
+        static IntPtr TokenHandle(int token, int table, out ResolveTokenError error)
+        {
+            int t = Il2Native.Runtime.TypeInfo.MemberTokens(), n = Il2Native.Runtime.Mem.LoadI32(t);
+            error = (token >>> 24) == table ? ResolveTokenError.OutOfRange : ResolveTokenError.BadTable;
+            if (error != ResolveTokenError.OutOfRange) return IntPtr.Zero;
+            for (int lo = 0, hi = n - 1; lo <= hi;)
+            {
+                int mid = (lo + hi) >>> 1, k = Il2Native.Runtime.Mem.LoadI32(t + 4 + 8 * mid);
+                if (k == token) return (IntPtr)Il2Native.Runtime.Mem.LoadI32(t + 8 + 8 * mid);
+                if (k < token) lo = mid + 1; else hi = mid - 1;
+            }
+            return IntPtr.Zero;
+        }
+
         internal static Exception resolve_token_exception(Module module, int metadataToken, ResolveTokenError error, string tokenType)
             => resolve_token_exception(module.Name, metadataToken, error, tokenType);
 

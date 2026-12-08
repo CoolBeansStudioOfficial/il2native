@@ -43,7 +43,7 @@ public sealed partial class IlCompiler
     internal int TokenAddress(object member) => member switch
     {
         FieldDesc f => _fieldEntryOf.TryGetValue(f, out var a) ? a() : 0,
-        MethodDesc { IsConstructor: true } c => _ctorEntryOf.TryGetValue(c, out var ca) ? ca() + 1 : 0,
+        MethodDesc c when c.IsConstructor || c.IsStaticConstructor => _ctorEntryOf.TryGetValue(c, out var ca) ? ca() + 1 : 0,
         MethodDesc m => _entryOf.TryGetValue(m, out var ma) ? ma() : 0,
         _ => 0,
     };
