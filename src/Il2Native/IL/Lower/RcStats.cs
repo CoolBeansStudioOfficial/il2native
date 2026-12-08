@@ -56,54 +56,25 @@ public sealed class RcStats
 
     // ------------------------------------------------------------------ the lowering's tags
 
-    readonly HashSet<ushort> _tags = [];
-    readonly Dictionary<LowFunction, int> _lastTagged = [];
-    readonly List<(LowFunction Fn, int At, ushort Tag)> _pending = [];
-
-    static bool IsCountCall(in Instr x) => x.Op == LOp.Call && x.Ref is LowFunction g && IsCountFn(g.Name);
-    static bool IsCountFn(string n) => n is "rt.retain" or "rt.release" || n.StartsWith("rt.retain_struct ", StringComparison.Ordinal) || n.StartsWith("rt.release_struct ", StringComparison.Ordinal);
+    static bool IsCountCall(Node x) => x.Op == Opc.Call && x.X is LowFunction g && IsCountFn(g.Name);
+    static bool IsCountFn(string n) => CountRc.IsCountFn(n);
 
     /// <summary>A new site (dense id, in lowering order: stable, since lowering order is) for one count operation.
     /// The sites counted are the module's count calls after optimization, numbered there; this gives -1.</summary>
     internal int Site(MethodDesc method, Node countOp, RcCategory category) => -1;
 
-    /// <summary>The counter of a site, at the count operation: FunctionLowering calls it right after it emitted the
-    /// count call (rt.retain, rt.release, a struct helper). Nothing is emitted: the call just emitted is tagged with the
-    /// category and the role of the node, and the counter is put beside it after optimization (a tag rides along when
-    /// the call is inlined). A count call of the node not yet emitted is tagged when it is (the next untagged one).</summary>
+    /// <summary>The counter of a site, at the count operation: FunctionLowering calls it right after it built the count
+    /// call (rt.retain, rt.release, a struct helper). Nothing is built: the call just built is tagged with the category
+    /// and the role of the node, and the counter is put beside it after optimization (a tag rides along when the call
+    /// is inlined). A count call of the node not yet built is tagged when it is (the next one).</summary>
     internal void Count(LowBuilder e, MethodDesc method, Node countOp, RcCategory category)
     {
-        ushort tag = LowBuilder.CauseOf("tag " + category + " " + RoleOf(countOp));
-        lock (_tags)
-        {
-            _tags.Add(tag);
-            var body = e.Fn.Body;
-            int from = _lastTagged.TryGetValue(e.Fn, out int l) ? l : 0;
-            for (int i = body.Count - 1; i >= from; i--)
-            {
-                if (!IsCountCall(body[i]) || _tags.Contains(body[i].Cause)) continue;
-                var x = body[i]; x.Cause = tag; body[i] = x;
-                _lastTagged[e.Fn] = i + 1;
-                return;
-            }
-            _pending.Add((e.Fn, body.Count, tag));
-        }
+        ushort tag = CountRc.CauseOf("tag " + category + " " + RoleOf(countOp));
+        if (e.LastCall is { } c && IsCountCall(c) && !IsTag(c.Cause)) c.Cause = tag;
+        else e.NextCountCause = tag;
     }
 
-    void ResolvePending()
-    {
-        foreach (var (fn, at, tag) in _pending)
-        {
-            var body = fn.Body;
-            for (int i = at; i < body.Count; i++)
-            {
-                if (!IsCountCall(body[i]) || _tags.Contains(body[i].Cause)) continue;
-                var x = body[i]; x.Cause = tag; body[i] = x;
-                break;
-            }
-        }
-        _pending.Clear();
-    }
+    static bool IsTag(ushort cause) => cause > 0 && cause <= CountRc.Causes.Count && CountRc.Causes[cause - 1].StartsWith("tag ", StringComparison.Ordinal);
 
     /// <summary>What a count operation is for, from its node: the slot a load or store is of, else the source of the
     /// value counted (a Retain or Release of an argument is a parameter's, of a call's result a return's).</summary>
@@ -153,11 +124,11 @@ public sealed class RcStats
     /// optimization (from GenerateLate, once every method is lowered).</summary>
     internal void EmitLate()
     {
-        ResolvePending();
         // (the capacity: the count calls so far, which inlining copies, and the generated functions' to come;
         // IL2NATIVE_COUNT_RC_MAX sets it, and sites past it share the last counter, which the host reports)
         int calls = 0;
-        foreach (var f in _c.Module.Functions) foreach (var x in f.Body) if (x.Op == LOp.Call && x.Ref is LowFunction g && (IsCountFn(g.Name) || g.Name is "rt.retain_contents")) calls++;
+        foreach (var f in _c.Module.Functions)
+            if (f.Body != null) foreach (var blk in f.Body.Blocks) foreach (var x in blk.Code) if (x.Op == Opc.Call && x.X is LowFunction g && (IsCountFn(g.Name) || g.Name is "rt.retain_contents")) calls++;
         _capacity = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_COUNT_RC_MAX"), out int cap) && cap > 0 ? cap : Math.Max(1 << 14, 3 * calls + (1 << 14));
         _table = _c.NamedStatic("rcstats.table", Header + SiteBytes * (_capacity + 1), 8);
         // (rt.retain and rt.release count the calls that reach them, against the sites' sum. The counter is an atomic
@@ -166,9 +137,7 @@ public sealed class RcStats
         // the module as built without counting)
         foreach (var (fn, at) in new[] { (_c.Rt.Retain, EnteredRetain), (_c.Rt.Release, EnteredRelease) })
         {
-            var pre = new LowBuilder(new LowFunction("tmp", fn.Type));
-            pre.I32Addr(_table); pre.I64(1); pre.Emit(LOp.I64AtomicRmwAdd, at, 3); pre.Drop();
-            fn.Body.InsertRange(0, pre.Fn.Body);
+            LowBuilder.Prepend(fn, pre => { pre.I32Addr(_table); pre.I64(1); pre.Emit(LOp.I64AtomicRmwAdd, at, 3); pre.Drop(); });
         }
 
         // (IL2NATIVE_IL_COUNT_OBJECTS: objects per type, made and freed)
@@ -202,7 +171,6 @@ public sealed class RcStats
             ln.Exports.Add("il2native_rcstats_live_slots");
             new LowBuilder(ln).I32(_liveSlots);
         }
-        _c.Module.AfterOptimize = Instrument;
     }
 
     /// <summary>The address of site (local s) in the table, on the stack.</summary>
@@ -242,7 +210,9 @@ public sealed class RcStats
 
     sealed record SiteInfo(string Kind, string Owner, string Role, string Category, string Function, string Cause, string Context);
 
-    void Instrument(IEnumerable<LowFunction> functions)
+    /// <summary>The sites, on the program as the middle end's passes left it (IlCompiler.Emit, before the back end): each
+    /// count call gets its counter, the object it counts passing through the counting function.</summary>
+    internal void Instrument(IEnumerable<LowFunction> functions)
     {
         var fns = functions.ToList();
         var methods = new Dictionary<LowFunction, MethodDesc>();
@@ -252,44 +222,39 @@ public sealed class RcStats
         var own = new HashSet<LowFunction> { _retainHit, _releaseHit, _callHit };
         foreach (var f in fns)
         {
-            if (own.Contains(f)) continue;
+            if (own.Contains(f) || f.Body == null) continue;
             if (f.Name is "rt.retain" or "rt.release") continue;
-            // (a body the back end shares among identical ones, "shared <name>": its first method's)
+            // (a body shared among identical ones, "shared <name>": its first method's)
             if (!methods.TryGetValue(f, out var md) && f.Name.StartsWith("shared ", StringComparison.Ordinal)) byName.TryGetValue(f.Name[7..], out md);
             string owner = OwnerOf(f, md);
-            var b = f.Body;
-            // (the sites first, on the body as optimized, then the counters, from the end: the classification reads
-            // the instructions around each call as they were)
-            var here = new List<(int At, int Id, LowFunction Hit)>();
-            // (IL2NATIVE_COUNT_RC_BODY=name: the optimized bodies of the functions whose name contains it, on stderr)
-            if (s_body != null && f.Name.Contains(s_body, StringComparison.Ordinal))
-            {
-                Console.Error.WriteLine($"== {f.Name} (optimized)");
-                for (int i = 0; i < b.Count; i++) Console.Error.WriteLine($"{i,5}: {b[i].Op} {b[i].Imm} {(b[i].Ref is LowFunction rf ? rf.Name : b[i].Ref)}");
-            }
-            for (int i = 0; i < b.Count; i++)
-            {
-                if (b[i].Op != LOp.Call || b[i].Ref is not LowFunction g) continue;
-                bool obj = g.Name is "rt.retain" or "rt.release";
-                bool helper = !obj && (IsCountFn(g.Name) || g.Name == "rt.retain_contents");
-                if (!obj && !helper) continue;
-                int id = sites.Count;
-                string cause = b[i].Cause > 0 && b[i].Cause <= LowBuilder.RcCauses.Count ? LowBuilder.RcCauses[b[i].Cause - 1] : "";
-                var (role, cat) = Classify(f, b, i, cause, owner);
-                string kind = g.Name == "rt.retain" ? "retain" : g.Name == "rt.release" ? "release" : "call " + g.Name;
-                sites.Add(new SiteInfo(kind, owner, role, cat, f.Name, cause.StartsWith("tag ", StringComparison.Ordinal) ? "" : cause, Context(f, b, i)));
-                // (a helper's operand stays below on the stack)
-                here.Add((i, id, !obj ? _callHit : g.Name == "rt.retain" ? _retainHit : _releaseHit));
-            }
-            for (int k = here.Count - 1; k >= 0; k--)
-            {
-                var tmp = new LowBuilder(new LowFunction("tmp", f.Type));
-                tmp.I32(here[k].Id); tmp.Call(here[k].Hit);
-                b.InsertRange(here[k].At, tmp.Fn.Body);
-            }
+            // (IL2NATIVE_COUNT_RC_BODY=name: the bodies of the functions whose name contains it, on stderr)
+            if (s_body != null && f.Name.Contains(s_body, StringComparison.Ordinal)) Console.Error.WriteLine(LowText.Print(f));
+            foreach (var blk in f.Body.Blocks)
+                for (int i = 0; i < blk.Code.Count; i++)
+                {
+                    var n = blk.Code[i];
+                    if (n.Op != Opc.Call || n.X is not LowFunction g) continue;
+                    bool obj = g.Name is "rt.retain" or "rt.release";
+                    bool helper = !obj && (IsCountFn(g.Name) || g.Name == "rt.retain_contents");
+                    if (!obj && !helper) continue;
+                    int id = sites.Count;
+                    string cause = n.Cause > 0 && n.Cause <= CountRc.Causes.Count ? CountRc.Causes[n.Cause - 1] : "";
+                    var (role, cat) = Classify(f, n, cause, owner);
+                    string kind = g.Name == "rt.retain" ? "retain" : g.Name == "rt.release" ? "release" : "call " + g.Name;
+                    sites.Add(new SiteInfo(kind, owner, role, cat, f.Name, cause.StartsWith("tag ", StringComparison.Ordinal) ? "" : cause, Context(f, n)));
+                    var c = new Node { Op = Opc.Const, Kind = VK.I32, I = id, Id = f.Body.NextId(), Block = blk, Pos = n.Pos, Scope = n.Scope };
+                    blk.Code.Insert(i++, c);
+                    if (obj)
+                    {
+                        var hit = new Node { Op = Opc.Call, Kind = VK.I32, X = g.Name == "rt.retain" ? _retainHit : _releaseHit, A = [n.A[0], c], Id = f.Body.NextId(), Block = blk, Pos = n.Pos, Scope = n.Scope };
+                        blk.Code.Insert(i++, hit);
+                        n.A[0] = hit;
+                    }
+                    else blk.Code.Insert(i++, new Node { Op = Opc.Call, Kind = VK.Void, X = _callHit, A = [c], Id = f.Body.NextId(), Block = blk, Pos = n.Pos, Scope = n.Scope });
+                }
         }
-        _sitesFn.Body.Clear();
-        new LowBuilder(_sitesFn).I32(sites.Count);
+        _sitesFn.Body = null; _sitesFn.Builder = null;
+        { var sb = new LowBuilder(_sitesFn); sb.I32(sites.Count); sb.Finish(); }
         if (_live != null) CountObjectsPerType(fns, methods);
         if (sites.Count > _capacity) Console.Error.WriteLine($"rcstats: {sites.Count} sites, the table has {_capacity}: those past it share its last counter (IL2NATIVE_COUNT_RC_MAX)");
         if (SitesFile != null)
@@ -326,7 +291,7 @@ public sealed class RcStats
 
     /// <summary>A site's role and category: the lowering's tag, else the compiler method that emitted the call and the
     /// instructions before it.</summary>
-    static (string Role, string Category) Classify(LowFunction f, List<Instr> b, int i, string cause, string owner)
+    static (string Role, string Category) Classify(LowFunction f, Node n, string cause, string owner)
     {
         if (cause.StartsWith("tag ", StringComparison.Ordinal))
         {
@@ -344,16 +309,16 @@ public sealed class RcStats
             return (owner == "helper" ? "struct" : "runtime", "untagged");
         }
         // (the runtime's C#: the arena's and the part pairs' bookkeeping, else the runtime's own)
-        if (owner == "runtime") return (IsArenaFn(f.Name) ? "arena" : FromContext(f, b, i), IsArenaFn(f.Name) ? "Arena" : "Runtime");
+        if (owner == "runtime") return (IsArenaFn(f.Name) ? "arena" : FromContext(f, n), IsArenaFn(f.Name) ? "Arena" : "Runtime");
         string role = first switch
         {
             "ReleaseVars" => "local",
             "Run" or "EmitTry" => "unwind",
             "PhiCopies" => "phi",
             "EmitTerminator" => "return",
-            "StoreAt" or "StoreStruct" => IsStoreOld(b, i) ? "store-old" : "store-retain",
+            "StoreAt" or "StoreStruct" => IsStoreOld(n) ? "store-old" : "store-retain",
             "Call" or "AfterCall" or "PushCallArgs" or "PushCallArgs" or "NewObj" => "argument",
-            _ => FromContext(f, b, i),
+            _ => FromContext(f, n),
         };
         return (role, "untagged");
     }
@@ -370,55 +335,47 @@ public sealed class RcStats
     }
 
     /// <summary>A store's release of the old value comes after the store; its retain of the new one before it.</summary>
-    static bool IsStoreOld(List<Instr> b, int i) => b[i].Ref is LowFunction { Name: "rt.release" };
+    static bool IsStoreOld(Node n) => n.X is LowFunction { Name: "rt.release" };
 
-    static string FromContext(LowFunction f, List<Instr> b, int i, int depth = 0)
+    /// <summary>Where the value counted came from: the node that made the call's operand.</summary>
+    static string FromContext(LowFunction f, Node n, int depth = 0)
     {
-        if (i == 0) return "other";
-        var p = b[i - 1];
-        if (p.Op == LOp.I32Load)
+        if (n.A.Length == 0) return "other";
+        var p = n.A[0];
+        while (p.Op == Opc.Call && p.X is LowFunction { Name: "rt.nonnull" } && p.A.Length > 0) p = p.A[0];
+        if (p.Op == Opc.Lo && p.L == LOp.I32Load)
         {
-            int k = i - 2;
-            while (k >= 0 && b[k].Op == LOp.Call && b[k].Ref is LowFunction { Name: "rt.nonnull" }) k--;
-            if (k >= 0 && b[k].Op == LOp.I32Const && b[k].Ref is IAddress) return "static";
-            if (k >= 0 && b[k].Op == LOp.Call && b[k].Ref is LowFunction ea && ea.Name.StartsWith("rt.elem_addr", StringComparison.Ordinal)) return "element";
-            if (k >= 0 && b[k].Op is LOp.I32Add or LOp.I32Shl or LOp.I32Mul) return "element";
+            var addr = p.A[0];
+            while (addr.Op == Opc.Call && addr.X is LowFunction { Name: "rt.nonnull" } && addr.A.Length > 0) addr = addr.A[0];
+            if (addr.Op == Opc.Const && addr.X is IAddress) return "static";
+            if (addr.Op == Opc.Call && addr.X is LowFunction ea && ea.Name.StartsWith("rt.elem_addr", StringComparison.Ordinal)) return "element";
+            if (addr.Op == Opc.Lo && addr.L is LOp.I32Add or LOp.I32Shl or LOp.I32Mul) return "element";
             return "field";
         }
-        if (p.Op is LOp.LocalGet or LOp.LocalTee) return p.Imm < f.Type.Params.Length ? "parameter" : depth < 4 ? OfLocal(f, b, i - 1, (int)p.Imm, depth + 1) : "local";
-        if (p.Op == LOp.Call && p.Ref is LowFunction g)
+        if (p.Op == Opc.VarLd) return p.I < f.Sig.Params.Length ? "parameter" : "local";
+        if (p.Op == Opc.Arg) return "parameter";
+        if (p.Op == Opc.Call && p.X is LowFunction g)
         {
-            if (g.Name is "rt.retain" && depth < 4) return FromContext(f, b, i - 1, depth + 1);
-            if (g.Name.StartsWith("rt.cast", StringComparison.Ordinal) || g.Name.StartsWith("rt.isinst", StringComparison.Ordinal)) return depth < 4 ? FromContext(f, b, i - 1, depth + 1) : "cast";
+            if (g.Name is "rt.retain" && depth < 4) return FromContext(f, p, depth + 1);
+            if (g.Name.StartsWith("rt.cast", StringComparison.Ordinal) || g.Name.StartsWith("rt.isinst", StringComparison.Ordinal)) return depth < 4 ? FromContext(f, p, depth + 1) : "cast";
             return g.Name.Contains("Rt.Alloc", StringComparison.Ordinal) ? "new" : "return";
         }
         return "other";
     }
 
-    /// <summary>What the local a value is read from last got, before position i in the body (the nearest store to
-    /// it before, not a clear: an approximation across branches): the source of the value counted.</summary>
-    static string OfLocal(LowFunction f, List<Instr> b, int i, int local, int depth)
-    {
-        for (int k = i - 1; k > 0; k--)
-        {
-            if (b[k].Op is not (LOp.LocalSet or LOp.LocalTee) || b[k].Imm != local) continue;
-            if (b[k - 1].Op == LOp.I32Const && b[k - 1].Ref == null && b[k - 1].Imm == 0) continue; // (a clear: the count moved or went)
-            return FromContext(f, b, k, depth);
-        }
-        return "local";
-    }
-
-    static string Context(LowFunction f, List<Instr> b, int i)
+    static string Context(LowFunction f, Node n)
     {
         var parts = new List<string>();
-        for (int k = Math.Max(0, i - 3); k <= Math.Min(b.Count - 1, i + 1); k++)
+        var code = n.Block.Code;
+        int i = code.IndexOf(n);
+        for (int k = Math.Max(0, i - 3); k <= Math.Min(code.Count - 1, i + 1); k++)
         {
-            var x = b[k];
-            string s = x.Op.ToString();
-            if (x.Ref is LowFunction g) s += " " + (g.Name.Length > 40 ? g.Name[..40] : g.Name);
-            else if (x.Op is LOp.LocalGet or LOp.LocalSet or LOp.LocalTee) s += " " + (x.Imm < f.Type.Params.Length ? "p" : "l") + x.Imm;
-            else if (x.Op is LOp.I32Load or LOp.I32Store) s += "+" + x.Imm;
-            else if (x.Ref is IAddress) s += " addr";
+            var x = code[k];
+            string s = x.Op == Opc.Lo ? x.L.ToString() : x.Op.ToString();
+            if (x.X is LowFunction g) s += " " + (g.Name.Length > 40 ? g.Name[..40] : g.Name);
+            else if (x.Op is Opc.VarLd or Opc.VarSt) s += " " + (x.I < f.Sig.Params.Length ? "p" : "l") + x.I;
+            else if (x.Op == Opc.Lo && x.L is LOp.I32Load or LOp.I32Store) s += "+" + x.I;
+            else if (x.X is IAddress) s += " addr";
             parts.Add(k == i ? "[" + s + "]" : s);
         }
         return string.Join(" ; ", parts);
@@ -434,16 +391,16 @@ public sealed class RcStats
             if (!methods.TryGetValue(f, out var m) || m.OwningType is not MetadataType rt || rt.GetName() != "Rt" || rt.GetNamespace() != "Il2Native.Runtime") continue;
             bool alloc = m.GetName() == "AllocObject", free = m.GetName() is "FreeObject" or "FreeFixed" or "FreeObjectArena";
             if (!alloc && !free) continue;
-            var tmp = new LowBuilder(new LowFunction("tmp", f.Type));
-            int t = f.Type.Params.Length + f.Locals.Count;
-            f.Locals.Add(VK.I32);
+            LowBuilder.Prepend(f, tmp =>
+            {
+            int t = tmp.AddLocal(VK.I32);
             if (alloc) tmp.Get(1); else { tmp.Get(0); tmp.Load(LOp.I32Load, 4); }
             tmp.Set(t);
             // (an id past the table counts in its last slot)
             tmp.Get(t); tmp.I32(_liveSlots - 1); tmp.Get(t); tmp.I32(_liveSlots); tmp.Op(LOp.I32LtU); tmp.Select();
             tmp.I32(3); tmp.Op(LOp.I32Shl); tmp.I32Addr(_live!); tmp.Op(LOp.I32Add);
             tmp.I64(alloc ? 1 : -1); tmp.Emit(LOp.I64AtomicRmwAdd, 0, 3); tmp.Drop();
-            f.Body.InsertRange(0, tmp.Fn.Body);
+            });
         }
     }
 }

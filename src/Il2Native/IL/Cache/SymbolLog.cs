@@ -311,62 +311,61 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
 
     void PatchBody(LowFunction f)
     {
-        var body = f.Body;
-        for (int k = 0; k < body.Count; k++)
+        if (f.Body == null) { if (f.ForwardTo is { } fw) f.ForwardTo = Real(fw); return; }
+        int k = -1;
+        foreach (var ins in f.Body.Nodes())
         {
-            var ins = body[k];
-            switch (ins.Ref)
+            k++;
+            switch (ins.X)
             {
                 case LowFunction w:
                 {
                     var real = Real(w);
                     // (a table constant: LowBuilder.I32Fn's immediate is the slot, marked by the function in Ref)
-                    if (ins.Op == Op.I32Const && ins.Imm < 0)
+                    if (ins.Op == Opc.Const && ins.I < 0)
                     {
-                        if (!_slotStandIns.TryGetValue((int)ins.Imm, out int si)) throw Unmarked(f, k, "table slot " + ins.Imm);
-                        ins.Imm = (int)Answer(si)!;
+                        if (!_slotStandIns.TryGetValue((int)ins.I, out int si)) throw Unmarked(f, k, "table slot " + ins.I);
+                        ins.I = (int)Answer(si)!;
                     }
-                    ins.Ref = real;
+                    ins.X = real;
                     break;
                 }
-                case LowGlobal g when _globalStandIns.TryGetValue(g, out int gi): ins.Ref = Answer(gi); break;
-                case StandInAddress s: ins.Ref = AddressAnswer(s); break;
+                case LowGlobal g when _globalStandIns.TryGetValue(g, out int gi): ins.X = Answer(gi); break;
+                case StandInAddress s: ins.X = AddressAnswer(s); break;
                 case TypeIdRef tr when tr.Id < 0:
                 {
                     if (!_typeIdStandIns.TryGetValue(tr.Id, out int ti)) throw Unmarked(f, k, "type id " + tr.Id);
                     int id = (int)Answer(ti)!;
-                    if (ins.Op == Op.I32Const && ins.Imm == tr.Id) ins.Imm = id;
-                    ins.Ref = TypeIdRef.Of(id);
+                    if (ins.Op == Opc.Const && ins.I == tr.Id) ins.I = id;
+                    ins.X = TypeIdRef.Of(id);
                     break;
                 }
-                case TryTableInfo:
-                    break;
             }
             if (ins.Pos < -1)
             {
                 if (!_posStandIns.TryGetValue(ins.Pos, out int pi)) throw Unmarked(f, k, "position " + ins.Pos);
                 ins.Pos = (int)Answer(pi)!;
             }
-            if (ins.Inl < 0)
+            if (ins.Scope < 0)
             {
-                if (!_inlStandIns.TryGetValue(ins.Inl, out int ii)) throw Unmarked(f, k, "inline scope " + ins.Inl);
-                ins.Inl = (int)Answer(ii)!;
+                if (!_inlStandIns.TryGetValue(ins.Scope, out int ii)) throw Unmarked(f, k, "inline scope " + ins.Scope);
+                ins.Scope = (int)Answer(ii)!;
             }
-            body[k] = ins;
         }
         if (f.ForwardTo is { } fwd) f.ForwardTo = Real(fwd);
     }
 
     static Exception Unmarked(LowFunction f, int at, string what)
-        => new InvalidOperationException($"{f.Name}, instruction {at}: a {what} that is no stand-in of this method's log (an unrouted request, or another log's)");
+        => new InvalidOperationException($"{f.Name}, node {at}: a {what} that is no stand-in of this method's log (an unrouted request, or another log's)");
 
     // (every instance field but the identity the target gave the function: its name, type, index and order)
     static readonly FieldInfo[] s_moved = Array.FindAll(typeof(LowFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic),
-        fi => fi.Name is not (nameof(LowFunction.Name) or nameof(LowFunction.Type) or nameof(LowFunction.Index) or nameof(LowFunction.Order)) && !fi.IsInitOnly);
+        fi => fi.Name is not (nameof(LowFunction.Name) or nameof(LowFunction.Sig) or nameof(LowFunction.Index) or nameof(LowFunction.Order)) && !fi.IsInitOnly);
 
     static void MoveContent(LowFunction from, LowFunction to)
     {
         if (ReferenceEquals(from, to)) return;
         foreach (var fi in s_moved) fi.SetValue(to, fi.GetValue(from));
+        if (to.Body != null) to.Body.Function = to;
     }
 }

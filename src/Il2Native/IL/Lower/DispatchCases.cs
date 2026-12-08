@@ -73,9 +73,9 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Lo
     /// <summary>Two functions any call may take for one another.</summary>
     internal static bool Same(LowFunction a, LowFunction b)
     {
-        if (a.IsImport || b.IsImport || a.Body.Count == 0 || a.Body.Count != b.Body.Count) return false;
-        if (a.FrameName != b.FrameName || a.ProgramCode != b.ProgramCode || !a.Type.Equals(b.Type) || a.Locals.Count != b.Locals.Count) return false;
-        for (int i = 0; i < a.Locals.Count; i++) if (a.Locals[i] != b.Locals[i]) return false;
-        return IlCompiler.SameBody(a.Body, b.Body);
+        a.Builder?.Finish(); b.Builder?.Finish();
+        if (a.IsImport || b.IsImport || a.Body == null || b.Body == null) return false;
+        if (a.FrameName != b.FrameName || a.ProgramCode != b.ProgramCode || !a.Sig.Equals(b.Sig)) return false;
+        return LowCompare.Same(a.Body, b.Body);
     }
 }

@@ -19,7 +19,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Il2Native.IL.Tests", "tests
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Il2Native.Interop", "src\Il2Native.Interop\Il2Native.Interop.csproj", "{EC5C3FD2-10FF-4569-AB04-9A379CE315CF}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Il2Native", "src\Il2Native\Driver\Il2Native.csproj", "{2092ADD1-04B1-47FB-9D8B-EE5CE6171F02}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Il2Native.Driver", "src\Il2Native\Driver\Il2Native.Driver.csproj", "{2092ADD1-04B1-47FB-9D8B-EE5CE6171F02}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Il2Native.Wasm", "src\Il2Native\Wasm\Il2Native.Wasm.csproj", "{1EF136EF-BAE8-46A9-91F7-324471E4CA71}"
 EndProject

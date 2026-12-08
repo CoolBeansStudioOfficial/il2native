@@ -102,7 +102,7 @@ public sealed partial class IlCompiler
 
     /// <summary>For the suite's check (IdSwitchChecks): a module of one exported function (id) -> case number, or -1
     /// past the switch, per named list of cases; whether each took the table.</summary>
-    public static byte[] IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases, bool? Force)> switches, out bool[] tables)
+    public static LowModule IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases, bool? Force)> switches, out bool[] tables)
     {
         var m = new LowModule();
         tables = new bool[switches.Count];
@@ -117,9 +117,10 @@ public sealed partial class IlCompiler
             EmitIdSwitch(e, 0, list, null, force);
             e.I32(-1);
             bool hasTable = false;
-            foreach (var i in f.Body) if (i.Op == LOp.BrTable) { hasTable = true; break; }
+            e.Finish();
+            foreach (var i in f.Body!.Nodes()) if (i.Op == Opc.Switch) { hasTable = true; break; }
             tables[s] = hasTable;
         }
-        return m.Encode(optimize: false).Bytes;
+        return m;
     }
 }

@@ -139,7 +139,7 @@ public sealed partial class IlCompiler
                 if (k == VK.Struct)
                 {
                     // (into the caller's buffer, the last parameter, with counts of its own)
-                    int buf = f.Type.Params.Length - 1;
+                    int buf = f.Sig.Params.Length - 1;
                     e.Get(buf); e.Get(addr); e.I32(es); e.Emit(LOp.MemoryCopy);
                     if (Kinds.Counted(et)) { e.Get(buf); e.Call(Rt.RetainStruct(et)); }
                 }

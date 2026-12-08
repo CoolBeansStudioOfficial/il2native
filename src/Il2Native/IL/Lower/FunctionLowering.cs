@@ -265,7 +265,7 @@ sealed partial class FunctionLowering
         // arguments) on entry to each method whose name contains it; host/run.mjs logs any import it does not know)
         if (s_trace != null && _body.Method.ToString()!.Contains(s_trace))
         {
-            var ps = _fn.Type.Params;
+            var ps = _fn.Sig.Params;
             for (int i = 0; i < 3; i++) { if (i < ps.Length && ps[i] == VK.I32) E.Get(i); else E.I32(0); }
             E.Call(C.TraceImport);
         }
@@ -472,7 +472,7 @@ sealed partial class FunctionLowering
                 if (n.A.Length > 0 && n.A[0].Kind == VK.Struct)
                 {
                     int rb = E.AddLocal(VK.I32);
-                    E.Get(_fn.Type.Params.Length - 1); E.Set(rb);
+                    E.Get(_fn.Sig.Params.Length - 1); E.Set(rb);
                     E.Get(rb); Get(n.A[0]); PushStructSize(n.A[0].Type!); E.Emit(LOp.MemoryCopy);
                     if (Kinds.Counted(n.A[0].Type!) && !borrowed) { if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Result); E.Get(rb); StructCounts(n.A[0].Type!, true); } }
                 }
@@ -1550,7 +1550,7 @@ sealed partial class FunctionLowering
         {
             bool d = k == VK.F64;
             // the unordered forms are true when either is NaN: the negation of the opposite ordered test
-            (WOp o, bool not) = op switch
+            (LOp o, bool not) = op switch
             {
                 CmpOp.Eq => (d ? LOp.F64Eq : LOp.F32Eq, false), CmpOp.Ne => (d ? LOp.F64Ne : LOp.F32Ne, false),
                 CmpOp.Gt => (d ? LOp.F64Gt : LOp.F32Gt, false), CmpOp.GtUn => (d ? LOp.F64Le : LOp.F32Le, true),
@@ -1617,7 +1617,7 @@ sealed partial class FunctionLowering
     LowFunction GuardFallbackChecked(Node n, MethodDesc m, TypeDesc[] tested)
     {
         var f = C.GuardFallback(m, tested);
-        if (!C.IsWaveStandIn(f) && f.Type.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Type.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
+        if (!C.IsWaveStandIn(f) && f.Sig.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Sig.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
         return f;
     }
 

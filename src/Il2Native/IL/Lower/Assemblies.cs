@@ -340,7 +340,7 @@ public sealed partial class IlCompiler
         if (!ok)
         {
             Warn(DiagnosticIds.AttributeNotKept, $"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
-            f.Body.Clear(); f.Locals.Clear(); new LowBuilder(f).I32(0);
+            f.ResetBody(); new LowBuilder(f).I32(0);
             return null;
         }
         e.Get(o);

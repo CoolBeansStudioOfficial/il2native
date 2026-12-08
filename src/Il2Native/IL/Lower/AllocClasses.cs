@@ -42,15 +42,15 @@ public sealed partial class IlCompiler
         foreach (var f in Module.Functions.ToList())
         {
             if (f.IsImport || f == alloc || f == target || _allocClass.ContainsValue(f)) continue;
-            var body = f.Body;
-            for (int i = 2; i < body.Count; i++)
+            if (f.Body == null) continue;
+            foreach (var n in f.Body.Nodes())
             {
-                if (body[i].Op != Op.Call || !ReferenceEquals(body[i].Ref, target)) continue;
-                if (body[i - 1].Op != Op.I32Const || body[i - 1].Ref is not TypeIdRef || body[i - 2].Op != Op.I32Const || body[i - 2].Ref != null) continue;
-                int size = (int)body[i - 2].Imm;
+                if (n.Op != Opc.Call || !ReferenceEquals(n.X, target) || n.A.Length < 2) continue;
+                if (n.A[1].Op != Opc.Const || n.A[1].X is not TypeIdRef || n.A[0].Op != Opc.Const || n.A[0].X != null) continue;
+                int size = (int)n.A[0].I;
                 if (size <= 0 || ((size + 3) & ~3) > AllocClassMax) continue;
                 if (!_allocClass.TryGetValue(size, out var fn)) fn = _allocClass[size] = AllocClassFunction(size, target, hotAt, allocatedAt);
-                body[i] = body[i] with { Ref = fn };
+                n.X = fn;
             }
         }
     }
@@ -61,7 +61,7 @@ public sealed partial class IlCompiler
         const int MaxSmallClasses = 2048 / 4 + 1; // Rt.Classes: the hot table's three arrays are this many words apart
         int s = (size + 3) & ~3;
         int slot = (s >> 2) * 4, runAt = slot + MaxSmallClasses * 4, runEnd = slot + 2 * MaxSmallClasses * 4;
-        var fn = Module.AddFunction("rt.alloc" + size, target.Type);
+        var fn = Module.AddFunction("rt.alloc" + size, target.Sig);
         fn.IsObjectAlloc = true;
         var e = new LowBuilder(fn);
         int hot = e.AddLocal(VK.I32), head = e.AddLocal(VK.I32), run = e.AddLocal(VK.I32);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Il2Native.IL.Ir;
 using Il2Native.Wasm;
+using Label = Il2Native.IL.Ir.Label;
 
 namespace Il2Native.IL.Tests;
 

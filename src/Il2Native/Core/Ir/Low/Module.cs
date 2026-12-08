@@ -102,6 +102,17 @@ public sealed class LowFunction
     public int Index = -1;
     /// <summary>The builder of the body while it is open (LowBuilder.Finish closes it).</summary>
     public LowBuilder? Builder;
+    /// <summary>The body taken away (a new one is built in its place).</summary>
+    public void ResetBody() { Body = null; Builder = null; }
+    /// <summary>The body given to another function of the same signature (this one gets a new body).</summary>
+    public void MoveBodyTo(LowFunction to)
+    {
+        Builder?.Finish();
+        if (!to.Sig.Equals(Sig)) throw new InvalidOperationException($"{Name}'s body to {to.Name}, of another signature");
+        to.Body = Body; to.Builder = null;
+        if (Body != null) Body.Function = to;
+        Body = null;
+    }
     public LowFunction(string name, LowSig sig) { Name = name; Sig = sig; }
     public override string ToString() => Name;
 }

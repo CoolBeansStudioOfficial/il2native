@@ -1,12 +1,15 @@
-namespace Il2Native.Wasm;
+#nullable enable
+using System.Collections.Generic;
+
+namespace Il2Native.IL.Ir;
 
 /// <summary>
 /// The data segment travels compressed (section 5: packing data segments): string literals are UTF-16 with headers, and
 /// the type tables repeat, so a plain LZ77 shrinks them to about a quarter. The format is a sequence of
 /// (literal count, literal bytes, match length - 4, match distance) with every number an unsigned LEB128, ending with a
-/// last literal run; the module's start code expands it into place (EmitDecoder).
+/// last literal run; the program's start code expands it into place (EmitDecoder). The back end packs its debug sections the same way.
 /// </summary>
-static class DataCompression
+public static class DataCompression
 {
     const int MinMatch = 4, Chain = 64;
 
@@ -66,36 +69,36 @@ static class DataCompression
     }
 
     /// <summary>The expander, (src, dst, end): writes the bytes the compressed data at src stands for to dst..end.</summary>
-    public static void EmitDecoder(Emitter e)
+    public static void EmitDecoder(LowBuilder e)
     {
         const int src = 0, dst = 1, end = 2;
-        int n = e.AddLocal(ValType.I32), off = e.AddLocal(ValType.I32), sh = e.AddLocal(ValType.I32), by = e.AddLocal(ValType.I32);
+        int n = e.AddLocal(VK.I32), off = e.AddLocal(VK.I32), sh = e.AddLocal(VK.I32), by = e.AddLocal(VK.I32);
         void Varint(int into)
         {
             e.I32(0); e.Set(into); e.I32(0); e.Set(sh);
             var l = e.Loop();
-            e.Get(src); e.Load(Op.I32Load8U); e.Set(by);
-            e.Get(src); e.I32(1); e.Op(Op.I32Add); e.Set(src);
-            e.Get(into); e.Get(by); e.I32(0x7F); e.Op(Op.I32And); e.Get(sh); e.Op(Op.I32Shl); e.Op(Op.I32Or); e.Set(into);
-            e.Get(sh); e.I32(7); e.Op(Op.I32Add); e.Set(sh);
-            e.Get(by); e.I32(0x80); e.Op(Op.I32And); e.BrIf(l);
+            e.Get(src); e.Load(LOp.I32Load8U); e.Set(by);
+            e.Get(src); e.I32(1); e.Op(LOp.I32Add); e.Set(src);
+            e.Get(into); e.Get(by); e.I32(0x7F); e.Op(LOp.I32And); e.Get(sh); e.Op(LOp.I32Shl); e.Op(LOp.I32Or); e.Set(into);
+            e.Get(sh); e.I32(7); e.Op(LOp.I32Add); e.Set(sh);
+            e.Get(by); e.I32(0x80); e.Op(LOp.I32And); e.BrIf(l);
             e.End();
         }
         var exit = e.Block();
         var top = e.Loop();
         Varint(n);
-        e.Get(dst); e.Get(src); e.Get(n); e.Emit(Op.MemoryCopy);
-        e.Get(src); e.Get(n); e.Op(Op.I32Add); e.Set(src);
-        e.Get(dst); e.Get(n); e.Op(Op.I32Add); e.Set(dst);
-        e.Get(dst); e.Get(end); e.Op(Op.I32GeU); e.BrIf(exit);
+        e.Get(dst); e.Get(src); e.Get(n); e.Emit(LOp.MemoryCopy);
+        e.Get(src); e.Get(n); e.Op(LOp.I32Add); e.Set(src);
+        e.Get(dst); e.Get(n); e.Op(LOp.I32Add); e.Set(dst);
+        e.Get(dst); e.Get(end); e.Op(LOp.I32GeU); e.BrIf(exit);
         Varint(n);
         Varint(off);
-        e.Get(n); e.I32(MinMatch); e.Op(Op.I32Add); e.Set(n);
+        e.Get(n); e.I32(MinMatch); e.Op(LOp.I32Add); e.Set(n);
         // byte by byte: a match may overlap what it copies
         var copy = e.Loop();
-        e.Get(dst); e.Get(dst); e.Get(off); e.Op(Op.I32Sub); e.Load(Op.I32Load8U); e.Store(Op.I32Store8);
-        e.Get(dst); e.I32(1); e.Op(Op.I32Add); e.Set(dst);
-        e.Get(n); e.I32(1); e.Op(Op.I32Sub); e.Tee(n); e.BrIf(copy);
+        e.Get(dst); e.Get(dst); e.Get(off); e.Op(LOp.I32Sub); e.Load(LOp.I32Load8U); e.Store(LOp.I32Store8);
+        e.Get(dst); e.I32(1); e.Op(LOp.I32Add); e.Set(dst);
+        e.Get(n); e.I32(1); e.Op(LOp.I32Sub); e.Tee(n); e.BrIf(copy);
         e.End();
         e.Br(top);
         e.End();

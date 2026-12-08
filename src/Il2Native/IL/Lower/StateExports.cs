@@ -57,7 +57,7 @@ public sealed partial class IlCompiler
         AddExport("il2native_park_release", [], [], x =>
         {
             x.I32Addr(ParkFlag); x.I32(0); x.Store(LOp.I32AtomicStore);
-            x.I32Addr(ParkFlag); x.I32(-1); x.Load(LOp.MemoryAtomicNotify); x.Drop();
+            x.I32Addr(ParkFlag); x.I32(-1); x.Load(LOp.AtomicNotify); x.Drop();
         });
         // (after a restore: the instance has no worker, whatever the state it was given says of the one it was taken from)
         AddExport("il2native_park_reset", [], [], x =>
@@ -92,7 +92,7 @@ public sealed partial class IlCompiler
         s.I32Addr(ParkFlag); s.Load(LOp.I32AtomicLoad);
         s.If();
         // (flag still set: sleep until it changes, woken by the release; a spurious wake loops back to the test)
-        s.I32Addr(ParkFlag); s.I32(1); s.I64(-1); s.Load(LOp.MemoryAtomicWait32); s.Drop();
+        s.I32Addr(ParkFlag); s.I32(1); s.I64(-1); s.Load(LOp.AtomicWait32); s.Drop();
         s.Br(loop);
         s.End();
         s.End();

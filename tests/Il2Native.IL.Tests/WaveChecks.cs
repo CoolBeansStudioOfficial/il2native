@@ -5,7 +5,7 @@ using Internal.TypeSystem;
 using Il2Native.IL.Cache;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Tests;
 
@@ -42,29 +42,29 @@ static class WaveChecks
         c.True("545g Patch fails on a negative type id that is no stand-in of the log", Throws(() =>
         {
             var b = new Book(); var l = new SymbolLog(b, true); var f = x.Lower(1, l, b.MethodFn(1));
-            new Emitter(f).Tid(-12345); l.ApplyTo(b); l.Patch(f);
+            new LowBuilder(f).Tid(-12345); l.ApplyTo(b); l.Patch(f);
         }));
         c.True("545h Patch fails on another method's stand-in address", Throws(() =>
         {
             var b = new Book(); var other = new SymbolLog(b, true); var a = other.Literal("theirs");
             var l = new SymbolLog(b, true); var f = x.Lower(1, l, b.MethodFn(1));
-            new Emitter(f).I32Addr(a); l.ApplyTo(b); l.Patch(f);
+            new LowBuilder(f).I32Addr(a); l.ApplyTo(b); l.Patch(f);
         }));
         c.True("545i Patch fails on an unmarked position or inline scope", Throws(() =>
         {
             var b = new Book(); var l = new SymbolLog(b, true); var f = x.Lower(1, l, b.MethodFn(1));
-            new Emitter(f).Emit(Op.Nop).Pos = -7; l.ApplyTo(b); l.Patch(f);
+            { var lb = new LowBuilder(f); lb.I32(0).Pos = -7; lb.Drop(); } l.ApplyTo(b); l.Patch(f);
         }) && Throws(() =>
         {
             var b = new Book(); var l = new SymbolLog(b, true); var f = x.Lower(1, l, b.MethodFn(1));
-            new Emitter(f).Emit(Op.Nop).Inl = -3; l.ApplyTo(b); l.Patch(f);
+            { var lb = new LowBuilder(f); lb.I32(0).Scope = -3; lb.Drop(); } l.ApplyTo(b); l.Patch(f);
         }));
         c.True("545j Patch fails on a table slot stand-in of another log", Throws(() =>
         {
             var b = new Book(); var other = new SymbolLog(b, true); var g = b.Generated(new SymbolKey(SymbolKind.Part, null, null, "p0"));
             int slot = other.TableSlot(g);
             var l = new SymbolLog(b, true); var f = x.Lower(1, l, b.MethodFn(1));
-            new Emitter(f).Emit(Op.I32Const, slot, 0, g); l.ApplyTo(b); l.Patch(f);
+            new LowBuilder(f).I32(slot).X = g; l.ApplyTo(b); l.Patch(f);
         }));
 
         c.Section("parallel: a lowering wave equals the serial loop (546)");
@@ -78,7 +78,7 @@ static class WaveChecks
         for (int r = 0; r < runs; r++)
         {
             var book = new Book();
-            var fns = new WasmFunction[n];
+            var fns = new LowFunction[n];
             var res = LoweringWaves.Run(queue, _ => book, (k, s) => fns[k] = x.Lower(k, s, book.MethodFn(k)), ex, stats);
             if (res.Parallel && !res.Grew && book.State(fns) == serialDump) same++;
             else if (r == 0) c.Info("first difference: " + FirstDiff(book.State(fns), serialDump));
@@ -86,7 +86,7 @@ static class WaveChecks
         c.Info($"{n} methods, {serial.Log.Count} compiler events each run; {stats}");
         c.Eq($"546a every one of {runs} waves on 4 threads leaves the compiler and the bodies as the serial loop does", same, runs);
         var serialStats = new LoweringWaves.Stats();
-        var sb = new Book(); var sfns = new WasmFunction[n];
+        var sb = new Book(); var sfns = new LowFunction[n];
         LoweringWaves.Run(queue, _ => sb, (k, s) => sfns[k] = x.Lower(k, s, sb.MethodFn(k)), SerialImportExecutor.Instance, serialStats);
         c.True("546b with a serial executor the wave is today's loop (no log)", serialStats.SerialWaves == 1 && sb.State(sfns) == serialDump);
 
@@ -117,11 +117,11 @@ static class WaveChecks
     /// I32Addr, positions and scopes in Pos/Inl, OwnFunctions filled and referenced).</summary>
     sealed class Fake(TypeDesc[] types, MethodDesc[] methods)
     {
-        static readonly FuncType s_ft = new([ValType.I32], [ValType.I32]);
+        static readonly LowSig s_ft = new([VK.I32], [VK.I32]);
 
-        public WasmFunction Lower(int k, ISymbols s, WasmFunction fn)
+        public LowFunction Lower(int k, ISymbols s, LowFunction fn)
         {
-            var e = new Emitter(fn);
+            var e = new LowBuilder(fn);
             var rnd = new Random(k * 7919 + 1);
             var me = methods[k % methods.Length];
             for (int j = 0; j < 40; j++)
@@ -130,14 +130,14 @@ static class WaveChecks
                 {
                     case 0: e.Call(s.Function(methods[rnd.Next(methods.Length)])); break;
                     case 1: e.Tid(s.TypeId(types[rnd.Next(types.Length)])); break;
-                    case 2: { var g = s.Generated(new SymbolKey(SymbolKind.Part, null, null, "p" + rnd.Next(6))); int slot = s.TableSlot(g); e.Emit(Op.I32Const, slot, 0, g); break; }
+                    case 2: { var g = s.Generated(new SymbolKey(SymbolKind.Part, null, null, "p" + rnd.Next(6))); int slot = s.TableSlot(g); e.I32(slot).X = g; e.Drop(); break; }
                     case 3: e.I32Addr(s.Literal("lit" + rnd.Next(8))); break;
-                    case 4: { int p = s.Position(me, rnd.Next(30)); int inl = s.InlineScope(new InlineFrame(methods[rnd.Next(methods.Length)], j, null), me); ref var ins = ref e.Emit(Op.Nop); ins.Pos = p; ins.Inl = inl; break; }
+                    case 4: { int p = s.Position(me, rnd.Next(30)); int inl = s.InlineScope(new InlineFrame(methods[rnd.Next(methods.Length)], j, null), me); var ins = e.I32(0); ins.Pos = p; ins.Scope = inl; e.Drop(); break; }
                     case 5: e.GGet(s.Global(new SymbolKey(SymbolKind.Global, null, null, "g" + rnd.Next(3)))); break;
                     case 6:
                     {
                         var own = s.OwnFunction($"filter{k}_{j}", s_ft);
-                        var oe = new Emitter(own);
+                        var oe = new LowBuilder(own);
                         oe.Call(s.Function(methods[rnd.Next(methods.Length)])); oe.Tid(s.TypeId(types[rnd.Next(types.Length)]));
                         own.FrameName = "frame " + k;
                         e.Call(own);
@@ -166,43 +166,43 @@ static class WaveChecks
     sealed class Book : ISymbols
     {
         public readonly List<string> Log = [];
-        readonly Dictionary<string, WasmFunction> _fns = [];
+        readonly Dictionary<string, LowFunction> _fns = [];
         readonly Dictionary<TypeDesc, int> _ids = [];
-        readonly Dictionary<WasmFunction, int> _slots = new(ReferenceEqualityComparer.Instance);
+        readonly Dictionary<LowFunction, int> _slots = new(ReferenceEqualityComparer.Instance);
         readonly Dictionary<string, IAddress> _addrs = [];
-        readonly Dictionary<string, WasmGlobal> _globals = [];
+        readonly Dictionary<string, LowGlobal> _globals = [];
         readonly Dictionary<string, int> _scopes = [];
-        readonly Dictionary<int, WasmFunction> _methodFns = [];
-        public readonly List<WasmFunction> Own = [];
+        readonly Dictionary<int, LowFunction> _methodFns = [];
+        public readonly List<LowFunction> Own = [];
         int _next;
-        static readonly FuncType s_ft = new([ValType.I32], [ValType.I32]);
+        static readonly LowSig s_ft = new([VK.I32], [VK.I32]);
 
-        public WasmFunction MethodFn(int k)
+        public LowFunction MethodFn(int k)
         {
             lock (_methodFns)
             {
-                if (!_methodFns.TryGetValue(k, out var f)) _methodFns[k] = f = new WasmFunction("method " + k, s_ft);
+                if (!_methodFns.TryGetValue(k, out var f)) _methodFns[k] = f = new LowFunction("method " + k, s_ft);
                 return f;
             }
         }
 
-        WasmFunction Fn(string key) { if (!_fns.TryGetValue(key, out var f)) { _fns[key] = f = new WasmFunction(key, s_ft); Log.Add("make " + key); } return f; }
-        public WasmFunction Function(MethodDesc m) => Fn("fn " + m);
-        public WasmFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => Fn("variant " + m + " " + v);
-        public WasmFunction Dispatch(MethodDesc slot) => Fn("dispatch " + slot);
-        public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => Fn("guard " + slot + " " + string.Join(",", tested.Select(t => t.ToString())));
-        public WasmFunction Generated(SymbolKey key) => Fn("gen " + key.Kind + " " + key.Extra);
-        public WasmFunction OwnFunction(string name, FuncType type) { var f = new WasmFunction(name, type); Own.Add(f); Log.Add("own " + name); return f; }
+        LowFunction Fn(string key) { if (!_fns.TryGetValue(key, out var f)) { _fns[key] = f = new LowFunction(key, s_ft); Log.Add("make " + key); } return f; }
+        public LowFunction Function(MethodDesc m) => Fn("fn " + m);
+        public LowFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => Fn("variant " + m + " " + v);
+        public LowFunction Dispatch(MethodDesc slot) => Fn("dispatch " + slot);
+        public LowFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => Fn("guard " + slot + " " + string.Join(",", tested.Select(t => t.ToString())));
+        public LowFunction Generated(SymbolKey key) => Fn("gen " + key.Kind + " " + key.Extra);
+        public LowFunction OwnFunction(string name, LowSig type) { var f = new LowFunction(name, type); Own.Add(f); Log.Add("own " + name); return f; }
         public int TypeId(TypeDesc t) { if (!_ids.TryGetValue(t, out int id)) { _ids[t] = id = 100 + _ids.Count; Log.Add($"type {t} = {id}"); } return id; }
         public void Constructed(TypeDesc t) => Log.Add("constructed " + t);
         IAddress Addr(string key) { if (!_addrs.TryGetValue(key, out var a)) { _addrs[key] = a = new FixedAddress(1000 + _addrs.Count); Log.Add($"{key} at {a.Address}"); } return a; }
         public IAddress Literal(string s) => Addr("literal " + s);
         public IAddress StaticAddress(TypeDesc owner, int block) => Addr("static " + owner + " " + block);
         public IAddress? Data(SymbolKey key) => null;
-        public WasmGlobal Global(SymbolKey key) { if (!_globals.TryGetValue(key.Extra!, out var g)) { _globals[key.Extra!] = g = new WasmGlobal("global " + key.Extra, ValType.I32, true, 0); Log.Add("make " + g.Name); } return g; }
-        public int TableSlot(WasmFunction f) { if (!_slots.TryGetValue(f, out int s)) { _slots[f] = s = _slots.Count; Log.Add($"slot {f.Name} = {s}"); } return s; }
+        public LowGlobal Global(SymbolKey key) { if (!_globals.TryGetValue(key.Extra!, out var g)) { _globals[key.Extra!] = g = new LowGlobal("global " + key.Extra, VK.I32, true, 0); Log.Add("make " + g.Name); } return g; }
+        public int TableSlot(LowFunction f) { if (!_slots.TryGetValue(f, out int s)) { _slots[f] = s = _slots.Count; Log.Add($"slot {f.Name} = {s}"); } return s; }
         public IAddress LinkSite(string description) { var a = new FixedAddress(5000 + _next++); Log.Add($"link site {description} at {a.Address}"); return a; }
-        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses)
+        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, LowFunction? Filter, bool OnePass)> clauses)
         { var a = new FixedAddress(7000 + _next++); Log.Add($"eh site {string.Join(",", clauses.Select(cl => $"{cl.Type}/{cl.Filter?.Name}/{cl.OnePass}"))} at {a.Address}"); return a; }
         public int Position(MethodDesc m, int ilOffset) { int p = _next++; Log.Add($"position {m}+{ilOffset} = {p}"); return p; }
         public int InlineScope(InlineFrame? frame, MethodDesc bodyMethod)
@@ -213,27 +213,29 @@ static class WaveChecks
         static string Show(object? o) => o switch
         {
             null => "-",
-            WasmFunction f => "fn:" + f.Name,
+            LowFunction f => "fn:" + f.Name,
             IAddress a => "@" + a.Address,
             ITuple t => "(" + string.Join(", ", Enumerable.Range(0, t.Length).Select(i => Show(t[i]))) + ")",
             _ => o.ToString()!,
         };
 
-        public string Dump(WasmFunction f)
+        public string Dump(LowFunction f)
         {
             var sb = new StringBuilder();
-            void One(WasmFunction g)
+            void One(LowFunction g)
             {
                 sb.Append("function ").Append(g.Name).Append(" frame ").Append(g.FrameName).Append('\n');
-                foreach (var ins in g.Body)
-                    sb.Append("  ").Append(ins.Op).Append(' ').Append(ins.Imm).Append(' ').Append(Show(ins.Ref switch { TypeIdRef tr => "type#" + tr.Id, WasmGlobal gl => gl.Name, var r => r }))
-                      .Append(" pos ").Append(ins.Pos).Append(" inl ").Append(ins.Inl).Append('\n');
+                g.Builder?.Finish();
+                if (g.Body != null)
+                foreach (var ins in g.Body.Nodes())
+                    sb.Append("  ").Append(ins.Op == Opc.Lo ? ins.L.ToString() : ins.Op.ToString()).Append(' ').Append(ins.I).Append(' ').Append(Show(ins.X switch { TypeIdRef tr => "type#" + tr.Id, LowGlobal gl => gl.Name, var r => r }))
+                      .Append(" pos ").Append(ins.Pos).Append(" inl ").Append(ins.Scope).Append('\n');
             }
             One(f);
-            foreach (var ins in f.Body) if (ins.Ref is WasmFunction w && Own.Contains(w)) One(w);
+            if (f.Body != null) foreach (var ins in f.Body.Nodes()) if (ins.X is LowFunction w && Own.Contains(w)) One(w);
             return sb.ToString();
         }
 
-        public string State(IEnumerable<WasmFunction> fns) => string.Join("\n", Log) + "\n----\n" + string.Concat(fns.Select(Dump));
+        public string State(IEnumerable<LowFunction> fns) => string.Join("\n", Log) + "\n----\n" + string.Concat(fns.Select(Dump));
     }
 }

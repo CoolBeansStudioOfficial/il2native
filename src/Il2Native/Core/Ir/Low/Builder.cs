@@ -38,6 +38,10 @@ public sealed class LowBuilder
     public int CurrentInl;
     /// <summary>IL2NATIVE_COUNT_RC: reference values pushed since the last operation (Node.Probes).</summary>
     public int PendingProbes;
+    /// <summary>The call built last.</summary>
+    public Node? LastCall;
+    /// <summary>IL2NATIVE_COUNT_RC: the cause the next count call gets (0: its own).</summary>
+    public ushort NextCountCause;
 
     enum Kind : byte { Func, Block, Loop, If, Try }
 
@@ -93,7 +97,9 @@ public sealed class LowBuilder
 
     Block NewBlock()
     {
+        if (_entryOnly) throw new InvalidOperationException($"{Fn.Name}: code put before a function's own is straight-line");
         var b = new Block { Id = Body.Blocks.Count, Region = _region };
+        _trialNew?.Add(b);
         Body.Blocks.Add(b);
         _region.Blocks.Add(b);
         return b;
@@ -113,7 +119,99 @@ public sealed class LowBuilder
 
     Node New(Opc op, VK kind, params Node[] a) => Add(new Node { Op = op, Kind = kind, A = a });
 
-    void Link(Block from, Block to) { from.Succs.Add(to); to.Preds.Add(from); }
+    void Link(Block from, Block to) { from.Succs.Add(to); to.Preds.Add(from); _linkLog?.Add((from, to)); }
+
+    // ---- code built and taken back, to compare (Trial), and code put before a function's own (Prepend) ----
+
+    List<(Block from, Block to)>? _linkLog;
+    HashSet<Block>? _trialNew;
+    readonly bool _entryOnly;
+
+    LowBuilder(LowFunction fn, bool entryOnly)
+    {
+        Fn = fn;
+        Body = fn.Body ?? throw new InvalidOperationException($"{fn.Name}: no body to put code before");
+        _entryOnly = entryOnly;
+        _region = Body.Root;
+        _cur = new Block { Region = Body.Root };
+        _frames.Add(new Frame { Kind = Kind.Func, Label = new Label { Name = "func" }, Outer = Body.Root, ResultKinds = [] });
+    }
+
+    /// <summary>Straight-line code put at the start of a function's body, after its parameters are stored (a counter, a
+    /// check): what <paramref name="code"/> builds, which leaves nothing pushed.</summary>
+    public static void Prepend(LowFunction f, Action<LowBuilder> code)
+    {
+        var b = new LowBuilder(f, true);
+        code(b);
+        if (b._stack.Count != 0 || b._frames.Count != 1) throw new InvalidOperationException($"{f.Name}: code put before the function's own left values or constructs");
+        var entry = f.Body!.Blocks[0];
+        int at = 0;
+        while (at < entry.Code.Count && entry.Code[at].Op == Opc.VarSt && entry.Code[at].A.Length == 1 && entry.Code[at].A[0].Op == Opc.Arg) at++;
+        foreach (var n in b._cur.Code) n.Block = entry;
+        entry.Code.InsertRange(at, b._cur.Code);
+    }
+
+    /// <summary>What <paramref name="code"/> builds here, taken back (the body as it was before): its operations by their
+    /// places, to compare with code built the same way. The code must close every construct it opens.</summary>
+    public LowTrial Trial(Action code)
+    {
+        if (_linkLog != null) throw new InvalidOperationException("a trial inside a trial");
+        var cur = _cur; int curCount = cur.Code.Count, blocks = Body.Blocks.Count, vars = Body.Vars.Count, next = Body.ValueCount, regions = Body.Regions.Count;
+        var stack = _stack.ToList(); int frames = _frames.Count; bool dead = Top.Dead; var region = _region; int probes = PendingProbes;
+        _linkLog = []; _trialNew = [];
+        var t = new LowTrial();
+        try
+        {
+            code();
+            if (_frames.Count != frames) throw new InvalidOperationException("a trial's code left constructs open");
+            var idx = new Dictionary<Node, int>();
+            var order = new List<Node>();
+            for (int i = curCount; i < cur.Code.Count; i++) order.Add(cur.Code[i]);
+            var newBlocks = new List<Block>();
+            for (int i = blocks; i < Body.Blocks.Count; i++) if (_trialNew.Contains(Body.Blocks[i])) newBlocks.Add(Body.Blocks[i]);
+            var bix = new Dictionary<Block, int>();
+            foreach (var nb in newBlocks) { bix[nb] = bix.Count; foreach (var n in nb.Code) order.Add(n); }
+            foreach (var n in order) idx[n] = idx.Count;
+            object Ref(Node a) => idx.TryGetValue(a, out int i) ? i : a;
+            foreach (var n in order)
+            {
+                var ops = new List<object>();
+                foreach (var a in n.A) ops.Add(Ref(a));
+                if (n.IsTerminator) foreach (var sb in n.Block.Succs) ops.Add(bix.TryGetValue(sb, out int bi) ? 1_000_000 + bi : sb);
+                long ii = n.I;
+                if (n.Op is Opc.VarLd or Opc.VarSt && n.I >= vars) ii = -1000 - (n.I - vars);
+                t.Nodes.Add((n.Op, n.L, n.Kind, ii, BitConverter.DoubleToInt64Bits(n.D), n.Sub, n.Pos, n.Scope, n.X, ops.ToArray()));
+            }
+            for (int i = vars; i < Body.Vars.Count; i++) t.Vars.Add(Body.Vars[i].Kind);
+            t.Seal();
+        }
+        finally
+        {
+            for (int i = _linkLog.Count - 1; i >= 0; i--)
+            {
+                var (from, to) = _linkLog[i];
+                from.Succs.RemoveAt(from.Succs.LastIndexOf(to));
+                to.Preds.RemoveAt(to.Preds.LastIndexOf(from));
+            }
+            for (int i = Body.Blocks.Count - 1; i >= blocks; i--) Body.Blocks[i].Region.Blocks.Remove(Body.Blocks[i]);
+            Body.Blocks.RemoveRange(blocks, Body.Blocks.Count - blocks);
+            cur.Code.RemoveRange(curCount, cur.Code.Count - curCount);
+            for (int i = Body.Regions.Count - 1; i >= regions; i--)
+            {
+                var r = Body.Regions[i];
+                r.Parent?.Children.Remove(r);
+                r.Try?.Handlers.Remove(r);
+            }
+            Body.Regions.RemoveRange(regions, Body.Regions.Count - regions);
+            Body.Vars.RemoveRange(vars, Body.Vars.Count - vars);
+            Body.SetNextId(next);
+            _stack.Clear(); _stack.AddRange(stack);
+            if (_frames.Count > frames) _frames.RemoveRange(frames, _frames.Count - frames);
+            Top.Dead = dead; _cur = cur; _region = region; PendingProbes = probes;
+            _linkLog = null; _trialNew = null;
+        }
+        return t;
+    }
 
     /// <summary>The current block ends here; the code after it (until the construct ends) is reached by no path.</summary>
     void Terminate(Node t, params Block[] succs)
@@ -245,6 +343,8 @@ public sealed class LowBuilder
         var n = New(Opc.Call, f.Sig.Result, a);
         n.X = f;
         if (CountRc.On || CountRc.Sites != null) CountRc.Note(n, f);
+        if (NextCountCause != 0 && CountRc.IsCountFn(f.Name)) { n.Cause = NextCountCause; NextCountCause = 0; }
+        LastCall = n;
         if (n.Kind != VK.Void) Push(n);
         return n;
     }
@@ -579,6 +679,9 @@ public static class CountRc
     [ThreadStatic] public static string? CauseOverride;
     public static readonly List<string> Causes = [];
     static readonly Dictionary<string, int> s_ids = [];
+
+    /// <summary>A count operation's function: rt.retain, rt.release, a struct's.</summary>
+    public static bool IsCountFn(string n) => n is "rt.retain" or "rt.release" || n.StartsWith("rt.retain_struct ", StringComparison.Ordinal) || n.StartsWith("rt.release_struct ", StringComparison.Ordinal);
 
     public static string? CauseHere(int depth = 4) => On ? string.Join(" <- ", CallerNames().Take(depth)) : null;
 

@@ -76,7 +76,7 @@ public sealed partial class IlCompiler
             else { f.Get(1); f.Get(3); f.Store(LOp.I32Store); }
             // (threads: atomic, and the threads that wait for the initializer woken, Threads.cs)
             f.Get(0); f.I32(-2); f.Store(ThreadBuild ? LOp.I32AtomicStore : LOp.I32Store);
-            if (ThreadBuild) { f.Get(0); f.I32(-1); f.Load(LOp.MemoryAtomicNotify); f.Drop(); }
+            if (ThreadBuild) { f.Get(0); f.I32(-1); f.Load(LOp.AtomicNotify); f.Drop(); }
             f.Get(1); f.Load(LOp.I32Load); f.Call(Rt.Retain);
             EmitThrow(f);
             // (flag, saved): the type's initializer failed before: its exception again

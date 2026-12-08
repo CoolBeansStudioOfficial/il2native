@@ -4,7 +4,7 @@
        the diagnostics and the source map. The command line (Il2Native.Cli) and the MSBuild package wrap it. -->
   <PropertyGroup>
     <RootNamespace>Il2Native</RootNamespace>
-    <AssemblyName>Il2Native</AssemblyName>
+    <AssemblyName>Il2Native.Driver</AssemblyName>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>

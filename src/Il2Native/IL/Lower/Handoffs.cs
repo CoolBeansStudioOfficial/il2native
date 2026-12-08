@@ -96,7 +96,7 @@ sealed partial class FunctionLowering
         else return f;
         for (int i = 0; i < m.Signature.Length; i++)
             if (i != ss && i != ds && !m.Signature[i].IsWellKnownType(WellKnownType.Int32)) return f;
-        if (f.Type.Params.Length != m.Signature.Length || f.Type.Results.Length != 0) return f;
+        if (f.Sig.Params.Length != m.Signature.Length || f.Sig.Results.Length != 0) return f;
         if (n.A[ss].Type is not ArrayType { IsSzArray: true } at || Kinds.Of(at.ElementType) != VK.Ref) return f;
         if (s_traceHandoff) System.Console.Error.WriteLine($"handoff: move-take in {_body.Method} by {m} of {at}");
         return C.MoveTakeWrapper(f, at, ss, si, ds, di, ls);
@@ -112,7 +112,7 @@ public sealed partial class IlCompiler
     internal LowFunction MoveTakeWrapper(LowFunction f, ArrayType at, int ss, int si, int ds, int di, int ls)
     {
         if (_moveTake.TryGetValue((f, at), out var w)) return w;
-        w = Module.AddFunction("rt.move_take " + at + " " + f.Name, f.Type);
+        w = Module.AddFunction("rt.move_take " + at + " " + f.Name, f.Sig);
         _moveTake[(f, at)] = w;
         var e = new LowBuilder(w);
         int data = ArrayDataOffset(at), tid = TypeId(at);
@@ -146,7 +146,7 @@ public sealed partial class IlCompiler
             e.Return();
             e.End();
         }
-        for (int p = 0; p < f.Type.Params.Length; p++) e.Get(p);
+        for (int p = 0; p < f.Sig.Params.Length; p++) e.Get(p);
         e.Call(f);
         e.End();
         return w;

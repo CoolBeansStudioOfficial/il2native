@@ -172,7 +172,7 @@ public sealed partial class IlCompiler
     /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
     IlCompiler NewRestart(bool restarted)
     {
-        var again = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
+        var again = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
         // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
         again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
         again.Plugins.AddRange(Plugins);
@@ -407,8 +407,8 @@ public sealed partial class IlCompiler
             case "Rt.StateSafePoint": if (WantsState) { StateFns(); e.Call(SafePointFn!); } return true;
             case "Rt.StateWorkerEnter": if (WantsState) { StateFns(); e.Call(WorkerEnter!); } return true;
             case "Rt.StateWorkerExit": if (WantsState) { StateFns(); e.Call(WorkerExit!); } return true;
-            case "Atomic.Wait32": e.Load(LOp.MemoryAtomicWait32); return true;
-            case "Atomic.Notify": e.Load(LOp.MemoryAtomicNotify); return true;
+            case "Atomic.Wait32": e.Load(LOp.AtomicWait32); return true;
+            case "Atomic.Notify": e.Load(LOp.AtomicNotify); return true;
             // (every count is atomic: a hand-off marks nothing)
             case "Rt.Share": e.Drop(); return true;
             // (an object is destroyed when its count reaches zero, on every thread: no epoch to hold)
@@ -460,7 +460,7 @@ public sealed partial class IlCompiler
             e.GGet(tid); e.I32(1); e.Op(LOp.I32Ne);
             e.If();
             e.I32Addr(LockWaiters); e.I32(1); e.Load(LOp.I32AtomicRmwAdd); e.Drop();
-            e.I32Addr(LockOwner); e.Get(cur); e.I64(1000000); e.Load(LOp.MemoryAtomicWait32); e.Drop();
+            e.I32Addr(LockOwner); e.Get(cur); e.I64(1000000); e.Load(LOp.AtomicWait32); e.Drop();
             e.I32Addr(LockWaiters); e.I32(1); e.Load(LOp.I32AtomicRmwSub); e.Drop();
             e.End();
             e.Br(top); e.End(); e.End();
@@ -481,7 +481,7 @@ public sealed partial class IlCompiler
             e.If();
             e.I32Addr(LockOwner); e.I32(0); e.Store(LOp.I32AtomicStore);
             e.I32Addr(LockWaiters); e.Load(LOp.I32AtomicLoad);
-            e.If(); e.I32Addr(LockOwner); e.I32(1); e.Load(LOp.MemoryAtomicNotify); e.Drop(); e.End();
+            e.If(); e.I32Addr(LockOwner); e.I32(1); e.Load(LOp.AtomicNotify); e.Drop(); e.End();
             // (the group destructions this thread left for when it gives the lock back: Rt.RunDeferredDestroys; not
             // before the thread has its block of thread statics, where the list is)
             if (TryCoreMethod("Il2Native.Runtime", "Rt", "RunDeferredDestroys") is { } rdd && Groups.Any)
@@ -512,7 +512,7 @@ public sealed partial class IlCompiler
     void EmitRefUnlock(LowBuilder e, int lockLocal)
     {
         e.Get(lockLocal); e.I32(0); e.Load(LOp.I32AtomicRmwXchg); e.I32(2); e.Op(LOp.I32Eq);
-        e.If(); e.Get(lockLocal); e.I32(1); e.Load(LOp.MemoryAtomicNotify); e.Drop(); e.End();
+        e.If(); e.Get(lockLocal); e.I32(1); e.Load(LOp.AtomicNotify); e.Drop(); e.End();
     }
 
     LowFunction? _placeLockWait;
@@ -540,7 +540,7 @@ public sealed partial class IlCompiler
             {
                 var sleep = e.Loop();
                 e.Get(0); e.I32(2); e.Load(LOp.I32AtomicRmwXchg); e.Op(LOp.I32Eqz); e.BrIf(got);
-                e.Get(0); e.I32(2); e.I64(1000000); e.Load(LOp.MemoryAtomicWait32); e.Drop();
+                e.Get(0); e.I32(2); e.I64(1000000); e.Load(LOp.AtomicWait32); e.Drop();
                 e.Br(sleep);
                 e.End();
             }
@@ -805,7 +805,7 @@ public sealed partial class IlCompiler
             }
             // (workers sleep on the word, the main thread spins: it may not block)
             e.GGet(tid); e.I32(1); e.Op(LOp.I32Ne);
-            e.If(); e.Get(0); e.Get(s); e.I64(1000000); e.Load(LOp.MemoryAtomicWait32); e.Drop(); e.End();
+            e.If(); e.Get(0); e.Get(s); e.I64(1000000); e.Load(LOp.AtomicWait32); e.Drop(); e.End();
             e.End();
             e.Br(top);
             e.End();
@@ -823,7 +823,7 @@ public sealed partial class IlCompiler
             _cctorExit = Module.AddFunction("rt.cctor_exit", new LowSig([VK.I32], []));
             var e = new LowBuilder(_cctorExit);
             e.Get(0); e.I32(-1); e.Store(LOp.I32AtomicStore);
-            e.Get(0); e.I32(-1); e.Load(LOp.MemoryAtomicNotify); e.Drop();
+            e.Get(0); e.I32(-1); e.Load(LOp.AtomicNotify); e.Drop();
             return _cctorExit;
         }
     }
@@ -842,10 +842,10 @@ public sealed partial class IlCompiler
         void Export(string name, string method)
         {
             var target = FunctionFor(CoreMethod("Il2Native.Runtime", "Threads", method));
-            var w = Module.AddFunction("export " + name, target.Type);
+            var w = Module.AddFunction("export " + name, target.Sig);
             w.Exports.Add(name);
             var we = new LowBuilder(w);
-            for (int i = 0; i < target.Type.Params.Length; i++) we.Get(i);
+            for (int i = 0; i < target.Sig.Params.Length; i++) we.Get(i);
             we.Call(target);
         }
         Export("il2native_park", "ParkAll");
@@ -923,8 +923,8 @@ public sealed partial class IlCompiler
         foreach (var f in Module.Functions)
         {
             if (f.IsImport || f.Name == "il2native.safepoint") continue;
-            foreach (var ins in f.Body)
-                if (ins.Op is LOp.MemoryAtomicWait32 or LOp.MemoryAtomicWait64)
+            foreach (var ins in f.Body?.Nodes() ?? [])
+                if (ins.Op == Opc.Lo && ins.L is LOp.AtomicWait32 or LOp.AtomicWait64)
                     throw new InvalidOperationException($"memory.atomic.wait in {f.Name} of a module with unshared memory (IL2NATIVE_UNSHARED_MEMORY): it would trap");
         }
     }
@@ -1019,7 +1019,7 @@ public sealed partial class IlCompiler
     /// else (a member with no outside reference: the group's lock) by the loop's function.</summary>
     void EmitRetainPlain(LowFunction f, LowFunction slow)
     {
-        f.Body.Clear(); f.Locals.Clear();
+        f.ResetBody();
         var e = new LowBuilder(f);
         int r = e.AddLocal(VK.I32);
         WatchEvent(e, 1);
@@ -1047,7 +1047,7 @@ public sealed partial class IlCompiler
     /// <summary>rt.release_plain without a loop (see EmitRetainPlain).</summary>
     void EmitReleasePlain(LowFunction f, LowFunction slow)
     {
-        f.Body.Clear(); f.Locals.Clear();
+        f.ResetBody();
         var e = new LowBuilder(f);
         int r = e.AddLocal(VK.I32);
         WatchEvent(e, 2);
@@ -1075,7 +1075,7 @@ public sealed partial class IlCompiler
 
     void EmitRetain(LowFunction f, bool atomic, LowFunction? slow)
     {
-        f.Body.Clear(); f.Locals.Clear();
+        f.ResetBody();
         var e = new LowBuilder(f);
         int r = e.AddLocal(VK.I32);
         WatchEvent(e, 1);
@@ -1105,7 +1105,7 @@ public sealed partial class IlCompiler
 
     void EmitRelease(LowFunction f, bool atomic, LowFunction? slow)
     {
-        f.Body.Clear(); f.Locals.Clear();
+        f.ResetBody();
         var e = new LowBuilder(f);
         int r = e.AddLocal(VK.I32);
         WatchEvent(e, 2);

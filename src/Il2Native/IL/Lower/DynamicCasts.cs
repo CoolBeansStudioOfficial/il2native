@@ -90,7 +90,7 @@ public sealed partial class IlCompiler
             foreach (var (i, method) in list)
             {
                 e.Get(impl); e.I32(final(i)); e.Op(LOp.I32Eq); e.If();
-                for (int p = 0; p < f.Type.Params.Length; p++) e.Get(p);
+                for (int p = 0; p < f.Sig.Params.Length; p++) e.Get(p);
                 e.Call(FunctionFor(method));
                 e.Return();
                 e.End();
@@ -111,9 +111,8 @@ public sealed partial class IlCompiler
         if (!_dynamicCasts) return;
         var m = CoreMethod("Il2Native.Runtime", "Rt", "StoreCheck");
         if (!_functions.TryGetValue(m, out var f)) return;
-        var inner = Module.AddFunction("rt.store_check_static", f.Type);
-        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
-        f.Body.Clear(); f.Locals.Clear();
+        var inner = Module.AddFunction("rt.store_check_static", f.Sig);
+        f.MoveBodyTo(inner);
         var e = new LowBuilder(f);
         int tid = e.AddLocal(VK.I32);
         e.Get(1); e.If();
@@ -133,7 +132,7 @@ public sealed partial class IlCompiler
         foreach (var (t, f) in _cast.ToList())
         {
             if (!t.IsInterface) continue;
-            f.Body.Clear(); f.Locals.Clear();
+            f.ResetBody();
             var e = new LowBuilder(f);
             var ids = RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t)).Select(final).ToList();
             e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.I32(0); e.Return(); e.End();

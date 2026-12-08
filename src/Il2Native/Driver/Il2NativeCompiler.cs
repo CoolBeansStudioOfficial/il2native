@@ -82,7 +82,7 @@ public static class Il2NativeCompiler
         Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
         if (Lower.WebBindingBackends.Make(o.WebBinding) is not { } webBackend)
             return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", Lower.WebBindingBackends.Names)})");
-        var c = new IlCompiler(ctx) { Checked = o.Checked, MaxPages = o.MaxPages, WebBackend = webBackend };
+        var c = new IlCompiler(ctx) { BackEnd = new Il2Native.Wasm.WasmTarget(), Checked = o.Checked, MaxPages = o.MaxPages, WebBackend = webBackend };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
         c.ProgramModule = main;
         foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));

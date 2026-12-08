@@ -199,7 +199,7 @@ public sealed partial class IlCompiler
         // (the binding backend's generated host code: WebBindings.cs)
         AddWebBindingFiles();
         foreach (var (mod, file) in _webOutput.Modules) glue.Append(mod).Append('\t').Append(file).Append('\n');
-        if (glue.Length > 0) Module.CustomSections.Add(new CustomSection("il2native.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
+        if (glue.Length > 0) Module.Sections.Add(new LowSection("il2native.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
         if (!_wasmLibraries.Values.Any(l => l.Used)) return;
         var sb = new StringBuilder();
         foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Name, StringComparer.Ordinal))
@@ -208,7 +208,7 @@ public sealed partial class IlCompiler
             int low = b + (lib.MemorySize + 15) / 16 * 16;
             sb.Append(lib.Name).Append('\t').Append(System.IO.Path.GetFileName(lib.Path)).Append('\t').Append(b).Append('\t').Append(low).Append('\t').Append(low + NativeStackSize).Append('\t').Append(lib.TableSize).Append('\n');
         }
-        Module.CustomSections.Add(new CustomSection("il2native.natives", Encoding.UTF8.GetBytes(sb.ToString())));
+        Module.Sections.Add(new LowSection("il2native.natives", Encoding.UTF8.GetBytes(sb.ToString())));
     }
 
     // ------------------------------------------------------------------ marshalling (compile time)

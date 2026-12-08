@@ -147,42 +147,15 @@ public sealed partial class IlCompiler
     {
         var cls = new int[bodies.Count];
         if (s_noShareInstances || s_noDestroyCases) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
-        var fn = e.Fn;
-        var seen = new Dictionary<long, List<(int cls, Instr[] body, VK[] locals)>>();
+        var seen = new Dictionary<LowTrial, int>();
         classes = 0;
         for (int k = 0; k < bodies.Count; k++)
         {
-            int at = fn.Body.Count, locals = fn.Locals.Count;
-            bodies[k]();
-            var body = fn.Body.GetRange(at, fn.Body.Count - at).ToArray();
-            var loc = fn.Locals.GetRange(locals, fn.Locals.Count - locals).ToArray();
-            fn.Body.RemoveRange(at, fn.Body.Count - at);
-            fn.Locals.RemoveRange(locals, fn.Locals.Count - locals);
-            long h = body.Length;
-            foreach (var ins in body) h = h * 31 + (int)ins.Op * 7 + ins.Imm;
-            if (!seen.TryGetValue(h, out var l)) seen[h] = l = [];
-            int found = -1;
-            foreach (var (c, b, lc) in l) if (SameBody(b, body) && lc.AsSpan().SequenceEqual(loc)) { found = c; break; }
-            if (found < 0) { found = classes++; l.Add((found, body, loc)); }
+            var t = e.Trial(bodies[k]);
+            if (!seen.TryGetValue(t, out int found)) seen[t] = found = classes++;
             cls[k] = found;
         }
         return cls;
-    }
-
-    /// <summary>Two bodies of the same instructions (the same constants, callees, branches, positions and inlined
-    /// frames). Also DispatchCases'.</summary>
-    internal static bool SameBody(IReadOnlyList<Instr> a, IReadOnlyList<Instr> b)
-    {
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            var x = a[i]; var y = b[i];
-            if (x.Op != y.Op || x.Imm != y.Imm || x.Imm2 != y.Imm2 || x.Pos != y.Pos || x.Inl != y.Inl) return false;
-            if (ReferenceEquals(x.Ref, y.Ref)) continue;
-            if (x.Ref is int[] xa && y.Ref is int[] ya) { if (!xa.AsSpan().SequenceEqual(ya)) return false; continue; }
-            if (x.Ref == null || !x.Ref.Equals(y.Ref)) return false;
-        }
-        return true;
     }
 
     /// <summary>A case of rt.destroy is done: the epilogue, and return.</summary>

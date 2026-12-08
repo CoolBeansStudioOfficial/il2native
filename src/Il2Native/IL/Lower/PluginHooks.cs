@@ -39,7 +39,7 @@ public sealed partial class IlCompiler
     {
         IlCompiler Analysis()
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
+            var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
             foreach (var p in _nativePaths) x.LoadNatives(p);
             return x;
         }
@@ -103,7 +103,7 @@ public sealed partial class IlCompiler
     void CloneExport(string name, MethodDesc m, int bit)
     {
         var inner = FunctionFor(m);
-        var t = inner.Type;
+        var t = inner.Sig;
         var f = Module.AddFunction("clone " + name, t);
         f.Exports.Add(name);
         var e = new LowBuilder(f);
@@ -132,7 +132,7 @@ public sealed partial class IlCompiler
             switch (r)
             {
                 case VK.I64: e.I64(0); break;
-                case VK.F32: e.F32(BitConverter.Int32BitsToSingle(0)); break;
+                case VK.F32: e.F32(0); break;
                 case VK.F64: e.F64(0); break;
                 default: e.I32(0); break;
             }
@@ -143,7 +143,7 @@ public sealed partial class IlCompiler
     LowFunction SuppressibleImport(MethodDesc m, LowFunction import)
     {
         if (_pluginState is not { } s || !s.SuppressBits.TryGetValue(m, out int bits)) return import;
-        var t = import.Type;
+        var t = import.Sig;
         var f = Module.AddFunction("suppressible " + m, t);
         var e = new LowBuilder(f);
         e.I32Addr(SuppressedWord); e.Load(LOp.I32Load); e.I32(bits); e.Op(LOp.I32And);
@@ -152,7 +152,7 @@ public sealed partial class IlCompiler
             switch (r)
             {
                 case VK.I64: e.I64(0); break;
-                case VK.F32: e.F32(BitConverter.Int32BitsToSingle(0)); break;
+                case VK.F32: e.F32(0); break;
                 case VK.F64: e.F64(0); break;
                 default: e.I32(0); break;
             }
@@ -167,6 +167,6 @@ public sealed partial class IlCompiler
     void AddPluginSections()
     {
         if (_pluginState is not { } s) return;
-        foreach (var (name, data) in s.Sections) Module.CustomSections.Add(new CustomSection(name, data));
+        foreach (var (name, data) in s.Sections) Module.Sections.Add(new LowSection(name, data));
     }
 }

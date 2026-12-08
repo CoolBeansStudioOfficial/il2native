@@ -57,7 +57,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether this round lowers in waves (read once per round: the switches are the compile's).</summary>
     bool WavesOn()
     {
-        if (s_noParallelLowering || _flow == null || RcStats != null || LowBuilder.RcSites != null || LowBuilder.CountingRc) return false;
+        if (s_noParallelLowering || _flow == null || RcStats != null || CountRc.Sites != null || CountRc.On) return false;
         int workers = CacheSettings.ParallelWorkers(Environment.GetEnvironmentVariable("IL2NATIVE_PARALLEL"));
         if (workers <= 1) return false;
         // (the per-key memos lowering reads are concurrent; the whole-program ones are made once here, before any wave)
@@ -193,7 +193,7 @@ public sealed partial class IlCompiler
             BoxFromIdConstructed(m);
             if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
             Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
-            f.Body.Clear(); f.Locals.Clear(); new LowBuilder(f).Op(LOp.Unreachable);
+            f.ResetBody(); new LowBuilder(f).Unreachable();
         }
         finally { _compiling = null; }
     }
@@ -321,7 +321,7 @@ public sealed partial class IlCompiler
             {
                 if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
                 Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
-                f.Body.Clear(); f.Locals.Clear(); new LowBuilder(f).Op(LOp.Unreachable);
+                f.ResetBody(); new LowBuilder(f).Unreachable();
             }
         }
         finally { _compiling = null; }
@@ -338,27 +338,22 @@ public sealed partial class IlCompiler
     {
         static readonly FieldInfo[] s_fields = typeof(LowFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         readonly object?[] _values = new object?[s_fields.Length];
-        List<VK> _locals = [];
-        List<Instr> _body = [];
 
         public static FunctionSnapshot Of(LowFunction f)
         {
             var s = new FunctionSnapshot();
             for (int i = 0; i < s_fields.Length; i++) s._values[i] = s_fields[i].GetValue(f);
-            s._locals = [.. f.Locals]; s._body = [.. f.Body];
             return s;
         }
 
         // (not the table's fields: a log replayed before this method's may have put the function in the table; not the lists,
         // restored by content below)
         static bool Kept(FieldInfo fi) => fi.IsInitOnly || fi.Name is nameof(LowFunction.InTable) or nameof(LowFunction.TableIndex) or nameof(LowFunction.TableRoot)
-            or nameof(LowFunction.Locals) or nameof(LowFunction.Body) or nameof(LowFunction.Exports);
+            or nameof(LowFunction.Exports);
 
         public void Restore(LowFunction f)
         {
             for (int i = 0; i < s_fields.Length; i++) if (!Kept(s_fields[i])) s_fields[i].SetValue(f, _values[i]);
-            f.Locals.Clear(); f.Locals.AddRange(_locals);
-            f.Body.Clear(); f.Body.AddRange(_body);
         }
     }
 

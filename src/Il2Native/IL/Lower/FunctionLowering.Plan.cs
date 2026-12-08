@@ -147,13 +147,13 @@ sealed partial class FunctionLowering
             }
             // (each round lowers the program again: the last round's are the ones reported)
             if (s_statsOf != C) { s_statsOf = C; s_functions = s_instructions = s_frameSites = s_frameBytes = 0; s_variants.Clear(); }
-            s_functions++; s_instructions += _fn.Body.Count;
+            s_functions++; s_instructions += _fn.Body?.ValueCount ?? 0;
             s_frameSites += _frameObj.Count;
             foreach (var (_, (_, size, _)) in _frameObj) s_frameBytes += size;
             if (_own.Entry.Kind != VariantKind.Entry)
             {
                 var (c, ins) = s_variants.GetValueOrDefault(_own.Entry.Kind);
-                s_variants[_own.Entry.Kind] = (c + 1, ins + _fn.Body.Count);
+                s_variants[_own.Entry.Kind] = (c + 1, ins + (_fn.Body?.ValueCount ?? 0));
             }
         }
     }

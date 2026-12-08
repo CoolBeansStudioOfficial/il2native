@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 using Il2Native.IL.Cache;
 using Il2Native.IL.Lower;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
+using Il2Native.IL.Ir;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
@@ -137,7 +137,7 @@ static class CacheChecks
 
     static void Symbols(Checks c, IlContext ctx, IlCompiler comp, string id)
     {
-        var methods = Field<Dictionary<MethodDesc, WasmFunction>>(comp, "_functions").Keys.ToList();
+        var methods = Field<Dictionary<MethodDesc, LowFunction>>(comp, "_functions").Keys.ToList();
         var types = Field<List<TypeDesc>>(comp, "_types").ToList();
         var fields = new List<FieldDesc>();
         foreach (var t in types) if (t is MetadataType mt && !mt.IsGenericDefinition) fields.AddRange(mt.GetFields());
@@ -191,7 +191,7 @@ static class CacheChecks
     {
         public readonly SymbolMap Map = new();
         readonly IlCompiler _comp;
-        readonly Dictionary<MethodDesc, WasmFunction> _functions;
+        readonly Dictionary<MethodDesc, LowFunction> _functions;
         readonly Dictionary<TypeDesc, int> _typeIds;
         readonly List<object> _objects = [];
         readonly Dictionary<(int, int), int> _posIndex;
@@ -200,21 +200,21 @@ static class CacheChecks
         public TestSymbols(IlCompiler comp)
         {
             _comp = comp;
-            _functions = Field<Dictionary<MethodDesc, WasmFunction>>(comp, "_functions");
+            _functions = Field<Dictionary<MethodDesc, LowFunction>>(comp, "_functions");
             _typeIds = Field<Dictionary<TypeDesc, int>>(comp, "_typeIds");
             var types = Field<List<TypeDesc>>(comp, "_types");
             _posIndex = Field<Dictionary<(int, int), int>>(comp, "_posIndex");
             _fileIndex = Field<Dictionary<string, int>>(comp, "_fileIndex");
             var files = Field<List<string>>(comp, "_files");
             var positions = Field<List<SourcePos>>(comp, "_positions");
-            var byFn = new Dictionary<WasmFunction, MethodDesc>();
+            var byFn = new Dictionary<LowFunction, MethodDesc>();
             foreach (var (m, f) in _functions) byFn.TryAdd(f, m);
             Map.Position = p => (files[positions[p].File], positions[p].Line);
             Map.InlineScope = i => comp.Module.InlineScopes[i];
             void Add(object? o)
             {
-                if (o is null or ValType or FuncType or int[] or TryTableInfo or FieldStoreMark || Map.TryGet(o, out _)) return;
-                if (o is WasmFunction g && byFn.TryGetValue(g, out var m)) Map.Add(o, new SymbolKey(SymbolKind.Function, null, m, null));
+                if (o is null or VK or LowSig or int[] || Map.TryGet(o, out _)) return;
+                if (o is LowFunction g && byFn.TryGetValue(g, out var m)) Map.Add(o, new SymbolKey(SymbolKind.Function, null, m, null));
                 else if (o is TypeIdRef tr && tr.Id < types.Count) Map.Add(o, new SymbolKey(SymbolKind.TypeId, types[tr.Id], null, null));
                 else { Map.Add(o, new SymbolKey(SymbolKind.Address, null, null, "o" + _objects.Count)); _objects.Add(o); }
             }
@@ -222,40 +222,38 @@ static class CacheChecks
             {
                 Add(f); Add(f.ForwardTo);
                 if (f.StableStatics != null) foreach (var (k, v) in f.StableStatics) { Add(k); Add(v); }
-                foreach (var ins in f.Body)
-                {
-                    Add(ins.Ref);
-                    if (ins.Ref is TryTableInfo tt) foreach (var cc in tt.Catches) Add(cc.Tag);
-                    if (ins.Ref is FieldStoreMark fm) Add(fm.Tag);
-                }
+                f.Builder?.Finish();
+                if (f.Body == null) continue;
+                foreach (var ins in f.Body.Nodes()) Add(ins.X);
+                foreach (var r in f.Body.Regions) Add(r.Tag);
             }
             foreach (var (_, fn, _) in comp.Module.InlineScopes) Add(fn);
         }
 
-        public WasmFunction Function(MethodDesc m) => _functions[m];
-        public WasmFunction Dispatch(MethodDesc slot) => throw new NotSupportedException();
-        public WasmFunction Generated(SymbolKey key) => throw new NotSupportedException();
+        public LowFunction Function(MethodDesc m) => _functions[m];
+        public LowFunction Dispatch(MethodDesc slot) => throw new NotSupportedException();
+        public LowFunction Generated(SymbolKey key) => throw new NotSupportedException();
         public int TypeId(TypeDesc t) => _typeIds[t];
         public void Constructed(TypeDesc t) { }
         public IAddress Literal(string s) => throw new NotSupportedException();
         public IAddress StaticAddress(TypeDesc owner, int block) => throw new NotSupportedException();
         public void Warn(string id, string message, MethodDesc? at, int ilOffset) { }
         // (ISymbols' members past the first eight: a reader of stored bodies asks none of them)
-        public WasmFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => throw new NotSupportedException();
-        public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => throw new NotSupportedException();
-        public WasmFunction OwnFunction(string name, FuncType type) => throw new NotSupportedException();
+        public LowFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => throw new NotSupportedException();
+        public LowFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => throw new NotSupportedException();
+        public LowFunction OwnFunction(string name, LowSig type) => throw new NotSupportedException();
         public IAddress? Data(SymbolKey key) => throw new NotSupportedException();
-        public WasmGlobal Global(SymbolKey key) => throw new NotSupportedException();
-        int ISymbols.TableSlot(WasmFunction f) => throw new NotSupportedException();
+        public LowGlobal Global(SymbolKey key) => throw new NotSupportedException();
+        int ISymbols.TableSlot(LowFunction f) => throw new NotSupportedException();
         public IAddress LinkSite(string description) => throw new NotSupportedException();
-        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses) => throw new NotSupportedException();
+        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, LowFunction? Filter, bool OnePass)> clauses) => throw new NotSupportedException();
         int ISymbols.Position(MethodDesc m, int ilOffset) => throw new NotSupportedException();
         int ISymbols.InlineScope(Il2Native.IL.Ir.InlineFrame? frame, MethodDesc bodyMethod) => throw new NotSupportedException();
         public void Note(NoteKind kind, object? a = null, object? b = null, int i = 0) { }
         public object Resolve(SymbolKey key) => _objects[int.Parse(key.Extra![1..])];
         public int Position(string file, int line) => _posIndex[(_fileIndex[file], line)];
-        public int InlineScope(int parent, WasmFunction fn, int pos) => _comp.Module.InlineScope(parent, fn, pos);
-        public int TableSlot(WasmFunction fn) => _comp.Module.TableSlot(fn);
+        public int InlineScope(int parent, LowFunction fn, int pos) => _comp.Module.InlineScope(parent, fn, pos);
+        public int TableSlot(LowFunction fn) => _comp.Module.TableSlot(fn);
     }
 
     static void Bodies(Checks c, IlContext ctx, IlCompiler comp, string id)
@@ -275,15 +273,15 @@ static class CacheChecks
                 w.Clear();
                 LoweredCodec.Write(ref w, s, f, sym.Map);
                 var entry = w.ToArray();
-                var g = new WasmFunction("?", new FuncType([], []));
+                var g = new LowFunction("?", new LowSig([], []));
                 var r = new CacheReader(entry);
                 LoweredCodec.Read(ref r, s, sym, g);
                 r.ExpectEnd();
                 w2.Clear();
                 LoweredCodec.Write(ref w2, s, g, sym.Map);
                 if (!w2.Written.SequenceEqual(entry)) { bad.Add($"{f.Name}: written again differs"); continue; }
-                if (WasmModule.BodyKey(g) != WasmModule.BodyKey(f) || g.Name != f.Name || !SameAttributes(f, g)) { bad.Add($"{f.Name}: read back differs"); continue; }
-                ok++; instrs += f.Body.Count; bytes += entry.Length;
+                if (g.Name != f.Name || !SameAttributes(f, g)) { bad.Add($"{f.Name}: read back differs"); continue; }
+                ok++; instrs += f.Body?.Nodes().Count() ?? 0; bytes += entry.Length;
             }
             catch (Exception e) when (e is CacheUnsupportedException or CacheFormatException) { bad.Add($"{f.Name}: {e.Message}"); }
         }
@@ -294,41 +292,42 @@ static class CacheChecks
     }
 
     /// <summary>The fields LoweredCodec writes (or leaves to the module on purpose: Index, Order, TableIndex): a field
-    /// the back end adds to WasmFunction or Instr fails 503 until the codec writes it or names it here.</summary>
-    static readonly string[] s_functionFields = ["Name", "Type", "Locals", "Body", "ImportModule", "ImportName", "Exports", "Index", "Order",
+    /// the back end adds to LowFunction or Node fails 503 until the codec writes it or names it here.</summary>
+    static readonly string[] s_functionFields = ["Name", "Sig", "Body", "Builder", "ImportModule", "ImportName", "Exports", "Index", "Order",
         "InTable", "TableIndex", "TableRoot", "IsObjectAlloc", "ForwardTo", "FrameName", "Family", "RefFamily", "ProgramCode", "LendsLines",
         "FrameSlots", "NoFramePromotion", "InlineHint", "NoInline", "StableStatics", "FieldStoreSet", "NoFieldHoist"];
-    static readonly string[] s_instrFields = ["Op", "Imm", "Imm2", "Ref", "Pos", "Probes", "Cause", "Inl"];
+    static readonly string[] s_instrFields = ["Op", "L", "Kind", "Sub", "I", "D", "X", "Pos", "Scope", "Probes", "Cause", "A",
+        "Block", "Id", "_hash"];
+    /// <summary>Node fields only the high stage uses: a low body that set one would lose it in the cache, so
+    /// 503b checks that no stored body sets them.</summary>
+    static readonly string[] s_highOnlyFields = ["SType", "Type", "Ovf", "Unsigned", "Small", "Volatile", "NonNullThis", "ILOffset", "Inl", "Moves"];
 
     static void FieldCoverage(Checks c)
     {
         static string[] Fields(Type t) => t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Select(f => f.Name).Order().ToArray();
-        var fnNew = Fields(typeof(WasmFunction)).Except(s_functionFields).ToArray();
-        var insNew = Fields(typeof(Instr)).Except(s_instrFields).ToArray();
+        var fnNew = Fields(typeof(LowFunction)).Except(s_functionFields).ToArray();
+        var insNew = Fields(typeof(Node)).Except(s_instrFields).Except(s_highOnlyFields).ToArray();
         if (fnNew.Length + insNew.Length > 0) c.Info("fields LoweredCodec does not know: " + string.Join(", ", fnNew.Concat(insNew)));
-        c.True("503 LoweredCodec knows every field of WasmFunction and Instr", fnNew.Length == 0 && insNew.Length == 0);
+        c.True("503 LoweredCodec knows every field of LowFunction and Node", fnNew.Length == 0 && insNew.Length == 0);
     }
 
-    static bool SameAttributes(WasmFunction a, WasmFunction b) =>
-        a.Type.Equals(b.Type) && a.Locals.SequenceEqual(b.Locals) && a.ImportModule == b.ImportModule && a.ImportName == b.ImportName
+    static bool SameAttributes(LowFunction a, LowFunction b) =>
+        a.Sig.Equals(b.Sig) && a.ImportModule == b.ImportModule && a.ImportName == b.ImportName
         && a.Exports.SequenceEqual(b.Exports) && a.InTable == b.InTable && a.TableRoot == b.TableRoot && a.IsObjectAlloc == b.IsObjectAlloc
         && a.ForwardTo == b.ForwardTo && a.FrameName == b.FrameName && a.Family == b.Family && a.RefFamily == b.RefFamily
         && a.ProgramCode == b.ProgramCode && a.LendsLines == b.LendsLines && a.NoFramePromotion == b.NoFramePromotion
         && a.InlineHint == b.InlineHint && a.NoInline == b.NoInline && a.FieldStoreSet == b.FieldStoreSet && a.NoFieldHoist == b.NoFieldHoist
         && (a.FrameSlots == null ? b.FrameSlots == null : b.FrameSlots != null && a.FrameSlots.SequenceEqual(b.FrameSlots))
         && (a.StableStatics == null ? b.StableStatics == null : b.StableStatics != null && a.StableStatics.SequenceEqual(b.StableStatics))
-        && a.Body.Select(i => (i.Op, i.Imm, i.Imm2, i.Pos, i.Inl, i.Probes, i.Cause)).SequenceEqual(b.Body.Select(i => (i.Op, i.Imm, i.Imm2, i.Pos, i.Inl, i.Probes, i.Cause)))
-        && a.Body.Zip(b.Body).All(p => SameRef(p.First.Ref, p.Second.Ref));
+        && (a.Body == null ? b.Body == null : b.Body != null && SameBody(a.Body, b.Body));
 
-    static bool SameRef(object? a, object? b) => (a, b) switch
-    {
-        (null, null) => true,
-        (int[] x, int[] y) => x.SequenceEqual(y),
-        (FuncType x, FuncType y) => x.Equals(y),
-        (ValType x, ValType y) => x == y,
-        (TryTableInfo x, TryTableInfo y) => SameRef(x.BlockType, y.BlockType) && x.Catches.Select(k => (k.Kind, k.Tag, k.Label)).SequenceEqual(y.Catches.Select(k => (k.Kind, k.Tag, k.Label))),
-        _ => ReferenceEquals(a, b),
-    };
+    static bool SameBody(Body a, Body b) =>
+        LowCompare.Hash(a) == LowCompare.Hash(b) && LowCompare.Same(a, b)
+        && a.Nodes().Select(i => (i.Probes, i.Cause)).SequenceEqual(b.Nodes().Select(i => (i.Probes, i.Cause)))
+        && a.Regions.Select(r => r.Entry == null ? -1 : a.Blocks.IndexOf(r.Entry)).SequenceEqual(b.Regions.Select(r => r.Entry == null ? -1 : b.Blocks.IndexOf(r.Entry)))
+        && a.Nodes().All(n => n.Op != Opc.Lo || NoHighFields(n));
+
+    static bool NoHighFields(Node n) => n.Type == null && !n.Ovf && !n.Unsigned && n.Small == 0 && !n.Volatile && !n.NonNullThis && n.Inl == null;
 
     // ------------------------------------------------------------------ 505-509
 

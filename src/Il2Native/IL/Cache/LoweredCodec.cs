@@ -9,7 +9,7 @@ namespace Il2Native.IL.Cache;
 
 /// <summary>What a lowered body refers to beyond its own instructions, as the writer knows it: every object an
 /// instruction or a field of the function holds (a LowFunction, LowGlobal, LowTag, IAddress, FieldTag, TypeIdRef,
-/// DataSegment, ...) by its symbol key, and the compile-wide numbers a body holds (source positions, inlined-call
+/// LowData, ...) by its symbol key, and the compile-wide numbers a body holds (source positions, inlined-call
 /// scopes) by their stable parts. Filled by whoever made the requests (piece 3's SymbolLog). An object with no key
 /// makes the body uncacheable (<see cref="CacheUnsupportedException"/>, not an error).</summary>
 internal sealed class SymbolMap
@@ -36,25 +36,27 @@ internal interface ISymbolObjects
     int TableSlot(LowFunction fn);
 }
 
-/// <summary>Symbolic lowered bodies: a LowFunction's signature, locals, body and every
+/// <summary>Symbolic lowered bodies (the IR's low stage): a LowFunction's signature, variables, body and every
 /// attribute lowering sets, with each reference by its symbol key, read back through the ISymbols of another compile.
 /// Not written: what the module assigns later (Index, Order, TableIndex: a table slot in an i32.const is re-asked
 /// through <see cref="ISymbolObjects.TableSlot"/>). Internal (not public as 4.2 writes it) because LowFunction is
 /// internal to the back end.
 ///
-/// Layout: version; name, type, locals; import and exports; flags and the attribute fields; the ref table (each
+/// Layout: version; name, signature; import and exports; flags and the attribute fields; the ref table (each
 /// distinct object the function holds, by first appearance: structural values inline, the rest by SymbolKey); the
 /// position table and the inline-scope table (the body's compile-wide numbers by stable parts, parents before
-/// children); then the instructions, whose refs, positions and scopes are indices into those tables.</summary>
+/// children); then the body: its variables, regions and blocks (each block's region, predecessors and successors),
+/// and the nodes in block order (phis, then code), whose operands are earlier nodes' places (the arguments first) and
+/// whose refs, positions and scopes are indices into the tables.</summary>
 internal static class LoweredCodec
 {
-    const byte Version = 1;
+    const byte Version = 2;
 
     // ref table entries (part of the format)
-    const byte RValType = 1, RFuncType = 2, RInts = 3, RTryTable = 4, RSymbol = 5, RStoreMark = 6;
+    const byte RValType = 1, RFuncType = 2, RInts = 3, RSymbol = 5;
 
-    // instruction flags
-    const byte IRef = 1, IPos = 2, IInl = 4, IProbes = 8, ICause = 16, IImmSlot = 32, IImmTypeId = 64, IImm2 = 128;
+    // node flags
+    const byte IRef = 1, IPos = 2, IInl = 4, IProbes = 8, ICause = 16, IImmSlot = 32, IImmTypeId = 64, IFloat = 128;
 
     // function flags
     const uint FInTable = 1, FTableRoot = 2, FObjectAlloc = 4, FRefFamily = 8, FProgramCode = 16, FLendsLines = 32,
@@ -80,8 +82,6 @@ internal static class LoweredCodec
             // (what an entry refers to comes first, so the reader resolves in one pass)
             switch (o)
             {
-                case TryTableInfo tt: Ref(tt.BlockType); foreach (var c in tt.Catches) Ref(c.Tag); break;
-                case FieldStoreMark m: Ref(m.Tag); break;
                 case VK: case LowSig: case int[]: break;
                 default:
                     if (!Map.TryGet(o, out _)) throw new CacheUnsupportedException($"{o.GetType().Name} '{o}' has no symbol");
@@ -118,13 +118,17 @@ internal static class LoweredCodec
         var t = new WriteTables(map);
         if (f.ForwardTo != null) t.Ref(f.ForwardTo);
         if (f.StableStatics != null) foreach (var (k, v) in f.StableStatics) { t.Ref(k); t.Ref(v); }
-        foreach (var ins in f.Body) { t.Ref(ins.Ref); t.Position(ins.Pos); t.Scope(ins.Inl); }
+        f.Builder?.Finish();
+        var body = f.Body;
+        if (body != null)
+        {
+            foreach (var ins in body.Nodes()) { t.Ref(ins.X); t.Position(ins.Pos); t.Scope(ins.Scope); }
+            foreach (var r in body.Regions) t.Ref(r.Tag);
+        }
 
         w.Byte(Version);
         w.String(f.Name);
-        WriteFuncType(ref w, f.Type);
-        w.Count(f.Locals.Count);
-        foreach (var l in f.Locals) w.Byte((byte)l);
+        WriteFuncType(ref w, f.Sig);
         w.String(f.ImportModule); w.String(f.ImportName);
         w.Count(f.Exports.Count);
         foreach (var e in f.Exports) w.String(e);
@@ -160,29 +164,60 @@ internal static class LoweredCodec
         }
 
         // the body
-        w.Count(f.Body.Count);
-        foreach (var ins in f.Body)
+        w.Byte(body == null ? (byte)0 : (byte)1);
+        if (body == null) return;
+        w.Count(body.Vars.Count);
+        foreach (var v in body.Vars) w.Byte((byte)v.Kind);
+        var ri = new Dictionary<Region, int>();
+        foreach (var r in body.Regions) ri[r] = ri.Count;
+        var bi = new Dictionary<Block, int>();
+        foreach (var blk in body.Blocks) bi[blk] = bi.Count;
+        w.Count(body.Regions.Count);
+        foreach (var r in body.Regions)
         {
-            byte fl = 0;
-            if (ins.Ref != null) fl |= IRef;
-            if (ins.Pos >= 0) fl |= IPos;
-            if (ins.Inl != 0) fl |= IInl;
-            if (ins.Probes != 0) fl |= IProbes;
-            if (ins.Cause != 0) fl |= ICause;
-            if (ins.Imm2 != 0) fl |= IImm2;
-            // (an i32.const of a function's table slot or of a type id: a number of this compile, asked again on reading)
-            if (ins.Op == Op.I32Const && ins.Ref is LowFunction g && g.InTable && ins.Imm == g.TableIndex) fl |= IImmSlot;
-            else if (ins.Op == Op.I32Const && ins.Ref is TypeIdRef tr && ins.Imm == tr.Id) fl |= IImmTypeId;
-            w.U32((uint)ins.Op);
-            w.Byte(fl);
-            if ((fl & (IImmSlot | IImmTypeId)) == 0) w.S64(ins.Imm);
-            if ((fl & IImm2) != 0) w.S64(ins.Imm2);
-            if ((fl & IRef) != 0) w.Count(t.Refs[ins.Ref!]);
-            if ((fl & IPos) != 0) w.Count(t.Pos[ins.Pos]);
-            if ((fl & IInl) != 0) w.Count(t.Inl[ins.Inl]);
-            if ((fl & IProbes) != 0) w.U32(ins.Probes);
-            if ((fl & ICause) != 0) w.String(ins.Cause <= LowBuilder.RcCauses.Count ? LowBuilder.RcCauses[ins.Cause - 1] : throw new CacheUnsupportedException($"count cause {ins.Cause}"));
+            w.Byte((byte)r.Kind);
+            w.S32(r.Parent == null ? -1 : ri[r.Parent]);
+            w.S32(r.Try == null ? -1 : ri[r.Try]);
+            w.Count(t.Ref(r.Tag));
+            w.Byte(r.CatchRef ? (byte)1 : (byte)0);
+            w.S32(r.Kind == RegionKind.Root || r.Entry == null ? -1 : bi[r.Entry]);
         }
+        var ni = new Dictionary<Node, int>();
+        foreach (var a in body.Args) ni[a] = ni.Count;
+        foreach (var blk in body.Blocks) { foreach (var n in blk.Phis) ni[n] = ni.Count; foreach (var n in blk.Code) ni[n] = ni.Count; }
+        w.Count(body.Blocks.Count);
+        foreach (var blk in body.Blocks)
+        {
+            w.Count(ri[blk.Region]);
+            w.Count(blk.Preds.Count); foreach (var p in blk.Preds) w.Count(bi[p]);
+            w.Count(blk.Succs.Count); foreach (var x in blk.Succs) w.Count(bi[x]);
+            w.Count(blk.Phis.Count); w.Count(blk.Code.Count);
+        }
+        foreach (var blk in body.Blocks)
+            foreach (var ins in (IEnumerable<Node>)[.. blk.Phis, .. blk.Code])
+            {
+                byte fl = 0;
+                if (ins.X != null) fl |= IRef;
+                if (ins.Pos >= 0) fl |= IPos;
+                if (ins.Scope != 0) fl |= IInl;
+                if (ins.Probes != 0) fl |= IProbes;
+                if (ins.Cause != 0) fl |= ICause;
+                if (ins.Op == Opc.Const && ins.Kind is VK.F32 or VK.F64) fl |= IFloat;
+                // (a constant of a function's table slot or of a type id: a number of this compile, asked again on reading)
+                if (ins.Op == Opc.Const && ins.X is LowFunction g && g.InTable && ins.I == g.TableIndex) fl |= IImmSlot;
+                else if (ins.Op == Opc.Const && ins.X is TypeIdRef tr && ins.I == tr.Id) fl |= IImmTypeId;
+                w.Byte((byte)ins.Op); w.U32((uint)ins.L); w.Byte((byte)ins.Kind); w.Byte(ins.Sub);
+                w.Byte(fl);
+                if ((fl & (IImmSlot | IImmTypeId)) == 0) w.S64(ins.I);
+                if ((fl & IFloat) != 0) w.S64(BitConverter.DoubleToInt64Bits(ins.D));
+                if ((fl & IRef) != 0) w.Count(t.Refs[ins.X!]);
+                if ((fl & IPos) != 0) w.Count(t.Pos[ins.Pos]);
+                if ((fl & IInl) != 0) w.Count(t.Inl[ins.Scope]);
+                if ((fl & IProbes) != 0) w.U32(ins.Probes);
+                if ((fl & ICause) != 0) w.String(ins.Cause <= CountRc.Causes.Count ? CountRc.Causes[ins.Cause - 1] : throw new CacheUnsupportedException($"count cause {ins.Cause}"));
+                w.Count(ins.A.Length);
+                foreach (var a in ins.A) w.Count(ni[a]);
+            }
     }
 
     static void WriteRef(ref CacheWriter w, SymbolCodec s, WriteTables t, object o)
@@ -192,12 +227,6 @@ internal static class LoweredCodec
             case VK v: w.Byte(RValType); w.Byte((byte)v); break;
             case LowSig ft: w.Byte(RFuncType); WriteFuncType(ref w, ft); break;
             case int[] a: w.Byte(RInts); w.Count(a.Length); foreach (var x in a) w.S32(x); break;
-            case TryTableInfo tt:
-                w.Byte(RTryTable); w.Count(t.Ref(tt.BlockType));
-                w.Count(tt.Catches.Count);
-                foreach (var c in tt.Catches) { w.Byte(c.Kind); w.Count(t.Ref(c.Tag)); w.S32(c.Label); }
-                break;
-            case FieldStoreMark m: w.Byte(RStoreMark); w.Count(t.Refs[m.Tag]); break;
             default:
                 t.Map.TryGet(o, out var k);
                 w.Byte(RSymbol); Key(ref w, s, k);
@@ -226,9 +255,6 @@ internal static class LoweredCodec
         if (r.Byte() != Version) throw new CacheFormatException("lowered body of another format version");
         var name = r.StringNotNull();
         var type = ReadFuncType(ref r);
-        int nl = r.Count(1);
-        var locals = new List<VK>(nl);
-        for (int i = 0; i < nl; i++) locals.Add(ReadValType(ref r));
         var importModule = r.String(); var importName = r.String();
         int ne = r.Count(1);
         var exports = new List<string>(ne);
@@ -278,28 +304,84 @@ internal static class LoweredCodec
             for (int i = 0; i < n; i++) { var k = RefAt(ref r, false)!; if (!stable.TryAdd(k, RefAt(ref r, true))) throw new CacheFormatException("repeated stable static"); }
         }
 
-        int nb = r.Count(2);
-        var body = new List<Instr>(nb);
-        for (int i = 0; i < nb; i++)
+        Body? body = null;
+        if (r.Byte() == 1)
         {
-            var ins = new Instr { Op = (Op)r.U32(), Pos = -1 };
-            byte fl = r.Byte();
-            if ((fl & (IImmSlot | IImmTypeId)) == 0) ins.Imm = r.S64();
-            if ((fl & IImm2) != 0) ins.Imm2 = r.S64();
-            if ((fl & IRef) != 0) ins.Ref = RefAt(ref r, false);
-            if ((fl & IPos) != 0) { int p = r.Count(); if (p <= 0 || p > np) throw new CacheFormatException("position out of range"); ins.Pos = pos[p]; }
-            if ((fl & IInl) != 0) { int p = r.Count(); if (p <= 0 || p > ni) throw new CacheFormatException("scope out of range"); ins.Inl = inl[p]; }
-            if ((fl & IProbes) != 0) { uint p = r.U32(); if (p > ushort.MaxValue) throw new CacheFormatException("probes"); ins.Probes = (ushort)p; }
-            if ((fl & ICause) != 0) ins.Cause = LowBuilder.CauseOf(r.StringNotNull());
-            if ((fl & IImmSlot) != 0) ins.Imm = Objects(into).TableSlot(ins.Ref as LowFunction ?? throw new CacheFormatException("table slot of a non-function"));
-            if ((fl & IImmTypeId) != 0) ins.Imm = (ins.Ref as TypeIdRef ?? throw new CacheFormatException("type id without its type")).Id;
-            body.Add(ins);
+            body = new Body { Stage = Stage.Low };
+            int nv = r.Count(1);
+            for (int i = 0; i < nv; i++) body.Vars.Add(new Var { Kind = ReadValType(ref r) });
+            int nrg = r.Count(1);
+            var regions = new Region[nrg];
+            var regionInfo = new (int parent, int tr, int entry)[nrg];
+            for (int i = 0; i < nrg; i++)
+            {
+                var rg = new Region { Kind = (RegionKind)r.Byte() };
+                int parent = r.S32(), tr = r.S32();
+                var tag = RefAt(ref r, true);
+                rg.Tag = tag as LowTag ?? (tag == null ? null : throw new CacheFormatException("catch of a non-tag"));
+                rg.CatchRef = r.Byte() == 1;
+                regionInfo[i] = (parent, tr, r.S32());
+                if (parent >= i || tr >= i) throw new CacheFormatException("region before its parent");
+                regions[i] = rg;
+                body.Regions.Add(rg);
+            }
+            if (nrg == 0 || regions[0].Kind != RegionKind.Root) throw new CacheFormatException("a body without its root region");
+            body.Root = regions[0];
+            for (int i = 0; i < nrg; i++)
+            {
+                var (parent, tr, _) = regionInfo[i];
+                if (parent >= 0) { regions[i].Parent = regions[parent]; regions[parent].Children.Add(regions[i]); }
+                if (tr >= 0) { regions[i].Try = regions[tr]; regions[tr].Handlers.Add(regions[i]); }
+            }
+            int nblk = r.Count(2);
+            var blocks = new Block[nblk];
+            for (int i = 0; i < nblk; i++) blocks[i] = new Block { Id = i };
+            var shape = new (int phis, int code)[nblk];
+            for (int i = 0; i < nblk; i++)
+            {
+                int rg = r.Count(); if (rg >= nrg) throw new CacheFormatException("block region out of range");
+                blocks[i].Region = regions[rg]; regions[rg].Blocks.Add(blocks[i]);
+                int np2 = r.Count(1); for (int k = 0; k < np2; k++) { int x = r.Count(); if (x >= nblk) throw new CacheFormatException("pred out of range"); blocks[i].Preds.Add(blocks[x]); }
+                int ns = r.Count(1); for (int k = 0; k < ns; k++) { int x = r.Count(); if (x >= nblk) throw new CacheFormatException("succ out of range"); blocks[i].Succs.Add(blocks[x]); }
+                shape[i] = (r.Count(1), r.Count(1));
+                body.Blocks.Add(blocks[i]);
+            }
+            for (int i = 0; i < nrg; i++) if (regionInfo[i].entry >= 0) regions[i].Entry = blocks[regionInfo[i].entry];
+            var nodes = new List<Node>();
+            body.Args = new Node[type.Params.Length];
+            for (int i = 0; i < body.Args.Length; i++) { body.Args[i] = new Node { Op = Opc.Arg, Kind = type.Params[i], I = i, Id = body.NextId(), Block = nblk > 0 ? blocks[0] : null! }; nodes.Add(body.Args[i]); }
+            var operands = new List<(Node n, int[] a)>();
+            for (int bix = 0; bix < nblk; bix++)
+                for (int k = 0; k < shape[bix].phis + shape[bix].code; k++)
+                {
+                    var ins = new Node { Op = (Opc)r.Byte(), L = (LOp)r.U32(), Kind = (VK)r.Byte(), Sub = r.Byte(), Pos = -1, Block = blocks[bix], Id = body.NextId() };
+                    byte fl = r.Byte();
+                    if ((fl & (IImmSlot | IImmTypeId)) == 0) ins.I = r.S64();
+                    if ((fl & IFloat) != 0) ins.D = BitConverter.Int64BitsToDouble(r.S64());
+                    if ((fl & IRef) != 0) ins.X = RefAt(ref r, false);
+                    if ((fl & IPos) != 0) { int p = r.Count(); if (p <= 0 || p > np) throw new CacheFormatException("position out of range"); ins.Pos = pos[p]; }
+                    if ((fl & IInl) != 0) { int p = r.Count(); if (p <= 0 || p > ni) throw new CacheFormatException("scope out of range"); ins.Scope = inl[p]; }
+                    if ((fl & IProbes) != 0) { uint p = r.U32(); if (p > ushort.MaxValue) throw new CacheFormatException("probes"); ins.Probes = (ushort)p; }
+                    if ((fl & ICause) != 0) ins.Cause = CountRc.CauseOf(r.StringNotNull());
+                    if ((fl & IImmSlot) != 0) ins.I = Objects(into).TableSlot(ins.X as LowFunction ?? throw new CacheFormatException("table slot of a non-function"));
+                    if ((fl & IImmTypeId) != 0) ins.I = (ins.X as TypeIdRef ?? throw new CacheFormatException("type id without its type")).Id;
+                    int na = r.Count(1);
+                    var a = new int[na];
+                    for (int j = 0; j < na; j++) a[j] = r.Count();
+                    operands.Add((ins, a));
+                    nodes.Add(ins);
+                    if (k < shape[bix].phis) blocks[bix].Phis.Add(ins); else blocks[bix].Code.Add(ins);
+                }
+            foreach (var (n, a) in operands)
+            {
+                n.A = new Node[a.Length];
+                for (int j = 0; j < a.Length; j++) n.A[j] = a[j] < nodes.Count ? nodes[a[j]] : throw new CacheFormatException("operand out of range");
+            }
         }
 
         // (all read: only now is the function changed, so a malformed entry leaves it as it was)
         f.Name = name;
-        if (!f.Type.Equals(type)) f.Type = type;
-        f.Locals = locals;
+        if (!f.Sig.Equals(type)) f.Sig = type;
         f.ImportModule = importModule; f.ImportName = importName;
         f.Exports = exports;
         f.InTable |= (flags & FInTable) != 0;
@@ -309,7 +391,9 @@ internal static class LoweredCodec
         f.NoFieldHoist = (flags & FNoFieldHoist) != 0;
         f.FrameName = frameName; f.Family = family; f.FieldStoreSet = fieldStoreSet;
         f.ForwardTo = forward; f.FrameSlots = frameSlots; f.StableStatics = stable;
+        f.Builder = null;
         f.Body = body;
+        if (body != null) body.Function = f;
     }
 
     static ISymbolObjects Objects(ISymbols into) =>
@@ -329,22 +413,6 @@ internal static class LoweredCodec
             case RValType: return ReadValType(ref r);
             case RFuncType: return ReadFuncType(ref r);
             case RInts: { int n = r.Count(1); var a = new int[n]; for (int i = 0; i < n; i++) a[i] = r.S32(); return a; }
-            case RTryTable:
-                {
-                    var tt = new TryTableInfo { BlockType = Earlier(ref r) };
-                    if (tt.BlockType is not (null or VK or LowSig)) throw new CacheFormatException("bad block type");
-                    int n = r.Count(3);
-                    for (int i = 0; i < n; i++)
-                    {
-                        var c = new CatchClause { Kind = r.Byte() };
-                        var tag = Earlier(ref r);
-                        c.Tag = tag as LowTag ?? (tag == null ? null : throw new CacheFormatException("catch of a non-tag"));
-                        c.Label = r.S32();
-                        tt.Catches.Add(c);
-                    }
-                    return tt;
-                }
-            case RStoreMark: return (Earlier(ref r) as FieldTag ?? throw new CacheFormatException("store mark of a non-field")).Mark;
             case RSymbol: return Resolve(into, ReadKey(ref r, s));
             default: throw new CacheFormatException($"bad ref kind {kind}");
         }
@@ -377,7 +445,7 @@ internal static class LoweredCodec
     {
         byte b = r.Byte();
         var v = (VK)b;
-        return v is VK.I32 or VK.I64 or VK.F32 or VK.F64 or VK.Exn ? v : throw new CacheFormatException($"bad value type {b}");
+        return v is VK.I32 or VK.I64 or VK.F32 or VK.F64 or VK.V128 or VK.Exn ? v : throw new CacheFormatException($"bad value type {b}");
     }
 
     static LowSig ReadFuncType(ref CacheReader r)

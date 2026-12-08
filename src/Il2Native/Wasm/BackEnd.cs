@@ -208,3 +208,15 @@ internal sealed class LowTranslation
         f.Body.Add(new Instr { Op = Op.Call, Ref = to, Pos = -1 });
     }
 }
+
+/// <summary>The WASM back end as the compiler's target (wasm32: pointers of 4 bytes).</summary>
+public sealed class WasmTarget : IBackEnd
+{
+    public string Target => "wasm32";
+    public int PointerSize => 4;
+    public BackEndOutput Compile(LowModule module, BackEndOptions options)
+    {
+        var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });
+        return new BackEndOutput { Bytes = o.Bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems };
+    }
+}

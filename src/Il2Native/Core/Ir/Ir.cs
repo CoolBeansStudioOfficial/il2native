@@ -197,6 +197,16 @@ public sealed class Body
     internal void SetNextId(int next) => _nextId = next;
     public int ValueCount => _nextId;
 
+    /// <summary>Every node of the blocks, each block's phis then its code.</summary>
+    public IEnumerable<Node> Nodes()
+    {
+        foreach (var b in Blocks)
+        {
+            foreach (var n in b.Phis) yield return n;
+            foreach (var n in b.Code) yield return n;
+        }
+    }
+
     public string Dump()
     {
         var sb = new StringBuilder();

@@ -236,7 +236,7 @@ public sealed partial class IlCompiler
                 if (RankGeneric(x))
                 {
                     bool joined = false;
-                    foreach (var (g, ids) in generic) if (SameBody(g.Body, f.Body) && SameLocals(g.Locals, f.Locals)) { ids.Add(final(x)); joined = true; break; }
+                    foreach (var (g, ids) in generic) if (DispatchCases.Same(g, f)) { ids.Add(final(x)); joined = true; break; }
                     if (joined) continue;
                     var gids = new List<int> { final(x) };
                     generic.Add((f, gids));
@@ -650,7 +650,7 @@ public sealed partial class IlCompiler
         var retainSlow = ArenaRt("ArenaRetain");
         var releaseSlow = ArenaRt("ArenaRelease");
         {
-            var f = Rt.Retain; f.Body.Clear(); f.Locals.Clear();
+            var f = Rt.Retain; f.ResetBody();
             var e = new LowBuilder(f);
             int r = e.AddLocal(VK.I32);
             WatchEvent(e, 1);
@@ -673,7 +673,7 @@ public sealed partial class IlCompiler
             e.Get(0);
         }
         {
-            var f = Rt.Release; f.Body.Clear(); f.Locals.Clear();
+            var f = Rt.Release; f.ResetBody();
             var e = new LowBuilder(f);
             int r = e.AddLocal(VK.I32);
             WatchEvent(e, 2);
@@ -705,30 +705,32 @@ public sealed partial class IlCompiler
     {
         var m = CoreMethod("Il2Native.Runtime", "Rt", "AllocObject");
         var alloc = _countInner.TryGetValue(m, out var inner) ? inner : FunctionFor(m);
-        var tmp = new LowFunction("tmp", alloc.Type);
-        var pre = new LowBuilder(tmp);
+        // (AllocObject's own body is the plain allocation, a function of its own; AllocObject asks first, then calls it)
+        var plain = Module.AddFunction(alloc.Name + " [plain]", alloc.Sig);
+        plain.IsObjectAlloc = alloc.IsObjectAlloc;
+        alloc.MoveBodyTo(plain);
+        var pre = new LowBuilder(alloc);
         pre.Get(1); pre.Call(LateFn(ref _sccOfFn, "rt.scc_of", s_i_i));
         pre.If();
         pre.Get(0); pre.Get(1); pre.Call(ArenaRt("AllocObjectArena")); pre.Return();
         pre.End();
+        for (int i = 0; i < alloc.Sig.Params.Length; i++) pre.Get(i);
+        pre.Call(plain);
+        pre.Finish();
         // (where the allocating code names the type, which of the two it is is known here: its call goes straight to
-        // the one, AllocObjectArena or a copy of AllocObject without the question, as the operation-tree front end did.
+        // the one, AllocObjectArena or the plain allocation without the question, as the operation-tree front end did.
         // Not in a counting build, whose counters are AllocObject's own; IL2NATIVE_NO_ALLOC_REDIRECT=1: the question at
         // every allocation)
-        if (CountObjects || RcStats != null || s_noAllocRedirect) { alloc.Body.InsertRange(0, tmp.Body); return; }
-        var plain = Module.AddFunction(alloc.Name + " [plain]", alloc.Type);
-        plain.Body = [.. alloc.Body]; plain.Locals = [.. alloc.Locals]; plain.IsObjectAlloc = alloc.IsObjectAlloc;
+        if (CountObjects || RcStats != null || s_noAllocRedirect) return;
         _plainAlloc = plain;
-        alloc.Body.InsertRange(0, tmp.Body);
         var arena = ArenaRt("AllocObjectArena");
         var g = Groups;
         foreach (var f in Module.Functions)
         {
-            if (f.IsImport || f == alloc || f == plain) continue;
-            var body = f.Body;
-            for (int i = 1; i < body.Count; i++)
-                if (body[i].Op == LOp.Call && ReferenceEquals(body[i].Ref, alloc) && body[i - 1].Op == LOp.I32Const && body[i - 1].Ref is TypeIdRef t && t.Id < _types.Count)
-                    body[i] = body[i] with { Ref = g.SccOf(_types[t.Id]) != 0 ? arena : plain };
+            if (f.IsImport || f == alloc || f == plain || f.Body == null) continue;
+            foreach (var n in f.Body.Nodes())
+                if (n.Op == Opc.Call && ReferenceEquals(n.X, alloc) && n.A.Length >= 2 && n.A[1].Op == Opc.Const && n.A[1].X is TypeIdRef t && t.Id < _types.Count)
+                    n.X = g.SccOf(_types[t.Id]) != 0 ? arena : plain;
         }
     }
     static readonly bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_REDIRECT") == "1";

@@ -241,7 +241,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
+        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
@@ -468,34 +468,34 @@ public sealed partial class IlCompiler
         Module.ValidateAlways = true;
         if (MaxPages > 0) Module.MemoryMaxPages = MaxPages;
         Module.PosShown = p => p >= 0 && p < _positions.Count; // il-runtime: positions are the program's own (DebugInfo.cs)
-        // (IL2NATIVE_IL_BODY=name: the WASM bodies of the functions whose name contains it, before the back end's passes)
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_BODY") is { Length: > 0 } wb)
-            foreach (var f in Module.Functions.Where(f => f.Name.Contains(wb)))
-            {
-                Console.Error.WriteLine($"== {f.Name} ({string.Join(" ", f.Locals)})");
-                int depth = 0;
-                for (int i = 0; i < f.Body.Count; i++)
-                {
-                    var ins = f.Body[i];
-                    if (ins.Op is LOp.End or LOp.Else) depth--;
-                    Console.Error.WriteLine($"{i,4}: {new string(' ', 2 * Math.Max(0, depth))}{ins.Op} {ins.Imm} {(ins.Ref is int[] t ? string.Join(",", t) : ins.Ref)}");
-                    if (ins.Op is LOp.Block or LOp.Loop or LOp.If or LOp.TryTable or LOp.Else) depth++;
-                }
-            }
         // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
         Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREAD_PASSES") == "1";
         Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH") is not { Length: > 0 };
-        LowModule.Encoded enc;
-        try { enc = Module.Encode(optimize: Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1"); }
-        catch when (Environment.GetEnvironmentVariable("IL2NATIVE_IL_BODY") is { Length: > 0 } wb2)
-        {
-            foreach (var f in Module.Functions.Where(f => f.Name.Contains(wb2))) { Console.Error.WriteLine("== after: " + f.Name); for (int i = 0; i < f.Body.Count; i++) Console.Error.WriteLine($"{i,4}: {f.Body[i].Op} {f.Body[i].Imm} {f.Body[i].Ref}"); }
-            throw;
-        }
-        PhaseLog.Mark($"r{_round} encode");
+        Module.FinishBodies();
+        DisposePdbs();
+        bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
+        // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
+        if (optimize) LowPasses.Run(Module);
+        Module.AfterOptimize?.Invoke(Module.Functions);
+        RcStats?.Instrument(Module.Functions);
+        PhaseLog.Mark($"r{_round} low passes");
+        // (IL2NATIVE_DUMP_LOW=name: the low stage of the functions whose name contains it, as the back end gets it)
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_DUMP_LOW") is { Length: > 0 } dl)
+            foreach (var f in Module.Functions.Where(f => f.Name.Contains(dl))) Console.Error.WriteLine(LowText.Print(f));
+        if (Module.ValidateAlways) Module.Verify("before the back end");
         if (Module.ValidationProblems.Count > 0) throw new InvalidOperationException("invalid module:\n" + string.Join("\n", Module.ValidationProblems.Take(10)));
-        return WithDebugSections(enc); // il-runtime: the frames and lines sections (DebugInfo.cs)
+        var output = BackEnd.Compile(Module, new BackEndOptions { Optimize = optimize });
+        PhaseLog.Mark($"r{_round} back end");
+        if (output.Problems.Count > 0) throw new InvalidOperationException("invalid module:\n" + string.Join("\n", output.Problems.Take(10)));
+        SourceMap = output.SourceMap;
+        return output.Bytes;
     }
+
+    /// <summary>The target's back end (SPEC 2): the only way from the IR's low stage to an output. Set by the driver.</summary>
+    public IBackEnd BackEnd { get; init; } = null!;
+
+    /// <summary>The output's source map (SPEC 4.2): Source Map v3, as the back end writes it. Set by the compile; null before it.</summary>
+    public string? SourceMap { get; private set; }
 
     static LowSig Sig(MethodDesc m)
     {
@@ -559,7 +559,7 @@ public sealed partial class IlCompiler
             var inner = FunctionFor(m);
             _countWrapping = false;
             _countInner[m] = inner;
-            var w = Module.AddFunction("counted " + m, inner.Type);
+            var w = Module.AddFunction("counted " + m, inner.Sig);
             _functions[m] = w;
             _counted ??= NamedStatic("il2native.live", 4, 4);
             var e = new LowBuilder(w);
@@ -578,7 +578,7 @@ public sealed partial class IlCompiler
                 if (ThreadBuild) { e.Get(tid); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Load(LOp.I32AtomicRmwAdd); e.Drop(); }
                 else { e.Get(tid); e.Get(tid); e.Load(LOp.I32Load); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Op(LOp.I32Add); e.Store(LOp.I32Store); }
             }
-            for (int i = 0; i < inner.Type.Params.Length; i++) e.Get(i);
+            for (int i = 0; i < inner.Sig.Params.Length; i++) e.Get(i);
             e.Call(inner);
             if (m.GetName() == "AllocObject") { int res = e.AddLocal(VK.I32); e.Tee(res); e.Set(res); WatchEvent(e, 3, res); e.Get(res); }
             if (ThreadBuild) { e.I32Addr(_counted); e.I32(m.GetName() == "AllocObject" ? 1 : -1); e.Load(LOp.I32AtomicRmwAdd); e.Drop(); }
@@ -788,7 +788,7 @@ public sealed partial class IlCompiler
         {
             if (isVariant) throw new Il2Native.IL.Memory.PlanVerifyException($"{m} is an ILLink substitution: it has no variant {variant.Suffix}");
             var se = new LowBuilder(f);
-            if (stub.HasValue) { if (f.Type.Results[0] == VK.I64) se.I64(stub.Value); else se.I32((int)stub.Value); }
+            if (stub.HasValue) { if (f.Sig.Results[0] == VK.I64) se.I64(stub.Value); else se.I32((int)stub.Value); }
             return;
         }
         try
@@ -807,7 +807,7 @@ public sealed partial class IlCompiler
         {
             if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
             Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
-            f.Body.Clear(); f.Locals.Clear(); new LowBuilder(f).Op(LOp.Unreachable);
+            f.ResetBody(); new LowBuilder(f).Unreachable();
         }
     }
 
@@ -1481,7 +1481,7 @@ public sealed partial class IlCompiler
             {
                 int f = e.AddLocal(VK.I32);
                 e.Set(f); e.Get(f); e.I32(-2); e.Store(ThreadBuild ? LOp.I32AtomicStore : LOp.I32Store);
-                if (ThreadBuild) { e.Get(f); e.I32(-1); e.Load(LOp.MemoryAtomicNotify); e.Drop(); }
+                if (ThreadBuild) { e.Get(f); e.I32(-1); e.Load(LOp.AtomicNotify); e.Drop(); }
                 break;
             }
             case "DynTypes.ProgramStatics": e.Call(ProgramStaticsFn); break;
@@ -1708,7 +1708,7 @@ public sealed partial class IlCompiler
                     cases.Add((ids, () =>
                     {
                         // (a struct's method on its box: this is the value, after the header)
-                        for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && box) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
+                        for (int i = 0; i < f.Sig.Params.Length; i++) { e.Get(i); if (i == 0 && box) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
                         e.Call(fn);
                         e.Return();
                     }));
@@ -1718,7 +1718,7 @@ public sealed partial class IlCompiler
                 cases.Add((g.Select(p => Final(p.type)).ToList(), () =>
                 {
                     // (a struct's method on its box: this is the value, after the header)
-                    for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
+                    for (int i = 0; i < f.Sig.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
                     e.Call(FunctionFor(impl));
                     e.Return();
                 }));
@@ -1729,7 +1729,7 @@ public sealed partial class IlCompiler
                 bool valueThis = tmpl.IsValueType;
                 cases.Add(([Final(tmpl)], () =>
                 {
-                    for (int i = 0; i < f.Type.Params.Length; i++) { e.Get(i); if (i == 0 && valueThis) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
+                    for (int i = 0; i < f.Sig.Params.Length; i++) { e.Get(i); if (i == 0 && valueThis) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
                     e.Call(fn);
                     e.Return();
                 }));
@@ -1742,7 +1742,7 @@ public sealed partial class IlCompiler
                 EmitIdTest(e, tid, [Final(tmpl)]);
                 e.If();
                 EmitMethodContext(e, margs!);
-                for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i);
+                for (int i = 0; i < f.Sig.Params.Length; i++) e.Get(i);
                 e.Call(FunctionFor(gimpl));
                 e.Return();
                 e.End();
@@ -1764,9 +1764,9 @@ public sealed partial class IlCompiler
         {
             var e = new LowBuilder(f);
             bool reachable = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Any(x => !tested.Contains(x) && Implementation(x, slot) != null);
-            if (reachable) { for (int i = 0; i < f.Type.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
+            if (reachable) { for (int i = 0; i < f.Sig.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
             else { e.Get(0); e.Call(Rt.NonNull); e.Drop(); e.Unreachable(); }
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Type.Params)}] results [{string.Join(",", f.Type.Results)}] body {f.Body.Count} reachable {reachable}");
+            if (Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Sig.Params)}] results [{string.Join(",", f.Sig.Results)}] body {f.Body?.ValueCount} reachable {reachable}");
         }
         // overridden slots: the constructed types that implement one of the slots by another method
         foreach (var (_, (f, slots)) in _overridden)
@@ -2037,7 +2037,7 @@ public sealed partial class IlCompiler
         byte[] raw = [.. data];
         byte[]? packed = !s_noDataPacking && raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
         if (packed != null && packed.Length + 256 >= raw.Length) packed = null;
-        var seg = new DataSegment();
+        var seg = new LowData();
         seg.Bytes.AddRange(packed ?? raw);
         Module.Data.Add(seg);
         // init: the data in place
@@ -2169,7 +2169,7 @@ public sealed partial class IlCompiler
             return Cached($"rt.{op}{(ovf ? ".ovf" : "")}{(un ? ".un" : "")} {(i64 ? "i64" : "i32")}", FT([t, t], [t]), e =>
             {
                 void Const(long v) { if (i64) e.I64(v); else e.I32((int)v); }
-                WOp O(WOp a32, WOp a64) => i64 ? a64 : a32;
+                LOp O(LOp a32, LOp a64) => i64 ? a64 : a32;
                 if (op is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn)
                 {
                     e.Get(1); e.Op(O(LOp.I32Eqz, LOp.I64Eqz)); e.If(); e.Call(Throw("DivideByZero")); e.End();

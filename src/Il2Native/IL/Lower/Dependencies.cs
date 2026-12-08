@@ -220,7 +220,7 @@ public sealed partial class IlCompiler
             e.I32Addr(StringLiteral("dataflow: method with no receiver entered: " + m));
             e.Call(FunctionFor(ff));
         }
-        e.Op(Il2Native.LOp.Unreachable);
+        e.Unreachable();
         return f;
     }
 
@@ -369,7 +369,7 @@ public sealed partial class IlCompiler
     {
         var sw = Stopwatch.StartNew();
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;

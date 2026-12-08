@@ -663,9 +663,8 @@ public sealed partial class IlCompiler
         if (_canonArrayType == null || !_typeIds.ContainsKey(_canonArrayType) || _arrayStore == null) return;
         var m = CoreMethod("Il2Native.Runtime", "Rt", "StoreCheck");
         if (!_functions.TryGetValue(m, out var f)) return;
-        var inner = Module.AddFunction("rt.store_check_canon", f.Type);
-        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
-        f.Body.Clear(); f.Locals.Clear();
+        var inner = Module.AddFunction("rt.store_check_canon", f.Sig);
+        f.MoveBodyTo(inner);
         var e = new LowBuilder(f);
         e.Get(1); e.If();
         e.Get(0); e.Load(LOp.I32Load, 4); e.I32(final(_canonArrayType)); e.Op(LOp.I32Eq); e.If();

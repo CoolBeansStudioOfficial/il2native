@@ -23,7 +23,7 @@ public sealed partial class IlCompiler
     /// <summary>The function exported as name, wrapped: an exception that escapes it is reported, the result is 0.</summary>
     void ExportWrapped(string name, LowFunction inner)
     {
-        var t = inner.Type;
+        var t = inner.Sig;
         var f = Module.AddFunction("export " + name, t);
         f.Exports.Add(name);
         var e = new LowBuilder(f);
@@ -45,7 +45,7 @@ public sealed partial class IlCompiler
             switch (r)
             {
                 case VK.I64: e.I64(0); break;
-                case VK.F32: e.F32(BitConverter.Int32BitsToSingle(0)); break;
+                case VK.F32: e.F32(0); break;
                 case VK.F64: e.F64(0); break;
                 default: e.I32(0); break;
             }
