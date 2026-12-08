@@ -22,6 +22,9 @@ public sealed partial class Importer
     public static bool NoTypedHoles = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPED_HOLES") == "1";
     /// <summary>IL2NATIVE_NO_JMP=1: IL jmp is refused, as before it was imported as a call and a return.</summary>
     internal static readonly bool NoJmp = Environment.GetEnvironmentVariable("IL2NATIVE_NO_JMP") == "1";
+    /// <summary>IL2NATIVE_JMP_BREAK=1 (SPEC 7 twin, the rule broken): a jmp passes the arguments the method was called with,
+    /// not their values as the method left them (fil01 fails).</summary>
+    internal static readonly bool JmpBreak = Environment.GetEnvironmentVariable("IL2NATIVE_JMP_BREAK") == "1";
     /// <summary>IL2NATIVE_DATAFLOW_CHECK=1 (or log): a no-way branch reports itself before it traps (NoWay).</summary>
     static readonly bool s_noWayReport = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_CHECK") is "1" or "log";
     /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
@@ -713,6 +716,12 @@ public sealed partial class Importer
 
     /// <summary>IL2NATIVE_NO_STACK_WIDENING=1: stack slots of different kinds at a join are refused, as before.</summary>
     static readonly bool s_noStackWidening = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STACK_WIDENING") == "1";
+    /// <summary>IL2NATIVE_STACK_WIDENING_BREAK=1 (SPEC 7 twin, the rule broken): a float32 slot that meets a float64 one is
+    /// widened through an int32, losing its fraction (fil03 fails).</summary>
+    static readonly bool s_stackWideningBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STACK_WIDENING_BREAK") == "1";
+    /// <summary>IL2NATIVE_LENIENT_IL_BREAK=1 (SPEC 7 twin, the rule broken): an int32 or native int operand of an int64
+    /// operation is extended the other way, signed for unsigned and unsigned for signed (fil05 fails).</summary>
+    static readonly bool s_lenientIlBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LENIENT_IL_BREAK") == "1";
 
     /// <summary>The kind two stack slots merge to at a join (ECMA-335 III.1.8.1.3, and as CoreCLR's importer merges them:
     /// int32 with native int is native int; F is one stack type, float32 with float64 is float64), or none.</summary>
@@ -731,6 +740,13 @@ public sealed partial class Importer
     Node Widened(Block b, Node v, VK to, bool beforeLast)
     {
         var (st, t) = WideOf(to, _ctx);
+        if (s_stackWideningBreak && to == VK.F64 && v.Kind == VK.F32)
+        {
+            var w = NewNode(Opc.Conv, VK.I32, b, v);
+            w.Sub = (byte)VK.I32; w.SType = StackType.Int32; w.Type = _ctx.GetWellKnownType(WellKnownType.Int32); w.ILOffset = v.ILOffset;
+            if (beforeLast && b.Code.Count > 0) b.Code.Insert(b.Code.Count - 1, w); else b.Code.Add(w);
+            v = w;
+        }
         var n = NewNode(Opc.Conv, to, b, v);
         n.Sub = (byte)to; n.SType = st; n.Type = t; n.ILOffset = v.ILOffset;
         if (beforeLast && b.Code.Count > 0) b.Code.Insert(b.Code.Count - 1, n); else b.Code.Add(n);
@@ -1091,7 +1107,7 @@ public sealed partial class Importer
                     var jm = (MethodDesc)I._il.GetObject(jtok);
                     if (S.Count != 0) throw Invalid("jmp with values on the stack");
                     if (jm.Signature.Length != I._method.Signature.Length || jm.Signature.IsStatic != I._method.Signature.IsStatic) throw Invalid("jmp to a method of another signature");
-                    for (int i = 0; i < I._nArgs; i++) Push(LoadVar(i));
+                    for (int i = 0; i < I._nArgs; i++) Push(Importer.JmpBreak && I._argTypes[i].IsPrimitive ? I._body.Args[i] : LoadVar(i));
                     _rdPending = I.RdIndexOf(jtok);
                     Call(I.CanonicalCallee(jm), false);
                     var jrt = I._method.Signature.ReturnType;
@@ -1483,8 +1499,8 @@ public sealed partial class Importer
         /// int64 (the int64 narrowed to the target's native int).</summary>
         (Node, Node) LenientOperands(Node a, Node b, bool un)
         {
-            if (a.SType == StackType.Int64 && b.SType is StackType.Int32 or StackType.NativeInt) b = Conv(b, VK.I64, 0, false, un, false);
-            else if (b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.NativeInt) a = Conv(a, VK.I64, 0, false, un, false);
+            if (a.SType == StackType.Int64 && b.SType is StackType.Int32 or StackType.NativeInt) b = Conv(b, VK.I64, 0, false, un != s_lenientIlBreak, false);
+            else if (b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.NativeInt) a = Conv(a, VK.I64, 0, false, un != s_lenientIlBreak, false);
             else if (a.SType == StackType.ByRef && b.SType == StackType.Int64) b = Conv(b, VK.Ptr, 0, false, false, false);
             else if (b.SType == StackType.ByRef && a.SType == StackType.Int64) a = Conv(a, VK.Ptr, 0, false, false, false);
             return (a, b);

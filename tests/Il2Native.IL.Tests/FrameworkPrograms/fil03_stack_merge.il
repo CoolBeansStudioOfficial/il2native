@@ -1,6 +1,7 @@
 // Stack slots of different kinds at a join (ECMA-335 III.1.8.1.3): int32 with native int merges to native int, float32
 // with float64 to float64, whichever way comes first (dotnet/runtime src/tests JIT/Methodical, JIT/Regression;
 // IL2NATIVE_NO_STACK_WIDENING refuses them)
+// IL2NATIVE_STACK_WIDENING_BREAK=1 (a float32 widened through an int32) loses the fractions.
 .assembly extern System.Runtime { }
 .assembly extern System.Console { }
 .assembly fil03_stack_merge { }

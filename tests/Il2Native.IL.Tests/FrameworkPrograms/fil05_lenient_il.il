@@ -2,6 +2,7 @@
 // (JIT/Directed/PREFIX, JIT/jit64/opt/lim, JIT/Methodical/casts/SEH, JIT/Regression/JitBlue/DevDiv_*):
 // an object compared with a native int or an int32, an int32 as an address, int64 with int32 or native int operands,
 // a byref plus an int64, implicit int64/int32 stores, a 64-bit shift amount (IL2NATIVE_NO_LENIENT_IL refuses them)
+// IL2NATIVE_LENIENT_IL_BREAK=1 (int32 operands of int64 operations extended the other way) prints other values.
 .assembly extern System.Runtime { }
 .assembly extern System.Console { }
 .assembly fil05_lenient_il { }

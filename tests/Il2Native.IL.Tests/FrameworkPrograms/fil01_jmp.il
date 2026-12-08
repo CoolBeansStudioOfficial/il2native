@@ -1,5 +1,6 @@
 // IL jmp (ECMA-335 III.3.37): control goes to another method of the same signature with this method's arguments,
 // and its value is this method's (dotnet/runtime src/tests JIT/Directed/perffix, callconv; IL2NATIVE_NO_JMP refuses it)
+// IL2NATIVE_JMP_BREAK=1 (the arguments as the method was called, not as a starg left them) gives SumVia the wrong sum.
 .assembly extern System.Runtime { }
 .assembly extern System.Console { }
 .assembly fil01_jmp { }

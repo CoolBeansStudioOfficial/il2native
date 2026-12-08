@@ -33,7 +33,8 @@ const claims = [];
 for (const [dir, suite] of Object.entries(suites)) {
   const d = join(testsDir, dir);
   if (!existsSync(d)) continue;
-  for (const f of readdirSync(d).filter((x) => x.endsWith('.cs')).sort()) {
+  // (C# programs, and the IL ones assembled with ilasm)
+  for (const f of readdirSync(d).filter((x) => x.endsWith('.cs') || x.endsWith('.il')).sort()) {
     const name = f.slice(0, -3);
     const text = readFileSync(join(d, f), 'utf8');
     const seen = new Set();
