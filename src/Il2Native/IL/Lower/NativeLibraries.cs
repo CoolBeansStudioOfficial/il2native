@@ -489,7 +489,12 @@ public sealed partial class IlCompiler
         uint U() { uint r = 0; int s = 0; while (true) { byte x = b[pos++]; r |= (uint)(x & 0x7F) << s; if ((x & 0x80) == 0) return r; s += 7; } }
         string Name() { int n = (int)U(); var s = Encoding.UTF8.GetString(b, pos, n); pos += n; return s; }
         void Limits() { byte flag = b[pos++]; U(); if ((flag & 1) != 0) U(); }
-        VK Val() => (VK)b[pos++];
+        // (a value type's byte in the module to the IR's kind: i32 0x7F, i64 0x7E, f32 0x7D, f64 0x7C, v128 0x7B, exnref 0x69)
+        VK Val() => b[pos++] switch
+        {
+            0x7F => VK.I32, 0x7E => VK.I64, 0x7D => VK.F32, 0x7C => VK.F64, 0x7B => VK.V128, 0x69 => VK.Exn,
+            var x => throw new InvalidDataException($"{path}: a value type 0x{x:x2} the compiler does not read"),
+        };
         while (pos < b.Length)
         {
             byte id = b[pos++];
