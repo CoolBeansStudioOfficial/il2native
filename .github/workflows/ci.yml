@@ -1,6 +1,7 @@
 # On every push to main, on pull requests and on a dispatch: the retired-compiler check, then the IL tests split over
 # runners (IL2NATIVE_SHARD=i/n by a hash of each program's name) in the shipped and the checked build (freed memory poisoned,
-# counts verified), the cycles and threads suites, and the NuGet package end to end.
+# counts verified), the cycles and threads suites, determinism and the NuGet package end to end. The cache job (every
+# program in the five cache and parallel modes, 30-55 minutes a shard) runs nightly and on a dispatch only.
 # GitHub runs about 20 jobs at once for the whole account (Free plan), so a push to an agent's work/** branch runs
 # nothing: agents run the suites in their own cloud containers and dispatch this workflow once, when a branch is ready
 # to merge (gh workflow run ci.yml --ref work/<task>). A push that changes only documentation runs nothing.
@@ -13,6 +14,8 @@ on:
     paths-ignore: ['docs/**', '**/*.md']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * *'   # nightly, 07:00 UTC: everything, the cache job included
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -66,6 +69,7 @@ jobs:
   # the cache-off module (tests/Il2Native.IL.Tests/CacheMode.cs). Shard 0 also runs the `parallel` group (tests 540-549).
   cache:
     needs: retired
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:

@@ -2,6 +2,17 @@
 // whole into the array's bytes, and chars that need more bytes than there are throw the encoder's ArgumentException, leaving the
 // structure zero; a lone surrogate is U+FFFD's bytes; an embedded zero is a byte. Reading decodes the bytes whole: a surrogate
 // pair from four bytes, a sequence cut at the end or broken is U+FFFD, and the rest of the array is zero.
+// oracle: unix
+// unix-out: wrote 61 62 63 64 07 00 00 00 \n
+// unix-out: The output byte buffer is too small to contain the encoded data, encoding codepage '65001' and fallback 'System.Text.EncoderReplacementFallback'. (Parameter 'bytes') | 00 00 00 00 00 00 00 00 \n
+// unix-out: Type could not be marshaled because the length of an embedded array instance does not match the declared length in the layout. | 00 00 00 00 00 00 00 00 \n
+// unix-out: Type could not be marshaled because the length of an embedded array instance does not match the declared length in the layout. | 00 00 00 00 00 00 00 00 \n
+// unix-out: wrote 61 00 62 63 07 00 00 00 \n
+// unix-out: The output byte buffer is too small to contain the encoded data, encoding codepage '65001' and fallback 'System.Text.EncoderReplacementFallback'. (Parameter 'bytes') | 00 00 00 00 00 00 00 00 \n
+// unix-out: The output byte buffer is too small to contain the encoded data, encoding codepage '65001' and fallback 'System.Text.EncoderReplacementFallback'. (Parameter 'bytes') | 00 00 00 00 00 00 00 00 \n
+// unix-out: The output byte buffer is too small to contain the encoded data, encoding codepage '65001' and fallback 'System.Text.EncoderReplacementFallback'. (Parameter 'bytes') | 00 00 00 00 00 00 00 00 \n
+// unix-out: Type could not be marshaled because the length of an embedded array instance does not match the declared length in the layout. | 00 00 00 00 00 00 00 00 \n
+// unix-out: Unhandled exception. System.ArgumentException: The output byte buffer is too small to contain the encoded data, encoding codepage '65001' and fallback 'System.Text.EncoderReplacementFallback'. (Parameter 'bytes')\n
 using System;
 using System.Runtime.InteropServices;
 
