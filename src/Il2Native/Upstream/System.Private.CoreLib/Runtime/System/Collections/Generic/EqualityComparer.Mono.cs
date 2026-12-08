@@ -8,23 +8,9 @@ namespace System.Collections.Generic
 {
     public partial class EqualityComparer<T>
     {
-        private static volatile EqualityComparer<T>? defaultComparer;
-
-        public static EqualityComparer<T> Default
-        {
-            [MethodImplAttribute(MethodImplOptions.AggressiveInlining)]
-            get
-            {
-                EqualityComparer<T>? comparer = defaultComparer;
-                if (comparer == null)
-                {
-                    // Do not use static constructor. Generic static constructors are problematic for Mono AOT.
-                    Interlocked.CompareExchange(ref defaultComparer, CreateComparer(), null);
-                    comparer = defaultComparer;
-                }
-                return comparer;
-            }
-        }
+        // il2native: set by the static constructor, which the compiler runs at compile time where it can (Preinit), so
+        // the comparer is data of one exact type and its calls go straight to that type's methods (CoreCLR's intrinsic)
+        public static EqualityComparer<T> Default { get; } = CreateComparer();
 
         // il2native: the comparer type is chosen when T is known (each instantiation is compiled on its own)
         private static EqualityComparer<T> CreateComparer()

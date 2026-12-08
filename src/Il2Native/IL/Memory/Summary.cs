@@ -68,6 +68,11 @@ public interface IReachHost
     /// <summary>This round's module is the one encoded (IlCompiler.FinalRound, PlanContext.FinalRound): the passes that only
     /// shape the encoded module run in it alone.</summary>
     bool FinalRound => true;
+    /// <summary>The exact types the compile-time run of static constructors (Lower/Preinit) left in a memory key: a static's
+    /// value, the stores into an instance field or the elements of the objects that run made. Empty: none; null: not
+    /// known (an object the type sets cannot name). The type sets start the key from them (ProgramSolution.InitOf): those
+    /// objects are data, which no store in the IR shows.</summary>
+    IReadOnlyCollection<TypeDesc>? PreinitHolds(MemKey k) => System.Array.Empty<TypeDesc>();
 }
 
 /// <summary>A method's local transfer summary (the local part; section 3.2's transfer functions): built
@@ -437,7 +442,7 @@ public sealed class MethodSummary
                         MayThrow = true;
                         break;
                     case Opc.StInd: case Opc.InitObj:
-                        AddressStore(body, n.A[0], n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type);
+                        AddressStore(body, n.A[0], StoredType(n));
                         break;
                     case Opc.CpBlk: case Opc.InitBlk:
                         if (n.A.Length > 0 && RawTargetOf(n.A[0]) is { Proven: true } bk) { if (bk.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bk.Element!)); break; }
@@ -617,6 +622,14 @@ public sealed class MethodSummary
         }
         WildStores = true;
     }
+
+    /// <summary>IL2NATIVE_NO_STIND_TYPE=1: a StInd's stored type is its value's type only (null for a computed number, so a
+    /// raw store of it is a store through an unknown address), as before.</summary>
+    internal static readonly bool s_noStindType = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STIND_TYPE") == "1";
+
+    /// <summary>The type a StInd or InitObj stores: its own (stind.i2 stores an Int16, whatever number the value is), else its value's.</summary>
+    internal static TypeDesc? StoredType(Node n) =>
+        n.X as TypeDesc ?? (!s_noStindType && n.Op == Opc.StInd && n.Type is { IsPrimitive: true } pt ? pt : null) ?? (n.A.Length > 1 ? n.A[1].Type : null);
 
     internal static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
     {

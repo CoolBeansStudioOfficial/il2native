@@ -36,6 +36,14 @@ internal sealed class PreinitManager
     static readonly bool s_noRuntimePreinit = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RUNTIME_PREINIT") == "1";
     public readonly Substitutions Substitutions;
     readonly Dictionary<TypeDesc, TypeResult> _results = new();
+    /// <summary>The types whose static constructor ran at compile time so far, with the statics it left.</summary>
+    internal IEnumerable<(TypeDesc Type, Dictionary<FieldDesc, object?> Statics)> OkResults()
+    {
+        var ok = new List<(TypeDesc, Dictionary<FieldDesc, object?>)>();
+        lock (_results) foreach (var r in _results) if (r.Value.Ok && r.Value.Statics != null) ok.Add((r.Key, r.Value.Statics));
+        return ok;
+    }
+    internal int ResultCount { get { lock (_results) return _results.Count; } }
     internal (int All, int Ok) ResultCounts => (_results.Count, _results.Values.Count(r => r.Ok));
     readonly Dictionary<string, PStr> _literals = new();
     readonly TypeDesc _stringType;

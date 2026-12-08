@@ -217,9 +217,9 @@ public sealed partial class IlCompiler
         return false;
     }
 
-    /// <summary>IL2NATIVE_NO_FEATURE_PREDICTION=1: a feature reached through a library is found by the reach, which then starts
-    /// again (the same module, later).</summary>
-    static readonly bool s_noFeaturePrediction = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FEATURE_PREDICTION") == "1";
+    /// <summary>Off unless IL2NATIVE_FEATURE_PREDICTION=1: since the reach stopped reaching the self-compile's first-chance path
+    /// (9bfdcf3) the guess only cost it a whole reach; kept for programs that reach a feature late through a library.</summary>
+    static readonly bool s_noFeaturePrediction = Environment.GetEnvironmentVariable("IL2NATIVE_FEATURE_PREDICTION") != "1";
 
     /// <summary>Whether an assembly of the program's reference closure (the loaded modules and every assembly they refer to,
     /// transitively, read from its file without loading it into the context), not the core library, refers to one of these.</summary>

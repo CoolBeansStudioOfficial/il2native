@@ -27,6 +27,18 @@ internal sealed class Interp
     readonly Dictionary<FieldDesc, object?> _statics;
     int _count, _depth;
     const int MaxInstructions = 200_000, MaxDepth = 64, MaxArray = 1 << 14;
+    /// <summary>IL2NATIVE_NO_PREINIT_GENERICS=1: the Generics intrinsics stop the interpreter, as before (a static
+    /// constructor that asks them, EqualityComparer&lt;T&gt;'s, stays lazy).</summary>
+    static readonly bool s_noGenerics = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_GENERICS") == "1";
+
+    /// <summary>The generic definition in CoreLib a Generics intrinsic's literal names ("System.Collections.Generic.X`1"),
+    /// or null (Runtime2.GenericDefinition's lookup).</summary>
+    MetadataType? GenericDefinitionNamed(string name)
+    {
+        int dot = name.LastIndexOf('.');
+        if (dot <= 0) return null;
+        return _type.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) as MetadataType;
+    }
 
     public Interp(PreinitManager mgr, MetadataType type, Dictionary<FieldDesc, object?> statics) { _mgr = mgr; _type = type; _statics = statics; }
 
@@ -170,6 +182,36 @@ internal sealed class Interp
         var ns = ot.GetNamespace();
         var tn = ot.GetName();
         var name = m.GetName();
+        // (Generics.IsNullable/IsEnum/Implements/New/NewOfNullableArg over a known T: decided by the instantiation, as
+        // lowering decides them (IlCompiler.cs), so EqualityComparer<T>.Default's constructor runs at compile time)
+        if (ns == "Il2Native.Runtime" && tn == "Generics" && !s_noGenerics && m.HasInstantiation && !m.Instantiation[0].IsCanonicalSubtype(CanonicalFormKind.Any))
+        {
+            var t0 = m.Instantiation[0];
+            switch (name)
+            {
+                case "IsNullable" when a.Length == 0: result = t0.IsNullable ? 1 : 0; return true;
+                case "IsEnum" when a.Length == 0: result = t0.IsEnum ? 1 : 0; return true;
+                case "Implements" when a.Length == 1 && a[0] is PStr gs && GenericDefinitionNamed(gs.S) is { } gi:
+                    result = t0.CanCastTo(gi.MakeInstantiatedType(t0)) ? 1 : 0;
+                    return true;
+                case "New" or "NewOfNullableArg" when a.Length == 1 && a[0] is PStr ns0 && GenericDefinitionNamed(ns0.S) is { } gd:
+                {
+                    var targs = new TypeDesc[m.Instantiation.Length]; for (var ti = 0; ti < targs.Length; ti++) targs[ti] = m.Instantiation[ti];
+                    if (name == "NewOfNullableArg") { if (!targs[0].IsNullable) throw Fail("NewOfNullableArg of " + targs[0]); targs = [targs[0].Instantiation[0]]; }
+                    if (targs.Length != gd.Instantiation.Length) throw Fail("Generics.New arity");
+                    var made = (DefType)gd.MakeInstantiatedType(targs);
+                    if (made.GetDefaultConstructor() is not { } ctor) throw Fail("no default constructor: " + made);
+                    if (made is not MetadataType { IsAbstract: false } || made.IsValueType) throw Fail("Generics.New of " + made);
+                    EnsureInitForCall(made);
+                    if (!_mgr.CanAllocate(made, out var why)) throw Fail(why);
+                    var o = NewObject(made);
+                    Invoke(ctor, [o]);
+                    result = o;
+                    return true;
+                }
+            }
+            return false;
+        }
         if (ns == "System" && tn == "String" && m.OwningType.IsString)
         {
             switch (name)

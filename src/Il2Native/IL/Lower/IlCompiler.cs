@@ -1393,7 +1393,7 @@ public sealed partial class IlCompiler
                 break;
             // (no groups yet: a store through an address is a plain one)
             case "Rt.LinkAt": e.Drop(); break;
-            case "Rt.UnlinkAt": e.Drop(); e.Call(Rt.Release); break;
+            case "Rt.UnlinkAt": case "Rt.UnlinkKept": e.Drop(); e.Call(Rt.Release); break;
             case "Rt.ArenaIsSlot": e.Drop(); e.Drop(); e.I32(0); break;
             // (no type is cycle-capable yet: no object is ever a group's member, and these are never reached at run time)
             case "Rt.ArenaClearObject": case "Rt.ArenaFinalizeObject": case "Rt.ArenaFreeObject": case "Rt.ArenaVisitObject": e.Drop(); break;
