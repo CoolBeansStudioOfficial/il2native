@@ -119,6 +119,9 @@ public sealed partial class IlCompiler
         // (the back end's frame promotion follows it: Wasm/FrameSlots.cs; FunctionLowering records each frame's places)
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
+        // (SPEC 8: every float stored to memory that is a NaN is stored with .NET's NaN, Wasm/FloatStores.cs; --no-determinism,
+        // IL2NATIVE_NO_DETERMINISM=1, leaves the bits the arithmetic chose, and IL2NATIVE_NO_CANON=1 measures what the stores cost)
+        if (Il2Native.IL.Ir.Constants.Switch("NoDeterminism") != 1) Module.Canon = d => d ? Rt.CanonStoreF64 : Rt.CanonStoreF32;
         Facts.Resolve = Implementation;
         // (the manager is the compilation's, not the round's: the facts it answers go into RoundFacts, which outlive the round)
         if (!PreinitOff) { var pm = PreMgr; Facts.PreinitStatic = pm.StaticValue; }
@@ -1378,7 +1381,7 @@ public sealed partial class IlCompiler
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.PartListInfo": if (Parts) e.Call(PartListInfoFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
-            case "Rt.ArrayMoveMode": e.I32(0); break;
+            case "Rt.ArrayMoveMode": e.I32(Ir.Constants.ArrayMoveMode); break;
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             // (the delegate thunks: DelegateThunks.cs, the dispatch written once the types are final)
             case "Rt.ObjectArrayDelegate": _objectArrayUsed = true; e.Call(ObjectArrayDelegateFn); break;
@@ -2401,6 +2404,21 @@ public sealed partial class IlCompiler
         {
             e.Get(0); e.Get(0); e.Op(WOp.F64Ne);
             e.If(ValType.F64); e.I64(0x7FF8000000000000L); e.Op(WOp.F64ReinterpretI64); e.Else(); e.Get(0); e.End();
+        });
+
+        /// <summary>(f64) -> the same, a NaN made .NET's (x64's default NaN, double.NaN's bits): what a float store stores
+        /// (Wasm/FloatStores.cs, SPEC 8).</summary>
+        public WasmFunction CanonStoreF64 => Cached("rt.canon_store_f64", FT([ValType.F64], [ValType.F64]), e =>
+        {
+            e.Get(0); e.Get(0); e.Op(WOp.F64Ne);
+            e.If(ValType.F64); e.I64(unchecked((long)0xFFF8000000000000UL)); e.Op(WOp.F64ReinterpretI64); e.Else(); e.Get(0); e.End();
+        });
+
+        /// <summary>(f32) -> the same, a NaN made .NET's (float.NaN's bits), as CanonStoreF64.</summary>
+        public WasmFunction CanonStoreF32 => Cached("rt.canon_store_f32", FT([ValType.F32], [ValType.F32]), e =>
+        {
+            e.Get(0); e.Get(0); e.Op(WOp.F32Ne);
+            e.If(ValType.F32); e.I32(unchecked((int)0xFFC00000)); e.Op(WOp.F32ReinterpretI32); e.Else(); e.Get(0); e.End();
         });
 
         WasmFunction? _retainContents;

@@ -354,6 +354,8 @@ sealed partial class FunctionLowering
         public (int local, Label top, Dictionary<SNode, int> index)? Dispatch;
     }
 
+    bool? _loopSafePoints;
+
     void EmitLevel(Level lv, (int, Label, List<Block>)? exit)
     {
         var ctx = new Ctx { Level = lv, Exit = exit };
@@ -368,6 +370,7 @@ sealed partial class FunctionLowering
         {
             var l = E.Loop();
             ctx.Loops[x] = l;
+            if (_loopSafePoints ??= C.LoopSafePoints(_body.Method)) C.EmitLoopSafePoint(E); // (SPEC 12.2: StateExports.cs)
             NodeWithin(x, merges, 0, ctx);
             ctx.Loops.Remove(x);
             E.End();
@@ -409,6 +412,7 @@ sealed partial class FunctionLowering
         for (int i = 0; i < lv.Nodes.Count; i++) index[lv.Nodes[i]] = i;
         E.I32(0); E.Set(lbl);
         var top = E.Loop();
+        if (_loopSafePoints ??= C.LoopSafePoints(_body.Method)) C.EmitLoopSafePoint(E); // (SPEC 12.2: StateExports.cs)
         ctx.Dispatch = (lbl, top, index);
         var blocks = new Label[lv.Nodes.Count];
         for (int i = lv.Nodes.Count - 1; i >= 0; i--) blocks[i] = E.Block();

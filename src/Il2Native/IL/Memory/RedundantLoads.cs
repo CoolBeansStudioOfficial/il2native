@@ -24,12 +24,15 @@ namespace Il2Native.IL.Memory;
 /// fields of a class with explicit layout (fields that overlap) are left;
 /// a program that can start a thread is left alone. A release the plan puts between two loads may run a finalizer that writes the
 /// field: not a write here, as .NET's JIT does not take it for one (a finalizer runs when it likes). Returns the number of loads
-/// taken out; the plan of the body is then stale. IL2NATIVE_NO_REDUNDANT_LOADS=1: none.
+/// taken out; the plan of the body is then stale. IL2NATIVE_NO_REDUNDANT_LOADS=1: none. IL2NATIVE_REDUNDANT_LOADS_BREAK=1 (the
+/// rule's break twin, SPEC 7): a call is taken to write nothing, so a load after a call that changes the field is the stale
+/// value from before it (f927).
 /// </summary>
 public static class RedundantLoads
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REDUNDANT_LOADS") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_REDUNDANT_LOADS_TRACE") == "1";
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_REDUNDANT_LOADS_BREAK") == "1";
     /// <summary>IL2NATIVE_REDUNDANT_LOADS_ADDRESSED=1 (a diagnostic): no load of a field whose address the body takes is merged.</summary>
     static readonly bool s_skipAddressed = Environment.GetEnvironmentVariable("IL2NATIVE_REDUNDANT_LOADS_ADDRESSED") == "1";
     public static int Total; static int s_taken;
@@ -115,6 +118,8 @@ public static class RedundantLoads
                     case Opc.StSFld when n.X is FieldDesc ss: Kill(MemKey.Static(ss)); break;
                     case Opc.StElem:
                         Kill(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A.Length > 2 && n.A[2].Type is { } et ? et : ctx.Method.Context.GetWellKnownType(WellKnownType.Object)));
+                        break;
+                    case Opc.Call when s_break && n.X is MethodDesc { IsIntrinsic: false } bk && !IntrinsicSignatures.Known(bk):
                         break;
                     case Opc.Call or Opc.NewObj or Opc.CallI:
                         if (n.Op == Opc.Call && n.X is MethodDesc bm && !Borrows.NoRawBlock && IntrinsicSignatures.IsRawBlockWrite(bm) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))

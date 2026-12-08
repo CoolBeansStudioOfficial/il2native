@@ -69,11 +69,14 @@ try
         if (c.Wants("linq")) LinqChecks.Run(c);
         if (c.Wants("needs")) NeedsChecks.Run(c);
         if (c.Wants("reflect")) ReflectChecks.Run(c);
+        if (c.Wants("trimming")) TrimWarningChecks.Run(c);
+        if (c.Wants("sections")) ModuleSectionChecks.Run(c);
         if (c.Wants("importcache") && Checks.FirstShard) ImportCacheChecks.Run(c);
         if (c.Wants("cachechecks")) CacheChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
+    if (c.Wants("determinism") && Checks.FirstShard) DeterminismChecks.Run(c);   // (SPEC 8: against the real CoreLib)
     if (c.Wants("plugins") && Checks.FirstShard) { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }
     if (filter == "parallel" && Checks.FirstShard) ParallelChecks.Run(c);   // (only by name: tests 540-549)
     if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name; CI runs it in its own job)

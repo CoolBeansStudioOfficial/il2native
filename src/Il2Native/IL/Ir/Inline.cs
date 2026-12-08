@@ -69,7 +69,7 @@ namespace Il2Native.IL.Ir;
 ///   - IL2NATIVE_INLINE_BUDGET=n: the size budget;
 ///   - IL2NATIVE_INLINE_TRACE=1: each inlined site on stderr ("inline: caller <- callee").
 /// Break twins, for the tests:
-///   - IL2NATIVE_INLINE_TRACE_BREAK=1: inlines visible callees that may throw (a trace loses their frame);
+///   - IL2NATIVE_INLINE_TRACE_BREAK=1: inlines callees that may throw without their frame (a trace loses it);
 ///   - IL2NATIVE_INLINE_NULL_BREAK=1: ignores callvirt's null rule (a call on null runs the callee's first effects).</summary>
 public static class Inline
 {
@@ -616,7 +616,7 @@ public static class Inline
         var rets = new List<(Block, Node?)>();
         // (the callee's frame, inside the call's own; the callee's nodes keep their IL offsets, in the callee)
         // (a callee that cannot throw by itself, whose only fault is a null this of a callvirt: .NET's JIT has inlined it, so a trace names the caller; it gets no frame)
-        var frame = NoScopes || !p.MayThrow ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
+        var frame = NoScopes || s_traceBreak || !p.MayThrow ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
         foreach (var x in cb.Blocks)
         {
             x.Id = body.Blocks.Count; x.ILStart = -1; x.Region = region;

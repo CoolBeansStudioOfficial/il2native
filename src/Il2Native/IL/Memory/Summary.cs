@@ -92,6 +92,8 @@ public sealed class MethodSummary
     /// <summary>The value at every return that can run (null: void or opaque, nothing recorded).</summary>
     public Val? Return;
     public readonly List<FieldDesc> StaticsWritten = [];
+    static readonly bool s_returnValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETURN_VALUES_BREAK") == "1";
+    static readonly bool s_unwrittenStaticsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_UNWRITTEN_STATICS_BREAK") == "1";
     public readonly List<TypeDesc> TypeObjects = [];
     public readonly List<MethodDesc> FunctionPointers = [];
     public readonly List<TypeDesc> ArrayElementTypes = [];
@@ -279,11 +281,13 @@ public sealed class MethodSummary
                         // (a parameter dereferenced on every path to this return is not null here: Reach/NonNullReturns.cs)
                         var rv = s.Operand(n, 0);
                         if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, derefCache)) rv = Val.NonNull;
-                        ret = Val.Meet(ret, rv);
+                        // (IL2NATIVE_RETURN_VALUES_BREAK=1, the rule broken: the first return's value is the method's)
+                        ret = s_returnValuesBreak && ret.State != Val.S.Top ? ret : Val.Meet(ret, rv);
                     }
                         break;
                     case Opc.StSFld: case Opc.LdSFldA:
-                        if (n.X is FieldDesc f) StaticsWritten.Add(f);
+                        // (IL2NATIVE_UNWRITTEN_STATICS_BREAK=1, the rule broken: a static whose address is taken is not counted as written)
+                        if (n.X is FieldDesc f && !(s_unwrittenStaticsBreak && n.Op == Opc.LdSFldA)) StaticsWritten.Add(f);
                         break;
                     case Opc.TypeOf: case Opc.LdToken: case Opc.MkRefAny: // (__reftype gives a TypedReference's type object)
                         if (n.X is TypeDesc tt) TypeObjects.Add(tt);
