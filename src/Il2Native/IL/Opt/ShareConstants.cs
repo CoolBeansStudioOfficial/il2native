@@ -253,9 +253,9 @@ public static class ShareConstants
                     // columns, and a callee whose columns changed order kept the count, so its callers passed their
                     // constants in the wrong places, c712)
                     int before = pl.Columns.Count;
-                    string? beforeKey = s_countOnly ? null : ColumnsKey(pl.Columns);
-                    if (!Slots(pl, plans, loopCalled)) { pl.Dead = true; Died(pl, "slots"); changed = true; continue; }
-                    if (pl.Columns.Count != before || !s_countOnly && ColumnsKey(pl.Columns) != beforeKey) changed = true;
+                    string? beforeKey = s_countOnly ? null : ColumnsKey(pl.Columns, symbols);
+                    if (!Slots(pl, plans, loopCalled, symbols)) { pl.Dead = true; Died(pl, "slots"); changed = true; continue; }
+                    if (pl.Columns.Count != before || !s_countOnly && ColumnsKey(pl.Columns, symbols) != beforeKey) changed = true;
                 }
             }
             bool died = false;
@@ -438,9 +438,8 @@ public static class ShareConstants
         Graph.ReplaceUses(body, repl);
     }
 
-    static string ColumnsKey(List<Val[]> cols, BodyKey.Symbols? symbols = null)
+    static string ColumnsKey(List<Val[]> cols, BodyKey.Symbols symbols)
     {
-        symbols ??= s_columnSymbols;
         var sb = new StringBuilder();
         foreach (var col in cols)
         {
@@ -449,11 +448,10 @@ public static class ShareConstants
         }
         return sb.ToString();
     }
-    static readonly BodyKey.Symbols s_columnSymbols = new();
 
     /// <summary>The group's slots: its differing constants, then for each differing call the callee group's slots in
     /// the callee member each member calls (one slot per distinct column of values). False: not shareable.</summary>
-    static bool Slots(Plan pl, Dictionary<LowFunction, Plan> plans, HashSet<LowFunction> loopCalled)
+    static bool Slots(Plan pl, Dictionary<LowFunction, Plan> plans, HashSet<LowFunction> loopCalled, BodyKey.Symbols symbols)
     {
         var g = pl.Members; var r = g[0];
         var orders = g.Select(Order).ToList();
@@ -461,7 +459,7 @@ public static class ShareConstants
         var cols = new List<Val[]>(); var keyOf = new Dictionary<string, int>();
         int SlotOf(Val[] col)
         {
-            var key = ColumnsKey([col]);
+            var key = ColumnsKey([col], symbols);
             if (!keyOf.TryGetValue(key, out int s)) { keyOf[key] = s = cols.Count; cols.Add(col); }
             return s;
         }
@@ -645,5 +643,7 @@ public static class ShareConstants
             Console.Error.WriteLine($"why: {r,-10} {n,6} families {nodes,9} nodes   e.g. {ex}");
         foreach (var (r, (n, nodes, ex)) in reasons.Where(kv => kv.Key.StartsWith("  ")).OrderByDescending(kv => kv.Value.nodes).Take(40))
             Console.Error.WriteLine($"why: {r,-60} {n,6} {nodes,9}   e.g. {ex}");
+        s_died.Clear();
+        s_order.Clear();
     }
 }
