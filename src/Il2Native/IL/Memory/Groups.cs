@@ -57,6 +57,12 @@ public static class Groups
     public static readonly bool NoTypeSetHubs = Flag("IL2NATIVE_NO_TYPESET_HUBS");
     /// <summary>IL2NATIVE_TYPESET_HUBS_BREAK=1 takes every solved slot as holding nothing (f980 leaks).</summary>
     public static readonly bool TypeSetHubsBreak = Flag("IL2NATIVE_TYPESET_HUBS_BREAK");
+    /// <summary>IL2NATIVE_TYPESETS_BREAK=1 (SPEC 7 twin of the type sets, TypeSets.cs): every key's solved set is read as
+    /// empty, as if nothing were stored there (f980 leaks).</summary>
+    public static readonly bool TypeSetsBreak = Flag("IL2NATIVE_TYPESETS_BREAK");
+    /// <summary>IL2NATIVE_DECLARED_FILTER_BREAK=1 (SPEC 7 twin): a slot's set keeps the types its declared type does not
+    /// admit, not those it does (f980 leaks).</summary>
+    public static readonly bool DeclaredFilterBreak = Flag("IL2NATIVE_DECLARED_FILTER_BREAK");
     /// <summary>site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSiteHolders = Flag("IL2NATIVE_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2NATIVE_SITE_HOLDERS_BREAK");
     /// <summary>setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
@@ -238,6 +244,7 @@ public sealed partial class ProgramSolution
     IdSet? HoldsIds(MemKey k)
     {
         if (_ts is not { } st) return null;
+        if (Groups.TypeSetsBreak) return Pool.Of(Array.Empty<int>());
         int id = VarId(st, new Var(VarKind.Key, null, 0, k));
         IdSet? acc = st.Sets[id];
         foreach (int s in AliasesOf(st, id)) { if (acc == null) break; acc = Join(acc, st.Sets[s]); }
@@ -402,7 +409,7 @@ public sealed partial class ProgramSolution
                 if (Groups.TypeSetHubsBreak) return SetNode(S.Pool.Of(Array.Empty<int>()));
                 if (s_noDeclaredFilter) return SetNode(ids);
                 var cone = new HashSet<int>(ConeIds(declared));
-                return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x))));
+                return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x) != Groups.DeclaredFilterBreak)));
             }
             // (unknown but LeafTop, a box of a leaf value type: only the leaf types the slot admits, none of which has an edge out;
             // Memory/LeafTop.cs)
