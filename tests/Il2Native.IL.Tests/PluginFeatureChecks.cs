@@ -112,6 +112,62 @@ static class PluginFeatureChecks
         }
     }
 
+    // (a threaded program: the worker reads and writes s_shared; s_mainOnly and the box Main keeps to itself no worker sees)
+    const string ThreadedProgram = """
+        using System;
+        using System.Threading;
+
+        public sealed class Box { public int V; }
+
+        public static class TApp
+        {
+            static int s_shared;
+            static int s_mainOnly;
+
+            static void Worker() { for (int i = 0; i < 3; i++) Interlocked.Add(ref s_shared, i); }
+
+            static int MainOnly() => s_mainOnly + 1;
+            static int Shared() => Volatile.Read(ref s_shared) + 1;
+            static int Mine() { var b = new Box(); b.V = s_mainOnly; return b.V * 2; }
+
+            static void Main()
+            {
+                s_mainOnly = 5;
+                var t = new Thread(Worker);
+                t.Start();
+                t.Join();
+                Console.WriteLine("t " + MainOnly() + " " + Shared() + " " + Mine());
+            }
+        }
+        """;
+
+    sealed class ThreadsPlugin : IPlugin
+    {
+        public int InterfaceVersion => 8;
+        public string Name => "threads";
+        public readonly List<string> Findings = [];
+        public Exception? Problem;
+        public void Run(PluginContext c) { try { Body(c); } catch (Exception e) { Problem = e; } }
+        void Body(PluginContext c)
+        {
+            var app = c.FindType("TApp") ?? throw new Exception("no TApp");
+            MethodDesc M(string n) => app.GetMethods().Single(m => m.GetName() == n);
+            FieldDesc F(string n) => app.GetFields().Single(f => f.GetName() == n);
+            Node Ret(MethodDesc m) => c.BodyOf(m)!.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Ret).A[0];
+            Findings.Add("threaded " + c.Threads.Threaded);
+            Findings.Add("worker touches s_shared " + c.Threads.WorkerTouches(F("s_shared")));
+            Findings.Add("worker touches s_mainOnly " + c.Threads.WorkerTouches(F("s_mainOnly")));
+            Findings.Add("worker runs Worker " + c.Threads.WorkerRuns(M("Worker")));
+            Findings.Add("worker runs MainOnly " + c.Threads.WorkerRuns(M("MainOnly")));
+            Findings.Add("MainOnly scheduling-dependent " + c.Threads.IsSchedulingDependent(M("MainOnly"), Ret(M("MainOnly"))));
+            Findings.Add("Shared scheduling-dependent " + c.Threads.IsSchedulingDependent(M("Shared"), Ret(M("Shared"))));
+            var mine = M("Mine");
+            var box = c.BodyOf(mine)!.Blocks.SelectMany(b => b.Code).First(n => n.Op == Opc.NewObj);
+            Findings.Add("Mine's box may escape " + c.Threads.MayEscape(mine, box));
+            Findings.Add("Mine scheduling-dependent " + c.Threads.IsSchedulingDependent(mine, Ret(mine)));
+        }
+    }
+
     sealed class OldPlugin : IPlugin
     {
         public int InterfaceVersion => 7;
@@ -188,5 +244,47 @@ static class PluginFeatureChecks
         c.True("Round.Area is not reachable (Round is never made)", plugin.Findings.Contains("reachable Round.Area False"));
         c.True("no thread: not threaded", plugin.Findings.Contains("threaded False"));
         c.True("the exports are found", plugin.Findings.Contains("exports work"));
+
+        // thread escape and scheduling-dependent values (SPEC 12.1): the compile's own thread escape analysis answers; the
+        // conservative answers (IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE=1, the rule broken) say a static only Main touches is shared
+        var tdll = Build.Compile("plugthreads", [ThreadedProgram], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        List<string>? Threads()
+        {
+            var ctx = new IlContext();
+            ctx.AddAssemblies(refs.Append(tdll));
+            ctx.SetCoreLib();
+            var tp = new ThreadsPlugin();
+            var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
+            comp.Plugins.Add(tp);
+            if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
+            try { comp.Compile(ctx.Load("plugthreads").EntryPoint!); }
+            catch (Exception e) { c.True("the threaded program compiles with the plugin: " + e.Message, false); return null; }
+            if (tp.Problem != null) { c.True("the threads plugin ran: " + tp.Problem, false); return null; }
+            return tp.Findings;
+        }
+        if (Threads() is { } tf)
+        {
+            foreach (var f in tf) c.Info(f);
+            c.True("threaded: a worker is started", tf.Contains("threaded True"));
+            c.True("the worker touches s_shared", tf.Contains("worker touches s_shared True"));
+            c.True("no worker touches s_mainOnly", tf.Contains("worker touches s_mainOnly False"));
+            c.True("a worker runs Worker", tf.Contains("worker runs Worker True"));
+            c.True("no worker runs MainOnly", tf.Contains("worker runs MainOnly False"));
+            c.True("a load of s_mainOnly does not depend on scheduling", tf.Contains("MainOnly scheduling-dependent False"));
+            c.True("a load of s_shared depends on scheduling", tf.Contains("Shared scheduling-dependent True"));
+            c.True("a box Main's callee keeps to itself does not escape", tf.Contains("Mine's box may escape False"));
+            c.True("a value through the local box does not depend on scheduling", tf.Contains("Mine scheduling-dependent False"));
+        }
+        var oldNo = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE");
+        Environment.SetEnvironmentVariable("IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE", "1");
+        try
+        {
+            if (Threads() is { } cf)
+            {
+                c.True("rule broken (IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE=1): a load of s_mainOnly is answered scheduling-dependent", cf.Contains("MainOnly scheduling-dependent True"));
+                c.True("rule broken: the static only Main touches is answered as a worker's", cf.Contains("worker touches s_mainOnly True"));
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE", oldNo); }
     }
 }
