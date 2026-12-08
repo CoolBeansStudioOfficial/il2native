@@ -621,16 +621,16 @@ public sealed partial class IlCompiler
             var declaredVirtual = new List<string>();
             foreach (var m in b.GetMethods())
             {
-                if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
+                if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor && !_tokenCctors.Contains(m) || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
                 if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
                 // (a member the runtime boundary adds that .NET's type does not have: not listed, Boundary/Runtime.cs NotReflectedAttribute)
                 if (em.HasCustomAttribute("Il2Native.Runtime", "NotReflectedAttribute")) continue;
                 bool isPublic = IsPublic(m);
-                if (m.IsConstructor)
+                if (m.IsConstructor || m.IsStaticConstructor)
                 {
                     // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
                     if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
-                    if (!Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
+                    if (!m.IsStaticConstructor && !Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
                 }
@@ -771,7 +771,7 @@ public sealed partial class IlCompiler
         var pi = ParamInfoOf(c);
         foreach (var p in pi.Types) Reflectable(p);
         LowFunction? thunk = null;
-        if (NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+        if (!c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
         {
             if (!_ctorThunks.TryGetValue(c, out thunk) && InvokerReached("RuntimeConstructorInfo", "InternalInvoke"))

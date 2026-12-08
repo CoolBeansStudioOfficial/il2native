@@ -96,13 +96,13 @@ public static class IntrinsicSignatures
             + "Rt.DropStats Rt.StaleHolds Rt.ArenaReport Rt.SingleThreaded Rt.FirstChanceWanted Rt.FramesWanted Rt.ThreadMode "
             + "Rt.DeadlockDump Rt.GcStress Rt.NoDeterminism Rt.MemStatsOn Rt.CanonOn Rt.NoWaitingTop Rt.NoMergeRepoint Rt.NoOwnedChain Rt.NoShedHolds Rt.NoFusedJoin "
             + "Rt.NoPlainParents Rt.NoPlainParts Rt.PlainPartsBreak Rt.NoNodePath Rt.NodePathBreak Rt.NoDyingUp Rt.NoDyingNote "
-            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.RuntimeLockHeld Rt.ChainWalk Rt.StateWanted "
+            + "Rt.NoFinRevive Rt.NoAdoptCheck Rt.NoFastDestroy Rt.NoDestroyByBits Rt.FusedDrop Rt.NoFreeList Rt.NoHotLists Rt.HotListsBreak Rt.NoFairLocks Rt.RuntimeLockHeld Rt.ChainWalk Rt.StateWanted "
             // (Monitor.Mono.cs: the old monitor switch; a lock elision's per-site answer, Lower/MonitorElision.cs)
             + "Rt.OldMonitor Rt.LocalLock"),
         // count words, locks, epochs, the thread-start sharing hook, the throw-site global: runtime-private words
         (Pure, "Rt.Retain Rt.RetainContents Rt.RetainElements Rt.Share Rt.TakeThrowSite Rt.RefLock Rt.RefUnlock Rt.BulkEnter Rt.BulkExit "
             + "Rt.HoldEpoch Rt.ReleaseEpoch Rt.RuntimeLock Rt.RuntimeUnlock "
-            + "Rt.ArenaVisitObject Rt.LinkAt Rt.LinkDependent Rt.ObjectArrayDelegate Rt.PartUOff Rt.PartListInfo"),
+            + "Rt.ArenaVisitObject Rt.LinkAt Rt.UnlinkKept Rt.LinkDependent Rt.ObjectArrayDelegate Rt.PartUOff Rt.PartListInfo"),
         (NoReturn, "Rt.Unreachable Rt.Rethrow"),
         // releases: a destroy may run (the release effects of 3.6)
         (Release, "Rt.Release Rt.ReleaseElements Rt.UnlinkAt Rt.UnlinkDependent"),
@@ -134,7 +134,7 @@ public static class IntrinsicSignatures
             + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames "
             + "TypeInfo.ManifestResources TypeInfo.DeclaringId TypeInfo.Rank TypeInfo.Attributes TypeInfo.CorElementType TypeInfo.Size "
             + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Variance Rt.GenTrack TypeInfo.Interfaces "
-            + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.Nested TypeInfo.Instances TypeInfo.AttributeData DynTypes.Info DynLayout.Info DynTypes.ExactTypeId DynTypes.UnivTypeElemSize DynTypes.UnivMadeDesc"),
+            + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.MemberTokens TypeInfo.Nested TypeInfo.Instances TypeInfo.AttributeData DynTypes.Info DynLayout.Info DynTypes.ExactTypeId DynTypes.UnivTypeElemSize DynTypes.UnivMadeDesc"),
         (Raw, "TypeInfo.ResourceInit TypeInfo.ResourceUnpack DynTypes.UnivNote"),
         (RunsCode, "TypeInfo.Invoke"),
         // ---- System.Delegate (1): the target object, retained
@@ -244,6 +244,7 @@ public static class IntrinsicSignatures
     /// its own writes, joined with every key when it releases and a release can run program code.</summary>
     public static KeySet Effects(ProgramSolution solution, MethodDesc m, bool releasesRunCode) => Effects(solution, null, m, releasesRunCode);
 
+    static readonly bool s_noUnlinkKept = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNLINK_KEPT") == "1";
     static readonly bool s_noClearNoRefs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLEAR_NO_REFS") == "1";
     static readonly bool s_noReleaseNodes = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_RELEASE_NODES_FOR_INTRINSICS") == "1";
 
@@ -255,6 +256,8 @@ public static class IntrinsicSignatures
     /// a raw Mem store, copy or fill there writes the caller type's private key (<see cref="PrivateKey"/>).</summary>
     public static KeySet Effects(ProgramSolution solution, MethodDesc? caller, MethodDesc m, bool releasesRunCode)
     {
+        // (IL2NATIVE_NO_UNLINK_KEPT=1: Rt.UnlinkKept is a release that may run a destroy, as Rt.UnlinkAt)
+        if (s_noUnlinkKept && releasesRunCode && m.GetName() == "UnlinkKept") return KeySet.All;
         var s = Of(m);
         if (s.Writes == IntrinsicWrites.Wild && !s.Releases && m.OwningType is MetadataType { } mt && mt.GetName() == "Mem" && PrivateKey(caller) is { } pk)
             return new KeySet(solution.Pool.Of(solution.Keys.Intern(pk)), false);

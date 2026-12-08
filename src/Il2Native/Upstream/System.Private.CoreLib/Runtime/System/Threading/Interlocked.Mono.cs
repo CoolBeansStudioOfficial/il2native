@@ -25,10 +25,14 @@ namespace System.Threading
         }
 
         [return: NotNullIfNotNull(nameof(location1))]
-        public static unsafe object? CompareExchange(ref object? location1, object? value, object? comparand)
+        public static object? CompareExchange(ref object? location1, object? value, object? comparand) => CompareExchangeRef(ref location1, value, comparand);
+
+        /// <summary>The exchange of a reference location of type T (a reference type: CompareExchange&lt;T&gt; calls it, Interlocked.cs,
+        /// manifest edit): through a ref T, so the memory model sees a write of a T slot, not of every object slot.</summary>
+        internal static unsafe object? CompareExchangeRef<T>(ref T location1, object? value, object? comparand)
         {
             CheckLocation(ref location1);
-            ref int slot = ref Unsafe.As<object?, int>(ref location1);
+            ref int slot = ref Unsafe.As<T, int>(ref location1);
             int v = Rt.AddressOf(value!), c = Rt.AddressOf(comparand!);
             if (Rt.SingleThreaded())
             {
@@ -40,7 +44,7 @@ namespace System.Threading
                 {
                     if (v != 0) Rt.Retain(value!);
                     slot = Rt.LinkAt(v, at);
-                    Rt.UnlinkAt(was, at);
+                    Rt.UnlinkKept(was, at);
                 }
                 return Rt.Take<object>(was);
             }
@@ -65,7 +69,7 @@ namespace System.Threading
                 if (was == c)
                 {
                     Rt.LinkAt(v, ad);
-                    Rt.UnlinkAt(was, ad);
+                    Rt.UnlinkKept(was, ad);
                 }
                 else if (v != 0) Rt.Release(Rt.Borrow<object>(v)); // the slot's count, not taken
                 Rt.StoreUnlockIf(took);
@@ -80,7 +84,7 @@ namespace System.Threading
             if (swapped) slot = v;
             if (old != 0) Rt.Retain(Rt.Borrow<object>(old)); // the result's count, while the slot holds the object
             Rt.RefUnlock(held);
-            Rt.UnlinkAt(swapped ? old : v, ad);
+            Rt.UnlinkKept(swapped ? old : v, ad);
             return Rt.Take<object>(old);
         }
 
@@ -99,10 +103,13 @@ namespace System.Threading
         }
 
         [return: NotNullIfNotNull(nameof(location1))]
-        public static unsafe object? Exchange([NotNullIfNotNull(nameof(value))] ref object? location1, object? value)
+        public static object? Exchange([NotNullIfNotNull(nameof(value))] ref object? location1, object? value) => ExchangeRef(ref location1, value);
+
+        /// <summary>Exchange of a reference location of type T, as CompareExchangeRef.</summary>
+        internal static unsafe object? ExchangeRef<T>(ref T location1, object? value)
         {
             CheckLocation(ref location1);
-            ref int slot = ref Unsafe.As<object?, int>(ref location1);
+            ref int slot = ref Unsafe.As<T, int>(ref location1);
             int v = Rt.AddressOf(value!);
             if (v != 0) Rt.Retain(value!);
             if (Rt.SingleThreaded())
@@ -111,7 +118,7 @@ namespace System.Threading
                 int was = slot;
                 if (was != 0) Rt.Retain(Rt.Borrow<object>(was)); // the result's count
                 slot = Rt.LinkAt(v, at);
-                Rt.UnlinkAt(was, at);
+                Rt.UnlinkKept(was, at);
                 return Rt.Take<object>(was);
             }
             int ad = (int)Unsafe.AsPointer(ref slot);
@@ -122,7 +129,7 @@ namespace System.Threading
                 v = Rt.LinkAt(v, ad);
                 int was = Rt.RegionExchange(ad, v);
                 if (was != 0) Rt.Retain(Rt.Borrow<object>(was)); // the result's count
-                Rt.UnlinkAt(was, ad);
+                Rt.UnlinkKept(was, ad);
                 Rt.StoreUnlockIf(took);
                 return Rt.Take<object>(was);
             }
@@ -132,7 +139,7 @@ namespace System.Threading
             slot = v;
             if (old != 0) Rt.Retain(Rt.Borrow<object>(old)); // the result's count
             Rt.RefUnlock(held);
-            Rt.UnlinkAt(old, ad);
+            Rt.UnlinkKept(old, ad);
             return Rt.Take<object>(old);
         }
 

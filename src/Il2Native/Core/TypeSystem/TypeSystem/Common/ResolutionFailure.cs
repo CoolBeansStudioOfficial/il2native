@@ -68,7 +68,7 @@ namespace Internal.TypeSystem
         public static ResolutionFailure GetMissingFieldFailure(TypeDesc owningType, string fieldName)
         {
             ResolutionFailure failure = new ResolutionFailure();
-            failure._failureType = FailureType.MissingMethodException1;
+            failure._failureType = FailureType.MissingFieldException1; // (il2native: a missing field is a MissingFieldException, as CoreCLR's)
             failure._name = fieldName;
             failure._owningType = owningType;
             return failure;

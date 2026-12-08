@@ -83,6 +83,57 @@ public sealed partial class IlCompiler : IDataflowHost
         return new PreinitStatics(statics, objects, stores);
     }
 
+    /// <summary>IReachHost.PreinitHolds: the exact types the compile-time runs of static constructors so far left in each key (a
+    /// static's value, an instance field's or an array's elements in the objects they made), worked out again when more types
+    /// have been run. A value the type sets cannot name (a Type object without a preallocated RuntimeType) makes its key unknown.</summary>
+    IReadOnlyCollection<TypeDesc>? Il2Native.IL.Memory.IReachHost.PreinitHolds(Il2Native.IL.Memory.MemKey k)
+    {
+        Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?> map;
+        lock (_preinitSeen)
+        {
+            if (PreinitOff) return System.Array.Empty<TypeDesc>();
+            int at = PreMgr.ResultCount;
+            if (_preinitHolds == null || _preinitHoldsAt != at) { _preinitHolds = PreinitHoldsMap(); _preinitHoldsAt = at; }
+            map = _preinitHolds;
+        }
+        return map.TryGetValue(k, out var set) ? set : System.Array.Empty<TypeDesc>();
+    }
+
+    Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?>? _preinitHolds;
+    int _preinitHoldsAt = -1;
+
+    Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?> PreinitHoldsMap()
+    {
+        var map = new Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?>();
+        var seen = new HashSet<object>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+        var strType = _ctx.GetWellKnownType(WellKnownType.String);
+        void Add(Il2Native.IL.Memory.MemKey key, object? v)
+        {
+            if (v is PStruct ps) { foreach (var (f, x) in ps.F) Add(new(KeyKind(f), f), x); return; }
+            if (v is not PObj) return;
+            TypeDesc? t = v switch { PCls c => c.Type, PArr a => a.Type, PStr => strType, PBox b => b.Type, PTypeObj => RuntimeTypeOfPreinit, _ => null };
+            if (!map.TryGetValue(key, out var set)) map[key] = set = new HashSet<TypeDesc>();
+            if (t == null) map[key] = null;
+            else set?.Add(t);
+            Walk(v);
+        }
+        void Walk(object o)
+        {
+            if (!seen.Add(o)) return;
+            switch (o)
+            {
+                case PCls c: foreach (var (f, x) in c.F) Add(new(KeyKind(f), f), x); break;
+                case PArr a: foreach (var x in a.E) Add(Il2Native.IL.Memory.MemKey.Elem(a.Type.ElementType), x); break;
+                case PBox b: if (b.V is PStruct bs) foreach (var (f, x) in bs.F) Add(new(KeyKind(f), f), x); break;
+            }
+        }
+        foreach (var (_, statics) in PreMgr.OkResults())
+            foreach (var (f, v) in statics) Add(new(Il2Native.IL.Memory.KeyKind.Static, f), v);
+        return map;
+    }
+
+    static Il2Native.IL.Memory.KeyKind KeyKind(FieldDesc f) => f.IsStatic ? Il2Native.IL.Memory.KeyKind.Static : Il2Native.IL.Memory.KeyKind.Field;
+
     /// <summary>The roots the rounds root (Reach, RootPluginExports, RootStateExports): the entry, the exports of the program's
     /// export modules, the plugins' exports and clones, the state export's helper.</summary>
     IEnumerable<MethodDesc> IDataflowHost.Roots(MethodDesc? entry)

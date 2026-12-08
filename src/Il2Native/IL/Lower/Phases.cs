@@ -39,11 +39,19 @@ public sealed partial class IlCompiler : IReachHost
             il ??= (m as Internal.IL.Stubs.ILStubMethod)?.EmitIL();
             u.Il = il;
         }
+        catch (System.Exception e) when (ThrowingBodies.Applies(e)) { u.Il = ThrowingBodies.Body(m, e); u.Throws = e.Message; }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); u.ErrorBeforeImport = true; return u; }
         if (u.Il == null) return u;
         // (an ILLink substitution: the stub is the body, nothing is imported)
         if (Facts.Substitutions.Method(m) is not null) { u.Substituted = true; return u; }
         try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
+        catch (System.Exception e) when (u.Throws == null && ThrowingBodies.Applies(e))
+        {
+            // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)
+            u.Il = ThrowingBodies.Body(m, e); u.Throws = e.Message;
+            try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
+            catch (System.Exception e2) { u.Error = ExceptionDispatchInfo.Capture(e2); }
+        }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); }
         return u;
     }
@@ -134,6 +142,8 @@ public sealed partial class IlCompiler : IReachHost
                 }
             }
             finally { Inline.PreinitedType = null; }
+            // (what inlining left: a local whose address now only goes into its own loads and stores, out of the frame: Ir/SlotPromotion.cs)
+            if (Il2Native.IL.Ir.SlotPromotion.Run(body) > 0) Canon.Replan(ctx, plan);
             // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
             if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them)

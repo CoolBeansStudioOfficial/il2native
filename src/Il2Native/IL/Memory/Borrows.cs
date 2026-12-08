@@ -83,6 +83,11 @@ public static class Borrows
     internal static readonly bool NoRefLocal = Env("IL2NATIVE_NO_REF_LOCAL_BORROWS");
     /// <summary>IL2NATIVE_NO_RESULT_PATHS=1: a getter's borrowed result with steps is counted at the call, as before.</summary>
     internal static readonly bool NoResultPaths = Env("IL2NATIVE_NO_RESULT_PATHS");
+    /// <summary>IL2NATIVE_STRUCT_FIELD_BORROWS_BREAK / _REF_LOCAL_BORROWS_BREAK / _RESULT_PATHS_BREAK=1 (SPEC 7 twins, the rule
+    /// broken): such a borrow names no key, so no store ends it (f72_foreach_borrow, f579_paths_for_generic fail).</summary>
+    internal static readonly bool BreakStructField = Env("IL2NATIVE_STRUCT_FIELD_BORROWS_BREAK");
+    internal static readonly bool BreakRefLocal = Env("IL2NATIVE_REF_LOCAL_BORROWS_BREAK");
+    internal static readonly bool BreakResultPaths = Env("IL2NATIVE_RESULT_PATHS_BREAK");
     internal static readonly bool BreakSpec = Env("IL2NATIVE_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2NATIVE_INIT_ONLY_BREAK");
     internal static readonly bool BreakSelfStores = Env("IL2NATIVE_SELF_STORES_BREAK");
@@ -117,11 +122,15 @@ public static class Borrows
         if (Stats && !ReferenceEquals(Interlocked.Exchange(ref s_statsSolution, ctx.Solution), ctx.Solution)) Array.Clear(Counts);
         var a = new Analyzer(ctx, liveness, decide: true);
         a.Run();
-        s_last.AddOrUpdate(ctx.Body, a);
+        // (not kept per body: the body outlives the plan (a held body lives through lowering), and the analyzer holds the plan's
+        // context and with it the body's ownership flow: every planned method's flow stayed live to the end of the self-compile's
+        // lowering, most of what it ran out of memory with. IL2NATIVE_KEEP_BORROW_ANALYZERS=1: kept)
+        if (s_keepAnalyzers) s_last.AddOrUpdate(ctx.Body, a);
         return a.Facts;
     }
 
     static readonly ConditionalWeakTable<Body, Analyzer> s_last = new();
+    static readonly bool s_keepAnalyzers = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_BORROW_ANALYZERS") == "1";
     static ProgramSolution? s_statsSolution;
 
     /// <summary>A value's borrow path: the root and up to three field or element steps, or null (generic). For a
@@ -461,11 +470,11 @@ sealed class Analyzer
                 // variable or the field is written; a call that takes the variable's address writes the field's key)
                 int slot = (int)n.A[0].I;
                 if (_filterWrittenVars.Contains(slot) || slot >= _body.Vars.Count || _body.Vars[slot].ArgIndex >= 0) return RootOf(n);
-                if (!IsolatedVar(slot)) return RootOf(n);
+                if (!Borrows.BreakStructField && !IsolatedVar(slot)) return RootOf(n);
                 var key = MemKey.Field(sf2);
                 var path = new BorrowPath(RootKind.Var, slot, [new PathStep(_pb.Id(key), false)]);
-                var fg = NewGroup(n, path, [MemKey.Var(slot)], null);
-                fg.FieldVar = slot;
+                var fg = NewGroup(n, path, Borrows.BreakStructField ? [] : [MemKey.Var(slot)], null);
+                if (!Borrows.BreakStructField) fg.FieldVar = slot;
                 return Member(fg);
             }
             case Opc.LdFld when n.X is FieldDesc pf && !pf.IsStatic && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg, Kind: VK.Ptr, Type: ByRefType { ParameterType.IsValueType: true } } pa
@@ -489,12 +498,12 @@ sealed class Analyzer
                 && fa.A.Length == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
                 if (Borrows.NoField) return RootOf(n);
                 Borrows.Count(Borrows.Stat.RefLocal);
-                return Step(n, fa.A[0], MemKey.Field(af), false);
+                return Steps(n, fa.A[0], [(MemKey.Field(af), false)], Borrows.BreakRefLocal);
             case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.A.Length >= 1 && ea.A[0].Kind == VK.Ref
                 && ea.A[0].Type is ArrayType { IsSzArray: true } eat && !eat.ElementType.IsValueType && !eat.ElementType.IsPointer:
                 if (Borrows.NoElem) return RootOf(n);
                 Borrows.Count(Borrows.Stat.RefLocal);
-                return Step(n, ea.A[0], MemKey.Elem(eat.ElementType), true);
+                return Steps(n, ea.A[0], [(MemKey.Elem(eat.ElementType), true)], Borrows.BreakRefLocal);
             case Opc.Phi:
                 return Phi(n);
         }
@@ -540,7 +549,7 @@ sealed class Analyzer
     /// <summary>A value read out of <paramref name="baseNode"/> through one or more field or element steps: a load (one step), a load
     /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front:
     /// ResultPath forwarding).</summary>
-    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
+    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps, bool keyless = false)
     {
         var b = Info(baseNode);
         BorrowPath? Extend(BorrowPath? p)
@@ -570,7 +579,7 @@ sealed class Analyzer
                 }
                 var gk = new List<MemKey>(pg.Keys.Count + keys.Count);
                 gk.AddRange(pg.Keys); gk.AddRange(keys);
-                var g = NewGroup(n, p, gk, pg);
+                var g = NewGroup(n, p, keyless ? [] : gk, pg);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 if (pg.Path.Root == RootKind.Val) g.RootNode = pg.RootNode;
                 return Member(g);
@@ -579,7 +588,7 @@ sealed class Analyzer
             {
                 var p = Extend(b.Path);
                 if (p == null) return RootOf(n);
-                var g = NewGroup(n, p, keys, null);
+                var g = NewGroup(n, p, keyless ? [] : keys, null);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 g.RootNode = baseNode;
                 return Member(g);
@@ -609,7 +618,7 @@ sealed class Analyzer
             if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return null;
             steps.Add((key, s.Elem));
         }
-        var r = Steps(n, n.A[k], steps);
+        var r = Steps(n, n.A[k], steps, Borrows.BreakResultPaths);
         if (r.Kind == PK.Member) Borrows.Count(Borrows.Stat.ResultPath);
         return r;
     }
@@ -846,6 +855,15 @@ sealed class Analyzer
         return Release(g, alias, v.Type);
     }
 
+    /// <summary>For the trace: the keys of a call's effects that hit the path's alias set.</summary>
+    string HitKeys(KeySet e, AliasSet alias)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var k in e.Keys.Items)
+            if (alias.Ids.Contains(k)) sb.Append(sb.Length > 0 ? ", " : "").Append(_ctx.Solution.Keys[k]);
+        return sb.ToString();
+    }
+
     bool Release(Group g, AliasSet alias, TypeDesc? t)
     {
         var e = _pb.DestroyEffects(t);
@@ -880,7 +898,7 @@ sealed class Analyzer
             case Opc.StInd: case Opc.InitObj:
             {
                 var addr = n.A[0];
-                var t = n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type;
+                var t = MethodSummary.StoredType(n);
                 extra = MethodSummary.Provenance(addr).ToList();
                 value = n.Op == Opc.StInd ? n.A.ElementAtOrDefault(1) : null; oldType = t;
                 switch (addr.Op)
@@ -922,7 +940,7 @@ sealed class Analyzer
                     if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && ReleaseOf(g, alias, n.A[mk])) return true;
                 var (e, intrinsic) = CallEffect(n, members);
                 if (alias.Hits(e) && CallClears(g, n, alias, intrinsic)) { Borrows.Count(Borrows.Stat.PathAliasSaved); e = KeySet.Empty; }
-                if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhy(wm) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
+                if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhyCall(n, _body.Method, wm) + "]" : "") + (!e.Wild && ProgramBorrows.WildWhyOn ? " [keys: " + HitKeys(e, alias) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
                 break;
             }
             case Opc.Release when n.A.Length > 0 && !members.Contains(n.A[0]) && Counted(n.A[0]):
@@ -1195,16 +1213,73 @@ sealed class ProgramBorrows
         _ => null,
     };
 
-    bool MayAlias(TypeDesc a, TypeDesc b)
+    bool MayAlias(TypeDesc a, TypeDesc b, bool byRef = false)
     {
         if (a == b) return true;
         // (__UniversalCanon stands for any type, reference or value)
         if (a == a.Context.UniversalCanonType || b == b.Context.UniversalCanonType) return true;
         if (a.IsValueType || b.IsValueType || a.IsPointer || b.IsPointer || a.IsByRef || b.IsByRef) return false;
+        if (byRef && s_refInvarianceBreak) return false;
+        if (byRef && !s_noRefInvariance) return SameLocationType(a, b) || SameLocationType(b, a) || RefCastTarget(a) || RefCastTarget(b);
         if (AnyUnsafeAs) return true;
         if (a.IsInterface || b.IsInterface || a.IsObject || b.IsObject || a.IsGenericParameter || b.IsGenericParameter) return true;
+        // (a field key's type is its typical definition's: List<T>._items is a T[], which may be any array of references)
+        if (OpenType(a) || OpenType(b)) return true;
         return a.CanCastTo(b) || b.CanCastTo(a);
     }
+
+    /// <summary>IL2NATIVE_NO_REF_INVARIANCE=1: a write through an address (a slot key) may write any location of a type
+    /// castable to or from its own, as any other key. By default byrefs are invariant (ECMA-335 III.1.8.1.2.2: a ref T
+    /// points at a location declared T): a slot of a reference type aliases only a field or static of that type (or of an
+    /// open type that may be it), unless Unsafe.As reinterprets something as it (RefCastTarget). Array elements keep the
+    /// castability test: covariance and GetArrayDataReference give a ref T into an array of another element type. So Dictionary's _entries (an Entry[]) is not written by the array
+    /// pool's ref Array writes (word_count's FindValue keeper). IL2NATIVE_REF_INVARIANCE_BREAK=1, the break twin (f999):
+    /// a slot aliases nothing of another type, Unsafe.As ignored.</summary>
+    static readonly bool s_noRefInvariance = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REF_INVARIANCE") == "1";
+    static readonly bool s_refInvarianceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_REF_INVARIANCE_BREAK") == "1";
+
+    /// <summary>A location declared <paramref name="decl"/> (open: the typical definition's type, any instantiation of it)
+    /// may be one declared <paramref name="t"/>.</summary>
+    static bool SameLocationType(TypeDesc decl, TypeDesc t)
+    {
+        if (decl == t) return true;
+        if (decl.IsGenericParameter || decl.IsSignatureVariable || decl.Context.IsCanonicalDefinitionType(decl, CanonicalFormKind.Any)) return true;
+        if (decl is ArrayType da) return t is ArrayType ta && da.IsSzArray == ta.IsSzArray && da.Rank == ta.Rank && SameLocationType(da.ElementType, ta.ElementType);
+        if (decl is ByRefType or PointerType) return t.GetType() == decl.GetType() && SameLocationType(((ParameterizedType)decl).ParameterType, ((ParameterizedType)t).ParameterType);
+        if (decl.HasInstantiation && OpenType(decl))
+        {
+            if (!t.HasInstantiation || t.GetTypeDefinition() != decl.GetTypeDefinition()) return false;
+            for (int i = 0; i < decl.Instantiation.Length; i++) if (!SameLocationType(decl.Instantiation[i], t.Instantiation[i])) return false;
+            return true;
+        }
+        return false;
+    }
+
+    HashSet<TypeDesc>? _refCastTargets;
+    bool _refCastAny;
+    /// <summary>A ref of type t may point at a location of another type: t is one of some summary's RefViews (Unsafe.As
+    /// and its kin), or one of them is open and may be t (a shared generic's).</summary>
+    bool RefCastTarget(TypeDesc t)
+    {
+        if (_refCastTargets == null)
+        {
+            var set = new HashSet<TypeDesc>();
+            bool any = false;
+            void Add(TypeDesc x)
+            {
+                if (x.IsGenericParameter || x.IsSignatureVariable || OpenType(x)) any = true;
+                else set.Add(x);
+            }
+            foreach (var m in _s.Methods.Items)
+                if (_s.Summary(m) is { } su) foreach (var v in su.RefViews) Add(v);
+            _refCastAny = any;
+            Thread.MemoryBarrier();
+            _refCastTargets = set;
+        }
+        return _refCastAny || _refCastTargets.Contains(t);
+    }
+
+    static bool OpenType(TypeDesc t) => t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     /// <summary>The ids of every key a write to which may write one of these (the keys themselves; slot keys and, for
     /// an element key, element keys of a castable type).</summary>
@@ -1229,12 +1304,12 @@ sealed class ProgramBorrows
             {
                 if (sk == k) continue;
                 if (sk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) continue;
-                if (MayAlias((TypeDesc)sk.Target!, t)) { ids.Add(id); set.Add(sk); }
+                if (MayAlias((TypeDesc)sk.Target!, t, sk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)) { ids.Add(id); set.Add(sk); }
             }
         }
         bool any = keys.Any(k => k.Kind != KeyKind.Var);
         return new AliasSet(_s.Pool.Of(ids), any, mk => set.Contains(mk) || mk.Kind is KeyKind.Slot or KeyKind.Elem && keys.Any(k => k.Kind != KeyKind.Var && TypeOfKey(k) is { } kt
-            && !(mk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) && MayAlias((TypeDesc)mk.Target!, kt)));
+            && !(mk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) && MayAlias((TypeDesc)mk.Target!, kt, mk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)));
     }
 
     // ---- init-only keys (InitOnlyFields.InitOnlyKey on the IR)
@@ -1372,6 +1447,17 @@ sealed class ProgramBorrows
 
     internal static readonly bool WildWhyOn = Environment.GetEnvironmentVariable("IL2NATIVE_BORROW_WILD_WHY") == "1";
 
+    /// <summary>WildWhy of a call: of each target it may reach that is wild (a virtual call's, over the type sets).</summary>
+    internal string WildWhyCall(Node call, MethodDesc caller, MethodDesc m)
+    {
+        var typed = call.Op == Opc.Call && (CallKind)call.Sub != CallKind.Direct ? _s.CallTargetsOf(caller, call.Id) : null;
+        var targets = typed ?? _s.CallTargets(call);
+        if (targets.Count == 0) return WildWhy(m);
+        var r = new List<string>();
+        foreach (var t in targets) if (WildWhy(t) is var w && w != "not wild") r.Add(w);
+        return r.Count == 0 ? "no target wild" : string.Join(" | ", r);
+    }
+
     /// <summary>IL2NATIVE_BORROW_WILD_WHY=1: why a callee's effects are wild, the first chain of callees to a method that is wild
     /// by itself (a diagnostic: these are the calls no alias test can see through).</summary>
     internal string WildWhy(MethodDesc t)
@@ -1381,7 +1467,7 @@ sealed class ProgramBorrows
         string? Walk(MethodDesc m, int depth)
         {
             if (!seen.Add(m) || depth > 12) return null;
-            if (!_s.Covers(m)) return m + " (outside the solution)";
+            if (!_s.Covers(m)) return ProgramSolution.DeclaredImport(_s, m) != null ? null : m + " (outside the solution)";
             if (!_s.Facts(m).Mods.Wild) return null;
             var su = _s.Summary(m)!;
             if (su.WildStores) return m + " (a store through an unknown address)";

@@ -81,6 +81,11 @@ public sealed partial class IlCompiler
     LowFunction? _destroyDone;
     static readonly bool s_noDestroyCases = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_CASES") == "1";
     static readonly bool s_noDestroySwitch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_SWITCH") == "1";
+    /// <summary>SPEC 7 twins (f1001), the rules broken: IL2NATIVE_DESTROY_SWITCH_BREAK=1 takes every
+    /// class without a finalizer as a leaf (its destruction nests uncounted: a long chain runs out of stack);
+    /// IL2NATIVE_DESTROY_CASES_BREAK=1 takes every case body as the first one's.</summary>
+    static readonly bool s_destroySwitchBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DESTROY_SWITCH_BREAK") == "1";
+    static readonly bool s_destroyCasesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DESTROY_CASES_BREAK") == "1";
 
     /// <summary>A destruction that releases nothing and runs no finalizer (the weak handles' OnDestroy aside, as the
     /// old front end's leaves, RuntimeGen.IsLeafDestroy): it nests nothing, so it needs no depth count.</summary>
@@ -90,6 +95,7 @@ public sealed partial class IlCompiler
         if (x is ArrayType at) return !Kinds.Counted(at.ElementType);
         if (x.IsValueType) return !Kinds.Counted(x);
         if (FinalizerOf(x) != null) return false;
+        if (s_destroySwitchBreak) return true;
         for (TypeDesc? c = x; c != null; c = c.BaseType)
             foreach (var fd in c.GetFields())
                 if (!fd.IsStatic && Kinds.Counted(fd.FieldType)) return false;
@@ -147,6 +153,7 @@ public sealed partial class IlCompiler
     {
         var cls = new int[bodies.Count];
         if (s_noShareInstances || s_noDestroyCases) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
+        if (s_destroyCasesBreak && bodies.Count > 0) { classes = 1; return cls; }
         var seen = new Dictionary<LowTrial, int>();
         classes = 0;
         for (int k = 0; k < bodies.Count; k++)

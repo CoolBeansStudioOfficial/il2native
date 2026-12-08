@@ -1,5 +1,7 @@
 // Division and remainder by a constant divisor are one instruction (no helper call) unless the divisor is zero or -1:
 // those keep DivideByZeroException and the overflow of MinValue / -1. IL2NATIVE_NO_CONST_DIV=1: always the helper.
+// IL2NATIVE_CONST_DIV_BREAK=1 (-1 taken as safe too) loses the overflow of MinValue / -1; IL2NATIVE_MAGIC_DIV_BREAK=1 (the
+// signed magic-number quotient without its round-toward-zero fix-up) gets negative quotients one too small.
 using System;
 using System.Runtime.CompilerServices;
 

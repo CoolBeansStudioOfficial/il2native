@@ -65,7 +65,7 @@ if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 
 // ---- the jobs
 const MB = 1 << 20;
 const peaks = existsSync(peaksFile) ? JSON.parse(readFileSync(peaksFile, 'utf8')) : {}; // (MB: the heavy jobs' fresh processes; worker: the normal workers' largest)
-const progs = (dir) => readdirSync(join(testsDir, dir)).filter((f) => f.endsWith('.cs')).map((f) => f.slice(0, -3)).sort();
+const progs = (dir) => readdirSync(join(testsDir, dir)).filter((f) => f.endsWith('.cs') || f.endsWith('.il')).map((f) => f.slice(0, -3)).sort();
 const groups = (() => {
   const out = execFileSync('dotnet', [dll, 'worker'], { input: 'list-groups\n', cwd: root, encoding: 'utf8' });
   return out.split('\u0001end')[0].trim().split(' ');

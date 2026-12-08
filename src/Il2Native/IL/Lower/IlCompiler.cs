@@ -83,6 +83,9 @@ public sealed partial class IlCompiler
     IAddress? _liveTypes;
     const int LiveTypeSlots = 16384;
     static readonly bool s_noSqrtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SQRT_BREAK") == "1";
+    /// <summary>IL2NATIVE_SQRT_BREAK_BREAK=1 (SPEC 7 twin): the square root's input raised to max(x, 0), not the same value:
+    /// a negative input's root is 0, not NaN (f90_sqrt_values fails).</summary>
+    static readonly bool s_sqrtBreakBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SQRT_BREAK_BREAK") == "1";
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
@@ -365,6 +368,9 @@ public sealed partial class IlCompiler
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "2";
     static readonly bool s_noPremerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREMERGE") == "1";
     static readonly bool s_noDataPacking = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATA_PACKING") == "1";
+    /// <summary>IL2NATIVE_DATA_PACKING_BREAK=1 (SPEC 7 twin): the memory the packed bytes passed through is not zeroed again,
+    /// so the first allocations find the packed bytes in it (f65_data_packing fails).</summary>
+    static readonly bool s_dataPackingBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DATA_PACKING_BREAK") == "1";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Native.IL.Memory.ProgramSolution? Solution;
 
@@ -404,7 +410,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
+        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 DrainQueue();
@@ -812,6 +818,13 @@ public sealed partial class IlCompiler
             // (this round's facts from the method's constant propagation, recorded where its import used to be)
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
+            if (u.Throws != null)
+            {
+                // (at the method's own line, or its assembly and member: not the line another method's lowering left)
+                int lp = LoweringPos; LoweringPos = -1;
+                Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
+                LoweringPos = lp;
+            }
             var body = u.TakeBody()!;
             Il2Native.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Native.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
@@ -1128,6 +1141,9 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<FieldDesc, IAddress> _staticAddrs = new();
     static readonly bool s_noStaticHoist = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_HOIST") == "1";
+    /// <summary>IL2NATIVE_STATIC_HOIST_BREAK=1 (SPEC 7 twin): every reference static taken as written only by its own
+    /// constructor, so a static the loop's callees replace is read once before the loop (f70_static_hoist fails).</summary>
+    static readonly bool s_staticHoistBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_BREAK") == "1";
     static readonly bool s_staticHoistDebug = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_DEBUG") == "1";
 
     /// <summary>A plain load of a reference static (FunctionLowering's LdSFld): the function may read the slot once
@@ -1141,7 +1157,7 @@ public sealed partial class IlCompiler
         if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.StableStatic, (fn, f, slot)); return; }
         if (s_noStaticHoist || Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
         if (fn.StableStatics != null && fn.StableStatics.ContainsKey(slot)) return;
-        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
+        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && (s_staticHoistBreak || sol.WrittenOnlyByOwnCctor(f));
         if (s_staticHoistDebug) Console.Error.WriteLine($"static hoist {m} {f}: {(ok ? "yes" : "no")}");
         if (!ok) return;
         // (a preinitialized type has no flag: its constructor ran at compile time)
@@ -1276,6 +1292,7 @@ public sealed partial class IlCompiler
             case "TypeInfo.AttributeData": e.I32Addr(AttributeDataTable); fl.SetResult(n); return true;
             case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
             case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
+            case "TypeInfo.MemberTokens": e.I32Addr(MemberTokensBlob); fl.SetResult(n); return true;
             case "TypeInfo.GenericConstraints": e.Drop(); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
@@ -1285,7 +1302,7 @@ public sealed partial class IlCompiler
         switch (key)
         {
             // (x is raised to max(x, -inf), the same value: a square root whose input is a value of its own is not made to wait for the register's last writer, which the engine's sqrtsd merges into, a chain from one iteration of a loop to the next: nbody 2.8 ms to 1.8; IL2NATIVE_NO_SQRT_BREAK=1: plain)
-            case "Rt.Sqrt": if (!s_noSqrtBreak) { e.F64(double.NegativeInfinity); e.Op(LOp.F64Max); } e.Op(LOp.F64Sqrt); break;
+            case "Rt.Sqrt": if (!s_noSqrtBreak) { e.F64(s_sqrtBreakBreak ? 0.0 : double.NegativeInfinity); e.Op(LOp.F64Max); } e.Op(LOp.F64Sqrt); break;
             case "Rt.Floor": e.Op(LOp.F64Floor); break;
             case "Rt.Ceiling": e.Op(LOp.F64Ceil); break;
             case "Rt.Truncate": e.Op(LOp.F64Trunc); break;
@@ -1377,7 +1394,7 @@ public sealed partial class IlCompiler
                 break;
             // (no groups yet: a store through an address is a plain one)
             case "Rt.LinkAt": e.Drop(); break;
-            case "Rt.UnlinkAt": e.Drop(); e.Call(Rt.Release); break;
+            case "Rt.UnlinkAt": case "Rt.UnlinkKept": e.Drop(); e.Call(Rt.Release); break;
             case "Rt.ArenaIsSlot": e.Drop(); e.Drop(); e.I32(0); break;
             // (no type is cycle-capable yet: no object is ever a group's member, and these are never reached at run time)
             case "Rt.ArenaClearObject": case "Rt.ArenaFinalizeObject": case "Rt.ArenaFreeObject": case "Rt.ArenaVisitObject": e.Drop(); break;
@@ -2071,7 +2088,7 @@ public sealed partial class IlCompiler
             e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryInit, 0, 0, seg);
             e.Emit(LOp.DataDrop, 0, 0, seg);
             e.I32(_heapBase); e.I32(dataBase); e.I32(dataBase + raw.Length); e.Call(unpack);
-            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryFill);
+            if (!s_dataPackingBreak) { e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryFill); }
         }
         else if (data.Count > 0)
         {
@@ -2264,6 +2281,21 @@ public sealed partial class IlCompiler
             });
         }
 
+        /// <summary>ckfinite (ECMA-335 III.3.20): the value, or for a NaN or an infinity the exception .NET's JIT throws
+        /// (OverflowException, an ArithmeticException; v - v is 0 only for a finite v).</summary>
+        public LowFunction CheckFinite(VK kind)
+        {
+            var ft = kind == VK.F32 ? VK.F32 : VK.F64;
+            return Cached($"rt.ckfinite {ft}", FT([ft], [ft]), e =>
+            {
+                e.Get(0); e.Get(0);
+                if (ft == VK.F32) { e.Op(LOp.F32Sub); e.F32(0); e.Op(LOp.F32Ne); }
+                else { e.Op(LOp.F64Sub); e.F64(0); e.Op(LOp.F64Ne); }
+                e.If(); e.Call(Throw("Overflow")); e.End();
+                e.Get(0);
+            });
+        }
+
         /// <summary>Overflow-checked conversions: the value against the target's range, then converted.</summary>
         public LowFunction ConvOvf(VK from, VK to, byte small, bool unsignedTarget, bool fromUn)
         {
@@ -2381,7 +2413,9 @@ public sealed partial class IlCompiler
         public LowFunction RetainStruct(TypeDesc t) => StructCounts(t, true);
         public LowFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
-        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_ARRAY_COUNTS") == "1";
+        // (IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK=1, the SPEC 7 twin, is the same: off is the unsound old behaviour)
+        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_ARRAY_COUNTS") == "1"
+            || Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK") == "1";
         static readonly bool s_noPlainStructCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLAIN_STRUCT_COUNTS") == "1";
 
         /// <summary>What a struct's reference field holds, or the elements of a reference array, can be reached by no other thread

@@ -3,6 +3,8 @@
 // never marked though Cat is constructed (check 767); Eat's receiver is a Dog or a Cat, so both of its implementations stay
 // (the twin). GetType() is always a RuntimeType: its ToString is RuntimeType's, never Noisy's (IL2NATIVE_NO_GETTYPE_EXACT).
 // A receiver that is null or a Dog (Typed) stays a dispatch, and throws NullReferenceException. The output is .NET's.
+// IL2NATIVE_EXACT_DEVIRT_BREAK=1 (the call goes to the declared method) and IL2NATIVE_GETTYPE_EXACT_BREAK=1 (GetType()'s
+// value taken as a string) answer other text.
 using System;
 
 class Animal

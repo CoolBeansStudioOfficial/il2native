@@ -680,10 +680,18 @@ public static class Plan
                 bool shared = sol.Threaded && keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));
                 if ((!written || s_reloadBreak) && !shared) r = path;
                 if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: {(r != null ? "reloaded by callers" : written ? "held: its effects may write the chain" : "held: another thread may write the chain")}");
+                if (s_reloadTrace && written) Console.Error.WriteLine("  keys " + string.Join(",", keys) + " hit by " + (facts.Mods.Wild ? "*" : string.Join(", ", HitList(sol, alias, facts.Mods))) + " | rel " + (facts.ReleaseEffects.Wild ? "*" : string.Join(", ", HitList(sol, alias, facts.ReleaseEffects))));
             }
             else if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: held: {(!viaPure ? "an address through a call that keeps or reads" : "virtual or its address taken")}");
             return memo[m] = r;
         }
+    }
+
+    static List<string> HitList(ProgramSolution sol, AliasSet alias, KeySet e)
+    {
+        var l = new List<string>();
+        foreach (var k in e.Keys.Items) if (alias.Ids.Contains(k)) l.Add(sol.Keys[k].ToString());
+        return l;
     }
 
     static bool CountedResult(MethodDesc c)

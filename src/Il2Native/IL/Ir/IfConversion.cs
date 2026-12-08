@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Il2Native.IL.Ir;
 
@@ -26,15 +25,54 @@ static class IfConversion
     static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_IF_CONVERSION_BREAK") == "1";
     const int MaxOps = 4;
 
+    /// <summary>One run's state: who uses each value (built once, kept up to date), the phis the conversions cleared and the
+    /// blocks they dropped (taken out of the lists once a pass). Linear in the body: a method of 65k `if (f) i++;` used to
+    /// rescan every node for each conversion.</summary>
+    sealed class State
+    {
+        public readonly Dictionary<Node, List<Node>> Users = new();
+        public readonly HashSet<Node> Dead = new();
+        public readonly HashSet<Block> Dropped = new();
+        public void Use(Node u)
+        {
+            foreach (var a in u.A)
+            {
+                if (a == null) continue;
+                if (!Users.TryGetValue(a, out var l)) Users[a] = l = [];
+                l.Add(u);
+            }
+        }
+    }
+
     public static void Run(Body body)
     {
         if (s_off) return;
+        var st = new State();
+        foreach (var b in body.Blocks)
+        {
+            foreach (var n in b.Phis) st.Use(n);
+            foreach (var n in b.Code) st.Use(n);
+        }
         for (bool changed = true; changed;)
         {
             changed = false;
-            foreach (var p in body.Blocks.ToList())
-                if (body.Blocks.Contains(p) && Convert(body, p)) changed = true;
+            var snapshot = new List<Block>(body.Blocks);
+            foreach (var p in snapshot)
+                if (!st.Dropped.Contains(p) && Convert(body, p, st)) changed = true;
+            if (st.Dropped.Count == 0) continue;
+            body.Blocks.RemoveAll(st.Dropped.Contains);
+            var regions = new HashSet<Region>();
+            foreach (var s in st.Dropped)
+                for (var r = s.Region; r != null; r = r.Parent)
+                    if (regions.Add(r)) r.Blocks.RemoveAll(st.Dropped.Contains);
+            st.Dropped.Clear();
         }
+    }
+
+    static bool Uses(Node u, Node v)
+    {
+        foreach (var a in u.A) if (a == v) return true;
+        return false;
     }
 
     static bool IsNumber(VK k) => k is VK.I32 or VK.I64 or VK.F32 or VK.F64;
@@ -66,13 +104,7 @@ static class IfConversion
         _ => false,
     };
 
-    static void Drop(Body body, Block s)
-    {
-        body.Blocks.Remove(s);
-        for (var r = s.Region; r != null; r = r.Parent) r.Blocks.Remove(s);
-    }
-
-    static bool Convert(Body body, Block p)
+    static bool Convert(Body body, Block p, State st)
     {
         if (p.Term is not { Op: Opc.BrIf } term || p.Succs.Count != 2 || term.A.Length != 1) return false;
         var s0 = p.Succs[0]; var s1 = p.Succs[1];
@@ -93,22 +125,27 @@ static class IfConversion
         if (ops0.Count + ops1.Count > MaxOps || m.Region != p.Region) return false;
         // (the join has no other predecessor, and its phis are numbers)
         int expected = (t0 ? 1 : 0) + (t1 ? 1 : 0) + (t0 && t1 ? 0 : 1);
-        if (m.Preds.Count != expected || m.Phis.Count == 0 || m.Phis.Any(ph => !IsNumber(ph.Kind) || ph.A.Length != m.Preds.Count)) return false;
+        if (m.Preds.Count != expected || m.Phis.Count == 0) return false;
+        foreach (var ph in m.Phis) if (!IsNumber(ph.Kind) || ph.A.Length != m.Preds.Count) return false;
         // (the values the sides compute are used in the join's phis only)
-        var moved = new HashSet<Node>(ops0.Concat(ops1));
-        foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
-                if (!(moved.Contains(n)) && n.A.Any(moved.Contains) && !(b == m && m.Phis.Contains(n))) return false;
+        var moved = new HashSet<Node>(ops0);
+        foreach (var n in ops1) moved.Add(n);
+        foreach (var v in moved)
+            if (st.Users.TryGetValue(v, out var users))
+                foreach (var u in users)
+                    if (!moved.Contains(u) && !st.Dead.Contains(u) && Uses(u, v) && !m.Phis.Contains(u)) return false;
         var sideOf = new Dictionary<Block, bool>();  // pred of m -> is it the "true" way
         if (t0 && t1) { sideOf[s0] = true; sideOf[s1] = false; }
         else if (t0) { sideOf[s0] = true; sideOf[p] = false; }
         else { sideOf[s1] = false; sideOf[p] = true; }
         // (the joint's predecessors are exactly those)
-        if (m.Preds.Any(q => !sideOf.ContainsKey(q)) || sideOf.Count != m.Preds.Count) return false;
+        foreach (var q in m.Preds) if (!sideOf.ContainsKey(q)) return false;
+        if (sideOf.Count != m.Preds.Count) return false;
 
         int at = p.Code.IndexOf(term);
         // the operations of both sides, in P before the branch
-        foreach (var n in ops0.Concat(ops1)) { n.Block = p; p.Code.Insert(at++, n); }
+        foreach (var n in ops0) { n.Block = p; p.Code.Insert(at++, n); }
+        foreach (var n in ops1) { n.Block = p; p.Code.Insert(at++, n); }
         var selects = new List<(Node phi, Node sel)>();
         foreach (var ph in m.Phis)
         {
@@ -119,21 +156,33 @@ static class IfConversion
             var sel = new Node { Op = Opc.Select, Kind = ph.Kind, SType = ph.SType, Type = ph.Type, A = [term.A[0], vTrue, vFalse], Block = p, Id = body.NextId() };
             selects.Add((ph, sel));
         }
-        foreach (var (_, sel) in selects) p.Code.Insert(at++, sel);
+        foreach (var (_, sel) in selects) { p.Code.Insert(at++, sel); st.Use(sel); }
         // the phis' uses are the selects'
-        var map = selects.ToDictionary(x => x.phi, x => x.sel);
-        foreach (var b in body.Blocks)
+        var map = new Dictionary<Node, Node>();
+        foreach (var (ph, sel) in selects) map[ph] = sel;
+        foreach (var (ph, _) in selects)
         {
-            foreach (var n in b.Phis) for (int i = 0; i < n.A.Length; i++) if (map.TryGetValue(n.A[i], out var r)) n.A[i] = r;
-            foreach (var n in b.Code) for (int i = 0; i < n.A.Length; i++) if (map.TryGetValue(n.A[i], out var r)) n.A[i] = r;
+            if (!st.Users.TryGetValue(ph, out var users)) continue;
+            foreach (var u in users)
+            {
+                if (st.Dead.Contains(u)) continue;
+                for (int i = 0; i < u.A.Length; i++)
+                    if (u.A[i] != null && map.TryGetValue(u.A[i], out var r))
+                    {
+                        u.A[i] = r;
+                        if (!st.Users.TryGetValue(r, out var l)) st.Users[r] = l = [];
+                        l.Add(u);
+                    }
+            }
         }
+        foreach (var ph in m.Phis) st.Dead.Add(ph);
         m.Phis.Clear();
         // the branch becomes a jump to the join; the side blocks are gone
         term.Op = Opc.Br; term.A = [];
         p.Succs.Clear(); p.Succs.Add(m);
         m.Preds.Clear(); m.Preds.Add(p);
-        if (t0) Drop(body, s0);
-        if (t1) Drop(body, s1);
+        if (t0) st.Dropped.Add(s0);
+        if (t1) st.Dropped.Add(s1);
         return true;
     }
 }

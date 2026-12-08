@@ -240,7 +240,7 @@ static class EndToEnd
         c.Section(section);
         var fw = FrameworkDir();
         if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs, or IL2NATIVE_FRAMEWORK): skipped"); return; }
-        foreach (var file in Directory.GetFiles(Build.Here(dirName), "*.cs").OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var file in Directory.GetFiles(Build.Here(dirName), "*.cs").Concat(Directory.GetFiles(Build.Here(dirName), "*.il")).OrderBy(f => f, StringComparer.Ordinal))
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (!all && !c.WantsProgram(name)) continue;

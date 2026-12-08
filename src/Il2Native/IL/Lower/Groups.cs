@@ -122,7 +122,7 @@ public sealed partial class IlCompiler
         switch (key)
         {
             case "Rt.LinkAt": e.Call(LinkAtFn); return true;
-            case "Rt.UnlinkAt": e.Call(UnlinkAtFn); return true;
+            case "Rt.UnlinkAt": case "Rt.UnlinkKept": e.Call(UnlinkAtFn); return true;
             case "Rt.SccOf": e.Call(LateFn(ref _sccOfFn, "rt.scc_of", s_i_i)); return true;
             case "Rt.GroupLocalType": e.Call(LateFn(ref _localTypeFn, "rt.group_local_type", s_i_i)); return true;
             case "Rt.ArenaFinType": e.Call(LateFn(ref _finTypeFn, "rt.arena_fin_type", s_i_i)); return true;
@@ -275,6 +275,9 @@ public sealed partial class IlCompiler
     }
 
     static readonly bool s_noLocalGroups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCAL_GROUPS") == "1";
+    /// <summary>IL2NATIVE_LOCAL_GROUPS_BREAK=1 (SPEC 7 twin): every cycle component taken as local to one thread, the
+    /// shared ones too (their groups take no lock).</summary>
+    static readonly bool s_localGroupsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOCAL_GROUPS_BREAK") == "1";
 
     /// <summary>The components (Rt.SccOf numbers) of cycle-capable types none of whose types may be reached by two threads (thread escape,
     /// by the types' site tokens): the arenas of such a component are made of objects one thread alone touches, so their stripe is
@@ -293,7 +296,7 @@ public sealed partial class IlCompiler
                 local.Add(n);
                 if (esc.MayShare(null, t)) { shared.Add(n); if (trace) Console.Error.WriteLine($"threads: the group {n} is shared: {t}"); }
             }
-        local.ExceptWith(shared);
+        if (!s_localGroupsBreak) local.ExceptWith(shared);
         if (trace) Console.Error.WriteLine($"threads: {local.Count} of {local.Count + shared.Count} cycle components local to one thread: " + string.Join(", ", cycle.Where(t => local.Contains(g.SccOf(t))).Take(20)));
         foreach (var t in cycle) esc.NoteGroupLocal(t, local.Contains(g.SccOf(t)));
         VerifyStaticLocal(local, cycle);

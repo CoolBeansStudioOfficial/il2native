@@ -84,6 +84,9 @@ namespace Il2Native.Runtime
         [Intrinsic] public static extern int NameTable();
         /// <summary>[count, ids...]: the program's own types, in the order the C# compiler writes them (Assembly.GetTypes).</summary>
         [Intrinsic] public static extern int ProgramTypes();
+        /// <summary>[count, (token, handle)...] by token: the program's methods, constructors and fields, the handle their record
+        /// entry (a constructor's with 1 added) or 0 (Module.ResolveMethod, ResolveField, ResolveMember).</summary>
+        [Intrinsic] public static extern int MemberTokens();
         /// <summary>[count, ids...]: the type's nested types (not generic ones), in declaration order.</summary>
         [Intrinsic] public static extern int Nested(int id);
         /// <summary>[count, (definition id, instance id, n, argument ids...)...]: the generic instances the program makes.</summary>

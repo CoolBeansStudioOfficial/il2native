@@ -430,14 +430,24 @@ namespace System.Threading
         }
 
         /// <summary>A record of a waiting thread: [0] the next in its queue, [4] its word (1 once a thread handed it the
-        /// lock's turn), [8] 1 once pulsed (a Wait's record moved to the queue of those waiting to enter).</summary>
-        const int WaiterSize = 12;
+        /// lock's turn), [8] 1 once pulsed (a Wait's record moved to the queue of those waiting to enter), [12] the owner
+        /// value of a thread waiting to enter that already lost a turn to a thread that came first (0 for any other):
+        /// an exit gives the lock itself to such a waiter, and sets [16] to 1 to say so.</summary>
+        const int WaiterSize = 20;
 
         static int NewWaiter()
         {
             int r = Rt.Alloc(WaiterSize);
-            Mem.StoreI32(r, 0); Mem.StoreI32(r + 4, 0); Mem.StoreI32(r + 8, 0);
+            Mem.StoreI32(r, 0); Mem.StoreI32(r + 4, 0); Mem.StoreI32(r + 8, 0); Mem.StoreI32(r + 12, 0); Mem.StoreI32(r + 16, 0);
             return r;
+        }
+
+        static void Prepend(int e, int headOff, int r)
+        {
+            int first = Mem.LoadI32(e + headOff);
+            Mem.StoreI32(r, first);
+            Mem.StoreI32(e + headOff, r);
+            if (first == 0) Mem.StoreI32(e + headOff + 4, r);
         }
 
         static void Append(int e, int headOff, int r)
@@ -488,13 +498,17 @@ namespace System.Threading
 
         /// <summary>The lock is another thread's: spin a little, then sleep in the queue until an exit hands this thread
         /// its turn, and try again (an exit lets the lock go and wakes the first waiter, which takes it unless a thread
-        /// came first: so a lock taken and let go often is not handed through a sleeping thread each time).</summary>
+        /// came first: so a lock taken and let go often is not handed through a sleeping thread each time). A waiter that
+        /// was woken and lost the lock to such a thread queues again first in line, and the next exit gives it the lock
+        /// itself: no thread loses its turn twice, so no frame of a thread waits behind many turns of the others
+        /// (parking_lot's and .NET Lock's eventual fairness; IL2NATIVE_NO_FAIR_LOCKS).</summary>
         static bool TakeContended(int key, int me, int millisecondsTimeout)
         {
             if (millisecondsTimeout == 0)
                 return false;
             long end = millisecondsTimeout < 0 ? long.MaxValue : Platform.MonotonicNs() + (long)millisecondsTimeout * 1000000;
             int spins = 0;
+            bool lost = false;
             while (true)
             {
                 int e = Lookup(key);
@@ -527,7 +541,8 @@ namespace System.Threading
                     continue;
                 }
                 int r = NewWaiter();
-                Append(e, NEnterHead, r);
+                if (lost && !Rt.NoFairLocks()) { Mem.StoreI32(r + 12, me); Prepend(e, NEnterHead, r); }
+                else Append(e, NEnterHead, r);
                 Waits.Unlock(ref I32(e + NQLock));
                 bool woken = Waits.AwaitHand(ref I32(r + 4), left, false);
                 if (!woken)
@@ -544,7 +559,11 @@ namespace System.Threading
                     }
                     Waits.Unlock(ref I32(e + NQLock));
                 }
+                // (given the lock itself by the exit: it is this thread's)
+                bool given = Atomic.Load32(ref I32(r + 16)) == 1;
                 Rt.Free(r, WaiterSize);
+                if (given) { Mem.StoreI32(e + NDepth, 1); return true; }
+                lost = true;
                 spins = Spins / 2;
             }
         }
@@ -588,6 +607,9 @@ namespace System.Threading
             long w = Atomic.Load64(ref I64(e));
             int st = StateOf(w) & ~OwnerMask;
             if (Mem.LoadI32(e + NEnterHead) == 0) st &= ~EnterWaiters;
+            // (a waiter that lost a turn before: the lock is handed to it, not let go)
+            int heir = first != 0 ? Mem.LoadI32(first + 12) : 0;
+            if (heir != 0) { st |= heir; Atomic.Store32(ref I32(first + 16), 1); }
             // (nobody else changes the state now: the owner is this thread, and the flags change under the queue lock)
             Atomic.Store64(ref I64(e), Pack(KeyOf(w), st));
             // (0: nobody to wake, or it is still looking at its word)

@@ -30,6 +30,7 @@ static class Build
     {
         dir ??= Dir;
         Directory.CreateDirectory(dir);
+        if (sources.Length == 1 && IsIl(sources[0])) return IlAsm(name, sources[0], library, dir);
         var trees = sources.Select((s, i) => CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(s, System.Text.Encoding.UTF8), s_parse, path: $"{name}{i}.cs")).ToArray();
         var refs = references.Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
         var opts = new CSharpCompilationOptions(library ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication,
@@ -45,6 +46,35 @@ static class Build
             if (errors.Count > 0) throw new Exception($"{name} does not compile:\n" + string.Join("\n", errors.Take(20)));
         }
         return dll;
+    }
+
+    /// <summary>An IL program (FrameworkPrograms/*.il: what C# cannot write, as jmp, ckfinite or a vararg call): a line that
+    /// starts with .assembly, which C# never has.</summary>
+    public static bool IsIl(string source) => System.Text.RegularExpressions.Regex.IsMatch(source, @"^\s*\.assembly\s", System.Text.RegularExpressions.RegexOptions.Multiline);
+
+    /// <summary>The IL program assembled by ilasm (the runtime.&lt;rid&gt;.Microsoft.NETCore.ILAsm package the test project
+    /// downloads, IlAsmPath): to dir/name.dll. Its references are by name (.assembly extern), as ilasm takes them.</summary>
+    static string IlAsm(string name, string source, bool library, string dir)
+    {
+        var il = Path.Combine(dir, name + ".il");
+        var dll = Path.Combine(dir, name + ".dll");
+        File.WriteAllText(il, source);
+        var psi = new System.Diagnostics.ProcessStartInfo(IlAsmPath()) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in new[] { library ? "-dll" : "-exe", "-quiet", "-nologo", "-output=" + dll, il }) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var so = p.StandardOutput.ReadToEndAsync(); var se = p.StandardError.ReadToEndAsync();
+        p.WaitForExit();
+        if (p.ExitCode != 0 || !File.Exists(dll)) throw new Exception($"{name} does not assemble (ilasm exit {p.ExitCode}):\n{so.Result}{se.Result}");
+        return dll;
+    }
+
+    /// <summary>ilasm: IL2NATIVE_ILASM, else the package's in the NuGet cache (written by the build to ilasm.path.txt).</summary>
+    static string IlAsmPath()
+    {
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_ILASM") is { Length: > 0 } e) return e;
+        var txt = Here("ilasm.path.txt");
+        if (File.Exists(txt) && File.ReadAllText(txt).Trim() is { Length: > 0 } p && File.Exists(p)) return p;
+        throw new Exception("no ilasm: the test project downloads it at restore (ilasm.path.txt), or set IL2NATIVE_ILASM");
     }
 
     /// <summary>File.Create, tried again for a while when another process holds the file (on Windows a virus scanner opens each

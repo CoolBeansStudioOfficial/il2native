@@ -217,9 +217,9 @@ public sealed partial class IlCompiler
         return false;
     }
 
-    /// <summary>IL2NATIVE_NO_FEATURE_PREDICTION=1: a feature reached through a library is found by the reach, which then starts
-    /// again (the same module, later).</summary>
-    static readonly bool s_noFeaturePrediction = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FEATURE_PREDICTION") == "1";
+    /// <summary>Off unless IL2NATIVE_FEATURE_PREDICTION=1: since the reach stopped reaching the self-compile's first-chance path
+    /// (9bfdcf3) the guess only cost it a whole reach; kept for programs that reach a feature late through a library.</summary>
+    static readonly bool s_noFeaturePrediction = Environment.GetEnvironmentVariable("IL2NATIVE_FEATURE_PREDICTION") != "1";
 
     /// <summary>Whether an assembly of the program's reference closure (the loaded modules and every assembly they refer to,
     /// transitively, read from its file without loading it into the context), not the core library, refers to one of these.</summary>
@@ -1238,9 +1238,13 @@ public sealed partial class IlCompiler
     /// <summary>Piece counts' fact, which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
     /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
     /// them, else its static type's cone, hold no cycle-capable, part or part-list type.</summary>
+    /// <summary>IL2NATIVE_LOOPFREE_COUNTS_BREAK=1 (SPEC 7 twin): every value's count taken as loop-free, cycle groups'
+    /// members' too, whose count words below -1 the plain add then corrupts (t286 fails).</summary>
+    static readonly bool s_loopFreeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOOPFREE_COUNTS_BREAK") == "1";
     internal bool CountWithoutLoopAt(MethodDesc m, Il2Native.IL.Ir.Node v)
     {
         // (an empty set is no evidence, t649's lesson: a shared canonical method's values have none; then the static type's cone)
+        if (s_loopFreeBreak) return true;
         if (Solution?.ExactTypes(m, v) is { } exact && exact.Any())
         {
             foreach (var t in exact) if (!CountsWithoutLoop(t)) return false;

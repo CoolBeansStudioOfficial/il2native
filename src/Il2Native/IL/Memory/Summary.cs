@@ -26,6 +26,8 @@ public sealed class ImportedMethod
     /// <summary>The error came before the import (reading the method's IL): lowering rethrows it before anything
     /// else, as it was thrown before.</summary>
     public bool ErrorBeforeImport;
+    /// <summary>The method's IL is what .NET refuses (this reason): its body throws .NET's exception for it (Lower/ThrowingBodies.cs).</summary>
+    public string? Throws;
     /// <summary>The constant propagation's decisions the body was imported with (null: none, or it is off): with the
     /// IL they give the same body again (import is deterministic), so the reach phase can let a body go and lowering
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
@@ -66,6 +68,11 @@ public interface IReachHost
     /// <summary>This round's module is the one encoded (IlCompiler.FinalRound, PlanContext.FinalRound): the passes that only
     /// shape the encoded module run in it alone.</summary>
     bool FinalRound => true;
+    /// <summary>The exact types the compile-time run of static constructors (Lower/Preinit) left in a memory key: a static's
+    /// value, the stores into an instance field or the elements of the objects that run made. Empty: none; null: not
+    /// known (an object the type sets cannot name). The type sets start the key from them (ProgramSolution.InitOf): those
+    /// objects are data, which no store in the IR shows.</summary>
+    IReadOnlyCollection<TypeDesc>? PreinitHolds(MemKey k) => System.Array.Empty<TypeDesc>();
 }
 
 /// <summary>A method's local transfer summary (the local part; section 3.2's transfer functions): built
@@ -113,6 +120,10 @@ public sealed class MethodSummary
     public readonly List<TypeDesc> Aliased = [];
     /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
     public readonly List<(TypeDesc From, TypeDesc To)> AliasedPairs = [];
+    /// <summary>The types an address may be viewed as that need not be its location's declared type (byrefs are otherwise
+    /// invariant): Unsafe.As&lt;TFrom, TTo&gt;(ref)'s TTo; AsRef&lt;T&gt;(void*), Read/Write/Copy's T, AddByteOffset/SubtractByteOffset's T.
+    /// ProgramBorrows.RefCastTarget.</summary>
+    public readonly List<TypeDesc> RefViews = [];
 
     // ---- reach edges (from the body lowering lowers)
     /// <summary>Direct calls, constructors and function pointers lowering makes a function for.</summary>
@@ -307,6 +318,18 @@ public sealed class MethodSummary
                         ArgMeets.Add((cm, n.A.Select((_, i) => s.Operand(n, i)).ToArray()));
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe")
                             for (int k = 0; k < cm.Instantiation.Length; k++) Aliased.Add(cm.Instantiation[k]);
+                        // (GetArrayDataReference's view is of an array's elements, which keep the castability test)
+                        if (cm.HasInstantiation && cm.OwningType is MetadataType { Name: var _ } ut3 && ut3.GetName() == "Unsafe" && ut3.GetNamespace() == "System.Runtime.CompilerServices"
+                            && body.Method.GetName() != "GetArrayDataReference")
+                        {
+                            var nm = cm.GetName();
+                            // (a local's address viewed as another type: writes through it reach the local, no field or element)
+                            if (nm == "As" && cm.Instantiation.Length == 2) { if (n.A.Length == 0 || n.A[0].Op != Opc.LocA) RefViews.Add(cm.Instantiation[1]); }
+                            // (As<T>(object) is taken to view a T, or a mirror of another object's layout of value fields
+                            // only, as RawData and RawArrayData are: so its fields' addresses are of their declared types)
+                            else if (nm is "AsRef" && cm.Signature.Length == 1 && cm.Signature[0].IsPointer || nm is "Read" or "ReadUnaligned" or "Write" or "WriteUnaligned" or "Copy" or "AddByteOffset" or "SubtractByteOffset")
+                                RefViews.Add(cm.Instantiation[0]);
+                        }
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut2 && ut2.GetName() == "Unsafe")
                         {
                             var from = n.A.Length > 0 ? n.A[0].Type : null; if (from is ByRefType fb) from = fb.ParameterType;
@@ -435,7 +458,7 @@ public sealed class MethodSummary
                         MayThrow = true;
                         break;
                     case Opc.StInd: case Opc.InitObj:
-                        AddressStore(body, n.A[0], n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type);
+                        AddressStore(body, n.A[0], StoredType(n));
                         break;
                     case Opc.CpBlk: case Opc.InitBlk:
                         if (n.A.Length > 0 && RawTargetOf(n.A[0]) is { Proven: true } bk) { if (bk.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bk.Element!)); break; }
@@ -615,6 +638,14 @@ public sealed class MethodSummary
         }
         WildStores = true;
     }
+
+    /// <summary>IL2NATIVE_NO_STIND_TYPE=1: a StInd's stored type is its value's type only (null for a computed number, so a
+    /// raw store of it is a store through an unknown address), as before.</summary>
+    internal static readonly bool s_noStindType = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STIND_TYPE") == "1";
+
+    /// <summary>The type a StInd or InitObj stores: its own (stind.i2 stores an Int16, whatever number the value is), else its value's.</summary>
+    internal static TypeDesc? StoredType(Node n) =>
+        n.X as TypeDesc ?? (!s_noStindType && n.Op == Opc.StInd && n.Type is { IsPrimitive: true } pt ? pt : null) ?? (n.A.Length > 1 ? n.A[1].Type : null);
 
     internal static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
     {

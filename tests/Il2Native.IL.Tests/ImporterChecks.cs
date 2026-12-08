@@ -90,5 +90,47 @@ static class ImporterChecks
         var st = Import("Store");
         Ownership.Run(st);
         c.True("a stored argument: its entry count moves into the field", All(st).Any(n => n.Op == Opc.StFld && (n.Moves & 2) != 0));
+
+        HugeMethods(c, lib);
+    }
+
+    /// <summary>A method of tens of thousands of `if (f) i++;` (runtime test DevDiv_255294 has 65k): the importer's passes
+    /// (bool threading) and if-conversion stay linear in it. They tested the block list, or scanned every node, for each
+    /// block, and the test timed out at compile.</summary>
+    static void HugeMethods(Checks c, string lib)
+    {
+        c.Section("importer: huge methods stay linear");
+        string Method(string name, int n)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"public static int {name}(bool f, bool g) {{ int i = 0, j = 0;\n");
+            for (int k = 0; k < n; k++) sb.Append(k % 2 == 0 ? "if (f) i++;\n" : "if (g) j += 3;\n");
+            sb.Append("return i + j; }\n");
+            return sb.ToString();
+        }
+        const int Small = 6000, Large = 24000;
+        var prog = Build.Program("huge", "public static class H {\n" + Method("Small", Small) + Method("Large", Large) + "}\npublic class Program { public static void Main() { } }\n");
+        var hctx = new IlContext();
+        hctx.AddAssemblies([lib, prog]);
+        hctx.SetCoreLib();
+        var type = (MetadataType)hctx.Load("huge").GetType(""u8, "H"u8);
+        (double Ms, int Selects) Time(string name)
+        {
+            var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var body = Importer.Import(md, EcmaMethodIL.Create(md));
+            IfConversion.Run(body);
+            sw.Stop();
+            int selects = 0;
+            foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.Op == Opc.Select) selects++;
+            return (sw.Elapsed.TotalMilliseconds, selects);
+        }
+        Time("Small"); // (warm up the JIT)
+        var small = Time("Small");
+        var large = Time("Large");
+        c.Eq("every if of the large method is a select", large.Selects, Large);
+        // (linear: about a second for the large one; the quadratic passes took over 10 minutes for the two. A bound far from both, as a
+        // ratio of the two times is noisy on a loaded machine)
+        c.True($"{Large} ifs import and convert in under 30 s (small {small.Ms:F0} ms, large {large.Ms:F0} ms)", large.Ms <= 30_000);
     }
 }

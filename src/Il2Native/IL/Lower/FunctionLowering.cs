@@ -1136,6 +1136,7 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.LdObj: Get(n.A[0]); LoadStruct(n); return;
+            case Opc.CheckFinite: Get(n.A[0]); E.Call(C.Rt.CheckFinite(n.Kind)); Set(n); return;
             case Opc.InitObj:
             {
                 var t = (TypeDesc)n.X!;
@@ -1463,6 +1464,9 @@ sealed partial class FunctionLowering
     partial void LocalGroupStore(Node site, StoreKind gk, ref bool local);
 
     static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_DIV") == "1";
+    /// <summary>IL2NATIVE_CONST_DIV_BREAK=1 (SPEC 7 twin): a divisor of -1 counts as safe too, so MinValue / -1 traps in the
+    /// division instead of throwing OverflowException (f73_const_div fails).</summary>
+    static readonly bool s_constDivBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CONST_DIV_BREAK") == "1";
 
     void Binary(Node n)
     {
@@ -1483,7 +1487,7 @@ sealed partial class FunctionLowering
             return;
         }
         if (!n.Ovf && op is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && !s_noConstDiv && b.Op == Opc.Const && (i64 ? b.I : (int)b.I) != 0
-            && (op is BinOp.DivUn or BinOp.RemUn || (i64 ? b.I : (int)b.I) != -1))
+            && (op is BinOp.DivUn or BinOp.RemUn || s_constDivBreak || (i64 ? b.I : (int)b.I) != -1))
         {
             // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
             // (a 32-bit one is a multiplication and shifts: ConstDivide.cs)

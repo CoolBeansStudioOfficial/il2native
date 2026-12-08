@@ -5,6 +5,8 @@
 // their locks (their stripe is a real one; IL2NATIVE_NO_LOCAL_GROUPS=1 makes every program like this one).
 // escape: shared Node
 // groups: shared Node
+// IL2NATIVE_LOOPFREE_COUNTS_BREAK=1 (every count taken as loop-free, the members' too) breaks their count words.
+// IL2NATIVE_LOCAL_GROUPS_BREAK=1 (every component taken as local, this shared one too) takes no lock for its groups.
 using System;
 using System.Threading;
 

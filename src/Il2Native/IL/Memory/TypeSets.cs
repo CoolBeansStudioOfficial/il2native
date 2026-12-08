@@ -33,6 +33,11 @@ public sealed partial class ProgramSolution
     static readonly int s_cap = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_CAP"), out int capEnv) ? capEnv : Cap;
     static readonly bool s_noTypeSets = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPESETS") == "1";
     static readonly bool s_typeSetsTrace = Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_TRACE") == "1";
+    /// <summary>IL2NATIVE_NO_PREINIT_SEEDS=1: a key starts empty however static constructors run at compile time filled it, as
+    /// before; that is not sound (a virtual call on such a static has no target, so it is taken to write nothing, and a borrow
+    /// across it reads a freed object: f996), so IL2NATIVE_PREINIT_SEEDS_BREAK=1, its break twin, is the same.</summary>
+    static readonly bool s_noPreinitSeeds = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_SEEDS") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_SEEDS_BREAK") == "1";
 
     /// <summary>The type sets were solved for this round (from round 1 on, and not switched off).</summary>
     public bool TypeSetsSolved { get; private set; }
@@ -487,6 +492,13 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.Ret && !Covers(v.Method!)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
+        // (what the compile-time run of static constructors left there: data, no store in the IR)
+        if (init != null && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Static or KeyKind.Field or KeyKind.Elem && !s_noPreinitSeeds)
+        {
+            var pk = v.Key.Index != 0 ? v.Key with { Index = 0 } : v.Key;
+            if (_host.PreinitHolds(pk) is not { } held) init = null;
+            else foreach (var t in held) { if (Exact(t) is not { } x) { init = null; break; } init = Join(init, x); }
+        }
         return init;
     }
 
@@ -922,6 +934,9 @@ public sealed partial class ProgramSolution
     static readonly bool s_noReinterpretIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REINTERPRET_INDEX") == "1";
     readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, (ulong[] From, ulong[] To)> _relMasks = new();
     (ulong[] From, ulong[] To)? _relAll;
+    // (the casts asked directly: each pair is asked once per container, and keeping every answer in the casts' memo was most of the
+    // groups step's alias checks on the self-compile. IL2NATIVE_NO_REL_DIRECT=1: through the memo)
+    static readonly bool s_noRelDirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REL_DIRECT") == "1";
 
     /// <summary>For a container (null: any), the pairs of the reinterpretation list whose From (To) side it may be: Rel's answers as bits.</summary>
     (ulong[] From, ulong[] To) RelMasks(TypeDesc? c, List<(TypeDesc From, TypeDesc To)> list, Il2Native.IL.Lower.DispatchIndex.Defs casts)
@@ -939,8 +954,8 @@ public sealed partial class ProgramSolution
         for (int i = 0; i < list.Count; i++)
         {
             var (f, t) = list[i];
-            if (casts.CanCast(c, f) || casts.CanCast(f, c)) from[i >> 6] |= 1UL << (i & 63);
-            if (casts.CanCast(c, t) || casts.CanCast(t, c)) to[i >> 6] |= 1UL << (i & 63);
+            if (s_noRelDirect ? casts.CanCast(c, f) || casts.CanCast(f, c) : c.CanCastTo(f) || f.CanCastTo(c)) from[i >> 6] |= 1UL << (i & 63);
+            if (s_noRelDirect ? casts.CanCast(c, t) || casts.CanCast(t, c) : c.CanCastTo(t) || t.CanCastTo(c)) to[i >> 6] |= 1UL << (i & 63);
         }
         return _relMasks[c] = (from, to);
     }

@@ -61,6 +61,9 @@ public sealed partial class ProgramSolution
 {
     static readonly bool s_noTypeRoots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_ROOTS") == "1";
     static readonly bool s_noRootSpans = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_SPANS") == "1";
+    /// <summary>IL2NATIVE_ROOT_SPANS_BREAK=1 (SPEC 7 twin, the rule broken): an element move names only the block its ref
+    /// started at, not the block's other slots (c745's span over two fields fails).</summary>
+    static readonly bool s_rootSpansBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ROOT_SPANS_BREAK") == "1";
     static readonly bool s_noRootReflect = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_REFLECT") == "1";
     static readonly bool s_noRootDelegates = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_DELEGATES") == "1";
     static readonly bool s_typeRootsTrace = Environment.GetEnvironmentVariable("IL2NATIVE_TYPEROOTS_TRACE") == "1";
@@ -95,7 +98,7 @@ public sealed partial class ProgramSolution
     {
         if (s_noRootSpans || _tokMode || call.A.Length == 0 || !IsRef(call.A[0])) return null;
         if (!ElementArithmetic(callee, callee) || callee.Signature[0] is not ByRefType { ParameterType: var et } || Kinds.Of(et) != VK.Ref) return null;
-        return addrOf(call.A[0]) is { } inner ? BlockKeys(inner, ForwardMove(callee, call)) : null;
+        return addrOf(call.A[0]) is { } inner ? s_rootSpansBreak ? inner : BlockKeys(inner, ForwardMove(callee, call)) : null;
     }
 
     static readonly bool s_noForwardSiblings = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_SIBLINGS") == "1";

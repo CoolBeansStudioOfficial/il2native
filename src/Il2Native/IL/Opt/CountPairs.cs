@@ -247,7 +247,7 @@ public static class CountPairs
 
     /// <summary>The tries whose one handler catches everything and only throws it again: the try goes (its blocks and
     /// regions into the region around it), and the handler's code, which nothing reaches then, with it.</summary>
-    static bool EmptyCleanups(Body body)
+    internal static bool EmptyCleanups(Body body)
     {
         bool any = false;
         foreach (var t in body.Regions.Where(r => r.Kind == RegionKind.Try).ToList())

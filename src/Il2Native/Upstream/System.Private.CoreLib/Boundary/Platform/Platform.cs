@@ -23,7 +23,10 @@ namespace Il2Native.Runtime
         /// <summary>Console output: UTF-8 bytes at (ptr, length in bytes), which the host decodes as UTF8Encoding does
         /// with its replacement fallback (each maximal ill-formed subpart one U+FFFD; WHATWG's decoder is the same).</summary>
         [Import("il2native", "write_utf8")] public static extern void WriteUtf8(int ptr, int len);
-        /// <summary>An exception escaped an export: type name, message, stack trace (UTF-16 ptr/len pairs).</summary>
+        /// <summary>An exception escaped an export: type name, message, stack trace (UTF-16 ptr/len pairs). [DeclaredEffects]: the
+        /// host reads the three strings and writes no memory (without it every lock, through the finalizer thread's block check,
+        /// was a call the memory solver could not see through).</summary>
+        [DeclaredEffects]
         [Import("il2native", "report_exception")] public static extern void ReportException(int typePtr, int typeLen, int msgPtr, int msgLen, int stackPtr, int stackLen);
         /// <summary>Wall-clock time, milliseconds since the Unix epoch.</summary>
         [Import("il2native", "now_ms")] public static extern double NowMs();

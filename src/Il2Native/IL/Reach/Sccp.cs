@@ -567,6 +567,9 @@ public sealed class Sccp
 
     /// <summary>IL2NATIVE_NO_TYPE_EQUALITY_FOLD=1: Type's == and != of two known type objects stay calls.</summary>
     public static bool NoTypeEqualityFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_EQUALITY_FOLD") == "1";
+    /// <summary>IL2NATIVE_TYPE_EQUALITY_FOLD_BREAK=1 (SPEC 7 twin, the rule broken): two known type objects always taken as two
+    /// objects, the same type's too (f766 fails).</summary>
+    static readonly bool s_typeEqualityFoldBreak = Environment.GetEnvironmentVariable("IL2NATIVE_TYPE_EQUALITY_FOLD_BREAK") == "1";
 
     /// <summary>Type.op_Equality and op_Inequality of two type objects the values know (typeof, through arguments and
     /// variables: CultureInfo.GetFormat(typeof(NumberFormatInfo)) never reaches its DateTimeFormat): a constant, as the importer
@@ -578,7 +581,7 @@ public sealed class Sccp
             || m.OwningType is not Internal.TypeSystem.MetadataType mt || mt.GetName() != "Type" || mt.GetNamespace() != "System") return null;
         if (args[0].Obj is not Internal.TypeSystem.TypeDesc a || args[1].Obj is not Internal.TypeSystem.TypeDesc b) return null;
         if (a.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || b.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any)) return null;
-        bool same = a == b;
+        bool same = !s_typeEqualityFoldBreak && a == b;
         return Val.Of((m.GetName() == "op_Equality") == same ? 1 : 0);
     }
 

@@ -3,6 +3,8 @@
 // (`h.Item`, a getter returning a field, `h.Inner.Item`, `list[i]`) are borrows of the field or element they read, with
 // that path. Each is used after a store that frees what it read (it must have kept its count) and after a store that does
 // not (it may borrow). IL2NATIVE_NO_REF_LOCAL_BORROWS=1 / IL2NATIVE_NO_RESULT_PATHS=1: counted, as before.
+// IL2NATIVE_REF_LOCAL_BORROWS_BREAK=1 / IL2NATIVE_RESULT_PATHS_BREAK=1 (such a borrow names no key, so the store that
+// frees what it read does not end it) read freed memory.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;

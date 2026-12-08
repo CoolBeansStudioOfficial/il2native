@@ -140,6 +140,8 @@ public sealed class MethodOwners
 /// <summary>The program's ownership facts, solved once in the solve phase.</summary>
 public sealed partial class OwnerFacts
 {
+    // (equal wild-key unions as one array: BodyFlow.Summarize)
+    internal readonly Dictionary<int[], int[]> Unions = new(new BodyFlow.KeysComparer());
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNERS") == "1";
     public static readonly bool Break = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_BREAK") == "1";
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_DUMP");
@@ -368,9 +370,57 @@ public sealed partial class OwnerFacts
     int[] AliasesOf(int slotKey)
     {
         if (_aliasesOfSlot.TryGetValue(slotKey, out var r)) return r;
+        if (!s_noAliasShapes) return _aliasesOfSlot[slotKey] = AliasesByShape(slotKey);
         var l = new List<int> { slotKey };
         for (int k = 0; k < _sol.Keys.Count; k++) if (k != slotKey && _sol.Keys[k].Kind is KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot && KeysMayAlias(k, slotKey)) l.Add(k);
         return _aliasesOfSlot[slotKey] = [.. l];
+    }
+
+    /// <summary>IL2NATIVE_NO_ALIAS_SHAPES=1: AliasesOf asks every key against the slot, one by one.</summary>
+    static readonly bool s_noAliasShapes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALIAS_SHAPES") == "1";
+
+    /// <summary>What KeysMayAlias reads of a canonical key besides its identity: its kind, the type its slot holds and the type
+    /// that contains it (TypeSets.KeysMayAlias0, ReinterpretAliases' ContainerOf). Keys of one shape alias the same keys.</summary>
+    readonly record struct AliasShape(KeyKind Kind, object? Held, object? Container);
+
+    static AliasShape ShapeOf(MemKey k) => k.Kind switch
+    {
+        KeyKind.Field or KeyKind.Static => new(k.Kind, ((FieldDesc)k.Target!).FieldType, ((FieldDesc)k.Target!).OwningType),
+        _ => new(k.Kind, k.Target, null),
+    };
+
+    // (the keys of AliasesOf's kinds by shape, in key order, extended as keys are added)
+    readonly Dictionary<AliasShape, List<int>> _keysByShape = new();
+    readonly List<MemKey> _canonOf = [];
+    int _shapedUpTo;
+
+    /// <summary>AliasesOf's answer by shapes (the same list): each shape of keys asked once, through a key of it, and the keys
+    /// whose canonical form is the slot's own (KeysMayAlias' identity) added whatever their shape says.</summary>
+    int[] AliasesByShape(int slotKey)
+    {
+        for (; _shapedUpTo < _sol.Keys.Count; _shapedUpTo++)
+        {
+            var mk = _sol.Keys[_shapedUpTo];
+            var c = CanonKey(mk);
+            _canonOf.Add(c);
+            if (mk.Kind is not (KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot)) continue;
+            var sh = ShapeOf(c);
+            if (!_keysByShape.TryGetValue(sh, out var l)) _keysByShape[sh] = l = [];
+            l.Add(_shapedUpTo);
+        }
+        var slotCanon = slotKey >= 0 && slotKey < _canonOf.Count ? _canonOf[slotKey] : default;
+        var r = new List<int>();
+        foreach (var (sh, keys) in _keysByShape)
+        {
+            int rep = -1;
+            foreach (int k in keys) if (k != slotKey && _canonOf[k] != slotCanon) { rep = k; break; }
+            bool shapeAliases = rep >= 0 && KeysMayAlias(rep, slotKey);
+            foreach (int k in keys)
+                if (k != slotKey && (shapeAliases || _canonOf[k] == slotCanon)) r.Add(k);
+        }
+        r.Sort();
+        r.Insert(0, slotKey);
+        return [.. r];
     }
 
     // ------------------------------------------------------------------------------------------------ the solve
@@ -691,6 +741,8 @@ public sealed partial class OwnerFacts
     /// <summary>IL2NATIVE_NO_FAST_WRITES=1: FinishWrites builds the whole set of entries before the cap (the same list).</summary>
     static readonly bool s_noFastWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FAST_WRITES") == "1";
 
+    static readonly bool s_noSharedWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARED_WRITES") == "1";
+
     IReadOnlyList<SlotRef> FinishWrites(MethodDesc m, IReadOnlyList<SlotRef> writes)
     {
         var facts = _sol.Facts(m);
@@ -707,6 +759,9 @@ public sealed partial class OwnerFacts
                 var sorted = new int[keys.Count];
                 keys.CopyTo(sorted);
                 Array.Sort(sorted);
+                // (a view of the keys, equal key lists one array: methods past the cap mostly share their Mods, and a list of entries
+                // per method was 0.85 GB live through the self-compile's lowering. IL2NATIVE_NO_SHARED_WRITES=1: a list each)
+                if (!s_noSharedWrites) { lock (Unions) sorted = Unions.TryGetValue(sorted, out var same) ? same : Unions[sorted] = sorted; return new BodyFlow.WildWrites(sorted); }
                 var r = new List<SlotRef>(sorted.Length);
                 foreach (int k in sorted) r.Add(new SlotRef(AccessPath.AnyRoot, k));
                 return r;
@@ -1415,7 +1470,7 @@ internal sealed class BodyFlow
                         }
                         break;
                     }
-                    case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], n.X as TypeDesc ?? n.A[1].Type); break;
+                    case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], MethodSummary.StoredType(n)); break;
                     case Opc.InitObj when n.A.Length > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
                     case Opc.CpBlk: case Opc.InitBlk: AddWrite(AccessPath.AnyRoot, -1); break;
                     case Opc.Ret when n.A.Length > 0 && Tracked(n.A[0]): _rets.Add(n.A[0]); break;
@@ -1941,6 +1996,74 @@ internal sealed class BodyFlow
         return true;
     }
 
+    // (the union of the wild keys: marks in a table kept per thread and cleared key by key, and a callee's array itself when the
+    // union is no larger (it then holds them all), where a hash set per summary was the groups step's largest allocation on the
+    // self-compile; the writes a view of the keys. IL2NATIVE_NO_WILD_UNION=1: a set and a list per summary)
+    static readonly bool s_noWildUnion = Environment.GetEnvironmentVariable("IL2NATIVE_NO_WILD_UNION") == "1";
+    [ThreadStatic] static bool[]? t_marks;
+    [ThreadStatic] static List<int>? t_touched;
+
+    static int[] WildUnionCore(HashSet<int> own, HashSet<int[]> wild)
+    {
+        var marks = t_marks ??= new bool[1024];
+        var touched = t_touched ??= [];
+        int[]? longest = null;
+        foreach (var wk in wild) if (longest == null || wk.Length > longest.Length) longest = wk;
+        longest ??= [];
+        // the keys outside the longest array (each found by a search from where the last one stopped: the arrays are sorted)
+        void Extra(int k)
+        {
+            if (k < 0) { touched.Add(k); return; }
+            if (k >= marks.Length) { Array.Resize(ref marks, Math.Max(k + 1, marks.Length * 2)); t_marks = marks; }
+            if (marks[k]) return;
+            marks[k] = true;
+            touched.Add(k);
+        }
+        foreach (var wk in wild)
+        {
+            if (ReferenceEquals(wk, longest)) continue;
+            int lo = 0;
+            foreach (int k in wk)
+            {
+                int step = 1, hi = lo;
+                while (hi < longest.Length && longest[hi] < k) { lo = hi + 1; hi += step; step <<= 1; }
+                int i = Array.BinarySearch(longest, lo, Math.Min(hi + 1, longest.Length) - lo, k);
+                if (i >= 0) lo = i + 1; else { lo = ~i; Extra(k); }
+            }
+        }
+        foreach (int k in own) if (Array.BinarySearch(longest, k) < 0) Extra(k);
+        foreach (int k in touched) if (k >= 0) marks[k] = false;
+        if (touched.Count == 0) return longest;
+        touched.Sort();
+        var result = new int[longest.Length + touched.Count];
+        int a = 0, b = 0, n = 0;
+        while (a < longest.Length || b < touched.Count)
+        {
+            if (b == touched.Count || a < longest.Length && longest[a] < touched[b]) result[n++] = longest[a++];
+            else if (n > 0 && result[n - 1] == touched[b]) b++;
+            else result[n++] = touched[b++];
+        }
+        touched.Clear();
+        if (n != result.Length) Array.Resize(ref result, n);
+        return result;
+    }
+
+    // (equal unions as one array, so a caller's set of callee arrays holds each once and the longest is more often the union)
+    internal sealed class KeysComparer : IEqualityComparer<int[]>
+    {
+        public bool Equals(int[]? x, int[]? y) => x.AsSpan().SequenceEqual(y);
+        public int GetHashCode(int[] k) { var h = new HashCode(); h.Add(k.Length); for (int i = 0; i < k.Length; i += 1 + k.Length / 64) h.Add(k[i]); return h.ToHashCode(); }
+    }
+
+    /// <summary>Writes past the cap as a view of their keys, sorted: one wild-container entry per key.</summary>
+    internal sealed class WildWrites(int[] keys) : IReadOnlyList<SlotRef>
+    {
+        public SlotRef this[int index] => new(AccessPath.AnyRoot, keys[index]);
+        public int Count => keys.Length;
+        public IEnumerator<SlotRef> GetEnumerator() { foreach (int k in keys) yield return new SlotRef(AccessPath.AnyRoot, k); }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     internal MethodOwners Summarize()
     {
         int np = M.Signature.Length + (M.Signature.IsStatic ? 0 : 1);
@@ -1975,18 +2098,26 @@ internal sealed class BodyFlow
         if (_writeKeys != null && _calleeWild.Count > 0)
         {
             // (the keys in order: Sorted's order for entries that differ only by key)
-            int max = -1;
-            foreach (int k in _writeKeys) max = Math.Max(max, k);
-            foreach (var wk in _calleeWild) if (wk.Length > 0) max = Math.Max(max, wk[^1]);
-            var bits = new bool[max + 2];
-            foreach (int k in _writeKeys) bits[k + 1] = true;
-            foreach (var wk in _calleeWild) foreach (int k in wk) bits[k + 1] = true;
-            var keys = new List<int>();
-            for (int i = 0; i < bits.Length; i++) if (bits[i]) keys.Add(i - 1);
-            var anyWrites = new List<SlotRef>(keys.Count);
-            foreach (int k in keys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
-            mo.Writes = anyWrites;
-            mo.WildKeys = keys.ToArray();
+            // (a set of the keys, sorted: a table of bits as long as the largest key id was a fresh 100 KB per summary on the
+            // self-compile, most of the ownership solve's time in zeroing pages)
+            if (s_noWildUnion)
+            {
+                var keySet = new HashSet<int>(_writeKeys);
+                foreach (var wk in _calleeWild) keySet.UnionWith(wk);
+                var keys = new List<int>(keySet);
+                keys.Sort();
+                var anyWrites = new List<SlotRef>(keys.Count);
+                foreach (int k in keys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
+                mo.Writes = anyWrites;
+                mo.WildKeys = keys.ToArray();
+            }
+            else
+            {
+                var keys = WildUnionCore(_writeKeys, _calleeWild);
+                lock (F.Unions) keys = F.Unions.TryGetValue(keys, out var same) ? same : F.Unions[keys] = keys;
+                mo.Writes = new WildWrites(keys);
+                mo.WildKeys = keys;
+            }
         }
         else if (_writeKeys != null)
         {

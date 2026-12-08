@@ -122,7 +122,7 @@ public static class Constants
         // (the threaded build's Monitor: Monitor.Mono.cs)
         if (name == "OldMonitor") return Env("OLD_MONITOR") == "1" ? 1 : 0;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
-        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropCheckBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")
+        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "HotListsBreak" or "DropCheckBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")
             return Env(Snake(name)) == "1" ? 1 : 0;
         return null;
     }

@@ -7,6 +7,7 @@
 // set missed the element's type, that store would be a plain counted reference and the cycle would never be freed. Every cycle
 // is let go; the long-lived log alone is left. With IL2NATIVE_NO_ROOT_SPANS=1 the same output (those reads are unknown, and the
 // stores links).
+// IL2NATIVE_ROOT_SPANS_BREAK=1 (an element move names only the block it started at) misses the second field's cycle.
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
