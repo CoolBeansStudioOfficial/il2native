@@ -7,9 +7,8 @@ namespace Il2Native.IL.Tests;
 /// module is byte-identical with and without it. The switches are read once per process, so each compile is a child process
 /// (this binary's "framework" mode) with its own environment. The rules: the pure calls' memo keyed by the arguments' values
 /// rather than their joined text (PureCalls.ArgsKey), a refused preinit's resume merged with the rest of the lowering's
-/// (Dependencies.cs), the bitset liveness (Ir/LiveSets.cs), a feature's restart that stays threaded (Threads.cs), and the
-/// discovery lowerings after a lowering that constructed types outside the fixed point (Dependencies.cs; here after any such
-/// lowering, IL2NATIVE_DISCOVERY_AFTER=1, so that f110's six make one).
+/// (Dependencies.cs), the bitset liveness (Ir/LiveSets.cs) and a feature's restart that stays threaded (Threads.cs).
+/// (The discovery rounds, IL2NATIVE_DISCOVERY_ROUNDS=1, are not among them: they change the module.)
 /// The programs: f110 refuses a preinitialized static (the merged resume) and calls pure methods; the threaded one below
 /// starts a thread and handles first-chance exceptions.</summary>
 static class SpeedSwitchChecks
@@ -17,7 +16,6 @@ static class SpeedSwitchChecks
     static readonly string[] s_switches =
     [
         "IL2NATIVE_NO_PURE_ARG_KEYS", "IL2NATIVE_NO_MERGED_RESUMES", "IL2NATIVE_NO_FAST_LIVENESS", "IL2NATIVE_NO_THREADED_FEATURE_RESTART",
-        "IL2NATIVE_NO_DISCOVERY_ROUNDS",
     ];
 
     const string Threaded = """
@@ -73,7 +71,6 @@ static class SpeedSwitchChecks
         if (Path.GetFileNameWithoutExtension(Environment.ProcessPath!) == "dotnet") psi.ArgumentList.Add(Assembly.GetEntryAssembly()!.Location);
         foreach (var a in new[] { "framework", dir, src, output }) psi.ArgumentList.Add(a);
         foreach (var s in s_switches) psi.Environment.Remove(s);
-        psi.Environment["IL2NATIVE_DISCOVERY_AFTER"] = "1";
         foreach (var s in switches) psi.Environment[s] = "1";
         var p = Process.Start(psi)!;
         var outTask = p.StandardOutput.ReadToEndAsync();

@@ -414,7 +414,8 @@ public sealed partial class IlCompiler
         // (discovery rounds: after a lowering that constructed types the fixed point did not mark, the next lowerings only find what
         // else lowering asks for (a naive plan, and once the plan keys are marked no site tokens, groups or signatures) while they find
         // constructions; then the full one.
-        // Their resumes do not count against MaxResumes. IL2NATIVE_NO_DISCOVERY_ROUNDS=1: every lowering a full one)
+        // Their resumes do not count against MaxResumes. Off unless IL2NATIVE_DISCOVERY_ROUNDS=1: a naive plan's lowering asks
+        // for some constructions the planned one would not, and the module grows (15 of the suite's 860; f551 +7%))
         bool discoverNext = false, lastDiscovery = false, keysSettled = false;
         int discCount = 0;
         for (int resume = 0; ; resume++)
@@ -601,7 +602,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The engine's resumes after the memory solve.</summary>
     const int MaxResumes = 4;
-    static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DISCOVERY_ROUNDS") == "1";
+    static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
     /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
     /// round: after a discovery round, while it still finds any; after a full one, when it found many (a program that reflection
     /// makes types for: f449 857); a few (f110's 6) the next full lowering seldom adds to.
