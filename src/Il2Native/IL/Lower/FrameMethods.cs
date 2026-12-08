@@ -20,6 +20,8 @@ namespace Il2Native.IL.Lower;
 // Built only when the program can ask (Ir.Constants.Frames: Lower/Threads.cs), so other programs pay nothing.
 public sealed partial class IlCompiler
 {
+    /// <summary>IL2NATIVE_NO_PDBLESS_FRAMES=1: a frame's method is found only for modules with a PDB, as before.</summary>
+    static readonly bool s_noPdblessFrames = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PDBLESS_FRAMES") == "1";
     Blob? _frameMethodsTable, _throwSitesTable;
     LowGlobal? _throwSiteGlobal;
     readonly List<MethodDesc> _throwSites = [];
@@ -68,10 +70,13 @@ public sealed partial class IlCompiler
         var r = new SortedDictionary<string, MethodDesc>(StringComparer.Ordinal);
         void Add(MethodDesc m)
         {
-            if (IsHiddenFrame(m) || !IsProgramMethod(m)) return;
+            // (the program's methods, with a PDB or without one: .NET names a frame's method from metadata alone)
+            if (IsHiddenFrame(m) || !IsProgramMethod(m) && (s_noPdblessFrames || m.OwningType is not MetadataType mt || IsFrameworkModule(mt))) return;
             var def = m.GetTypicalMethodDefinition();
             var name = FrameName(def);
-            if (r.TryGetValue(name, out var had) && (had == def || StateMachineOrigin(had) != null || StateMachineOrigin(def) == null)) return;
+            // (among a state machine's methods, its MoveNext: a class state machine (VB's, a debug build's) has a constructor too)
+            if (r.TryGetValue(name, out var had) && (had == def || StateMachineOrigin(def) == null
+                || StateMachineOrigin(had) != null && (had.GetName() == "MoveNext" || def.GetName() != "MoveNext"))) return;
             r[name] = def;
         }
         foreach (var m in _functions.Keys.ToList()) Add(m);
