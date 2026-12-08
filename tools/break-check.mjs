@@ -88,7 +88,9 @@ const notOptimizations = {
     'ACCESSOR_PROPERTIES', 'HELPER_MISS_RESUME', 'LOWERED_CONSTRUCTED', 'LATE_WITH_BOXES', 'REFUSED_PREINIT_RESUME', 'ARG_COPY_UNWIND',
     'HOLDS_CALLS', 'REFLECT_CANON', 'REFLECT_INVOKER_GATE', 'CTOR_ARITY', 'FORMAT_LOWERING', 'TYPED_HOLES', 'UTF8_DECODER_IDIOM',
     // (facts withheld for soundness: the switch brings the unsound fact back, so it is itself the break)
-    'DELEGATE_BASE_FIELDS', 'ATTRIBUTE_FIELDS', 'REPLACED_RETURNS', 'REPLACED_SLOTS', 'THUNK_ARGS', 'CANON_SLOTS', 'MODE_READ'],
+    'DELEGATE_BASE_FIELDS', 'ATTRIBUTE_FIELDS', 'REPLACED_RETURNS', 'REPLACED_SLOTS', 'THUNK_ARGS', 'CANON_SLOTS', 'MODE_READ',
+    // (lifetimes kept longer for soundness: what an address derived by arithmetic, or a span local, keeps alive)
+    'ADDRESS_ARITHMETIC', 'BYREFLIKE_LOCAL_WRITES'],
 };
 const kindOf = (k) => Object.entries(notOptimizations).find(([, l]) => l.includes(k))?.[0] ?? 'optimization';
 
