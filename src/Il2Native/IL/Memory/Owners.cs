@@ -741,6 +741,8 @@ public sealed partial class OwnerFacts
     /// <summary>IL2NATIVE_NO_FAST_WRITES=1: FinishWrites builds the whole set of entries before the cap (the same list).</summary>
     static readonly bool s_noFastWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FAST_WRITES") == "1";
 
+    static readonly bool s_noSharedWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARED_WRITES") == "1";
+
     IReadOnlyList<SlotRef> FinishWrites(MethodDesc m, IReadOnlyList<SlotRef> writes)
     {
         var facts = _sol.Facts(m);
@@ -757,6 +759,9 @@ public sealed partial class OwnerFacts
                 var sorted = new int[keys.Count];
                 keys.CopyTo(sorted);
                 Array.Sort(sorted);
+                // (a view of the keys, equal key lists one array: methods past the cap mostly share their Mods, and a list of entries
+                // per method was 0.85 GB live through the self-compile's lowering. IL2NATIVE_NO_SHARED_WRITES=1: a list each)
+                if (!s_noSharedWrites) { lock (Unions) sorted = Unions.TryGetValue(sorted, out var same) ? same : Unions[sorted] = sorted; return new BodyFlow.WildWrites(sorted); }
                 var r = new List<SlotRef>(sorted.Length);
                 foreach (int k in sorted) r.Add(new SlotRef(AccessPath.AnyRoot, k));
                 return r;
@@ -2051,7 +2056,7 @@ internal sealed class BodyFlow
     }
 
     /// <summary>Writes past the cap as a view of their keys, sorted: one wild-container entry per key.</summary>
-    sealed class WildWrites(int[] keys) : IReadOnlyList<SlotRef>
+    internal sealed class WildWrites(int[] keys) : IReadOnlyList<SlotRef>
     {
         public SlotRef this[int index] => new(AccessPath.AnyRoot, keys[index]);
         public int Count => keys.Length;

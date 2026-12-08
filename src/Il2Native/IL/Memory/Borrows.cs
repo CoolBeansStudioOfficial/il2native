@@ -117,11 +117,15 @@ public static class Borrows
         if (Stats && !ReferenceEquals(Interlocked.Exchange(ref s_statsSolution, ctx.Solution), ctx.Solution)) Array.Clear(Counts);
         var a = new Analyzer(ctx, liveness, decide: true);
         a.Run();
-        s_last.AddOrUpdate(ctx.Body, a);
+        // (not kept per body: the body outlives the plan (a held body lives through lowering), and the analyzer holds the plan's
+        // context and with it the body's ownership flow: every planned method's flow stayed live to the end of the self-compile's
+        // lowering, most of what it ran out of memory with. IL2NATIVE_KEEP_BORROW_ANALYZERS=1: kept)
+        if (s_keepAnalyzers) s_last.AddOrUpdate(ctx.Body, a);
         return a.Facts;
     }
 
     static readonly ConditionalWeakTable<Body, Analyzer> s_last = new();
+    static readonly bool s_keepAnalyzers = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_BORROW_ANALYZERS") == "1";
     static ProgramSolution? s_statsSolution;
 
     /// <summary>A value's borrow path: the root and up to three field or element steps, or null (generic). For a
