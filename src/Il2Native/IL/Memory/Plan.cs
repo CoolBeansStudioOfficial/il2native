@@ -1110,7 +1110,7 @@ public static class Plan
                 var k = KindOf(x);
                 if (k == OwnKind.Owned) { r.Add(x); return; }
                 if (k != OwnKind.Guaranteed || !_path.TryGetValue(x, out var p)) return;
-                if (RootNode(p) is { } root) KeepInto(root, r, seen);
+                if (!Borrows.BreakRootExtend && RootNode(p) is { } root) KeepInto(root, r, seen);
                 return;
             }
             if (_bases.TryGetValue(x, out var bs)) foreach (var b in bs) KeepInto(b, r, seen);

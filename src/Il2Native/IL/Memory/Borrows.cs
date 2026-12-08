@@ -89,6 +89,12 @@ public static class Borrows
     /// <summary>IL2NATIVE_FIELD_BORROWS_BREAK / _ELEM_ / _STATIC_ / _VAR_BORROWS_BREAK=1 (test switches, the rule broken): proof 1
     /// ignores the body's stores to a key of that kind (a field, an element, a static, a frame variable).</summary>
     internal static readonly bool BreakField = Env("IL2NATIVE_FIELD_BORROWS_BREAK");
+    /// <summary>IL2NATIVE_CCTOR_STATICS_BREAK=1 (test switch, the rule broken): every static is taken as written only by its own type's
+    /// static constructor (its key needs no write check).</summary>
+    internal static readonly bool BreakCctorStatics = Env("IL2NATIVE_CCTOR_STATICS_BREAK");
+    /// <summary>IL2NATIVE_ROOT_EXTEND_BREAK=1 (test switch, the rule broken): a use of a borrow does not keep its root value alive
+    /// (Plan.KeepInto).</summary>
+    internal static readonly bool BreakRootExtend = Env("IL2NATIVE_ROOT_EXTEND_BREAK");
     internal static readonly bool BreakElem = Env("IL2NATIVE_ELEM_BORROWS_BREAK");
     internal static readonly bool BreakStatic = Env("IL2NATIVE_STATIC_BORROWS_BREAK");
     internal static readonly bool BreakVar = Env("IL2NATIVE_VAR_BORROWS_BREAK");
@@ -1146,6 +1152,7 @@ sealed class Analyzer
     bool CctorOnlyStatic(MemKey k)
     {
         if (k.Kind != KeyKind.Static || Borrows.NoCctorStatics || k.Target is not FieldDesc f) return false;
+        if (Borrows.BreakCctorStatics) return true;
         if (_ctx.Method.IsStaticConstructor && _ctx.Method.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) return false;
         return _ctx.Solution.WrittenOnlyByOwnCctor(f);
     }
