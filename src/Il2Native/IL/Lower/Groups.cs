@@ -733,10 +733,13 @@ public sealed partial class IlCompiler
             if (f.IsImport || f == alloc || f == plain || f.Body == null) continue;
             foreach (var n in f.Body.Nodes())
                 if (n.Op == Opc.Call && ReferenceEquals(n.X, alloc) && n.A.Length >= 2 && n.A[1].Op == Opc.Const && n.A[1].X is TypeIdRef t && t.Id < _types.Count)
-                    n.X = g.SccOf(_types[t.Id]) != 0 ? arena : plain;
+                    n.X = (g.SccOf(_types[t.Id]) != 0) != s_allocRedirectBreak ? arena : plain;
         }
     }
     static readonly bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_REDIRECT") == "1";
+    /// <summary>IL2NATIVE_ALLOC_REDIRECT_BREAK=1 (SPEC 7 twin, the rule broken): each allocation goes to the other function, a
+    /// cycle-capable type's to the plain allocation (f1017 fails).</summary>
+    static readonly bool s_allocRedirectBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ALLOC_REDIRECT_BREAK") == "1";
 
     readonly Dictionary<MethodDesc, LowFunction> _countInner = new();
 }
