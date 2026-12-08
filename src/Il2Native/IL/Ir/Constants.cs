@@ -110,7 +110,8 @@ public static class Constants
         // (IL2NATIVE_OWNED_CHAIN_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
         if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" || Env("OWNED_CHAIN_BREAK") == "1" ? 1 : 0;
         // (the walk up the owner chain for up-references, Rt.OnChain)
-        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" ? 0 : 1;
+        // (IL2NATIVE_CHAIN_WALK_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
+        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" || Env("CHAIN_WALK_BREAK") == "1" ? 0 : 1;
         if (name == "NoNodePath") return Env("NO_NODE_PATH") == "1" ? 1 : 0;
         // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
         // up-references it left an arena an outside count it never gave back, c017; IL2NATIVE_ARRAY_REPLACE=1 turns it on)
