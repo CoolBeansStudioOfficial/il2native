@@ -43,6 +43,7 @@ static class RuntimeRunners
         public string Arguments { get; set; } = "";
         public Dictionary<string, string> Environment { get; set; } = new();
         public string Dll { get; set; } = "";         // what runs under .NET and what il2native compiles
+        public string? From { get; set; }             // a case taken out of a group to run alone: that group (its CI shard)
         [JsonIgnore] public bool Alone { get; set; }
     }
 
@@ -86,7 +87,9 @@ static class RuntimeRunners
         {
             var callable = found.Where(t => t.Call != null && t.Excluded == null).ToList();
             if (callable.Count == 0) continue;
-            bool alone = c.ProcessIsolation || c.Arguments.Length > 0 || c.Environment.Count > 0 || isolate.Contains(c.Id);
+            // (a case in isolate.json is placed as if it were not, then taken out below: the other groups keep their names
+            // and contents, so their recorded oracle outputs and results still hold)
+            bool alone = c.ProcessIsolation || c.Arguments.Length > 0 || c.Environment.Count > 0;
             if (cur == null || alone || cur.Cases.Count >= groupSize || names.Contains(c.AssemblyName) || cur.Environment.Count > 0 || cur.Arguments.Length > 0 || cur.Alone)
             {
                 cur = new Group { Name = $"r/{gi++:D4}", Kind = "runner" };
@@ -95,6 +98,17 @@ static class RuntimeRunners
             cur.Cases.Add(c.Id); names.Add(c.AssemblyName);
             cur.Tests.AddRange(callable.Select(t => t.Id));
             if (alone) { cur.Arguments = c.Arguments; cur.Environment = c.Environment; cur.Alone = true; }
+        }
+        var testsOf = pending.ToDictionary(p => p.Case.Id, p => p.Tests.Where(t => t.Call != null && t.Excluded == null).Select(t => t.Id).ToList());
+        foreach (var g in groups.Where(g => g.Kind == "runner" && g.Cases.Count > 1 && g.Cases.Any(isolate.Contains)).ToList())
+        {
+            foreach (var id in g.Cases.Where(isolate.Contains).ToList())
+            {
+                g.Cases.Remove(id);
+                g.Tests.RemoveAll(testsOf[id].Contains);
+                var h = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(id)))[..10].ToLowerInvariant();
+                groups.Add(new Group { Name = $"s/{h}", Kind = "runner", Cases = { id }, Tests = testsOf[id].ToList(), From = g.Name, Alone = true });
+            }
         }
         var byId = tests.ToDictionary(t => t.Id);
         var caseById = cases.ToDictionary(c => c.Id);

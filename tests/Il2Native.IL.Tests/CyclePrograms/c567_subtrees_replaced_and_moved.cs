@@ -13,6 +13,9 @@
 // a store while a local holds it; nodes with finalizers of their own, which see their parent and their children as
 // they go; plain objects with finalizers held by the dying members, whose finalizers allocate, drop a subtree of the
 // same tree and ask a weak reference to a member that is dying with them.
+// IL2NATIVE_OWNED_CHAIN_BREAK=1 (Rt.OnChainOwned broken: any chain an up-reference, owned links or not) keeps a node
+// replaced after a child of it moved to its parent: the run fails. So does IL2NATIVE_CHAIN_WALK_BREAK=1 (no walk up the
+// owner chain for up-references at a store, Rt.ChainWalk).
 using System;
 using System.Collections.Generic;
 using System.Linq;

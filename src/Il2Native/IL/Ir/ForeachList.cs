@@ -25,6 +25,9 @@ namespace Il2Native.IL.Ir;
 static class ForeachList
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FOREACH_LIST") == "1";
+    /// <summary>IL2NATIVE_FOREACH_LIST_BREAK=1 (test switch, the rule broken): the version check compares the enumerator's
+    /// version with itself, so a list changed in the loop is not noticed.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_FOREACH_LIST_BREAK") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_FOREACH_TRACE") == "1";
 
     public static void Run(Body body)
@@ -136,7 +139,7 @@ static class ForeachList
         h.NoBranchFact = bThrow.NoBranchFact = bChk.NoBranchFact = bNext.NoBranchFact = true;
         h.Code.Clear();
         {
-            var a1 = VarLd(h, verSlot); var a2 = Field(h, fVer, list); var ne = Cmp(h, CmpOp.Ne, a1, a2);
+            var a1 = VarLd(h, verSlot); var a2 = Field(h, fVer, list); var ne = Cmp(h, CmpOp.Ne, a1, s_break ? a1 : a2);
             var br = New(Opc.BrIf, VK.Void, StackType.None, null, h, ne);
             h.Code.AddRange([a1, a2, ne, br]);
         }

@@ -46,6 +46,12 @@ public sealed class PureCalls
     public PureCalls(Substitutions subs) { _subs = subs; }
 
     static readonly bool s_noGenericsFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GENERICS_FOLD") == "1";
+    /// <summary>IL2NATIVE_GENERICS_FOLD_BREAK=1 (test switch, the rule broken): Generics.IsNullable&lt;T&gt;() is folded as
+    /// whether T is a value type, not lowering's answer.</summary>
+    static readonly bool s_genericsFoldBreak = Environment.GetEnvironmentVariable("IL2NATIVE_GENERICS_FOLD_BREAK") == "1";
+    /// <summary>IL2NATIVE_PURE_CALLS_BREAK=1 (test switch, the rule broken): a call in the callee that is not itself pure
+    /// is allowed, so a call with an effect is evaluated away.</summary>
+    static readonly bool s_pureCallsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PURE_CALLS_BREAK") == "1";
 
     /// <summary>Generics.IsNullable&lt;T&gt;(), IsEnum&lt;T&gt;(), Implements&lt;T&gt;("Name`1") as lowering computes them
     /// (IlCompiler.cs's intrinsic cases: the type argument's IsNullable, IsEnum, and CanCastTo of the named generic
@@ -58,7 +64,7 @@ public sealed class PureCalls
         if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (T is known at run time only; lowering asks its descriptor)
         switch (m.GetName())
         {
-            case "IsNullable" when call.A.Length == 0: return t.IsNullable ? 1 : 0;
+            case "IsNullable" when call.A.Length == 0: return (s_genericsFoldBreak ? t.IsValueType : t.IsNullable) ? 1 : 0;
             case "IsEnum" when call.A.Length == 0: return t.IsEnum ? 1 : 0;
             case "Implements" when call.A.Length == 1 && call.A[0].Op == Opc.LdStr && call.A[0].X is string name && name.LastIndexOf('.') is > 0 and var dot:
                 if (m.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) is not MetadataType gi) return null;
@@ -259,7 +265,7 @@ public sealed class PureCalls
             case Opc.Conv:
                 return n.A[0].Kind is VK.I32 or VK.I64 or VK.Ptr && (!n.Ovf || s.ValueOf(n).IsConst);
             case Opc.Call:
-                return s.IsRemovable(n);
+                return s.IsRemovable(n) || s_pureCallsBreak;
             default:
                 return false;
         }

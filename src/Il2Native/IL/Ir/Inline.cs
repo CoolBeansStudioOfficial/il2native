@@ -83,6 +83,12 @@ public static class Inline
     static readonly int s_budget = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_BUDGET"), out var b) ? b : Budget;
     static readonly bool s_noHidden = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_HIDDEN") == "1";
     static readonly bool s_noDevirt = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_DEVIRT") == "1";
+    /// <summary>IL2NATIVE_INLINE_DEVIRT_BREAK=1 (test switch, the rule broken): a virtual call is inlined as its first
+    /// target's body whatever its receiver, not only on a receiver made right there.</summary>
+    static readonly bool s_devirtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_DEVIRT_BREAK") == "1";
+    /// <summary>IL2NATIVE_PREINIT_INLINE_BREAK=1 (test switch, the rule broken): every type counts as preinitialized, so an
+    /// inlined call drops its static constructor check.</summary>
+    static readonly bool s_preinitBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_INLINE_BREAK") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_TRACE") == "1";
     static readonly bool s_traceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_TRACE_BREAK") == "1";
     /// <summary>IL2NATIVE_NO_INLINE_SCOPES=1: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
@@ -250,9 +256,9 @@ public static class Inline
         if ((CallKind)n.Sub != CallKind.Direct)
         {
             // (devirtualized: the receiver is made right here, its type exact)
-            if (s_noDevirt || n.A.Length == 0 || n.A[0].Op != Opc.NewObj) return null;
+            if (s_noDevirt || n.A.Length == 0 || n.A[0].Op != Opc.NewObj && !s_devirtBreak) return null;
             var targets = sol.CallTargets(n);
-            if (targets.Count != 1) return null;
+            if (targets.Count != 1 && !(s_devirtBreak && targets.Count > 1)) return null;
             m = targets[0];
         }
         if (m == caller || origin.Intrinsics.Contains(m)) return null;
@@ -510,7 +516,7 @@ public static class Inline
     /// <summary>The type's static constructor ran at compile time (Lower/Preinit): no check at its accesses, nothing to throw.
     /// Set by the compiler around the inliner (IL2NATIVE_NO_PREINIT_INLINE=1: not).</summary>
     [ThreadStatic] public static Func<TypeDesc, bool>? PreinitedType;
-    static bool Preinited(TypeDesc t) => PreinitedType?.Invoke(t) ?? false;
+    static bool Preinited(TypeDesc t) => s_preinitBreak || (PreinitedType?.Invoke(t) ?? false);
 
     /// <summary>A frame no trace shows (DebugInfo.IsHiddenFrame).</summary>
     static bool IsHiddenFrame(MethodDesc m)

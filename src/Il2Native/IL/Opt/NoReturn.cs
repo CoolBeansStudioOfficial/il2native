@@ -18,6 +18,9 @@ namespace Il2Native.IL.Opt;
 public static class NoReturn
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NORETURN") == "1";
+    /// <summary>IL2NATIVE_NORETURN_BREAK=1 (the break twin, f994): a function some path of which throws taken as one that
+    /// never returns.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_NORETURN_BREAK") == "1";
 
     public static void Run(LowModule m)
     {
@@ -40,6 +43,7 @@ public static class NoReturn
 
     static bool Returns(Body body)
     {
+        if (s_break && body.Blocks.Any(b => b.Term is { Op: Opc.Unreachable or Opc.Throw })) return false;
         foreach (var b in body.Blocks) if (b.Term is { Op: Opc.Ret }) return true;
         return false;
     }

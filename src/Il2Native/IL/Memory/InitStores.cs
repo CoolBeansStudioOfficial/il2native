@@ -29,6 +29,9 @@ public static class InitStores
 {
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_INIT_TRACE") == "1";
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INIT_STORES") == "1";
+    /// <summary>IL2NATIVE_INIT_STORES_BREAK=1 (test switch, the rule broken): a store into a fresh object is an init store even
+    /// after the field was written (the old value is not released).</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_INIT_STORES_BREAK") == "1";
 
     /// <summary>Init stores found (all plans of the process), for IL2NATIVE_PLAN_STATS.</summary>
     public static int Found, Skipped;
@@ -193,7 +196,7 @@ public static class InitStores
                     case Opc.StFld when j == 0:
                     {
                         var f = Key((FieldDesc)n.X!);
-                        if (!w.Contains(f) && n.A[1] != o) result?.Add(n);
+                        if ((!w.Contains(f) || s_break) && n.A[1] != o) result?.Add(n);
                         w.Add(f);
                         continue;
                     }

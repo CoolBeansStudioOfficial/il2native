@@ -30,6 +30,9 @@ namespace Il2Native.IL.Opt;
 public static class InitChecks
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INIT_CHECKS") == "1";
+    /// <summary>IL2NATIVE_INIT_CHECKS_BREAK=1 (the break twin, f992): a type checked on some path into a block taken as
+    /// initialized there (the union over the predecessors, not the intersection).</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_INIT_CHECKS_BREAK") == "1";
 
     static bool IsInit(LowFunction g) => g.Name.StartsWith("static init ", StringComparison.Ordinal);
 
@@ -216,7 +219,7 @@ public static class InitChecks
                 var e = new HashSet<LowFunction>(po);
                 // (the edge on which the flag was found set)
                 if (CheckAt(p, out _, out _, out _) is { } g && p.Succs[1] == b) e.Add(g);
-                if (r == null) r = e; else r.IntersectWith(e);
+                if (r == null) r = e; else if (s_break) r.UnionWith(e); else r.IntersectWith(e);
             }
             return r ?? [];
         }

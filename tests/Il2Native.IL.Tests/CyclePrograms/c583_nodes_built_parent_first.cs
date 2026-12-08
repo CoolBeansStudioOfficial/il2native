@@ -19,6 +19,10 @@
 // holds a new node with content. tools/node-path-breaks.sh leaves each rule out in turn.
 // The trees whose parts may stay until their group goes (a node that refers to a node beside it) are counted when
 // they have gone.
+// Break twins (Rt.NodePathBreak, each a step's check left out): IL2NATIVE_NODE_PATH_BREAK=1 (JoinPair: the new object's
+// slots), IL2NATIVE_NODE_PATH_BREAK=2 (JoinPair: the container's other slots), IL2NATIVE_NODE_PATH_BREAK=5 and
+// IL2NATIVE_NODE_PATH_BREAK=6 (NodeUp: the parent's owner; the store: AddNode tried past its count check) each make this run
+// fail.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;

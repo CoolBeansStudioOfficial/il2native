@@ -90,6 +90,12 @@ public sealed class Substitutions
 
     /// <summary>IL2NATIVE_NO_FEATURE_SWITCH_DEFS=1: a [FeatureSwitchDefinition] property is not folded (only the XML's stubs).</summary>
     public static readonly bool NoFeatureSwitchDefinitions = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FEATURE_SWITCH_DEFS") == "1";
+    /// <summary>IL2NATIVE_FEATURE_SWITCH_DEFS_BREAK=1 (test switch, the rule broken): a [FeatureSwitchDefinition] getter's stub
+    /// returns the opposite of its switch's value.</summary>
+    static readonly bool s_featureSwitchDefsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_FEATURE_SWITCH_DEFS_BREAK") == "1";
+    /// <summary>IL2NATIVE_SUBSTITUTIONS_BREAK=1 (test switch, the rule broken): a substitution that names a feature switch
+    /// applies under the switch's other value.</summary>
+    static readonly bool s_substitutionsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SUBSTITUTIONS_BREAK") == "1";
 
     void Load(EcmaModule module)
     {
@@ -115,7 +121,7 @@ public sealed class Substitutions
                     if (getter.IsNil) continue;
                     var m = module.GetMethod(getter);
                     if (m.Signature.IsStatic && m.Signature.Length == 0 && m.Signature.ReturnType.IsWellKnownType(WellKnownType.Boolean))
-                        _methods.TryAdd(m, new Stub(true, on ? 1 : 0));
+                        _methods.TryAdd(m, new Stub(true, on != s_featureSwitchDefsBreak ? 1 : 0));
                 }
             }
     }
@@ -167,8 +173,9 @@ public sealed class Substitutions
         if (feature == null) return true;
         var want = (string?)e.Attribute("featurevalue") ?? "true";
         var have = Features.Value(feature);
-        if (have == null) return string.Equals((string?)e.Attribute("featuredefault"), "true", StringComparison.OrdinalIgnoreCase);
-        return string.Equals(have, want, StringComparison.OrdinalIgnoreCase);
+        bool on = have == null ? string.Equals((string?)e.Attribute("featuredefault"), "true", StringComparison.OrdinalIgnoreCase)
+            : string.Equals(have, want, StringComparison.OrdinalIgnoreCase);
+        return on != s_substitutionsBreak;
     }
 
     void Apply(EcmaModule module, XDocument doc)

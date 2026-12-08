@@ -39,7 +39,8 @@ for (const [dir, suite] of Object.entries(suites)) {
     const seen = new Set();
     for (const m of text.matchAll(/\b(IL2NATIVE_[A-Z0-9_]*BREAK[A-Z0-9_]*)(?:=([0-9A-Za-z_]+))?/g)) {
       if (m[1].startsWith('IL2NATIVE_NO_')) continue;
-      const value = m[2] && /^\d+$/.test(m[2]) ? m[2] : '1';
+      // (a number, or a lowercase word for a switch that names which rule to break: IL2NATIVE_SAME_BASE_LOADS_BREAK=overlap)
+      const value = m[2] && /^(\d+|[a-z]+)$/.test(m[2]) ? m[2] : '1';
       const key = m[1] + '=' + value;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -73,7 +74,9 @@ const notOptimizations = {
   speed: ['ASK_HINTS', 'ELEMS_MEMO', 'ENGINE_WORKERS', 'IMPLS_MEMO', 'IMPORT_CACHE', 'PARALLEL_LOWERING', 'REACH_WORKERS', 'READ_DEDUP',
     'REINTERPRET_INDEX', 'SHARED_IMPL', 'SHARED_PURE', 'STOREIDX', 'WILD_JOIN', 'HASHSEQ', 'ESCAPE_AT_FREEZE', 'EARLY_STOPS', 'CLONE_PREDICT',
     // (the engine's queue order: the same fixed point, but for where a range is widened)
-    'FRESH_FIRST'],
+    'FRESH_FIRST',
+    // (the same answers sooner: a refusal known for any arguments, a copy made only when needed, a Bottom implementation asked first)
+    'PURE_ENTRY_CHECK', 'LAZY_ARGS', 'BOTTOM_IMPL'],
   // measurements and diagnoses, not modes
   measurement: ['CANON', 'MEM_SYNC', 'METHOD_THUNKS', 'NONNULL_INLINE', 'SYNCHRONIZED', 'TAKE_IN'],
   // features, modes and correctness fixes whose switch gives back the old, less complete behaviour
@@ -86,7 +89,9 @@ const notOptimizations = {
     'ACCESSOR_PROPERTIES', 'HELPER_MISS_RESUME', 'LOWERED_CONSTRUCTED', 'LATE_WITH_BOXES', 'REFUSED_PREINIT_RESUME', 'ARG_COPY_UNWIND',
     'HOLDS_CALLS', 'REFLECT_CANON', 'REFLECT_INVOKER_GATE', 'CTOR_ARITY', 'FORMAT_LOWERING', 'TYPED_HOLES', 'UTF8_DECODER_IDIOM',
     // (facts withheld for soundness: the switch brings the unsound fact back, so it is itself the break)
-    'DELEGATE_BASE_FIELDS', 'ATTRIBUTE_FIELDS', 'REPLACED_RETURNS', 'REPLACED_SLOTS', 'THUNK_ARGS', 'CANON_SLOTS'],
+    'DELEGATE_BASE_FIELDS', 'ATTRIBUTE_FIELDS', 'REPLACED_RETURNS', 'REPLACED_SLOTS', 'THUNK_ARGS', 'CANON_SLOTS', 'MODE_READ',
+    // (lifetimes kept longer for soundness: what an address derived by arithmetic, or a span local, keeps alive)
+    'ADDRESS_ARITHMETIC', 'BYREFLIKE_LOCAL_WRITES'],
 };
 const kindOf = (k) => Object.entries(notOptimizations).find(([, l]) => l.includes(k))?.[0] ?? 'optimization';
 

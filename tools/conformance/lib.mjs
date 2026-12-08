@@ -108,8 +108,17 @@ export function mainSegment(r) {
 }
 
 /** The root-cause signature of a failure, for clustering: names, numbers and paths taken out. */
+/** The commonest reasons in a build status map, printed (the CI log is where they are read). */
+export function topReasons(status, n = 10) {
+  const c = {};
+  for (const s of Object.values(status)) if (!s.ok) { const k = signature(String(s.reason).replace(/^.*?: error /m, 'error ')); c[k] = (c[k] ?? 0) + 1; }
+  for (const [k, v] of Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n)) console.log(`  ${String(v).padStart(5)}  ${k}`);
+}
+
 export function signature(text) {
   return String(text ?? '').split('\n').find((l) => l.trim())?.trim()
+    // (the method an il2native error is in, "[asm]Type.Method(params): ", is where, not why)
+    .replace(/(\[[^\]\s]+\][^\s(]*\([^)]*\):\s*)+/g, '').replace(/\bIL_[0-9a-fA-F]+\b/g, 'IL_N')
     .replace(/'[^']*'/g, "'…'").replace(/"[^"]*"/g, '"…"').replace(/`[^`]*`/g, '`…`')
     .replace(/(\/|[A-Z]:\\)[^\s:]+/g, '<path>').replace(/0x[0-9a-fA-F]+/g, '<hex>').replace(/\b\d+\b/g, 'N')
     .replace(/\b[A-Za-z_][\w.]*\.[A-Z]\w*(`\d+)?(\[[^\]]*\])?::?\w*/g, (m) => m.split(/[.:]/).slice(-1)[0] ? '<member>' : m)
@@ -117,8 +126,22 @@ export function signature(text) {
 }
 
 /** One traversal project and one msbuild with -m over every project; errors attributed to their project's directory. */
+let warmed = false;
+/** Restores the IL SDK's packages once, alone: restored by many projects at once, its ilasm package races and is lost
+ *  ("Package runtime.<rid>.microsoft.netcore.ilasm was not restored"). */
+async function warmIlSdk(work) {
+  if (warmed) return;
+  warmed = true;
+  const dir = join(work, '_warm');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'Warm.ilproj'), '<Project Sdk="Microsoft.NET.Sdk.IL/11.0.0">\n  <PropertyGroup><TargetFramework>net11.0</TargetFramework><MicrosoftNETCoreILAsmVersion>11.0.0</MicrosoftNETCoreILAsmVersion><EnableDefaultItems>false</EnableDefaultItems></PropertyGroup>\n</Project>\n');
+  const r = await run('dotnet', ['restore', join(dir, 'Warm.ilproj'), '-v:q', '-nologo'], { cwd: dir, timeout: 900_000 });
+  if (r.code !== 0) console.log(`  (restoring the IL SDK alone failed: ${(r.stdout + r.stderr).trim().split('\n').slice(-2).join(' ')})`);
+}
+
 export async function msbuildAll(work, par, name, paths, relOf, batch = 400) {
   // (in batches: one msbuild over thousands of projects grows past the memory of a small machine and dies quietly)
+  await warmIlSdk(work);
   const errors = {};
   const log = [];
   for (let at = 0; at < paths.length; at += batch) {

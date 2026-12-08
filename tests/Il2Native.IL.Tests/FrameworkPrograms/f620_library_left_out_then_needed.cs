@@ -5,8 +5,9 @@
 // when it meets a type of one it left out (UpstreamSources.Needed, Library.Lookup). Here nothing names the library
 // of the queries over expression trees: its only use is a call written as an extension whose name is no type's, on
 // a value whose type is declared in another library.
-// IL2NATIVE_BREAK_LIB_RESTART=1 (nothing is compiled again): the calls throw PlatformNotSupportedException;
-// IL2NATIVE_NO_LIB_RESTART=1 (every reported library from the start) builds the same module.
+// (That restart was the retired C#-source compiler's. The IL path has no library to leave out: it reads the IL of every
+// assembly the program references, so there is no restart to break and no switch for one; what the program checks,
+// that the queries run as .NET runs them, stands.)
 using System;
 using System.Collections.Generic;
 using System.Linq;

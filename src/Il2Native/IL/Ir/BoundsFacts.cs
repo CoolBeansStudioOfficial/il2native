@@ -23,6 +23,9 @@ namespace Il2Native.IL.Ir;
 public static class BoundsFacts
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOUNDS_FACTS") == "1";
+    /// <summary>IL2NATIVE_BOUNDS_FACTS_BREAK=1 (test switch, the rule broken): a constant index up to the constant length,
+    /// the length included, is in range.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_BOUNDS_FACTS_BREAK") == "1";
 
     /// <summary>x &lt; y (signed, or unsigned), or when Y is null: x is not negative.</summary>
     readonly record struct Fact(Node X, Node? Y, bool Unsigned);
@@ -193,7 +196,7 @@ public static class BoundsFacts
             var arr = Resolve(arrNode);
             var idx = Resolve(idxNode);
             int len = ConstLength(arr);
-            if (idx.Op == Opc.Const) return len >= 0 && idx.I >= 0 && idx.I < len;
+            if (idx.Op == Opc.Const) return len >= 0 && idx.I >= 0 && (idx.I < len || s_break && idx.I == len);
             for (var c = facts; c != null; c = c.Next)
             {
                 var f = c.F;

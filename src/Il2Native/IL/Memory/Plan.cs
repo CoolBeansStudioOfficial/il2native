@@ -33,6 +33,9 @@ public static class Plan
     /// <summary>IL2NATIVE_NO_RETURN_KEEP=1: no keeper protocol (the naive keep: a returned span's base only this function
     /// held is never let go).</summary>
     static readonly bool s_noKeeper = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_KEEP") == "1";
+    /// <summary>IL2NATIVE_RETURN_KEEP_BREAK=1 (test switch, the rule broken): no method is taken to hand its caller a keeper
+    /// (MayKeep), so a returned address's base only the callee held is let go at its return.</summary>
+    static readonly bool s_returnKeepBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETURN_KEEP_BREAK") == "1";
 
     /// <summary>The nodes a plan inserted besides Retain/Release (the keeper calls), taken out when a body is planned
     /// again.</summary>
@@ -91,6 +94,9 @@ public static class Plan
     static readonly bool s_noLoopPhiRoot = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_PHI_ROOT") == "1";
     static readonly bool s_noDeadVars = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEAD_VARS") == "1";
     static readonly bool s_noPersistentPhis = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PERSISTENT_PHIS") == "1";
+    /// <summary>IL2NATIVE_PERSISTENT_PHIS_BREAK=1 (test switch, the rule broken): a phi over static borrows is a borrow of the
+    /// first even when another input's static is written again, so a write of that one does not flip it.</summary>
+    static readonly bool s_persistentPhisBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PERSISTENT_PHIS_BREAK") == "1";
     static readonly bool s_noReturnThis = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
     static readonly bool s_loopPhiRootBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOOP_PHI_ROOT_BREAK") == "1";
 
@@ -178,6 +184,9 @@ public static class Plan
     /// <summary>IL2NATIVE_NO_KEEP_MOVE=1: a hold always counts the object again and the function's own count of it goes
     /// after (3 count operations a keeper, against 1 with the move).</summary>
     static readonly bool s_noKeepMove = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEEP_MOVE") == "1";
+    /// <summary>IL2NATIVE_KEEP_MOVE_BREAK=1: the function's own count is let go before HoldFrom too, as if it were not the one
+    /// moved (f974 frees the array its span points into).</summary>
+    static readonly bool s_keepMoveBreak = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_MOVE_BREAK") == "1";
 
     /// <summary>Rt.ReturnKeepers.HoldFrom (null without it, or with IL2NATIVE_NO_KEEP_MOVE=1).</summary>
     internal static MethodDesc? HoldFromCall(TypeSystemContext c)
@@ -206,7 +215,7 @@ public static class Plan
     /// say yes for those).</summary>
     internal static bool MayKeep(ProgramSolution sol, MethodDesc m, Variant v)
     {
-        if (!ReturnsAddress(m) || sol.Summary(m) is null) return false;
+        if (s_returnKeepBreak || !ReturnsAddress(m) || sol.Summary(m) is null) return false;
         // (a function that holds its out parameters' addresses holds its returned ones too: the caller's takes then match its holds one for one)
         if (OutKeeps(sol, m).Length > 0) return true;
         var memo = KeeperLock(sol);
@@ -246,12 +255,14 @@ public static class Plan
         // after every call of a function returning a span: 5,648 takes ran in a BigInteger and string program, and
         // none found a hold. An owned variant's parameters are the function's own: the clause above keeps those)
         if (r && !s_noKeepBody && !Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned) && sol.BodyOf(m) is { } body)
-            r = BodyMayKeep(sol, body, memo);
+            r = !s_keepBodyBreak && BodyMayKeep(sol, body, memo);
         return memo[m] = r;
     }
 
     /// <summary>IL2NATIVE_NO_KEEP_BODY=1: MayKeep from the summary alone.</summary>
     static readonly bool s_noKeepBody = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEEP_BODY") == "1";
+    /// <summary>IL2NATIVE_KEEP_BODY_BREAK=1: the body read as keeping nothing (f974 frees the array its span points into).</summary>
+    static readonly bool s_keepBodyBreak = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_BODY_BREAK") == "1";
 
     /// <summary>Some return of the body gives an address whose objects may include one only this function holds: a
     /// superset of the planner's KeepCase over Keep (an address's bases, a borrow's root), read off the import. An object
@@ -330,8 +341,12 @@ public static class Plan
     }
 
     /// <summary>IL2NATIVE_NO_REPLACEABLE_KEEP=1: a returned address into an object read from a field, an element or a static
-    /// gets no keeper (the caller keeps only the holder, which may replace the object while the address lives).</summary>
-    static readonly bool s_noReplaceableKeep = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACEABLE_KEEP") == "1";
+    /// gets no keeper (the caller keeps only the holder, which may replace the object while the address lives).
+    /// IL2NATIVE_REPLACEABLE_KEEP_BREAK=1, the break twin, is the same: no read is replaceable, neither for the callee's keeper
+    /// nor for the caller's reload, and f981's span reads the array its list let go. (Unlike most NO_ switches, the "off" here
+    /// is not sound: it is the rule before the fix.)</summary>
+    static readonly bool s_noReplaceableKeep = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACEABLE_KEEP") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_REPLACEABLE_KEEP_BREAK") == "1";
 
     /// <summary>A reference read from a place its holder may write again: a field that is not init-only (or one
     /// of an object read so itself), an array element, a byref's target, a static that is not Persistent. An address
@@ -621,6 +636,9 @@ public static class Plan
     static readonly ConditionalWeakTable<ProgramSolution, HashSet<MethodDesc>> s_indirect = new();
     /// <summary>IL2NATIVE_NO_RELOAD=1: a returned address into a replaceable read is always held by the callee.</summary>
     static readonly bool s_noReload = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RELOAD") == "1";
+    /// <summary>IL2NATIVE_RELOAD_BREAK=1 (test switch, the rule broken): callers read the chain again even when the callee's own
+    /// effects may write it.</summary>
+    static readonly bool s_reloadBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RELOAD_BREAK") == "1";
     /// <summary>IL2NATIVE_RELOAD_TRACE=1: each ReloadPath decision, on stderr.</summary>
     static readonly bool s_reloadTrace = Environment.GetEnvironmentVariable("IL2NATIVE_RELOAD_TRACE") == "1";
 
@@ -660,7 +678,7 @@ public static class Plan
                 var alias = ProgramBorrows.Of(sol).Aliases(keys);
                 bool written = alias.Hits(facts.Mods) || alias.Hits(facts.ReleaseEffects);
                 bool shared = sol.Threaded && keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));
-                if (!written && !shared) r = path;
+                if ((!written || s_reloadBreak) && !shared) r = path;
                 if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: {(r != null ? "reloaded by callers" : written ? "held: its effects may write the chain" : "held: another thread may write the chain")}");
             }
             else if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: held: {(!viaPure ? "an address through a call that keeps or reads" : "virtual or its address taken")}");
@@ -741,8 +759,14 @@ public static class Plan
     /// <summary>IL2NATIVE_NO_FORWARD_AS=1: Unsafe.As(object)'s result is counted as a call's (a retain, a release).</summary>
     static readonly bool s_noPersistent = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PERSISTENT_LOADS") == "1";
     static readonly bool s_noForwardAs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_AS") == "1";
+    /// <summary>IL2NATIVE_PERSISTENT_LOADS_BREAK=1 (test switch, the rule broken): every static's load is a persistent one (no count),
+    /// even of a static written again.</summary>
+    static readonly bool s_persistentBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PERSISTENT_LOADS_BREAK") == "1";
     /// <summary>IL2NATIVE_NO_CAST_FORWARD=1: a cast (castclass, isinst) of a value this body owns takes a count of its own.</summary>
     static readonly bool s_noCastForward = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CAST_FORWARD") == "1";
+    /// <summary>IL2NATIVE_CAST_FORWARD_BREAK=1 (test switch, the rule broken): a cast of a handler's exception value forwards
+    /// too, though the exception in flight's count is the runtime's (r04's throwing filter).</summary>
+    static readonly bool s_castForwardBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CAST_FORWARD_BREAK") == "1";
 
     /// <summary>Unsafe.As&lt;T&gt;(object), the reference forwarding cast (lowering's intrinsic: its operand as it is).</summary>
     internal static bool IsForwardingAs(Node n) => n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct && n.Kind == VK.Ref && n.A.Length == 1 && n.A[0].Kind == VK.Ref
@@ -836,7 +860,7 @@ public static class Plan
             if (!s_noPersistent)
                 foreach (var v in info.RefValues)
                 {
-                    if (v.Op == Opc.LdSFld && v.Kind == VK.Ref && v.X is FieldDesc sf && !sf.IsThreadStatic && _ctx.Solution.Persistent(sf))
+                    if (v.Op == Opc.LdSFld && v.Kind == VK.Ref && v.X is FieldDesc sf && !sf.IsThreadStatic && (_ctx.Solution.Persistent(sf) || s_persistentBreak))
                     { _kind[v] = OwnKind.Guaranteed; _path[v] = new BorrowPath(RootKind.Static, _ctx.Solution.Keys.Intern(MemKey.Static(sf))); }
                     else if (v.Op == Opc.Call && v.Kind == VK.Ref && DirectSite(v) && v.X is MethodDesc gm && _ctx.Solution.Covers(gm)
                         && Signatures.Demand(_ctx.Solution, gm).ReturnBorrow is { Root: RootKind.Static, Steps.Length: 0 } sp
@@ -859,7 +883,7 @@ public static class Plan
                             foreach (var x in v.A)
                             {
                                 if (!IsRef(x) || KindOf(x) == OwnKind.Trivial) continue;
-                                if (KindOf(x) == OwnKind.Guaranteed && _path.TryGetValue(x, out var xp) && xp.Root == RootKind.Static && xp.Steps.Length == 0 && PersistentRoot(x)) first ??= xp;
+                                if (KindOf(x) == OwnKind.Guaranteed && _path.TryGetValue(x, out var xp) && xp.Root == RootKind.Static && xp.Steps.Length == 0 && (PersistentRoot(x) || s_persistentPhisBreak)) first ??= xp;
                                 else { all = false; break; }
                             }
                             if (all && first != null) { _kind[v] = OwnKind.Guaranteed; _path[v] = first; _persistentPhis.Add(v); changed = true; }
@@ -879,7 +903,7 @@ public static class Plan
                         // (not a cast of a handler's value, `catch (Exception) when (...)`: the exception in flight's count
                         // is the runtime's, and a filter that throws re-enters the dispatch while the borrow is out (r04's
                         // ThrowingFilter, checked: a retain of a freed object). Handlers are cold; counted as before)
-                        if (v.Op is Opc.CastClass or Opc.IsInst && v.A[0].Op == Opc.CatchVal) continue;
+                        if (v.Op is Opc.CastClass or Opc.IsInst && v.A[0].Op == Opc.CatchVal && !s_castForwardBreak) continue;
                         var a = v.A[0];
                         var k = KindOf(a);
                         if (k == OwnKind.Trivial) { _kind[v] = OwnKind.Trivial; _path.Remove(v); }
@@ -958,6 +982,9 @@ public static class Plan
         void Flip(Node v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
 
         static readonly bool s_noArmCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARM_COUNTS") == "1";
+        /// <summary>IL2NATIVE_ARM_COUNTS_BREAK=1 (test switch, the rule broken): a borrowed input is taken as trivial too, so the
+        /// phi gets no count for it on its edge.</summary>
+        static readonly bool s_armCountsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ARM_COUNTS_BREAK") == "1";
 
         /// <summary>Arm counts (a move counted as a copy): a borrowed phi with a null or literal
         /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
@@ -1109,7 +1136,7 @@ public static class Plan
                 var k = KindOf(x);
                 if (k == OwnKind.Owned) { r.Add(x); return; }
                 if (k != OwnKind.Guaranteed || !_path.TryGetValue(x, out var p)) return;
-                if (RootNode(p) is { } root) KeepInto(root, r, seen);
+                if (!Borrows.BreakRootExtend && RootNode(p) is { } root) KeepInto(root, r, seen);
                 return;
             }
             if (_bases.TryGetValue(x, out var bs)) foreach (var b in bs) KeepInto(b, r, seen);
@@ -1519,7 +1546,7 @@ public static class Plan
                     var v = phi.A[pi];
                     // (a null or a literal gives the phi a count it never needs: no retain on the edge, arm
                     // counts. IL2NATIVE_NO_ARM_COUNTS=1: retained as before)
-                    if (IsRef(v) && IsTrivial(v) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
+                    if (IsRef(v) && (IsTrivial(v) || s_armCountsBreak && KindOf(v) == OwnKind.Guaranteed) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
                     // (IL2NATIVE_TAKES_BREAK=1: an arm-counted phi's borrowed input is not counted either, so the store holds
                     // a count nobody took: the negative tests' use after free)
                     if (Moves.Break && IsRef(v) && _armPhis.Contains(phi) && KindOf(v) == OwnKind.Guaranteed) { _phiMoves.Add((phi, pi)); continue; }
@@ -1596,6 +1623,7 @@ public static class Plan
                         {
                             bool owns = DirectSite(n) && Owns(variant, ParamOf(n, j));
                             if (owns && movable && !moved) { conv[j] = ArgConv.HandOver; n.Moves |= 1u << j; moved = true; }
+                            else if (!owns && movable && !moved && Signatures.BreakHandsOver(_ctx.Solution, n, ParamOf(n, j))) { conv[j] = ArgConv.Lend; n.Moves |= 1u << j; moved = true; }
                             else conv[j] = owns ? ArgConv.KeepAlive : ArgConv.Lend;
                             continue;
                         }
@@ -1764,6 +1792,7 @@ public static class Plan
             {
                 var hm = new Node { Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Void, X = hf, A = [addr, kept[0]], Block = b, Id = _body.NextId(), ILOffset = -1, Moves = 1u << 1 };
                 MarkInserted(hm);
+                if (s_keepMoveBreak) hold.Add(Count(Opc.Release, kept[0], b, RcCategory.Generic));
                 hold.Add(hm);
                 before.InsertRange(0, hold);
                 Keepers++; MovedKeepers++;

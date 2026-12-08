@@ -48,6 +48,9 @@ public sealed partial class Importer
     public const long LdStrLiteral = 1;
 
     static readonly bool s_noEmptyFinally = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMPTY_FINALLY") == "1";
+    /// <summary>IL2NATIVE_EMPTY_FINALLY_BREAK=1 (test switch, the rule broken): a finally that calls a Dispose is dropped
+    /// whatever the Dispose does.</summary>
+    static readonly bool s_emptyFinallyBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EMPTY_FINALLY_BREAK") == "1";
 
     /// <summary>The method's exception regions, without the finally blocks that do nothing: `foreach` over a List's or a
     /// Dictionary's struct enumerator ends in `finally { enumerator.Dispose(); }` with an empty Dispose. With no region the
@@ -90,7 +93,7 @@ public sealed partial class Importer
         var body = EcmaMethodIL.Create(em);
         if (body == null || body.GetExceptionRegions().Length != 0) return false;
         var b = body.GetILBytes();
-        return b.Length == 1 && b[0] == (byte)ILOpcode.ret;
+        return s_emptyFinallyBreak || b.Length == 1 && b[0] == (byte)ILOpcode.ret;
     }
     readonly MethodDesc _method;
     readonly MethodIL _il;
@@ -445,6 +448,9 @@ public sealed partial class Importer
     }
 
     static readonly bool s_noTypeQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_QUERY_FOLD") == "1";
+    /// <summary>IL2NATIVE_TYPE_QUERY_FOLD_BREAK=1 (test switch, the rule broken): IsReferenceOrContainsReferences&lt;T&gt;() folds
+    /// to the opposite of lowering's value.</summary>
+    static readonly bool s_typeQueriesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_TYPE_QUERY_FOLD_BREAK") == "1";
 
     /// <summary>RuntimeHelpers.IsReferenceOrContainsReferences&lt;T&gt;() and IsBitwiseEquatable&lt;T&gt;() of a type
     /// argument the instantiation fixes: the value lowering gives them (Lower/Runtime2.cs's upstream intrinsics), known
@@ -458,7 +464,7 @@ public sealed partial class Importer
         if (t.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsGenericParameter || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
         return m.GetName() switch
         {
-            "IsReferenceOrContainsReferences" => Kinds.Counted(t) ? 1 : 0,
+            "IsReferenceOrContainsReferences" => Kinds.Counted(t) != s_typeQueriesBreak ? 1 : 0,
             "IsBitwiseEquatable" => (t.IsPrimitive || t.IsEnum || t.IsPointer) && t.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0,
             _ => null,
         };
@@ -1629,7 +1635,7 @@ public sealed partial class Importer
             // (`((ISpanFormattable)value).TryFormat(...)` of a generic T that is a value type: a box made for one call, the
             // JIT's and NativeAOT's box-then-interface-call: the value's own method, on a copy of the value in the frame)
             if (_constrained == null && virt && !NoBoxFold && !s_noBoxCall && !sig.IsStatic && args[0].Op == Opc.Box && args[0].X is TypeDesc cbt
-                && cbt.IsValueType && !cbt.IsNullable && m.IsVirtual && !cbt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !cbt.IsCanonicalSubtype(CanonicalFormKind.Any) && Unused(args[0]))
+                && cbt.IsValueType && !cbt.IsNullable && m.IsVirtual && !cbt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !cbt.IsCanonicalSubtype(CanonicalFormKind.Any) && (Unused(args[0]) || s_boxCallBreak))
             {
                 var impl = ResolveOn(cbt, m, false);
                 if (impl != null && impl.OwningType == cbt && !impl.Signature.IsStatic && impl.Signature.Length == sig.Length)

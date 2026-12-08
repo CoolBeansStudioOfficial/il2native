@@ -17,6 +17,7 @@
 //   runners   discover the tests (tests.json), generate and build the runners (groups.json)
 //   oracle    run every group under .NET (--runs, default 2), oracle/<group>.json
 //   run       compile every group with il2native and run the module, results.json
+//   isolate   cases of runner groups that il2native did not compile get runners of their own at the next runners step
 //   report    totals, report.json; --show n failures
 //   triage    failures clustered by root cause, triage.md and triage.json in the work directory
 //   all       fetch, extract, build, runners, oracle, run, report, triage
@@ -37,8 +38,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node
 import { cpus, homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJson, writeJson, run, msbuildAll } from './lib.mjs';
-import { harness } from './harness.mjs';
+import { topReasons, readJson, writeJson, run, msbuildAll } from './lib.mjs';
+import { harness, shardOf } from './harness.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const argv = process.argv.slice(2);
@@ -135,14 +136,17 @@ async function runners() {
     const r = await sh('dotnet', [toolDll, 'runtime-runners', '--work', work, '--group-size', opt('--group-size', '24')]);
     process.stdout.write(r.stdout);
     const groups = readJson(join(work, 'groups.json'));
-    const rg = groups.filter((g) => g.kind === 'runner');
+    // (with --shard, only that shard's runners: a CI shard building the runners its isolate step changed)
+    const [si, sn] = opt('--shard', '0/1').split('/').map(Number);
+    const rg = groups.filter((g) => g.kind === 'runner' && shardOf(g, sn) === si);
     console.log(`building ${rg.length} runners`);
-    const errors = await msbuildAll(work, par, 'runners.proj', rg.map((g) => join(work, 'runners', g.name.slice(2), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/Runner\.csproj$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
-    const status = {};
+    const errors = await msbuildAll(work, par, 'runners.proj', rg.map((g) => join(work, 'runners', g.name.slice(2), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/Runner\.csproj$/.exec(p.replaceAll('\\', '/')); return m ? (/^\d+$/.test(m[1]) ? 'r/' : 's/') + m[1] : null; }, 100);
+    const status = sn > 1 ? readJson(join(work, 'runners.json'), {}) : {};
     for (const g of rg) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
     writeJson(join(work, 'runners.json'), status);
     const bad = rg.filter((g) => !status[g.name].ok);
     console.log(`built ${rg.length - bad.length} of ${rg.length} runners`);
+    topReasons(status);
     const isolate = new Set(readJson(join(work, 'isolate.json'), []));
     const more = bad.filter((g) => g.cases.length > 1).flatMap((g) => g.cases).filter((c) => !isolate.has(c));
     if (!more.length) break;
@@ -171,7 +175,29 @@ const h = harness({
   },
 });
 
-const steps = { fetch, extract, build, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
+/** Cases of a runner group that did not compile with il2native: the case the error names (else every case of the group)
+ *  goes into isolate.json, so the next runners step gives it a runner of its own and one case's failure costs only itself. */
+async function isolateCompileFails() {
+  const results = readJson(join(work, 'results.json'), {});
+  const asm = Object.fromEntries(projects().map((c) => [c.id, c.assemblyName]));
+  const isolate = new Set(readJson(join(work, 'isolate.json'), []));
+  const before = isolate.size;
+  for (const g of readJson(join(work, 'groups.json'), [])) {
+    if (g.kind !== 'runner' || g.cases.length < 2) continue;
+    const r = g.tests.flatMap((t) => modes.map((m) => results[`${t}|${m}`])).find((x) => x?.status === 'compile-fail' && x.group === g.name);
+    if (!r) continue;
+    const named = new Set([...String(r.detail).matchAll(/\[([^\]\s]+)\]/g)].map((m) => m[1].toLowerCase()));
+    const guilty = g.cases.filter((c) => named.has(String(asm[c]).toLowerCase()));
+    for (const c of guilty.length ? guilty : g.cases) isolate.add(c);
+    // (the group's results go: what is left of it, and its cases alone, run again)
+    for (const t of g.tests) for (const m of modes) delete results[`${t}|${m}`];
+  }
+  writeJson(join(work, 'results.json'), results);
+  writeJson(join(work, 'isolate.json'), [...isolate].sort());
+  console.log(`${isolate.size - before} cases of groups that did not compile get runners of their own (isolate.json: ${isolate.size})`);
+}
+
+const steps = { isolate: isolateCompileFails, fetch, extract, build, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
 if (command === 'all') { for (const s of ['fetch', 'extract', 'build', 'runners', 'oracle', 'run', 'report', 'triage']) await steps[s](); }
 else if (steps[command]) await steps[command]();
 else { console.error(`unknown command ${command}`); process.exit(2); }
