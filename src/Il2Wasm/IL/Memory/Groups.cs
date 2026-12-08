@@ -210,7 +210,6 @@ public sealed partial class ProgramSolution
 
     /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
     public GroupFacts? GroupFacts { get; private set; }
-    static readonly bool s_simpleGroups = Environment.GetEnvironmentVariable("IL2WASM_SIMPLE_GROUPS") == "1";
     /// <summary>IL2WASM_NO_MOVE_ROLES=1: the runtime's item moves (Rt.MoveRange, MoveRotated, GrowInto) let a fresh array out, as before.</summary>
     static readonly bool s_noMoveRoles = Environment.GetEnvironmentVariable("IL2WASM_NO_MOVE_ROLES") == "1";
     /// <summary>IL2WASM_NO_HOLDS_CALLS=1: FreshBelow ignores the calls that fill its fresh value (unsound, as before: c230).</summary>
@@ -271,9 +270,8 @@ public sealed partial class ProgramSolution
     internal void SolveGroups()
     {
         // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
-        // (IL2WASM_SIMPLE_GROUPS=1: lowering keeps StoreKinds' default, to compare)
         // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
-        if (!s_simpleGroups) StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
+        StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
             : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         GroupFacts = null;
         // (the solution is frozen when the solve ends and lowering reads it on several threads: the whole-program
@@ -559,8 +557,7 @@ public sealed partial class ProgramSolution
                             // (DelegateListNeverSet's facts). A store through an address, a raw store or reflection may write it: the shared hub, DelegateFieldUnplaced)
                             // (the stores into a delegate's _target are the creation sites' and WithList's, all into a delegate just allocated, which
                             // nothing yet reaches: no such store closes a cycle. The cycle a delegate makes is closed where it is stored into its target's
-                            // fields or an event field, hubs of their own. IL2WASM_CLOSE_DELEGATE_FIELDS=1: closing, as before)
-                            if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(dh, "a delegate's target copied by WithList");
+                            // fields or an event field, hubs of their own)
                             Edge(i, dh.Node);
                             continue;
                         }
@@ -584,7 +581,6 @@ public sealed partial class ProgramSolution
                             var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
                             lh.Field = f; lh.Type = f.FieldType; lh.DelegateType = t;
                             (_delegateFieldHubs.TryGetValue(f, out var lhl) ? lhl : _delegateFieldHubs[f] = []).Add(lh);
-                            if (Environment.GetEnvironmentVariable("IL2WASM_CLOSE_DELEGATE_FIELDS") == "1") Close(lh, "a delegate's list set by WithList");
                             Edge(i, lh.Node);
                             continue;
                         }
@@ -1036,11 +1032,9 @@ public sealed partial class ProgramSolution
 
         /// <summary>A delegate field straight to its targets on a cycle-capable component after all: the cycle goes through the
         /// delegates it holds (an object keeping a delegate bound to itself), which must be members of the group with their targets
-        /// slots of it, so the field's hub goes to the delegates again and the components are made again (at most once per field).
-        /// IL2WASM_DELEGATE_SHORTCUT_CYCLES=1: kept, as before (the delegate and its target leak).</summary>
+        /// slots of it, so the field's hub goes to the delegates again and the components are made again (at most once per field).</summary>
         void UnshortcutCapable()
         {
-            if (Environment.GetEnvironmentVariable("IL2WASM_DELEGATE_SHORTCUT_CYCLES") == "1") return;
             for (int round = 0; round <= _delegateShortcuts.Count; round++)
             {
                 var bad = _delegateShortcuts.Where(e => HubCapable(e.Value.Hub)).Select(e => e.Key).ToList();
@@ -3671,9 +3665,8 @@ public sealed class GroupFactsAdapter : IGroupFacts
             return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.A[0].Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
         if (k is StoreKind.LinkAt or StoreKind.Link or StoreKind.Fresh or StoreKind.Iso) return StoreKind.LinkAt;
         // (a store through an address the analysis calls plain, of a value a member's slot can hold: the slot may be a
-        // struct's reference inside an Inside slot (c201), so the run time asks, Rt.SlotOwner; IL2WASM_TRUST_ADDRESS_KINDS=1:
-        // the analysis's answer)
-        return !s_trustAddressKinds && StoreKinds.RefStore(n) is { } r && AddressStoreMayLink(r.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
+        // struct's reference inside an Inside slot (c201), so the run time asks, Rt.SlotOwner)
+        return StoreKinds.RefStore(n) is { } r && AddressStoreMayLink(r.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
     }
 
     /// <summary>A store into an Inside slot through its object: Fresh where the analysis proved the container fresh
@@ -3683,7 +3676,6 @@ public sealed class GroupFactsAdapter : IGroupFacts
     static readonly bool s_noFreshLinks = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_LINKS") == "1";
 
     readonly ConcurrentDictionary<TypeDesc, bool> _arrays = new();
-    static readonly bool s_trustAddressKinds = Environment.GetEnvironmentVariable("IL2WASM_TRUST_ADDRESS_KINDS") == "1";
 
     bool ArrayMayLink(TypeDesc? staticType)
     {

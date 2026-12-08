@@ -10,8 +10,8 @@ using Internal.TypeSystem;
 
 // The dependency source over today's imports and method summaries (docs/design/SHIFT-6.md 2.2, 2.3, 4.1): the program
 // reached from its roots by the engine, with the facts as cells in the same fixed point.
-// - MethodNode: the method's import (IL, SCCP, the import with its decisions) reads the facts through RoundFacts in its
-//   EngineMode, which reads the engine's cells through the node's view: each read recorded, so that the import is made
+// - MethodNode: the method's import (IL, SCCP, the import with its decisions) reads the facts through RoundFacts,
+//   which reads the engine's cells through the node's view: each read recorded, so that the import is made
 //   again when what it read descends. Its dependencies are the calls whose blocks are executable under what it read, the
 //   slots it calls, the types it makes and the static constructors it may start; its contributions are what
 //   ProgramFacts.Merge records in a round: each call's arguments, each field store, each static written, its return, the
@@ -72,7 +72,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         _roots = roots;
         var p = host.ProgramFacts;
         // (the engine's view of the facts: every read a cell of the engine, through the node being processed)
-        _view = new RoundFacts([], new(), [], new(), new()) { Optimistic = true, EngineMode = true, PreinitValue = p.PreinitStatic };
+        _view = new RoundFacts { Optimistic = true, PreinitValue = p.PreinitStatic };
         p.Previous = _view;
         // (the idioms run in the engine: their fact-guarded rules are monotone and declare their helpers as replacements)
         p.NoIdioms = false;

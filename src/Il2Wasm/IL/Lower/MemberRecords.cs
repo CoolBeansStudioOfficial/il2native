@@ -680,17 +680,15 @@ public sealed partial class IlCompiler
         return new FieldRecord(f, thunk, flags, MemberAttributes(ef.Module, ef.MetadataReader.GetFieldDefinition(ef.Handle).GetCustomAttributes()));
     }
 
-    /// <summary>IL2WASM_NO_METHOD_THUNKS=1 (a measurement, not a mode: no record has an invoke thunk, so Invoke through it fails): what the thunks cost.
-    /// IL2WASM_ALL_THUNKS=1: every listed method, constructor and field has its thunk, whether or not an invocation path is reached.</summary>
+    /// <summary>IL2WASM_NO_METHOD_THUNKS=1 (a measurement, not a mode: no record has an invoke thunk, so Invoke through it fails): what the thunks cost.</summary>
     static readonly bool s_noMethodThunks = Environment.GetEnvironmentVariable("IL2WASM_NO_METHOD_THUNKS") == "1";
-    static readonly bool s_allThunks = Environment.GetEnvironmentVariable("IL2WASM_ALL_THUNKS") == "1";
 
     /// <summary>Whether a record's invoke thunk can be called: the invoker that reads it (RuntimeMethodInfo.InternalInvoke, RuntimeConstructorInfo.InternalInvoke,
     /// RuntimeFieldInfo's GetValueInternal and SetValueInternal) was reached by the round before. Reached sets only shrink from one round to the next
     /// (RoundFacts.ReachedMethods), so a thunk left out here is one no later round reaches; the first round has no round before and makes them all.</summary>
     bool InvokerReached(string type, params string[] names)
     {
-        if (s_allThunks || Facts.Previous is not { } prev) return true;
+        if (Facts.Previous is not { } prev) return true;
         var t = _ctx.SystemModule.GetType("System.Reflection"u8, System.Text.Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         if (t == null) return true;
         foreach (var m in t.GetMethods()) if (Array.IndexOf(names, m.GetName()) >= 0 && prev.Reached(m)) return true;

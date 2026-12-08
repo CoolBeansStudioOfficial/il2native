@@ -169,8 +169,7 @@ internal sealed class FieldHoist(int count)
 /// test's instructions are copied when they write no memory, call nothing (a check that throws aside) and give
 /// no local a value made from the local's own, so that running them twice is running them once; the loop keeps
 /// its own test. A loop whose first instructions are no such test (an enumerator's MoveNext) reads before it
-/// only what it reads on every entry. IL2WASM_FIELD_HOIST_ALWAYS=1 (measurement): every place before the loop
-/// as it is. IL2WASM_FIELD_HOIST_WITHOUT=test (measurement; the module is right): no copy of the test, only
+/// only what it reads on every entry. IL2WASM_FIELD_HOIST_WITHOUT=test (measurement; the module is right): no copy of the test, only
 /// what is read on every entry.
 /// The local may be one the loop assigns, when it is a copy of one the loop does not (`local.get L; local.set t`:
 /// an inlined callee's parameter, the null check's second local) made before every read: Source.
@@ -186,8 +185,6 @@ static class FieldLoads
 {
     static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2WASM_FIELD_HOIST_DEBUG") == "1";
     static readonly bool s_noLength = Environment.GetEnvironmentVariable("IL2WASM_NO_LENGTH_HOIST") == "1";
-    /// <summary>IL2WASM_FIELD_HOIST_ALWAYS=1 (measurement): a place whose loads all stand in an `if` of the loop is read before it too.</summary>
-    static readonly bool s_always = Environment.GetEnvironmentVariable("IL2WASM_FIELD_HOIST_ALWAYS") == "1";
     internal static int Hoisted, HoistedLengths, Guarded;
     /// <summary>An `if` this pass put before a loop (its Imm2): the loop's test, and behind it the reads of the
     /// places the loop reads only after its test.</summary>
@@ -410,15 +407,15 @@ static class FieldLoads
                     if (tag.Ids.Length == 0) why = "no candidate";
                     else foreach (int id in tag.Ids) if ((why = Killed(id)) != null) break;
                 }
-                if (s_debug) Console.Error.WriteLine($"field hoist {f.Name} @{l} {(tag != null ? tag.Key : "length")}: {why ?? (i < lineEnd || s_always ? "yes" : ifs != 0 ? "yes, in an if" : testAt >= 0 ? "yes, after the test" : "yes, but not on every entry")}");
+                if (s_debug) Console.Error.WriteLine($"field hoist {f.Name} @{l} {(tag != null ? tag.Key : "length")}: {why ?? (i < lineEnd ? "yes" : ifs != 0 ? "yes, in an if" : testAt >= 0 ? "yes, after the test" : "yes, but not on every entry")}");
                 if (why != null) continue;
                 // (two loads of one place, each allowed by its own field: one value)
                 var slotKey = (baseLocal, x.Op, x.Imm);
                 if (!(slots ??= []).TryGetValue(slotKey, out int k)) { slots[slotKey] = k = (found ??= []).Count; found.Add((baseLocal, x.Op, x.Imm, x, length, false, false, [])); }
                 var fnd = found![k];
                 fnd.uses.Add((i, form));
-                if (ifs == 0 || s_always) fnd.always = true;
-                if (i < lineEnd || s_always) fnd.entry = true;
+                if (ifs == 0) fnd.always = true;
+                if (i < lineEnd) fnd.entry = true;
                 found[k] = fnd;
             }
             if (found == null) continue;

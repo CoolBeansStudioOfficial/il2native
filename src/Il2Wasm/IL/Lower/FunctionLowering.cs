@@ -1514,7 +1514,7 @@ sealed partial class FunctionLowering
         {
             // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
             // (a 32-bit one is a multiplication and shifts: ConstDivide.cs)
-            if (!i64 && TryConstDivide(op, a, (int)b.I) || i64 && TryConstDivide64(op, a, b.I)) return;
+            if (!i64 && TryConstDivide(op, a, (int)b.I)) return;
             Get(a); Get(b);
             E.Op(op switch
             {

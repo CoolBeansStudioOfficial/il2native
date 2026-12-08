@@ -91,7 +91,6 @@ public interface ISccpOracle
 /// and each static call that is pure under its constant arguments.</summary>
 public sealed class Sccp
 {
-    static readonly bool s_canonCasts = System.Environment.GetEnvironmentVariable("IL2WASM_SCCP_CANON_CASTS") == "1";
     readonly Body _body;
     readonly ISccpOracle _oracle;
     readonly Dictionary<Node, Val> _val;
@@ -512,8 +511,8 @@ public sealed class Sccp
                 if (a.Equals(Val.Null)) return Val.Null;
                 // (an object of a known exact type: the test is decided; a failed cast throws, so its value is not known)
                 // (a canonical target in shared code (isinst __Canon, List<__Canon>) is the made instance's argument, known only at run
-                // time: not decided (f596: Ask<__Canon>.Query's `o is T` over a C5 folded to false). IL2WASM_SCCP_CANON_CASTS=1: decided)
-                if (a.Type != null && n.X is Internal.TypeSystem.TypeDesc u && (s_canonCasts || !u.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any)))
+                // time: not decided (f596: Ask<__Canon>.Query's `o is T` over a C5 folded to false))
+                if (a.Type != null && n.X is Internal.TypeSystem.TypeDesc u && !u.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any))
                     return a.Type.CanCastTo(u) ? a : n.Op == Opc.IsInst ? Val.Null : Val.Bottom;
                 return Val.Bottom;
             }

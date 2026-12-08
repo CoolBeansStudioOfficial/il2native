@@ -243,7 +243,6 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        PhaseLog.NoteRound();
         var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);

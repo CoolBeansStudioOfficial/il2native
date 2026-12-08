@@ -23,11 +23,9 @@ static class RcFastPaths
     // rt.release does it; the optimizing tier's bench needs that much in loops that free, the self-hosted compiler no
     // more. "1": also every count of the hot functions; "0": none)
     static readonly string s_mode = Environment.GetEnvironmentVariable("IL2WASM_RC_FAST") is { Length: > 0 } rm ? rm : "loops";
-    // ("1": the hot functions' every count; "loops": only the counts inside loops, where the Inliner otherwise puts the
-    // whole function, IL2WASM_RC_IN_LOOPS=0)
+    // ("1": the hot functions' every count; "loops": only the counts inside loops)
     static readonly bool s_off = s_mode is not ("1" or "loops");
     static readonly bool s_loopsOnly = s_mode == "loops";
-    static readonly bool s_everywhere = Environment.GetEnvironmentVariable("IL2WASM_RC_FAST_ALL") == "1";
     static readonly int s_depth = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_RC_FAST_DEPTH"), out var d) ? d : 3;
     static readonly int s_maxBody = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_RC_FAST_MAXBODY"), out var mb) ? mb : int.MaxValue;
 
@@ -66,7 +64,7 @@ static class RcFastPaths
         // (what rt.release calls for the last reference, when it is that shape: its count word set to 0, then this)
         WasmFunction? destroy = s_loopsOnly ? threads ? DestroyOfPlain(release) : DestroyOf(release) : null;
         var fns = m.Functions.Where(f => !f.IsImport).ToList();
-        var hot = s_everywhere || s_loopsOnly ? fns.ToHashSet() : NullChecks.CalledFromLoops(fns, s_depth);
+        var hot = s_loopsOnly ? fns.ToHashSet() : NullChecks.CalledFromLoops(fns, s_depth);
         // (each function by itself: on several threads, WasmModule.EachFunction)
         m.EachFunction(f =>
         {

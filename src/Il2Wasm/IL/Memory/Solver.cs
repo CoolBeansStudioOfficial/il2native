@@ -312,7 +312,7 @@ public sealed partial class Solver
 
     public ProgramSolution Solve()
     {
-        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound || Pipeline.NoFinalRoundGate };
+        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound };
         // (row a: Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Wasm.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
@@ -975,8 +975,7 @@ public sealed partial class ProgramSolution
     /// reached in some round, or this is round 0); false: ObjectMarks' [ReleasesDependents] methods release none.</summary>
     public bool DependentsReleased { get; internal set; } = true;
 
-    /// <summary>This round's module is the one encoded (IReachHost.FinalRound; every round with
-    /// IL2WASM_NO_FINAL_ROUND_GATE=1). The solve's passes that only shape the encoded module run in it alone: OwnedStores'
+    /// <summary>This round's module is the one encoded (IReachHost.FinalRound). The solve's passes that only shape the encoded module run in it alone: OwnedStores'
     /// cases that read the ownership facts, as Moves' takes do in the plan.</summary>
     public bool FinalRound { get; init; } = true;
 

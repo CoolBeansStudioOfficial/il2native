@@ -337,9 +337,6 @@ public sealed partial class ProgramSolution
         if (s_noTypeSets) return;
         // (the constructed types' index, which the released types and the cones need anyway: not timed as the solve's)
         EnsureIndex();
-        // (IL2WASM_TYPESETS_REPEAT=n: the solve n times over, for profiling it)
-        if (int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_REPEAT"), out int repeat))
-            for (int i = 1; i < repeat; i++) { SolveTypeSetsOnce(externalRoots); ResetTypeSets(); }
         SolveTypeSetsOnce(externalRoots);
     }
 
@@ -352,13 +349,6 @@ public sealed partial class ProgramSolution
     }
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetThreadTimes(IntPtr thread, out long creation, out long exit, out long kernel, out long user);
-
-    void ResetTypeSets()
-    {
-        _methodTypes.Clear(); _methodStates.Clear(); _aliasesOf.Clear(); _aliasesOfWrite.Clear(); _aliasById.Clear();
-        _tBuild = _tValue = _tTargets = _tLoop = _tSinks = _tStore = _nValue = _nTargets = _nVisits = _nSinks = _nIds = 0;
-        TypeSetsSolved = false;
-    }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void SolveTypeSetsOnce(IReadOnlyCollection<MethodDesc> externalRoots)
     {
@@ -450,7 +440,6 @@ public sealed partial class ProgramSolution
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: evaluate: build {Ms(_tBuild)}, loop {Ms(_tLoop - _tBuild)} ({_nVisits} visits, {_nValue} values, {_nTargets} targets), sinks {Ms(_tSinks)} ({_nSinks}) ms, ids {_nIds}");
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: phases: setup {setupMs} ms (index {idxMs}, bodies {bodiesMs}, callees {irMs}), first evaluations {firstTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms, later {laterTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms");
         TypeSetsSolved = true;
-        if (s_freezeAtSolve && !_tokMode) FreezeReads();
         TypeSetsTime = (clock.ElapsedMilliseconds, bodies.Count, evaluations, st.Vars.Count, st.Sets.Count(x => x == null));
         if (s_typeSetsTrace)
         {
@@ -506,8 +495,6 @@ public sealed partial class ProgramSolution
     // variable, no alias list and no slot-like key: an existing variable is looked up, a key that is none gets InitOf, and the slot-like
     // keys that may alias it are those of the frozen state. Each answer is memoised per key; the first computation of a key is under a
     // lock (it reaches the cones' and the casts' lazy caches), every later read is lock-free. A new solve (a new State) ends the freeze.
-    // IL2WASM_TYPESETS_FREEZE=1: freeze at the end of every main type-set solve (a check that the frozen reads give today's modules).
-    static readonly bool s_freezeAtSolve = Environment.GetEnvironmentVariable("IL2WASM_TYPESETS_FREEZE") == "1";
     State? _frozenState;
     readonly object _frozenLock = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<MemKey, IdSet?> _frozenHolds = new(), _frozenExact = new();
@@ -1446,7 +1433,6 @@ public sealed partial class ProgramSolution
 
     /// <summary>IL2WASM_NO_SOLVED_PLACEMENT=1: a store through an address of unknown origin is unplaced (KeyWrittenThrough closes its
     /// keys' hubs wholesale), as before B9.</summary>
-    static readonly bool s_solvedStructFields = Environment.GetEnvironmentVariable("IL2WASM_SOLVED_STRUCT_FIELDS") == "1";
     public static readonly bool NoSolvedPlacement = Environment.GetEnvironmentVariable("IL2WASM_NO_SOLVED_PLACEMENT") == "1";
 
     /// <summary>B9 rule 2 (design-lead-5 005251): a solved address set Groups may place a store on: known and not empty, every key a
@@ -1461,8 +1447,8 @@ public sealed partial class ProgramSolution
             if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return false;
             if (key.Kind == KeyKind.Elem && s_noElemEscapes) return false;
             // (a field of a struct lives inside its containers (an [InlineArray]'s declared field: Unsafe.Add over Node.Slots' Four.E,
-            // c208), whose slot hubs only the unplaced store closes (Groups.LeafWrittenThrough). IL2WASM_SOLVED_STRUCT_FIELDS=1: qualifies)
-            if (key.Kind == KeyKind.Field && !s_solvedStructFields && key.Target is FieldDesc { OwningType.IsValueType: true }) return false;
+            // c208), whose slot hubs only the unplaced store closes (Groups.LeafWrittenThrough))
+            if (key.Kind == KeyKind.Field && key.Target is FieldDesc { OwningType.IsValueType: true }) return false;
             if (st.Escaped.Contains(VarId(st, new Var(VarKind.Key, null, 0, key)))) return false;
             any = true;
         }
@@ -1574,7 +1560,7 @@ public sealed partial class ProgramSolution
     readonly Queue<Node> _work = new();
     readonly List<Node> _sinks = [];
     bool[] _queued = [], _isSink = [];
-    long _tBuild, _tValue, _tTargets, _tLoop, _tSinks, _tStore, _nValue, _nTargets, _nVisits, _nSinks, _nIds;
+    long _tBuild, _tLoop, _tSinks, _nValue, _nTargets, _nVisits, _nSinks, _nIds;
     MethodState? _curState;
     Node? _curNode;
     // (the variables each memoised address read, and the addresses being worked out)

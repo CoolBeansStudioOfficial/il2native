@@ -17,11 +17,8 @@ namespace Il2Wasm.IL.Lower;
 /// </summary>
 public sealed partial class IlCompiler
 {
-    /// <summary>IL2WASM_OPEN_WIDE=1: also every reference type of the program's assembly as an argument, for a program that looks types up by name (a size cost: instances times types; canonical code is the answer without it).</summary>
-    static readonly bool s_openWide = Environment.GetEnvironmentVariable("IL2WASM_OPEN_WIDE") == "1";
     static readonly bool s_canonical = IlContext.CanonEnabled;
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2WASM_TRACE_CANON") == "1";
-    static readonly bool s_openUnknownExact = Environment.GetEnvironmentVariable("IL2WASM_OPEN_UNKNOWN_EXACT") == "1";
     static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2WASM_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -42,12 +39,6 @@ public sealed partial class IlCompiler
             foreach (var a in g.Instantiation)
                 if (IsReferenceArgument(a) && !(a is MetadataType { HasInstantiation: true } ai && defs.Contains(ai.GetTypeDefinition())) && seenArg.Add(a)) args.Add(a);
         }
-        // (a program that looks types up by name (Type.GetType(string), Assembly.GetType) can make a service type from a string: no instance of
-        // the interface need be named anywhere, so every reference type of the program is a candidate argument too, with no naming rule)
-        var wide = new List<TypeDesc>();
-        if (_typeNames != null && s_openWide)
-            foreach (var t in _types.Concat(Facts.TypeObjects).ToList())
-                if (t is MetadataType { IsGenericDefinition: false, HasInstantiation: false } pt && !pt.IsInterface && IsReferenceArgument(t) && AssemblyIndexOf(t) == 0 && !wide.Contains(t) && !seenArg.Contains(t)) wide.Add(t);
         // (the instances named, by their generic definition: the arguments of a definition are bound by what its base and interfaces say, so that a program with
         // thousands of types never tries each pair of them)
         var namedBy = new Dictionary<TypeDesc, List<TypeDesc>>();
@@ -82,8 +73,8 @@ public sealed partial class IlCompiler
             }
             // (a definition the flow does not name, a MakeGenericType of any definition the program has a Type object of: with canonical code active a
             // run-time made instance of it is served by its template, made above, so no exact instance is made for it: they were every generic class named by a typeof,
-            // over every argument its bases and interfaces allowed, and added a fifth of the System.Text.Json probe's methods. IL2WASM_OPEN_UNKNOWN_EXACT=1: as before)
-            if (CanonActive && !Facts.Flow.OpenDefs.Contains(def) && !s_openUnknownExact) continue;
+            // over every argument its bases and interfaces allowed, and added a fifth of the System.Text.Json probe's methods)
+            if (CanonActive && !Facts.Flow.OpenDefs.Contains(def)) continue;
             var supers = new List<TypeDesc>();
             if (md.BaseType is { HasInstantiation: true } b0) supers.Add(b0);
             foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation) supers.Add(it);
@@ -115,7 +106,7 @@ public sealed partial class IlCompiler
                     {
                         var bk = bound[k];
                         if (bk != null) combos = combos.Select(c => c.Append(bk).ToArray());
-                        else if (arity == 1) combos = combos.SelectMany(c => args.Concat(wide).Select(a => c.Append(a).ToArray()));
+                        else if (arity == 1) combos = combos.SelectMany(c => args.Select(a => c.Append(a).ToArray()));
                         else { combos = []; break; }
                     }
                     foreach (var combo in combos.ToList())

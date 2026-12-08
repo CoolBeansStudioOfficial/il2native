@@ -226,16 +226,15 @@ public static class ConsoleIdiom
     }
 }
 
-/// <summary>The facts a fact-guarded rule reads, as an <see cref="IFactView"/> (docs/design/SHIFT-6.md 3.1, 6.4): in the engine
-/// (RoundFacts.EngineMode) each read is a cell of the node being processed, so the import is made again when the answer
-/// descends, and a coarse read (<see cref="Ask"/>) records only its answer; in the rounds the round before's facts, read through
-/// RoundFacts as before (each read recorded for the import cache). Only what the rules read is offered.</summary>
+/// <summary>The facts a fact-guarded rule reads, as an <see cref="IFactView"/> (docs/design/SHIFT-6.md 3.1, 6.4): each read is a
+/// cell of the node being processed, so the import is made again when the answer descends, and a coarse read (<see cref="Ask"/>)
+/// records only its answer. Only what the rules read is offered.</summary>
 sealed class RoundFactsView(RoundFacts facts) : IFactView
 {
     /// <summary>The rounds' facts behind the view (for the log's extra lines only).</summary>
     public RoundFacts? Rounds => facts;
     /// <summary>Top is "no contribution yet" (the engine's view and the worklist's live one): read as the optimistic end.</summary>
-    public bool Optimistic => facts.Optimistic || facts.EngineMode;
+    public bool Optimistic => true;
 
     public Val Value(Cell c) => c.Kind switch
     {
@@ -252,7 +251,7 @@ sealed class RoundFactsView(RoundFacts facts) : IFactView
     };
 
     public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question) =>
-        facts.EngineMode && RoundFacts.Current is { } v ? v.Ask(c, question) : question(Set(c));
+        RoundFacts.Current is { } v ? v.Ask(c, question) : question(Set(c));
 
     public bool IsMarked(DepNode n) => n is MethodNode { Method: var m } ? facts.Reached(m) : throw new NotSupportedException("idiom read " + n);
 }

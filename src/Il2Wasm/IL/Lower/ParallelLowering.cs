@@ -46,10 +46,6 @@ public sealed partial class IlCompiler
     static readonly bool s_waveStats = Environment.GetEnvironmentVariable("IL2WASM_WAVE_STATS") == "1";
     /// <summary>IL2WASM_WAVE_FORCE_FALLBACK=1 (a check of the fallback path): every wave method is lowered again serially.</summary>
     static readonly bool s_waveForceFallback = Environment.GetEnvironmentVariable("IL2WASM_WAVE_FORCE_FALLBACK") == "1";
-    static readonly bool s_waveParallelPlans = Environment.GetEnvironmentVariable("IL2WASM_WAVE_PARALLEL_PLANS") == "1";
-    /// <summary>A wave's plans are made one at a time in queue order (not IL2WASM_WAVE_PARALLEL_PLANS=1): a plan on a wave thread
-    /// may then make what only the serial order may make (the inliner's prototypes, Ir/Inline.cs).</summary>
-    internal static bool WavePlansInOrder => !s_waveParallelPlans;
     /// <summary>The most methods in one wave (a bound on the memory the plans of a wave hold at once).</summary>
     const int MaxWave = 256;
 
@@ -158,8 +154,7 @@ public sealed partial class IlCompiler
             {
                 // (the method's facts are merged at its planning turn (TakeShaped), as the serial loop merges them, between the plans before
                 // it and its own, and its inlined callees' facts in its plan: the facts' sets then fill in the serial order (the reflectable
-                // closure walks them, f16). With the plans made concurrently, here)
-                if (u.Summary != null && s_waveParallelPlans) Facts.Merge(u.Summary);
+                // closure walks them, f16))
                 // (the wave's first method is planned here, after the waves before it were applied, as the serial loop plans it; the others on
                 // their wave thread: a plan's own requests (a preinitialization's literals and type ids, the inlined callees' facts) then go to the
                 // method's log or make it fall back, in queue order, instead of coming before the earlier methods' requests)
@@ -180,7 +175,7 @@ public sealed partial class IlCompiler
     Il2Wasm.IL.Ir.Body TakeShaped(WaveItem item)
     {
         var u = _solver!.Take(item.M)!;
-        if (u.Summary != null && !s_waveParallelPlans) Facts.Merge(u.Summary);
+        if (u.Summary != null) Facts.Merge(u.Summary);
         var body = u.TakeBody()!;
         // (a copy of it as the reach phase held it: the method lowered again serially lowers that, as the serial loop would)
         item.Held = Il2Wasm.IL.Ir.BodyCopy.Of(body);
@@ -231,7 +226,7 @@ public sealed partial class IlCompiler
         // (ProgramBorrows' effects, the solution's key ids and set pool), which are neither concurrent nor, made in another
         // order, the serial loop's; the cache job's parallel mode: a corrupted Dictionary in DestroyEffects, and modules
         // differing from the serial loop's. The executor hands items out in index order, so a thread waiting for its turn
-        // waits only on items already running. IL2WASM_WAVE_PARALLEL_PLANS=1: planned concurrently)
+        // waits only on items already running)
         int turn = 0;
         var gate = new object();
         // (a plan that cannot be made on a wave thread (a request only the serial order may make) ends the wave after its method: that
@@ -246,15 +241,14 @@ public sealed partial class IlCompiler
             var oldView = Il2Wasm.IL.Reach.RoundFacts.Current;
             WasmModule.Wave = log;
             Il2Wasm.IL.Reach.RoundFacts.Current = view;
-            bool myTurn = false;
             try
             {
                 using var cs = EnterCanonState(canon);
                 using var rn = RouteCanonNotes((set, key) => log.Note(NoteKind.CanonSpec, key, null, set));
-                if (!s_waveParallelPlans) { lock (gate) { while (turn != i) System.Threading.Monitor.Wait(gate); } myTurn = true; }
+                lock (gate) { while (turn != i) System.Threading.Monitor.Wait(gate); }
                 try
                 {
-                    if (myTurn && i >= stop) { item.Deferred = true; return; }
+                    if (i >= stop) { item.Deferred = true; return; }
                     try
                     {
                         item.Body ??= TakeShaped(item);
@@ -262,9 +256,9 @@ public sealed partial class IlCompiler
                         BoxFromIdConstructed(item.M);
                         item.Plan ??= PlanMethod(item.M, item.Body);
                     }
-                    catch when (myTurn) { stop = i + 1; throw; }
+                    catch { stop = i + 1; throw; }
                 }
-                finally { if (myTurn) lock (gate) { turn++; System.Threading.Monitor.PulseAll(gate); } }
+                finally { lock (gate) { turn++; System.Threading.Monitor.PulseAll(gate); } }
                 new FunctionLowering(this, item.Body!, item.Plan, item.F).Run();
             }
             catch (Exception e) { item.Failure = e; }
@@ -415,12 +409,6 @@ public sealed partial class IlCompiler
                 case NoteKind.CoreIndirect: c.CoreIndirect((MethodDesc)a!); break;
                 case NoteKind.RtEntry: c.RtEntry((TypeDesc)a!); break;
                 case NoteKind.UnivArena: c.RequestUniversalArena(); break;
-                case NoteKind.InlinedFacts:
-                {
-                    var su = (MethodSummary)a!;
-                    c.Facts.Merge(su); c.Facts.AddDirectCallees(at, su.Direct);
-                    break;
-                }
                 default: throw Unrouted("note " + kind);
             }
         }

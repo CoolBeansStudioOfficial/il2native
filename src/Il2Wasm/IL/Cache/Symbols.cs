@@ -135,9 +135,6 @@ internal enum NoteKind : byte
     /// <summary>F2 (Lower/ParallelLowering.cs): a core method looked up for the generated code (IlCompiler.CoreIndirect, from
     /// CoreMethod and TryCoreMethod). a: the MethodDesc.</summary>
     CoreIndirect,
-    /// <summary>F2: an inlined callee's facts, recorded as the caller's own (IlCompiler.PlanMethod's Facts.Merge and AddDirectCallees; the
-    /// caller is At). a: the callee's MethodSummary.</summary>
-    InlinedFacts,
     /// <summary>F2: typeof(T)'s preallocated object noted as an entry (IlCompiler.RtEntry, E4c; also asks T's and RuntimeType's type
     /// ids). a: the TypeDesc.</summary>
     RtEntry,

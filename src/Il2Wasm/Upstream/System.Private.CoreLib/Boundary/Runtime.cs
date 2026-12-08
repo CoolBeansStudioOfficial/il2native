@@ -1782,7 +1782,7 @@ namespace Il2Wasm.Runtime
         static int s_linkSite, s_msVal, s_msCont, s_mergeTab, s_mergeAll, s_mergeSmall, s_mergeCross, s_mergeCrossLarge;
         public static void LinkSite(int id) { s_linkSite = id; }
         static int s_msRound;
-        /// <summary>IL2WASM_MEMSTATS=1: a round of the compiler begins (PhaseLog.NoteRound, by GC.Collect()): the arenas made from now are stamped with it.</summary>
+        /// <summary>IL2WASM_MEMSTATS=1: GC.Collect() was called: the arenas made from now are stamped with it.</summary>
         public static void NoteRound() { if (MemStatsOn()) s_msRound++; }
         const int MergeSlots = 8192, MergeEntry = 40;
         static void MsMerge(int a, int b)

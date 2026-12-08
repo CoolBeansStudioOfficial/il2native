@@ -15,9 +15,6 @@ public static class Pipeline
     public static readonly bool Planned = !Naive;
     /// <summary>The IR inliner with Canon after each step (IL2WASM_NO_IR_INLINE=1: none).</summary>
     public static readonly bool Inline = Planned && Environment.GetEnvironmentVariable("IL2WASM_NO_IR_INLINE") != "1";
-    /// <summary>IL2WASM_NO_FINAL_ROUND_GATE=1: PlanContext.FinalRound is true in every round (the passes gated on it run
-    /// in every round, as before the gate: for checking that the gate changes no byte).</summary>
-    public static readonly bool NoFinalRoundGate = Environment.GetEnvironmentVariable("IL2WASM_NO_FINAL_ROUND_GATE") == "1";
     /// <summary>The pairing verifier: always in a Debug build of the compiler, else with IL2WASM_VERIFY=1.</summary>
     public static readonly bool Verify = Planned && (Environment.GetEnvironmentVariable("IL2WASM_VERIFY") == "1" || IsDebugBuild);
 #if DEBUG

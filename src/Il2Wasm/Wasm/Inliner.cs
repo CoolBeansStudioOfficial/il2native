@@ -46,26 +46,16 @@ static class Inliner
         }
         return false;
     }
-    // (IL2WASM_RC_IN_LOOPS=1: rt.retain and rt.release whole in loops. Off: on the self-hosted compiler 0.5% of wall time either
-    // way and 2% less processor time without, 6.5 MB of its 72.3 less code; the optimizing tier inlines them where it matters)
-    static readonly bool s_rcInLoops = Environment.GetEnvironmentVariable("IL2WASM_RC_IN_LOOPS") == "1";
-    static readonly bool s_rcEverywhere = Environment.GetEnvironmentVariable("IL2WASM_INLINE_RC") == "1";
-    static readonly bool s_ignoreNoInline = Environment.GetEnvironmentVariable("IL2WASM_IGNORE_NOINLINE") == "1";
     static int Env(string name, int dflt) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : dflt;
     /// <summary>The module being compiled: its table of inlined calls.</summary>
     internal static WasmModule? Module;
     static readonly int s_loopBody = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_LOOP_INLINE"), out var lb) ? lb : LoopBody;
-
-    // (IL2WASM_EXP_INLINE=n, an experiment: bodies up to n instructions at every site, whether they can throw or not,
-    // in three rounds; traces lose the inlined frames)
-    static readonly int s_exp = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_EXP_INLINE"), out var x) ? x : 0;
 
     /// <summary>Returns the functions it changed.</summary>
     /// <summary>fastPaths (second round, once): the fast paths of FastPathIf go in too (once only: the call each leaves
     /// on its other path is a call of the same function).</summary>
     public static HashSet<WasmFunction> Run(List<WasmFunction> functions, HashSet<WasmFunction> mayThrow, bool tiny = false, bool fastPaths = false)
     {
-        if (s_exp > 0) { for (int round = 0; round < 3; round++) RunOnce(functions, [], false, false); return []; }
         return RunOnce(functions, mayThrow, tiny, fastPaths);
     }
 
@@ -111,23 +101,20 @@ static class Inliner
             if (mayThrow.Contains(g) || !Inlinable(g, mayThrow))
             {
                 // (marked AggressiveInlining: in although it can throw, when it is small; larger in a loop)
-                // (the count operations: they have no frame of their own in a trace, so a copy throws from the same
-                // frames; in a loop the call would make the engine keep the loop's values in memory)
-                if (tiny && s_rcInLoops && g.FrameName == null && g.Name is "rt.retain" or "rt.release" or "rt.retain_plain" or "rt.release_plain" && s_loopBody > 0 && InlinableHinted(g)) { if (s_rcEverywhere) candidates.Add(g); else inLoops.Add(g); continue; }
-                if (g.InlineHint && s_exp == 0 && InlinableHinted(g))
+                if (g.InlineHint && InlinableHinted(g))
                 {
                     int hc = g.Body.Count + g.Type.Params.Length + 2 * g.Locals.Count + 2;
                     if (hc <= HintedBody) { candidates.Add(g); continue; }
                     if (hc <= 2 * s_loopBody) { inLoops.Add(g); continue; }
                 }
-                if (!tiny && s_exp == 0 && s_throwBody <= 0 && s_readers > 0 && Module?.FieldHoist != null && !(g.NoInline && !s_ignoreNoInline)
+                if (!tiny && s_throwBody <= 0 && s_readers > 0 && Module?.FieldHoist != null && !g.NoInline
                     && g.Body.Count + g.Type.Params.Length + 2 * g.Locals.Count + 2 <= s_readers && InlinableThrowing(g) && ReadsParamFields(g))
                 {
                     readers.Add(g); framed.Add(g);
                     if (s_inlineDebug) Console.Error.WriteLine($"reader {g.Body.Count} {callers.GetValueOrDefault(g)} {g.Name}");
                     continue;
                 }
-                if (tiny || s_exp > 0 || s_throwBody <= 0 || Module == null || g.NoInline && !s_ignoreNoInline || !InlinableThrowing(g)) continue;
+                if (tiny || s_throwBody <= 0 || Module == null || g.NoInline || !InlinableThrowing(g)) continue;
                 int tc = g.Body.Count + g.Type.Params.Length + 2 * g.Locals.Count + 2;
                 bool one = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable && !g.TableRoot;
                 if (tc <= s_throwBody || one && g.Body.Count <= s_throwSingle) { candidates.Add(g); framed.Add(g); }
@@ -150,10 +137,10 @@ static class Inliner
                 else if (leaf && copy <= s_loopBody && StraightLine(g)) inLoops.Add(g);
                 continue;
             }
-            if (copy <= (s_exp > 0 ? s_exp : SmallBody) || single && n <= (leaf ? SingleCallerBody : SingleCallerCalling)) candidates.Add(g);
+            if (copy <= SmallBody || single && n <= (leaf ? SingleCallerBody : SingleCallerCalling)) candidates.Add(g);
             // (marked AggressiveInlining: as for one that can throw, above; it was left to the size rules alone)
-            else if (g.InlineHint && s_exp == 0 && copy <= HintedBody) candidates.Add(g);
-            else if (g.InlineHint && s_exp == 0 && copy <= 2 * s_loopBody) inLoops.Add(g);
+            else if (g.InlineHint && copy <= HintedBody) candidates.Add(g);
+            else if (g.InlineHint && copy <= 2 * s_loopBody) inLoops.Add(g);
             else if (leaf && copy <= s_loopBody && StraightLine(g)) inLoops.Add(g);
         }
         // (the second round: a function whose result is ready without a call most of the time, a getter that makes
@@ -210,8 +197,6 @@ static class Inliner
             switch (ins.Op)
             {
                 case Op.Call when ins.Ref is WasmFunction h && !h.IsImport && !mayThrow.Contains(h) && h != g:
-                    break;
-                case Op.Call or Op.CallIndirect or Op.Throw or Op.ThrowRef when s_exp > 0:
                     break;
                 case Op.Call or Op.CallIndirect or Op.Throw or Op.ThrowRef or Op.TryTable:
                     return false;

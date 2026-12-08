@@ -135,7 +135,7 @@ public sealed partial class IlCompiler
             case "Rt.ArenaVisitObject": e.Call(LateFn(ref _visitDisp, "rt.arena_visit", s_i_v)); return true;
             case "Rt.ArenaIsSlot": e.Call(LateFn(ref _isSlotDisp, "rt.arena_is_slot", s_ii_i)); return true;
             case "Rt.MoveRefs":
-                if (!Groups.AnyArray && !s_moveRefsAlways) return false;
+                if (!Groups.AnyArray) return false;
                 e.Call(ArenaRt("ArenaMove")); return true;
             case "Rt.LinkDependent": e.Call(ArenaRt("ArenaLinkDependent")); return true;
             case "Rt.UnlinkDependent": e.Call(ArenaRt("ArenaUnlinkDependent")); return true;
@@ -144,10 +144,6 @@ public sealed partial class IlCompiler
         }
         return false;
     }
-
-    /// <summary>IL2WASM_MOVE_REFS_ALWAYS=1 (a test hook): block moves of references go through Rt.ArenaMove whenever
-    /// a type is cycle-capable, not only an array type.</summary>
-    static readonly bool s_moveRefsAlways = Environment.GetEnvironmentVariable("IL2WASM_MOVE_REFS_ALWAYS") == "1";
 
     /// <summary>The runtime's group fallback compiled (ResolveDispatch's fixed point): true when anything new was queued.</summary>
     bool RequestGroupRuntime()

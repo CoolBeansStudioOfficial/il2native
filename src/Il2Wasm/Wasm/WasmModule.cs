@@ -216,8 +216,6 @@ internal sealed class WasmModule
     /// <summary>IL2WASM_TIMES=1: the encoder's own steps, milliseconds since the last.</summary>
     void Step(string what) { if (!s_times) return; Console.Error.WriteLine($"      {_encClock.ElapsedMilliseconds,6} ms  encode: {what}"); _encClock.Restart(); }
 
-    /// <summary>IL2WASM_SERIAL_PASSES=1: the passes that look at one function at a time run on this thread alone.</summary>
-    static readonly bool s_serialPasses = Environment.GetEnvironmentVariable("IL2WASM_SERIAL_PASSES") == "1";
     /// <summary>From how many functions such a pass runs on several threads (IL2WASM_PARALLEL_FROM; 1 to check that a
     /// small program's module is the same either way).</summary>
     static readonly int s_parallelFrom = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_PARALLEL_FROM"), out var pf) && pf > 0 ? pf : 4096;
@@ -232,7 +230,8 @@ internal sealed class WasmModule
     {
         var fns = Functions;
         int n = fns.Count;
-        if (s_serialPasses || n < s_parallelFrom || Environment.ProcessorCount < 2)
+        if (n < s_parallelFrom
+ || Environment.ProcessorCount < 2)
         {
             foreach (var f in fns) if (!f.IsImport) pass(f);
             return;

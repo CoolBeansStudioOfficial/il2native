@@ -71,7 +71,6 @@ public interface IThreadFacts
 /// (the threaded build's conservative start).</para></summary>
 public sealed class ThreadEscape : IThreadFacts
 {
-    static readonly bool s_nothing = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_NOTHING_SHARED") == "1";
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2WASM_NO_THREAD_ESCAPE") == "1";
     static readonly bool s_noFreshTakes = Environment.GetEnvironmentVariable("IL2WASM_NO_FRESH_TAKES") == "1";
     static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2WASM_NO_EMPTY_ARRAY_STATICS") == "1";
@@ -121,7 +120,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>The objects of these types (exact types; null: the declared type's cone) may be reached by two threads.</summary>
     public bool MayShare(IEnumerable<TypeDesc>? exact, TypeDesc? declared)
     {
-        if (!_sol.Threaded || s_nothing) return false;
+        if (!_sol.Threaded) return false;
         if (All) return true;
         // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
         if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
@@ -143,7 +142,7 @@ public sealed class ThreadEscape : IThreadFacts
     static readonly string? s_expLocalIn = Environment.GetEnvironmentVariable("IL2WASM_EXPERIMENT_LOCAL_IN") is { Length: > 0 } x ? x : null;
     public bool MayShareNode(MethodDesc m, Node v, bool valueCount = false)
     {
-        if (!_sol.Threaded || s_nothing) return false;
+        if (!_sol.Threaded) return false;
         if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
         if (All) return true;
         if (v.Op == Opc.LdNull) return false;
@@ -218,7 +217,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// without it, since other threads still write the slot.</summary>
     public bool MayShareField(FieldDesc f, TypeDesc t, bool counts = false)
     {
-        if (!_sol.Threaded || s_nothing) return false;
+        if (!_sol.Threaded) return false;
         if (All) return true;
         if (_sharedTokens != null && _sol.TokFieldHolds(f) is { } ids) return AnyShared(ids, t, counts);
         return MayShare(_sol.FieldHolds(f), t);
@@ -228,7 +227,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>(counts: as <see cref="MayShareField"/>'s.)</summary>
     public bool MayShareElements(TypeDesc elementType, bool exact, TypeDesc t, bool counts = false)
     {
-        if (!_sol.Threaded || s_nothing) return false;
+        if (!_sol.Threaded) return false;
         if (All) return true;
         if (_sharedTokens != null && (exact ? _sol.TokElementsHoldExact(elementType) : _sol.TokElementsHold(elementType)) is { } ids) return AnyShared(ids, t, counts);
         return MayShare(exact ? _sol.ElementsHoldExact(elementType) : _sol.ElementsHold(elementType), t);
@@ -237,7 +236,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>A struct (by definition) sits in a slot of a shared container or a worker's static, or is boxed as a shared object.</summary>
     public bool StructMayBeShared(TypeDesc st)
     {
-        if (!_sol.Threaded || s_nothing) return false;
+        if (!_sol.Threaded) return false;
         if (All) return true;
         var def = st.GetTypeDefinition();
         return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def);
@@ -248,7 +247,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// element of an array type that may be shared, a worker's static; anything the solve does not place is.</summary>
     public bool KeyMayBeShared(MemKey k)
     {
-        if (!_sol.Threaded || s_nothing) return false;
+        if (!_sol.Threaded) return false;
         if (All) return true;
         switch (k.Kind)
         {
@@ -281,7 +280,7 @@ public sealed class ThreadEscape : IThreadFacts
     }
 
     /// <summary>The static may be read or stored by a worker thread.</summary>
-    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && !s_nothing && (All || Il2Wasm.IL.Types.IlContext.CanonEnabled && f.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || _workerStatics.Contains(f)); // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
+    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || Il2Wasm.IL.Types.IlContext.CanonEnabled && f.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || _workerStatics.Contains(f)); // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
 
     IEnumerable<TypeDesc> Cone(TypeDesc t)
     {
@@ -739,7 +738,7 @@ public sealed class ThreadEscape : IThreadFacts
     ThreadClass ClassOfToken(int t) => _sharedTokens == null || !_sharedTokens.Contains(t) ? ThreadClass.Local : _sendable != null && _sendable.Contains(t) ? ThreadClass.Sendable : ThreadClass.Shared;
 
     /// <summary>The class of one token (for the handoff proof and the tests).</summary>
-    internal ThreadClass TokenClass(int t) => !_sol.Threaded || s_nothing ? ThreadClass.Local : All ? ThreadClass.Shared : ClassOfToken(t);
+    internal ThreadClass TokenClass(int t) => !_sol.Threaded ? ThreadClass.Local : All ? ThreadClass.Shared : ClassOfToken(t);
 
     ThreadClass JoinOf(IdSet ids, TypeDesc? declared)
     {
@@ -756,7 +755,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     public ThreadClass OfNode(MethodDesc m, Node v)
     {
-        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (!_sol.Threaded) return ThreadClass.Local;
         if (s_expLocalIn != null && m.ToString()!.Contains(s_expLocalIn)) return ThreadClass.Local;
         if (All) return ThreadClass.Shared;
         if (_sharedTokens != null && _sol.TryTokensOfNode(m, v.Id, out var set) && set is { IsEmpty: false } ids) return JoinOf(ids, v.Type);
@@ -765,7 +764,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     public ThreadClass OfContainersOf(FieldDesc f)
     {
-        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (!_sol.Threaded) return ThreadClass.Local;
         if (All) return ThreadClass.Shared;
         if (_fieldClass.TryGetValue(f, out var known)) return known;
         var c = KeyMayBeShared(new MemKey(KeyKind.Field, f)) ? ThreadClass.Shared : ThreadClass.Local;
@@ -786,7 +785,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     public ThreadClass OfElementsContainer(TypeDesc arrayType, bool exact)
     {
-        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (!_sol.Threaded) return ThreadClass.Local;
         if (All) return ThreadClass.Shared;
         if (_elemClass.TryGetValue((arrayType, exact), out var known)) return known;
         ThreadClass c;
@@ -806,7 +805,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     public HandoffOp HandoffAt(MethodDesc m, Node site)
     {
-        if (_handoff == null || !_sol.Threaded || s_nothing || All) return HandoffOp.None;
+        if (_handoff == null || !_sol.Threaded || All) return HandoffOp.None;
         var (om, on) = Origin(m, site);
         return _handoff.OpAt(om, on, ClassOfToken);
     }
@@ -833,7 +832,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// IL2WASM_NO_MONITOR_LOCAL=1: false everywhere.</summary>
     public bool MonitorLocal(MethodDesc m, Node lockArg)
     {
-        if (!_sol.Threaded || s_nothing || All || s_noMonitorLocal) return false;
+        if (!_sol.Threaded || All || s_noMonitorLocal) return false;
         var ml = MonitorLocalTokens();
         if (ml == null) return false;
         var (om, on) = Origin(m, lockArg);
@@ -897,7 +896,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>For the tests: whether some allocation site of the program's class (by definition) makes a monitor-local token.</summary>
     public bool MonitorLocalReport(TypeDesc def)
     {
-        if (!_sol.Threaded || s_nothing || All || s_noMonitorLocal || MonitorLocalTokens() is not { } ml) return false;
+        if (!_sol.Threaded || All || s_noMonitorLocal || MonitorLocalTokens() is not { } ml) return false;
         var (_, ids) = _sol.SiteTokensOfDefinition(def);
         foreach (int t in ids) if (ml.Contains(t)) return true;
         return false;
@@ -940,7 +939,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// that another thread reaches).</summary>
     public ThreadClass ClassReport(TypeDesc def)
     {
-        if (!_sol.Threaded || s_nothing) return ThreadClass.Local;
+        if (!_sol.Threaded) return ThreadClass.Local;
         if (All) return ThreadClass.Shared;
         var (_, ids) = _sol.SiteTokensOfDefinition(def);
         if (_sharedTokens == null) return MayShare(null, def) ? ThreadClass.Shared : ThreadClass.Local;

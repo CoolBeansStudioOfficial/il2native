@@ -117,7 +117,7 @@ public sealed partial class IlCompiler : IReachHost
             if (Borrows.Stats && Solution != null) Borrows.Analyze(new PlanContext(m, body, Solution, entry), info0);
             var naive = MethodPlan.Naive(body, info0); naive.Entry = entry; return naive;
         }
-        var ctx = new PlanContext(m, body, Solution, entry) { FinalRound = FinalRound || Pipeline.NoFinalRoundGate };
+        var ctx = new PlanContext(m, body, Solution, entry) { FinalRound = FinalRound };
         var plan = Plan.Build(ctx);
         plan.Entry = entry;
         if (Pipeline.Inline && ctx.FinalRound)
@@ -134,10 +134,8 @@ public sealed partial class IlCompiler : IReachHost
             foreach (var c in Inline.InlinedInto(plan))
                 if (Solution.Summary(c) is { } s)
                 {
-                    // (F2: merged here too when a wave's plans are made one at a time in queue order, as the serial loop merges them; else
-                    // replayed in queue order, ParallelLowering.cs)
-                    if (Wave is { } wave && !WavePlansInOrder) wave.Note(Il2Wasm.IL.Cache.NoteKind.InlinedFacts, s);
-                    else { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); }
+                    // (F2: merged here too in a wave, whose plans are made one at a time in queue order, as the serial loop merges them)
+                    Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct);
                 }
         }
         if (Pipeline.Verify) Verify.Check(ctx, plan);
@@ -155,7 +153,7 @@ public sealed partial class IlCompiler : IReachHost
         // import gives the serial answer)
         if (u.Error != null && InWave) u.Error.Throw();
         if (u.Body == null || u.Error != null) return null;
-        var ctx = new PlanContext(callee, u.Body, Solution, variant) { FinalRound = FinalRound || Pipeline.NoFinalRoundGate };
+        var ctx = new PlanContext(callee, u.Body, Solution, variant) { FinalRound = FinalRound };
         return (u.Body, Plan.Build(ctx));
     }
 

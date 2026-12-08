@@ -15,7 +15,7 @@ namespace Il2Wasm.IL.Reach;
 /// import, as before, and one round). Each import also records this round's facts for the next.</summary>
 public sealed class ProgramFacts : ISccpOracle
 {
-    /// <summary>In the engine (RoundFacts.EngineMode): this thread's last first import and its constant propagation, so that
+    /// <summary>In the engine: this thread's last first import and its constant propagation, so that
     /// MethodSource finds the executable calls of a final body that is the first without solving it again.</summary>
     [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
     internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
@@ -83,7 +83,7 @@ public sealed class ProgramFacts : ISccpOracle
         Sccp s;
         try { s = Sccp.Solve(body, this); }
         finally { if (log != null) Previous!.SetLog(null); }
-        if (Previous is { EngineMode: true }) t_firstSolve = (body, s);
+        if (Previous != null) t_firstSolve = (body, s);
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Wasm.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
@@ -270,7 +270,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         if ((CallKind)call.Sub == CallKind.Direct)
         {
-            if (Previous != null && Opaque(m) && (!s_noNativeFacts || Previous.EngineMode) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
+            if (Previous != null && Opaque(m) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
         }
         if (RoundFacts.NoDevirtValues) return Val.Bottom;
@@ -291,7 +291,7 @@ public sealed class ProgramFacts : ISccpOracle
         // both stay so, as facts only descend) makes the call's Bottom once the slot has it: asked first, through the coarse
         // Implements (a yes stays), so the slot's set is not read and its growth does not redo the import. The engine's view
         // only (serial; lowering's reads stay as they were). IL2WASM_NO_BOTTOM_IMPL=1: not)
-        bool bottomFirst = !s_noBottomImpl && Previous is { EngineMode: true };
+        bool bottomFirst = !s_noBottomImpl && Previous != null;
         if (bottomFirst && Previous!.BottomImpls.TryGetValue(m, out var bi) && Previous.Implements(m, bi) && ImplValue(bi, args, ref a).State == Val.S.Bottom) return Val.Bottom;
         // otherwise every implementation over the types the round before constructed, with the same value
         if (Previous is { Optimistic: true } && Previous.Impls(m) is { Length: 0 }) return Val.Top;
@@ -398,7 +398,7 @@ public sealed class ProgramFacts : ISccpOracle
     {
         if (load.X is not FieldDesc f) return Val.Bottom;
         if (Substitutions.Field(f) is long v) return Val.Of(v);
-        if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"static load {f}: previous {(Previous == null ? "null" : Previous.Optimistic ? "live" : "closed")}, preinit fn {(PreinitStatic == null ? "null" : PreinitStatic(f)?.ToString() ?? "-")}, log {(Previous?.Log == null ? "null" : "on")}");
+        if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"static load {f}: previous {(Previous == null ? "null" : Previous.Optimistic ? "live" : "closed")}, preinit fn {(PreinitStatic == null ? "null" : PreinitStatic(f)?.ToString() ?? "-")}, log {(Previous?.CurLog == null ? "null" : "on")}");
         // a static the compile-time run of its type's static constructor set, and no code stores
         if (Previous != null && PreinitStatic != null && !NoPreinitFacts && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
         {

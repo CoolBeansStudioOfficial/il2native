@@ -39,8 +39,8 @@ static class GuardedDevirt
     {
         if (s_off || sol == null || !sol.Covers(body.Method)) return;
         int done = 0;
-        // (the blocks in a loop of this body: a site there is guarded; elsewhere only where a second call merges in, unless IL2WASM_GUARDED_DEVIRT_ALL=1)
-        var inLoop = s_all ? null : LoopBlocks(body);
+        // (the blocks in a loop of this body: a site there is guarded; elsewhere only where a second call merges in)
+        var inLoop = LoopBlocks(body);
         // (the blocks as they were, and the tail of each block that was split: it may hold more sites)
         var work = new Queue<Block>(body.Blocks);
         while (work.Count > 0 && done < MaxSitesPerBody)
@@ -55,9 +55,9 @@ static class GuardedDevirt
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
                 if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
                 int kb = s_noMerge ? -1 : FindPartner(body, sol, b, k, n, targets);
-                if (inLoop != null && kb < 0 && !inLoop.Contains(b)) continue;
+                if (kb < 0 && !inLoop.Contains(b)) continue;
                 var join = Rewrite(body, sol, b, k, kb, targets);
-                if (inLoop != null && inLoop.Contains(b)) inLoop.Add(join);
+                if (inLoop.Contains(b)) inLoop.Add(join);
                 done++;
                 Sites++;
                 if (kb >= 0) Merged++;
@@ -68,9 +68,6 @@ static class GuardedDevirt
         }
         if (done > 0) Renumber(body);
     }
-
-    /// <summary>IL2WASM_GUARDED_DEVIRT_ALL=1: every site, not only those in a loop (or merged).</summary>
-    static readonly bool s_all = Environment.GetEnvironmentVariable("IL2WASM_GUARDED_DEVIRT_ALL") == "1";
 
     /// <summary>The blocks on a cycle (a loop's body): the strongly connected components of more than one block, or of one that jumps to itself (Tarjan, iterative).</summary>
     static HashSet<Block> LoopBlocks(Body body)
