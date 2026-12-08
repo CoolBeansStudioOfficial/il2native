@@ -2,8 +2,8 @@
 # CoreLib is built from) and Roslyn's executing tests (C# and Visual Basic, at the Roslyn the .NET SDK 11.0.100 ships).
 # tools/conformance/runtime-tests.mjs and roslyn-tests.mjs say how each is extracted, run and compared.
 # Nightly and by hand: gh workflow run conformance.yml [-f suite=runtime|roslyn|both] [-f filter=<regex>] [-f modes=shipped,checked]
-# Each suite is prepared once (its corpus extracted and built, the runners built, the oracle run under .NET on Linux),
-# kept as an artifact, then split over shards that compile and run every group with this commit's il2native; the
+# Each suite is prepared once (its corpus extracted and built, the runners built), kept as an artifact, then split over
+# shards that run the oracle (.NET on Linux) and compile and run every group with this commit's il2native; the
 # summary job merges the shards and writes the totals and the triage of failures by root cause.
 name: conformance
 on:
@@ -41,17 +41,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: extract, build, runners, oracle
-        env:
-          FILTER: ${{ inputs.filter }}
+      - name: extract, build, runners
         run: |
-          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
           T=tools/conformance/runtime-tests.mjs
           node $T fetch
           node $T extract
           node $T build --par 4
           node $T runners --par 4
-          node $T oracle --par 4 "${F[@]}"
       - name: pack the work directory
         run: |
           cd "$IL2NATIVE_CONFORMANCE_CACHE"
@@ -106,15 +102,11 @@ jobs:
           pattern: roslyn-corpus-*
           path: ${{ runner.temp }}/corpus
           merge-multiple: true
-      - name: runners, oracle
-        env:
-          FILTER: ${{ inputs.filter }}
+      - name: runners
         run: |
           mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"
           for f in "$RUNNER_TEMP"/corpus/*.tgz; do tar -xzf "$f" -C "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"; done
-          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
           node tools/conformance/roslyn-tests.mjs runners --par 4
-          node tools/conformance/roslyn-tests.mjs oracle --par 4 "${F[@]}"
       - name: pack the work directory
         run: |
           cd "$IL2NATIVE_CONFORMANCE_CACHE"
@@ -154,13 +146,19 @@ jobs:
           tar -xzf "$RUNNER_TEMP/${{ matrix.suite }}-work.tgz" -C "$IL2NATIVE_CONFORMANCE_CACHE"
           F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
           T=tools/conformance/${{ matrix.suite }}-tests.mjs
-          node $T run --shard ${{ matrix.shard }}/8 --par 3 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
+          # (the oracle runs here, per shard: the long GC scenario tests under .NET would take one runner hours and its memory)
+          node $T oracle --shard ${{ matrix.shard }}/8 --par 2 --timeout 120 "${F[@]}" || true
+          node $T run --shard ${{ matrix.shard }}/8 --par 3 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
+          W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
+          tar -czf "$RUNNER_TEMP/oracle-${{ matrix.suite }}-${{ matrix.shard }}.tgz" -C "$W" oracle || true
           cp "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*/results.json "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json" || echo '{}' > "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json"
       - uses: actions/upload-artifact@v4
         if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
         with:
           name: results-${{ matrix.suite }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/results-${{ matrix.suite }}-${{ matrix.shard }}.json
+          path: |
+            ${{ runner.temp }}/results-${{ matrix.suite }}-${{ matrix.shard }}.json
+            ${{ runner.temp }}/oracle-${{ matrix.suite }}-${{ matrix.shard }}.tgz
           retention-days: 7
   summary:
     needs: run
@@ -195,6 +193,8 @@ jobs:
           mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE"
           tar -xzf "$RUNNER_TEMP/${{ matrix.suite }}-work.tgz" -C "$IL2NATIVE_CONFORMANCE_CACHE"
           T=tools/conformance/${{ matrix.suite }}-tests.mjs
+          W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
+          for f in "$RUNNER_TEMP"/results/oracle-*.tgz; do tar -xzf "$f" -C "$W" || true; done
           node $T merge "$RUNNER_TEMP"/results/*.json
           node $T report --modes "$MODES" | tee report.txt
           node $T triage --modes "$MODES" --top 60 | tee triage.txt
