@@ -439,6 +439,26 @@ static class LowPassesChecks
               ret v2
             """, export: true);
         c.True("a variable stored again in a loop is left alone", !Graph.ConstLocals(g.Body!));
+        // a getter as lowering writes it: its variable traffic within the block goes
+        var h = Fn(m, """
+            func $getter (i32) -> (i32)
+              var i32
+              var i32
+            b0 in r0:
+              v0:i32 = arg 0
+              varst 0 v0
+              v1:i32 = varld 0
+              v2:i32 = lo I32Load v1 +12 align 2
+              varst 1 v2
+              v3:i32 = varld 1
+              ret v3
+            """, export: true);
+        c.True("a read after a store in its block is the value stored", Graph.ForwardStores(h.Body!));
+        Graph.RemoveDead(h.Body!);
+        Graph.CompactVars(h.Body!);
+        Valid(c, m, "forwarded stores");
+        c.Eq("the getter is its load and its return", Inliner.Size(h.Body!), 2);
+        c.Eq("its variables beyond the parameter are gone", h.Body!.Vars.Count, 1);
     }
 
     // ------------------------------------------------------------------ count fast paths
