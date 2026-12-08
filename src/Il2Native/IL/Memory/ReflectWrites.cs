@@ -31,6 +31,9 @@ namespace Il2Native.IL.Memory;
 public sealed partial class ProgramSolution
 {
     static readonly bool s_noReflectScope = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECT_SCOPE") == "1";
+    /// <summary>IL2NATIVE_REFLECT_SCOPE_BREAK=1 (SPEC 7 twin, the rule broken): the scope is empty, so no field is taken as
+    /// settable by reflection (f997 fails).</summary>
+    static readonly bool s_reflectScopeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_REFLECT_SCOPE_BREAK") == "1";
     static readonly bool s_reflectTrace = Environment.GetEnvironmentVariable("IL2NATIVE_REFLECT_TRACE") == "1";
 
     bool? _reflectionSetsFields;
@@ -62,7 +65,7 @@ public sealed partial class ProgramSolution
         foreach (var m in Methods.Items)
             if (m is ReflectionThunk { What: ReflectionThunk.Kind.Field, Field: { } f }) thunks.Add(f);
         _reflectThunkFields = thunks;
-        _reflectScope = s_noReflectScope || _ts == null ? null : thunks.Select(f => f.GetTypicalFieldDefinition()).ToHashSet();
+        _reflectScope = s_noReflectScope || _ts == null ? null : s_reflectScopeBreak ? new HashSet<FieldDesc>() : thunks.Select(f => f.GetTypicalFieldDefinition()).ToHashSet();
         if (s_reflectTrace) ReflectTrace();
         return _reflectScope;
     }
