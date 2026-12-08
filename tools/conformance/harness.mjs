@@ -15,7 +15,9 @@ export function harness(ctx) {
   const { work } = ctx;
   const hostRun = join(ctx.root, 'host', 'run.mjs');
   const gfile = (g) => g.name.replaceAll('/', '_');
-  const dotnetEnv = (g) => ({ ...g.environment, DOTNET_GCHeapHardLimit: undefined, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_DbgEnableMiniDump: '0' });
+  // (.NET's heap is capped at --oracle-heap: the target's memory is 32-bit, so a heap past that cannot exist there either,
+  // and an uncapped GC scenario test takes the whole machine, and the CI runner with it)
+  const dotnetEnv = (g) => ({ ...g.environment, DOTNET_GCHeapHardLimit: ctx.oracleHeap || undefined, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_DbgEnableMiniDump: '0' });
   const argWords = (s) => (String(s ?? '').match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"|"$/g, ''));
 
   function loadGroups() {

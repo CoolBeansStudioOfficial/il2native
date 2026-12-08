@@ -18,7 +18,7 @@
 //               dumping into <cache>/roslyn-corpus/<project>
 //   runners     generate and build the runners from the corpus (--corpus <dir>, default <cache>/roslyn-corpus)
 //   oracle | run | report | triage    as tools/conformance/runtime-tests.mjs
-// options: --cache --filter --shard --par --compile --modes --runs --timeout --compile-timeout --force --heap, as there;
+// options: --cache --filter --shard --par --compile --modes --runs --timeout --compile-timeout --force --heap --oracle-heap, as there;
 //   --group-size n (default 40)
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, readdirSync } from 'node:fs';
 import { cpus, homedir } from 'node:os';
@@ -130,7 +130,7 @@ const h = harness({
   label: `Roslyn ${ROSLYN.slice(0, 12)} executing tests`, work, root, par, runs: +opt('--runs', 2),
   timeoutMs: +opt('--timeout', 300) * 1000, compileTimeoutMs: +opt('--compile-timeout', 900) * 1000,
   filter: opt('--filter') ? new RegExp(opt('--filter')) : null, shard: opt('--shard', '0/1'), modes: opt('--modes', 'shipped').split(','),
-  force: flag('--force'), heap: opt('--heap', '0x100000000'),
+  force: flag('--force'), heap: opt('--heap', '0x100000000'), oracleHeap: opt('--oracle-heap', '0xC0000000').replace(/^0$/, ''),
   compileCmd: opt('--compile', process.env.IL2NATIVE_COMPILE ?? `dotnet ${cli} {dll} -o {out} --framework ${join(root, 'artifacts', 'framework')} {checked}`),
 });
 
