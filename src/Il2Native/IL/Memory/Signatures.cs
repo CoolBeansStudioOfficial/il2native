@@ -38,7 +38,8 @@ public static class Signatures
     static readonly bool s_noReturnThisThroughCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
     static readonly bool s_noStaticReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_RETBORROW") == "1";
     /// <summary>IL2NATIVE_HANDOVER_BREAK=1 (the rule's test): the call rule hands a last-use argument over, but the call
-    /// goes to the Entry, which lends: the count handed over is never released (a leak the live-object check shows).</summary>
+    /// goes to the Entry, which lends: the count handed over is never released (a leak the live-object check shows: f986).
+    /// The plan hands it over by BreakHandsOver.</summary>
     static readonly bool s_handOverBreak = Environment.GetEnvironmentVariable("IL2NATIVE_HANDOVER_BREAK") == "1";
     /// <summary>IL2NATIVE_BORROW_RETURN_BREAK=1 (the rule's test): a method whose result is read from a parameter's path
     /// returns it borrowed even when the method writes or calls before it returns.</summary>
@@ -640,6 +641,11 @@ public static class Signatures
         }
         return saves >= adds;
     }
+
+    /// <summary>IL2NATIVE_HANDOVER_BREAK=1: parameter i of the direct call's callee is one its demand hands over, so the
+    /// broken plan moves the caller's count in although the call goes to the Entry.</summary>
+    internal static bool BreakHandsOver(ProgramSolution sol, Node call, int i)
+        => s_handOverBreak && i >= 0 && i < 32 && DirectSite(call) is { } callee && sol.Covers(callee) && (HandOverMask(Demand(sol, callee)) & (1u << i)) != 0;
 
     static uint HandOverMask(OwnershipSignature d)
     {

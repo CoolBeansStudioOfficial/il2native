@@ -1604,6 +1604,7 @@ public static class Plan
                         {
                             bool owns = DirectSite(n) && Owns(variant, ParamOf(n, j));
                             if (owns && movable && !moved) { conv[j] = ArgConv.HandOver; n.Moves |= 1u << j; moved = true; }
+                            else if (!owns && movable && !moved && Signatures.BreakHandsOver(_ctx.Solution, n, ParamOf(n, j))) { conv[j] = ArgConv.Lend; n.Moves |= 1u << j; moved = true; }
                             else conv[j] = owns ? ArgConv.KeepAlive : ArgConv.Lend;
                             continue;
                         }
