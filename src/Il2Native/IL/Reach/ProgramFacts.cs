@@ -440,6 +440,9 @@ public sealed class ProgramFacts : ISccpOracle
     /// Lower/Preinit), or null; set by the compiler.</summary>
     public Func<FieldDesc, Val?>? PreinitStatic;
     public static readonly bool NoPreinitFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_FACTS") == "1";
+    /// <summary>IL2NATIVE_PREINIT_FACTS_BREAK=1 (SPEC 7 twin, the rule broken): a static keeps the value its compile-time
+    /// constructor run gave it even where code stores it (f1006 fails).</summary>
+    static readonly bool s_preinitFactsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_FACTS_BREAK") == "1";
 
     /// <summary>A store the compile-time run of a static constructor made into an instance field of an object it left
     /// in the module's data: the field's value is met with it, as with a store in code that runs.</summary>
@@ -461,7 +464,7 @@ public sealed class ProgramFacts : ISccpOracle
         {
             var pv = PreinitStatic(f);
             Previous.LogRead('p', f, 0, pv?.ToString() ?? "-");
-            if (pv is { } known && !Previous.Written(f)) return known;
+            if (pv is { } known && (s_preinitFactsBreak || !Previous.Written(f))) return known;
         }
         // an unwritten static: its default (a field with data in the image, or a literal, is not one)
         if (Previous != null && !Previous.Written(f) && !f.HasRva && !f.IsLiteral && !f.IsThreadStatic)

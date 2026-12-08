@@ -27,7 +27,9 @@ public sealed partial class IlCompiler
         }
     }
 
-    static readonly bool s_noWrittenCheck = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_WRITTEN_CHECK") == "1";
+    // (IL2NATIVE_PREINIT_WRITTEN_CHECK_BREAK=1, the SPEC 7 twin, is the same: off is the rule broken, f1006)
+    static readonly bool s_noWrittenCheck = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_WRITTEN_CHECK") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_WRITTEN_CHECK_BREAK") == "1";
     static readonly bool s_noPreinitInline = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_INLINE") == "1";
     static readonly bool s_noPreinitFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_FACTS") == "1";
     static readonly bool s_preinitStats = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_STATS") == "1";
