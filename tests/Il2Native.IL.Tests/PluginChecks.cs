@@ -184,7 +184,8 @@ static class PluginChecks
             var outText = new StringWriter { NewLine = "\n" };
             try
             {
-                var asm = alc.LoadFromAssemblyPath(dll);
+                // (from its bytes: a path load holds the file on Windows until the context is collected, and the debug pass writes it again)
+                var asm = alc.LoadFromStream(new MemoryStream(File.ReadAllBytes(dll)));
                 const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
                 var gameT = asm.GetType("Arena.Game")!; var worldT = asm.GetType("Arena.World")!; var playerT = asm.GetType("Arena.Player")!; var spawnerT = asm.GetType("Arena.Spawner")!;
                 IntPtr Export(string name) => gameT.GetMethods(All).Single(m => m.GetCustomAttributesData().Any(a => a.NamedArguments.Any(n => (string?)n.TypedValue.Value == name))).MethodHandle.GetFunctionPointer();
