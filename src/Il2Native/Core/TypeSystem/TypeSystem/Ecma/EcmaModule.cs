@@ -513,7 +513,15 @@ namespace Internal.TypeSystem.Ecma
 
         public object GetObject(EntityHandle handle, NotFoundBehavior notFoundBehavior = NotFoundBehavior.Throw)
         {
-            IEntityHandleObject obj = _resolvedTokens.GetOrCreateValue(handle);
+            IEntityHandleObject obj;
+            // (il2native: a token whose signature is invalid is "not found" too where the caller asks for null, as the scans
+            // of every method's IL do; the method that uses it throws InvalidProgramException when imported)
+            if (notFoundBehavior == NotFoundBehavior.ReturnNull)
+            {
+                try { obj = _resolvedTokens.GetOrCreateValue(handle); }
+                catch (Exception e) when (e is TypeSystemException or BadImageFormatException) { return null; }
+            }
+            else obj = _resolvedTokens.GetOrCreateValue(handle);
             if (obj is EcmaObjectLookupWrapper)
             {
                 object result = ((EcmaObjectLookupWrapper)obj).Object;

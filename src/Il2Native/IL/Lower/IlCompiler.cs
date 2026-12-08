@@ -812,7 +812,13 @@ public sealed partial class IlCompiler
             // (this round's facts from the method's constant propagation, recorded where its import used to be)
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
-            if (u.Throws != null) Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
+            if (u.Throws != null)
+            {
+                // (at the method's own line, or its assembly and member: not the line another method's lowering left)
+                int lp = LoweringPos; LoweringPos = -1;
+                Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
+                LoweringPos = lp;
+            }
             var body = u.TakeBody()!;
             Il2Native.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Native.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
