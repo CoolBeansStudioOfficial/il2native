@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The conformance suites' extractor and runner generator (tools/conformance/*.mjs drive it). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>conformance</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
