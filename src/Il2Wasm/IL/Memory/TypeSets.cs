@@ -142,13 +142,23 @@ public sealed partial class ProgramSolution
         // the wrong mode, the c553 class TargetsOver guards too)
         if (!_tokMode && rs.Items[^1] >= _all!.Length)
             throw new InvalidOperationException($"type sets: an element read in {reader} saw id {rs.Items[^1]} past the {_all.Length} constructed types outside the token solve");
-        var elems = new List<TypeDesc>(2);
-        foreach (int i in rs.Items)
+        // (the element types a receiver set's arrays have, in the set's order, once per set and solve: the scan was a fifth of f449's
+        // compile, with List.Contains over thousands of arrays. null: a receiver that is no such array, which reads the key.
+        // IL2WASM_NO_ELEMS_MEMO=1: scanned at each read)
+        if (s_noElemsMemo || !_elemsOfSet.TryGetValue(rs, out var elems))
         {
-            if (TypeOfId(i) is not ArrayType { IsSzArray: true } a || a.ElementType.IsValueType || a.ElementType.IsPointer || a.ElementType.IsByRef || a.ElementType.IsFunctionPointer)
-                return ReadKey(st, k, staticType, reader);
-            if (!elems.Contains(a.ElementType)) elems.Add(a.ElementType);
+            List<TypeDesc>? found = new(2);
+            HashSet<TypeDesc>? seen = rs.Count > 8 ? new() : null;
+            foreach (int i in rs.Items)
+            {
+                if (TypeOfId(i) is not ArrayType { IsSzArray: true } a || a.ElementType.IsValueType || a.ElementType.IsPointer || a.ElementType.IsByRef || a.ElementType.IsFunctionPointer)
+                { found = null; break; }
+                if (seen != null ? seen.Add(a.ElementType) : !found.Contains(a.ElementType)) found.Add(a.ElementType);
+            }
+            elems = found?.ToArray();
+            if (!s_noElemsMemo) _elemsOfSet[rs] = elems;
         }
+        if (elems == null) return ReadKey(st, k, staticType, reader);
         IdSet? acc = IdSet.Empty;
         foreach (var e in elems)
         {
@@ -354,6 +364,7 @@ public sealed partial class ProgramSolution
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         long cpu0 = s_typeSetsTrace ? ThreadCpuTicks() : 0;
+        _elemsOfSet.Clear();
         EnsureIndex();
         long idxMs = clock.ElapsedMilliseconds;
         var st = _ts = new State();
@@ -868,7 +879,9 @@ public sealed partial class ProgramSolution
 
     static readonly bool s_noAliasPairs = Environment.GetEnvironmentVariable("IL2WASM_NO_ALIAS_PAIRS") == "1";
     static readonly bool s_noArrayModel = Environment.GetEnvironmentVariable("IL2WASM_NO_ARRAY_MODEL") == "1";
-    static readonly bool s_noCopyUnion = Environment.GetEnvironmentVariable("IL2WASM_NO_COPY_UNION") == "1";
+    static readonly bool s_noElemsMemo = Environment.GetEnvironmentVariable("IL2WASM_NO_ELEMS_MEMO") == "1";
+    readonly Dictionary<IdSet, TypeDesc[]?> _elemsOfSet = new();
+    static readonly bool s_noCopyUnion =Environment.GetEnvironmentVariable("IL2WASM_NO_COPY_UNION") == "1";
     List<(TypeDesc From, TypeDesc To)>? _reinterpretations;
 
     List<(TypeDesc From, TypeDesc To)> Reinterpretations()
