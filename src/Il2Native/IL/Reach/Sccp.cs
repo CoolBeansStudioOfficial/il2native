@@ -254,15 +254,6 @@ public sealed class Sccp
             // (the engine: a branch whose condition is Top runs neither way yet, ImportFacts.NoWay)
             else if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && RoundFacts.Current != null && s.ValueOf(t.A[0]).State == Val.S.Top) f.BranchTo[b.ILStart] = ImportFacts.NoWay;
             foreach (var n in b.Code)
-            {
-                // (the engine: a dispatch's arguments, passed on to the slot's implementations; Dataflow/TypeSets.cs. Recorded
-                // whatever else the call is: a virtual call may also give a known object below, a Type's FullName)
-                if (sites && n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc slot)
-                {
-                    var a = new Val[n.A.Length];
-                    for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
-                    f.Sites.Add((slot, a));
-                }
                 if (n.Op is Opc.CastClass or Opc.IsInst && engine && n.ILOffset >= 0 && n.X is TypeDesc ct && CastProven(s.Operand(n, 0), ct))
                 {
                     f.Casts.Add(n.ILOffset);
@@ -277,6 +268,13 @@ public sealed class Sccp
                 // (the engine: the value behind the receiver of a primitive's method; ReceiverValue)
                 else if (sites && n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc pm && IsPrimitiveMethod(pm) && n.A.Length > 0)
                     f.Receivers.Add((pm, s.Pointee(n.A[0])));
+                // (the engine: a dispatch's arguments, passed on to the slot's implementations; Dataflow/TypeSets.cs)
+                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc slot)
+                {
+                    var a = new Val[n.A.Length];
+                    for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
+                    f.Sites.Add((slot, a));
+                }
                 else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
                 // (a call whose value is a known object: the Type object of a type, a string)
@@ -296,7 +294,6 @@ public sealed class Sccp
                     }
                     if (any) f.FormatArgs[n.ILOffset] = vals;
                 }
-            }
         }
         return f.IsEmpty && f.Sites.Count == 0 && f.Receivers.Count == 0 ? null : f;
     }
