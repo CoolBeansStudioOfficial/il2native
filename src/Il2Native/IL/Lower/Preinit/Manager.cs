@@ -34,6 +34,7 @@ internal sealed class PreinitManager
     /// constructors run at compile time like any type's where the interpreter can run them (the allocator's own statics are then data, and its every
     /// access is free of the initializer check).</summary>
     static readonly bool s_noRuntimePreinit = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RUNTIME_PREINIT") == "1";
+    static readonly bool s_preinitBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_BREAK") == "1";
     public readonly Substitutions Substitutions;
     readonly Dictionary<TypeDesc, TypeResult> _results = new();
     /// <summary>The types whose static constructor ran at compile time so far, with the statics it left.</summary>
@@ -106,7 +107,9 @@ internal sealed class PreinitManager
             {
                 foreach (var f in t.GetFields())
                     if (f.IsStatic && !f.IsLiteral && !f.IsThreadStatic && !f.HasRva) statics[f] = Interp.Default(f.FieldType);
-                new Interp(this, t, statics).RunCctor();
+                // (IL2NATIVE_PREINIT_BREAK=1, the SPEC 7 twin: the constructor is taken as run with its statics left at their
+                // defaults; f1006 fails)
+                if (!s_preinitBreak) new Interp(this, t, statics).RunCctor();
                 r.Ok = true; r.Statics = statics;
             }
             catch (PreinitFail e) { why = e.Message; }

@@ -4,6 +4,7 @@
 // stores it (a counter the program bumps reads its new values).
 // IL2NATIVE_PREINIT_WRITTEN_CHECK_BREAK=1 (the type preinitialized though its reference static is replaced) keeps the first
 // box alive; IL2NATIVE_PREINIT_FACTS_BREAK=1 (the compile-time value a fact though code stores the static) reads the counter as 5.
+// IL2NATIVE_PREINIT_BREAK=1 (a preinitialized constructor's statics left at their defaults) prints zeros and nulls.
 using System;
 using System.Runtime.CompilerServices;
 
