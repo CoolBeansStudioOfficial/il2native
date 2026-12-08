@@ -42,11 +42,16 @@ public static class ConsoleIdiom
     public static bool DecoderOff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UTF8_DECODER_IDIOM") == "1";
     static readonly bool s_log = Environment.GetEnvironmentVariable("IL2NATIVE_CONSOLE_IDIOM_LOG") == "1";
 
+    /// <summary>IL2NATIVE_NO_CONSOLE_TEXT=1 (settable, as Off): the console's writers stay the stock StreamWriter.</summary>
+    public static bool TextOff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONSOLE_TEXT") == "1";
+
     /// <summary>Whether a compilation has used the idiom since <see cref="Reset"/> (the tests ask).</summary>
     public static bool Applied { get; private set; }
     /// <summary>Whether a compilation has used the UTF-8 decoder idiom since <see cref="Reset"/>.</summary>
     public static bool DecoderApplied { get; private set; }
-    public static void Reset() { Applied = false; DecoderApplied = false; }
+    /// <summary>Whether a compilation has proven the console's text rule since <see cref="Reset"/>.</summary>
+    public static bool TextApplied { get; private set; }
+    public static void Reset() { Applied = false; DecoderApplied = false; TextApplied = false; }
 
     /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
     public static void Apply(Body body, RoundFacts? facts)
@@ -54,6 +59,7 @@ public static class ConsoleIdiom
         if (facts == null) return;
         var view = new RoundFactsView(facts);
         if (!DecoderOff) ApplyDecoder(body, view);
+        if (!TextOff) ApplyText(body, view);
         if (Off) return;
         Node[]? calls = null;
         foreach (var b in body.Blocks)
@@ -104,6 +110,57 @@ public static class ConsoleIdiom
             n.Ovf = false;
         }
         DecoderApplied = true;
+    }
+
+    /// <summary>The console's text rule: <c>Il2NativeConsole.PlainUtf8()</c> (System.Console's runtime boundary,
+    /// Upstream/System.Console/Boundary/EngineConsole.cs) is true when every encoding the console can be given writes as
+    /// a UTF-8 with the replacement "�" fallback: every encoding constructed is of the UTF-8 family, none throws on a lone
+    /// surrogate (_isThrowException 0), and nothing sets an EncoderFallback (Encoding.set_EncoderFallback, the only way to
+    /// change a read-only encoding's, on a Clone). Then the console's StreamWriter would hand the platform the text written
+    /// with each lone surrogate as U+FFFD, which the boundary's writer writes as it is. The call becomes the constant
+    /// true, so the constant propagation drops the stock writer's branch; unproven, the call stays (false: the stock
+    /// writer). IL2NATIVE_NO_CONSOLE_TEXT=1 turns it off.</summary>
+    static void ApplyText(Body body, RoundFactsView facts)
+    {
+        Node[]? calls = null;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.Call && n.X is MethodDesc m && IsPlainUtf8(m)) calls = [.. calls ?? [], n];
+        if (calls == null) return;
+        var ctx = body.Method.Context;
+        if (!ProvenText(ctx, facts)) return;
+        var i32 = ctx.GetWellKnownType(WellKnownType.Int32);
+        foreach (var n in calls)
+        {
+            FactGuarded.Replaced((MethodDesc)n.X!, false);
+            n.Op = Opc.Const;
+            n.Kind = VK.I32;
+            n.SType = StackType.Int32;
+            n.Type = i32;
+            n.A = [];
+            n.X = null;
+            n.I = 1;
+            n.Sub = 0;
+            n.Ovf = false;
+        }
+        TextApplied = true;
+    }
+
+    static bool IsPlainUtf8(MethodDesc m) =>
+        m.GetName() == "PlainUtf8" && m.Signature is { IsStatic: true, Length: 0 } sig && sig.ReturnType.Category == TypeFlags.Boolean
+        && m.OwningType is MetadataType { Module: EcmaModule em } ot && ot.GetNamespace() == "System" && ot.GetName() == "Il2NativeConsole"
+        && em.Assembly.GetName().Name == "System.Console";
+
+    /// <summary>Every encoding the console can be given encodes as UTF-8 with the replacement "�" fallback.</summary>
+    static bool ProvenText(TypeSystemContext ctx, RoundFactsView facts)
+    {
+        var sys = ctx.SystemModule;
+        if (sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("text: the types are not as expected");
+        if (!OnlyUtf8Encodings(facts, encoding, out var other)) return Skip("text: an encoding other than UTF-8's is constructed: " + other);
+        if (!NoThrowingUtf8(sys, facts, out _)) return Skip("text: a UTF-8 encoding that throws on a lone surrogate");
+        foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.IsMarked(new MethodNode(x))) return Skip("text: an encoding's EncoderFallback is set");
+        if (s_log) Console.Error.WriteLine("console text: applied");
+        return true;
     }
 
     /// <summary>The helper's name and the argument count, when m is UTF8Encoding.GetCharCountCommon(byte*, int) or

@@ -193,12 +193,12 @@ sealed class Manifest
         foreach (var d in defines) sb.AppendLine("define " + d);
         foreach (var r in references.Distinct()) sb.AppendLine("reference " + r);
         foreach (var (path, why) in replaced) sb.AppendLine($"replaced {path}  # {why}");
-        // the console writes to the engine's log import (Boundary/EngineConsole.cs)
+        // Console.Out and Console.Error are made by the runtime boundary (Boundary/EngineConsole.cs): the platform's write
+        // import when the encoding is a plain UTF-8, the stock writer otherwise
         if (lib == "System.Console")
         {
-            sb.AppendLine("substitute	method	System.Console	System.IO.TextWriter CreateOutputWriter(System.IO.Stream)	=>System.Il2NativeConsole.CreateOutputWriter");
-            sb.AppendLine("substitute	method	System.ConsolePal	System.IO.Stream OpenStandardOutput()	=>System.Il2NativeConsole.OpenStandardOutput");
-            sb.AppendLine("substitute	method	System.ConsolePal	System.IO.Stream OpenStandardError()	=>System.Il2NativeConsole.OpenStandardError");
+            sb.AppendLine("edit	src/libraries/System.Console/src/System/Console.cs	CreateOutputWriter(ConsolePal.OpenStandardOutput())	Il2NativeConsole.CreateOut()");
+            sb.AppendLine("edit	src/libraries/System.Console/src/System/Console.cs	CreateOutputWriter(ConsolePal.OpenStandardError())	Il2NativeConsole.CreateError()");
         }
         // expression trees run on the interpreter: no IL is emitted for object[] thunks either (as on NativeAOT)
         if (lib == "System.Linq.Expressions")

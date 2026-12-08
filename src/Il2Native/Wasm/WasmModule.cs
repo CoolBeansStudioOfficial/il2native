@@ -90,7 +90,6 @@ internal sealed class WasmModule
 
     static readonly List<string>? s_sizesFile = Environment.GetEnvironmentVariable("IL2NATIVE_SIZES_FILE") is { Length: > 0 } ? [] : null;
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP") is { Length: > 0 } d ? d : null;
-    /// <summary>The fields each loop and each call can store (Wasm/FieldLoads.cs); null: that pass is off.</summary>
     /// <summary>The module's number for each internal type id (Driver.AssignTypeIds).</summary>
     public Func<int, int>? TypeIdMap;
     readonly HashSet<int> _deadTable = [];
