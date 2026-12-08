@@ -11,7 +11,8 @@ namespace Il2Native.IL.Tests;
 /// (Forwards.cs BodyKey.Each), the low passes that change one body run on every core (LowPasses.cs), the reflectable closure's
 /// index of arrays and pointers by element (Runtime2.cs), the keys' pooled place tables (BodyKey.RentPlaces) and the memoized
 /// unions of interned sets (Memory/Facts.cs SetPool.Join) and the dataflow engine's pooled read and op lists (Engine.cs) and the
-/// write sets past the cap made from their keys alone (Memory/Owners.cs FinishWrites).
+/// write sets past the cap made from their keys alone (Memory/Owners.cs FinishWrites), and the engine's set cells answering
+/// membership from their hash sets (Engine.MemberList).
 /// (The discovery rounds, IL2NATIVE_DISCOVERY_ROUNDS=1, are not among them: they change the module.)
 /// The programs: f110 refuses a preinitialized static (the merged resume) and calls pure methods; the threaded one below
 /// starts a thread and handles first-chance exceptions.</summary>
@@ -20,7 +21,7 @@ static class SpeedSwitchChecks
     static readonly string[] s_switches =
     [
         "IL2NATIVE_NO_PURE_ARG_KEYS", "IL2NATIVE_NO_MERGED_RESUMES", "IL2NATIVE_NO_FAST_LIVENESS", "IL2NATIVE_NO_THREADED_FEATURE_RESTART",
-        "IL2NATIVE_NO_PARALLEL_KEYS", "IL2NATIVE_NO_PARALLEL_LOW", "IL2NATIVE_NO_KNOWN_INDEX", "IL2NATIVE_NO_KEY_POOL", "IL2NATIVE_NO_JOIN_MEMO", "IL2NATIVE_NO_CTX_POOL", "IL2NATIVE_NO_FAST_WRITES",
+        "IL2NATIVE_NO_PARALLEL_KEYS", "IL2NATIVE_NO_PARALLEL_LOW", "IL2NATIVE_NO_KNOWN_INDEX", "IL2NATIVE_NO_KEY_POOL", "IL2NATIVE_NO_JOIN_MEMO", "IL2NATIVE_NO_CTX_POOL", "IL2NATIVE_NO_FAST_WRITES", "IL2NATIVE_NO_SET_INDEX",
     ];
 
     const string Threaded = """
