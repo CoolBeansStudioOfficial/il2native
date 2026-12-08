@@ -2,11 +2,16 @@
 // as WASM, compiled by il2native from the project file; its output must equal .NET's, checked and as shipped.
 //   node tools/packages.mjs [native|managed] [--checked-only]
 // Probes: stj (SysJsonProbe: System.Text.Json with its source generator), native (PInvokeProbe: the native library), managed (PackagesProbe: System.Collections.Immutable), json (JsonProbe: Newtonsoft.Json; opt-in, its compile needs over 8 GB today).
-// Steps: the native library (tests/Packages/NativeLib/nativelib.c) built twice with Emscripten's clang: a WASM side
-// module (shared memory) and, for the .NET oracle, a Windows DLL; packed with its managed wrapper into a local feed
+// Steps: the native library (tests/Packages/NativeLib/nativelib.c) built twice with clang: a WASM side module (shared
+// memory) and, for the .NET oracle, the platform's build (a Windows DLL, a Linux shared object); packed with its
+// managed wrapper into a local feed
 // at a version from the sources' hash; the probe (tests/Packages/PInvokeProbe) built and run under .NET; then
 // `il2native <project>` and the module run on host/run.mjs. Everything is written under tests/out/packages.
-// Environment: EMSDK (default C:/tools/emsdk), IL2NATIVE_FRAMEWORK (else artifacts/framework here or in the main checkout).
+// The library logs every call made into it, and the probe prints the log last: the output comparison is then also SPEC 16's
+// native-library oracle (the same sequence of calls, with the same arguments, under .NET with the native build as with
+// the WASM build).
+// Environment: EMSDK (Emscripten's clang; default C:/tools/emsdk, else the clang, lld and wasm-ld on PATH),
+// IL2NATIVE_FRAMEWORK (else artifacts/framework here or in the main checkout).
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -18,7 +23,8 @@ const out = join(root, 'tests', 'out', 'packages');
 const libDir = join(root, 'tests', 'Packages', 'NativeLib');
 const emsdk = process.env.EMSDK ?? 'C:/tools/emsdk';
 const bin = join(emsdk, 'upstream', 'bin');
-const exe = (n) => join(bin, process.platform === 'win32' ? n + '.exe' : n);
+// (Emscripten's LLVM when there is one, else the system's: any clang with the wasm32 target and lld)
+const exe = (n) => { const e = join(bin, process.platform === 'win32' ? n + '.exe' : n); return existsSync(e) ? e : n; };
 const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_ROLL_FORWARD: process.env.DOTNET_ROLL_FORWARD ?? 'Major', MSBUILDDISABLENODEREUSE: '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x200000000' };
 
 function run(cmd, args, opts = {}) {
@@ -44,11 +50,17 @@ const needNative = process.argv.slice(2).filter((x) => !x.startsWith('--')).leng
 const src = join(libDir, 'nativelib.c');
 if (needNative) must(exe('clang'), ['--target=wasm32', '-O2', '-fPIC', '-nostdlib', '-matomics', '-mbulk-memory', '-fvisibility=hidden',
   '-Wl,-shared', '-Wl,--shared-memory', '-Wl,--no-entry', '-Wl,--export-dynamic', '-o', join(out, 'native', 'nativelib.wasm'), src]);
-if (needNative) must(exe('clang'), ['--target=x86_64-pc-windows-msvc', '-O2', '-c', '-o', join(out, 'native', 'nativelib.obj'), src]);
-if (needNative) must(exe('lld'), ['-flavor', 'link', '-dll', '-noentry', '-nodefaultlib', '-out:' + join(out, 'native', 'nativelib.dll'), join(out, 'native', 'nativelib.obj')]);
+if (needNative && process.platform === 'win32') {
+  must(exe('clang'), ['--target=x86_64-pc-windows-msvc', '-O2', '-c', '-o', join(out, 'native', 'nativelib.obj'), src]);
+  must(exe('lld'), ['-flavor', 'link', '-dll', '-noentry', '-nodefaultlib', '-out:' + join(out, 'native', 'nativelib.dll'), join(out, 'native', 'nativelib.obj')]);
+} else if (needNative && process.platform === 'linux') {
+  // (the system's clang and linker: the platform's own toolchain)
+  must('clang', ['-O2', '-shared', '-fPIC', '-nostdlib', '-fvisibility=hidden', '-o', join(out, 'native', 'libnativelib.so'), src]);
+}
 // 2. the package, at a version from what is in it
 const hash = createHash('sha256');
 for (const f of ['nativelib.c', 'NativeLib.cs', 'NativeLib.csproj']) hash.update(readFileSync(join(libDir, f)));
+hash.update(process.platform); // (the native build in the package is the platform's)
 const version = '1.0.0-h' + hash.digest('hex').slice(0, 10);
 const feed = join(out, 'feed');
 const props = [`-p:NativeLibVersion=${version}`, `-p:NativeLibFeed=${feed}`, `-p:NativeOut=${join(out, 'native')}`];

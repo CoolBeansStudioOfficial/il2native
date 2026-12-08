@@ -1,6 +1,6 @@
 // Proof 2 (SPEC 16): a project with a
 // P/Invoke into a small native library shipped in a package as WASM (Il2Native.Samples.NativeLib). The output must be
-// .NET's (tools/packages.mjs runs both).
+// .NET's (tools/packages.mjs runs both), the library's log of the calls made into it included.
 using System;
 using System.Runtime.InteropServices;
 using Il2Native.Samples;
@@ -51,6 +51,8 @@ static unsafe class Program
         Console.WriteLine($"generated {NativeLib.Strlen8Generated("abc")} {NativeLib.Strlen8Generated("héllo")} {NativeLib.IsEvenGenerated(10)} {NativeLib.SumGenerated(values, 3)}");
         Console.WriteLine($"missing entry: {Try(() => NativeLib.nl_not_there(1))}");
         Console.WriteLine($"missing library: {Try(() => NativeLib.nsl_anything(1))}");
+        // the sequence of calls the library saw, with their arguments (SPEC 16's native-library oracle)
+        Console.Write("calls:\n" + Marshal.PtrToStringUTF8(NativeLib.nl_calls()));
 
     }
 }

@@ -37,6 +37,8 @@ namespace Il2Native.Samples
         [DllImport(Lib)] public static extern int nl_next_id();
         [DllImport(Lib)] public static extern IntPtr nl_greeting();
         [DllImport(Lib)] public static extern IntPtr nl_echo(string s);
+        /// <summary>The library's log of the calls made into it (nativelib.c): the sequence of calls an oracle compares.</summary>
+        [DllImport(Lib)] public static extern IntPtr nl_calls();
 
         [LibraryImport(Lib, EntryPoint = "nl_strlen8", StringMarshalling = StringMarshalling.Utf8)] public static partial int Strlen8Generated(string s);
         [LibraryImport(Lib, EntryPoint = "nl_is_even")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool IsEvenGenerated(int x);
