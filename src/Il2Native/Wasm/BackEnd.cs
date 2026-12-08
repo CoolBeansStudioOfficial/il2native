@@ -211,6 +211,9 @@ public sealed class WasmTarget : IBackEnd
 {
     public string Target => "wasm32";
     public int PointerSize => 4;
+    /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): the module always loads.</summary>
+    public int MaxBranchTableTargets => 65520;
+    public Internal.TypeSystem.TargetDetails TypeSystemTarget { get; } = new(Internal.TypeSystem.TargetArchitecture.Wasm32, Internal.TypeSystem.TargetOS.Browser, Internal.TypeSystem.TargetAbi.Unknown);
     public IReadOnlyList<string> HostGlues => ["js"];
     public IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
     public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);

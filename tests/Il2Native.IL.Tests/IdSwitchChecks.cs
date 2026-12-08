@@ -29,6 +29,11 @@ static class IdSwitchChecks
             c.True("by the rule, a sparse one of 256 ranges or more becomes a br_table", tables[5]);
         }
         c.True("forced, the chains are chains and the tables are tables", !tables[2] && tables[3] && tables[4] && !tables[6]);
+        // (the back end's largest branch table bounds it: the WASM target's is V8's 65,520; a back end of 2,000 keeps the sparse
+        // switch, span 2,991, a chain even when forced)
+        c.True("the WASM back end's largest branch table is V8's (65,520)", new Il2Native.Wasm.WasmTarget().MaxBranchTableTargets == 65520);
+        IlCompiler.IdSwitchProbe([("sparse_capped", sparseCases, true), ("long_capped", longCases, true)], out var capped, maxTargets: 2000);
+        c.True("a span wider than the back end's largest branch table stays the chain, a narrower one does not", !capped[0] && capped[1]);
         var file = Path.Combine(Build.Dir, "idswitch.wasm");
         Directory.CreateDirectory(Build.Dir);
         File.WriteAllBytes(file, bytes);

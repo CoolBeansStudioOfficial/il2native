@@ -33,7 +33,12 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// not depend on a round's facts, so every round reads them.</summary>
     public object? PreinitState;
 
-    public IlContext() : base(new TargetDetails(TargetArchitecture.Wasm32, TargetOS.Browser, TargetAbi.Unknown)) { }
+    /// <summary>A context for the compiler's default back end's target (IlCompiler.DefaultBackEnd): the middle end names no
+    /// target of its own (SPEC 2).</summary>
+    public IlContext() : this(Il2Native.IL.Lower.IlCompiler.DefaultBackEnd ?? throw new InvalidOperationException("no back end: set IlCompiler.DefaultBackEnd, or give the context the target's")) { }
+
+    /// <summary>A context for this back end's target.</summary>
+    public IlContext(Il2Native.IL.Ir.IBackEnd backEnd) : base(backEnd.TypeSystemTarget) { }
 
     /// <summary>Makes the assemblies at these paths loadable (by their file's simple name); the first named
     /// <paramref name="coreLib"/> is the system module.</summary>

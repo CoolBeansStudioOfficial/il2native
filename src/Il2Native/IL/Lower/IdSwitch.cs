@@ -34,22 +34,20 @@ public sealed partial class IlCompiler
     /// and its code (about 10 bytes a range) already in the size class of a table over the whole id space. The every-type
     /// stubs (object.GetHashCode, Equals, ToString) are these: their span is all the ids.</summary>
     const int IdSwitchLongRanges = 256;
-    /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): a wider span keeps the chain, so
-    /// the module always loads.</summary>
-    const int IdSwitchMaxTargets = 65520;
     static readonly bool s_idSwitchTrace = Environment.GetEnvironmentVariable("IL2NATIVE_ID_SWITCH_TRACE") == "1";
 
     /// <summary>The same as <c>foreach case: if (tid is one of Ids) Body();</c>, then on to what follows. Each Body leaves
-    /// (a return or a trap) and never falls through, as the chains' bodies already do.</summary>
-    internal static void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null);
+    /// (a return or a trap) and never falls through, as the chains' bodies already do.
+    /// A span wider than the back end's largest branch table (IBackEnd.MaxBranchTableTargets) keeps the chain.</summary>
+    internal void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null, BackEnd.MaxBranchTableTargets);
 
     /// <summary>force: true, the table wherever it fits; false, the chain; null, by the rule (IdSwitchProbe's modes).</summary>
-    static void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what, bool? force)
+    static void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what, bool? force, int maxTargets)
     {
         // the first case that lists an id owns it
         var owner = new Dictionary<int, int>();
         for (int k = 0; k < cases.Count; k++) foreach (var id in cases[k].Ids) owner.TryAdd(id, k);
-        bool table = owner.Count > 0 && (force ?? !s_noIdSwitch) && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span, force == true);
+        bool table = owner.Count > 0 && (force ?? !s_noIdSwitch) && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span, maxTargets, force == true);
         if (s_idSwitchTrace)
         {
             IdSwitchRanges(cases, out ranges); span = owner.Count == 0 ? 0 : (long)MaxOf(owner.Keys) - MinOf(owner.Keys) + 1;
@@ -81,11 +79,11 @@ public sealed partial class IlCompiler
     static int MinOf(IEnumerable<int> xs) { int m = int.MaxValue; foreach (var x in xs) if (x < m) m = x; return m; }
     static int MaxOf(IEnumerable<int> xs) { int m = int.MinValue; foreach (var x in xs) if (x > m) m = x; return m; }
 
-    static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges, out long span, bool always = false)
+    static bool IdSwitchWorth(IEnumerable<int> owned, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, out int ranges, out long span, int maxTargets, bool always = false)
     {
         IdSwitchRanges(cases, out ranges);
         span = (long)MaxOf(owned) - MinOf(owned) + 1;
-        if (span > IdSwitchMaxTargets) return false;
+        if (span > maxTargets) return false;
         return always || s_idSwitchAlways || ranges >= IdSwitchMinRanges && (span <= (long)IdSwitchSpanPerRange * ranges || ranges >= IdSwitchLongRanges);
     }
 
@@ -102,7 +100,7 @@ public sealed partial class IlCompiler
 
     /// <summary>For the suite's check (IdSwitchChecks): a module of one exported function (id) -> case number, or -1
     /// past the switch, per named list of cases; whether each took the table.</summary>
-    public static LowModule IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases, bool? Force)> switches, out bool[] tables)
+    public static LowModule IdSwitchProbe(IReadOnlyList<(string Name, int[][] Cases, bool? Force)> switches, out bool[] tables, int maxTargets = int.MaxValue)
     {
         var m = new LowModule();
         tables = new bool[switches.Count];
@@ -114,7 +112,7 @@ public sealed partial class IlCompiler
             var e = new LowBuilder(f);
             var list = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
             for (int k = 0; k < cs.Length; k++) { int kk = k; list.Add((cs[k], () => { e.I32(kk); e.Return(); })); }
-            EmitIdSwitch(e, 0, list, null, force);
+            EmitIdSwitch(e, 0, list, null, force, maxTargets);
             e.I32(-1);
             bool hasTable = false;
             e.Finish();
