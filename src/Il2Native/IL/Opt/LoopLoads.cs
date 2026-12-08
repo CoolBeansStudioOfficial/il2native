@@ -24,6 +24,8 @@ namespace Il2Native.IL.Opt;
 public static class LoopLoads
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_LOADS") == "1";
+    /// <summary>IL2NATIVE_LOOP_LOADS_BREAK=1 (the break twin, f991): a loop's stores to memory are not looked at.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_LOOP_LOADS_BREAK") == "1";
 
     static bool Throws(LowFunction g) => g.Name.Contains("ThrowHelpers.", StringComparison.Ordinal);
     static bool IsNonNull(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
@@ -46,7 +48,7 @@ public static class LoopLoads
                     case Opc.Call when n.X is LowFunction g && (Throws(g) || IsNonNull(n)): continue;
                     case Opc.Call: return false;
                     case Opc.Lo:
-                        if (LOps.Info(n.L).Effect.HasFlag(LOpEffect.Writes) || LOps.Info(n.L).Effect.HasFlag(LOpEffect.Ordered)) return false;
+                        if (!s_break && LOps.Info(n.L).Effect.HasFlag(LOpEffect.Writes) || LOps.Info(n.L).Effect.HasFlag(LOpEffect.Ordered)) return false;
                         continue;
                 }
             }
