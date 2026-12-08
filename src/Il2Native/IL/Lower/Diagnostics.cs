@@ -53,6 +53,7 @@ namespace Il2Native.IL
         public const string NotCompiled = "IL2N3003";
         public const string MissingIntrinsic = "IL2N3004";
         public const string RoundsBound = "IL2N3005";
+        public const string ThrowingBody = "IL2N3006";
         // threads (SPEC 6)
         public const string MainThreadBlockingWait = "IL2N4001";
         // plugins (SPEC 12.1): a plugin's own ids are kept as it gives them

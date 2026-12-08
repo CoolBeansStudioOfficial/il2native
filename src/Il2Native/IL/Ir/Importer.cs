@@ -748,7 +748,9 @@ public sealed partial class Importer
                 // (the predecessors that gave the narrower slot: filled before b, s not yet; each hands its stack to s alone,
                 // or to successors not yet filled whose slot is the same narrow kind, widened with it)
                 if (_filled.Contains(s)) continue;
-                var writers = s.Preds.Where(p => p != b && _filled.Contains(p) && _cur.TryGetValue(p, out var d) && d.ContainsKey(StackVar(i))).Distinct().ToList();
+                var writers = new List<Block>();
+                foreach (var p in s.Preds)
+                    if (p != b && _filled.Contains(p) && _cur.TryGetValue(p, out var d) && d.ContainsKey(StackVar(i)) && !writers.Contains(p)) writers.Add(p);
                 bool ok = true;
                 foreach (var p in writers)
                     foreach (var o in p.Succs)

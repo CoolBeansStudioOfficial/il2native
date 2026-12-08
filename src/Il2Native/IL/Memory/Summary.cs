@@ -26,6 +26,8 @@ public sealed class ImportedMethod
     /// <summary>The error came before the import (reading the method's IL): lowering rethrows it before anything
     /// else, as it was thrown before.</summary>
     public bool ErrorBeforeImport;
+    /// <summary>The method's IL is what .NET refuses (this reason): its body throws .NET's exception for it (Lower/ThrowingBodies.cs).</summary>
+    public string? Throws;
     /// <summary>The constant propagation's decisions the body was imported with (null: none, or it is off): with the
     /// IL they give the same body again (import is deterministic), so the reach phase can let a body go and lowering
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
