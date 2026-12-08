@@ -7,7 +7,10 @@ namespace Il2Native.IL.Tests;
 /// module is byte-identical with and without it. The switches are read once per process, so each compile is a child process
 /// (this binary's "framework" mode) with its own environment. The rules: the pure calls' memo keyed by the arguments' values
 /// rather than their joined text (PureCalls.ArgsKey), a refused preinit's resume merged with the rest of the lowering's
-/// (Dependencies.cs), the bitset liveness (Ir/LiveSets.cs) and a feature's restart that stays threaded (Threads.cs).
+/// (Dependencies.cs), the bitset liveness (Ir/LiveSets.cs), a feature's restart that stays threaded (Threads.cs), the bodies' keys hashed on every core
+/// (Forwards.cs BodyKey.Each), the low passes that change one body run on every core (LowPasses.cs), the reflectable closure's
+/// index of arrays and pointers by element (Runtime2.cs), the keys' pooled place tables (BodyKey.RentPlaces) and the memoized
+/// unions of interned sets (Memory/Facts.cs SetPool.Join).
 /// (The discovery rounds, IL2NATIVE_DISCOVERY_ROUNDS=1, are not among them: they change the module.)
 /// The programs: f110 refuses a preinitialized static (the merged resume) and calls pure methods; the threaded one below
 /// starts a thread and handles first-chance exceptions.</summary>
@@ -16,6 +19,7 @@ static class SpeedSwitchChecks
     static readonly string[] s_switches =
     [
         "IL2NATIVE_NO_PURE_ARG_KEYS", "IL2NATIVE_NO_MERGED_RESUMES", "IL2NATIVE_NO_FAST_LIVENESS", "IL2NATIVE_NO_THREADED_FEATURE_RESTART",
+        "IL2NATIVE_NO_PARALLEL_KEYS", "IL2NATIVE_NO_PARALLEL_LOW", "IL2NATIVE_NO_KNOWN_INDEX", "IL2NATIVE_NO_KEY_POOL", "IL2NATIVE_NO_JOIN_MEMO",
     ];
 
     const string Threaded = """
