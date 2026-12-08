@@ -163,6 +163,8 @@ static class Worker
                 }
             }
             catch (Exception e) { c.True($"{line}: ran without an exception ({e.GetType().Name}: {e.Message})", false); Console.WriteLine(e.StackTrace); }
+            // (the job's garbage handed back to the system, so that an idle worker holds little: the runner budgets by free memory)
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             if (EndToEnd.Times != default) Console.WriteLine($"\u0001time {EndToEnd.Times.Oracle} {EndToEnd.Times.Compile} {EndToEnd.Times.Run}");
             EndToEnd.Times = default;
             Console.Out.Flush();

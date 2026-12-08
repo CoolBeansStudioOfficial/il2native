@@ -62,6 +62,8 @@ const prefixes = argv.filter((a) => !a.startsWith('--'));
 if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'inherit', 'inherit'], cwd: root });
 
 // ---- the jobs
+const MB = 1 << 20;
+const peaks = existsSync(peaksFile) ? JSON.parse(readFileSync(peaksFile, 'utf8')) : {}; // (MB: the heavy jobs' fresh processes; worker: the normal workers' largest)
 const progs = (dir) => readdirSync(join(testsDir, dir)).filter((f) => f.endsWith('.cs')).map((f) => f.slice(0, -3)).sort();
 const groups = (() => {
   const out = execFileSync('dotnet', [dll, 'worker'], { input: 'list-groups\n', cwd: root, encoding: 'utf8' });
@@ -72,7 +74,9 @@ const add = (mode, suite, kind, a, b) => {
   const name = b ?? a;
   if (prefixes.length && !prefixes.some((p) => name.startsWith(p))) return;
   const line = b === undefined ? `${kind} ${a}` : `${kind} ${a} ${b}`;
-  jobs.push({ mode, suite, line, name, key: `${mode} ${line}`, heavy: HEAVY.some((h) => name.startsWith(h)) });
+  const key = `${mode} ${line}`;
+  // (heavy: named below, or a job whose last run alone peaked past what a normal worker has room for)
+  jobs.push({ mode, suite, line, name, key, heavy: HEAVY.some((h) => name.startsWith(h)) || (peaks[key] ?? 0) * MB > workerHeap * 0.75 });
 };
 for (const mode of modes) {
   if (suites.includes('default')) {
@@ -88,7 +92,6 @@ for (const mode of modes) {
 
 // ---- longest first: the last run's times; without one, heavy first, then by source size
 const times = existsSync(timesFile) ? JSON.parse(readFileSync(timesFile, 'utf8')) : {};
-const peaks = existsSync(peaksFile) ? JSON.parse(readFileSync(peaksFile, 'utf8')) : {}; // (MB: the heavy jobs' fresh processes)
 const guess = (j) => {
   if (times[j.key] != null) return times[j.key];
   if (j.heavy) return 600_000;
@@ -101,11 +104,10 @@ jobs.sort((a, b) => b.cost - a.cost);
 if (listOnly) { for (const j of jobs) console.log(`${(j.cost / 1000).toFixed(1).padStart(7)} s  ${j.heavy ? 'heavy ' : ''}${j.key}`); process.exit(0); }
 
 // ---- the hosts and their workers
-const MB = 1 << 20;
 // (what a job is counted for: a heavy one its last peak and a fifth (6 GB before one is known); a normal worker the largest
 // peak a normal worker reached last time and a tenth (1.5 GB before one is known))
 const heavyReserve = (job) => peaks[job.key] ? Math.min(heavyHeap, Math.max(2 * GB, peaks[job.key] * 1.2 * MB)) : 6 * GB;
-const workerReserve = peaks.worker ? Math.min(workerHeap, Math.max(0.5 * GB, peaks.worker * 1.1 * MB)) : 1.5 * GB;
+const workerReserve = peaks.worker ? Math.min(workerHeap + GB, Math.max(0.5 * GB, peaks.worker * 1.1 * MB)) : 1.5 * GB;
 // (the heavy jobs together take at most this much of a host's budget, so that the others keep running beside them)
 const heavyShare = 0.7;
 let workerPeak = 0;
@@ -190,6 +192,7 @@ function finish(w, r) {
     const tm = /\u0001time (\d+) (\d+) (\d+)/.exec(r.text);
     r.text = r.text.replace(/\u0001time .*\n/, '');
     results.set(job.key, { ...r, job, times: tm ? tm.slice(1).map(Number) : null });
+    if (r.failed > 0) console.log(`  FAIL ${job.key} (${job.host}): ${r.text.split('\n').filter((l) => l.startsWith('   FAIL ')).map((l) => l.slice(8)).join(' | ').slice(0, 300)}`);
     done++;
   }
   if (w.heavy) w.p.stdin.end();
