@@ -20,7 +20,10 @@ namespace Internal.TypeSystem
         /// </summary>
         public virtual Utf8Span Namespace => Array.Empty<byte>();
 
-        public string GetNamespace() => System.Text.Encoding.UTF8.GetString(Namespace
+        // (il2native: decoded once per type; the compiler asks a type's name and namespace hundreds of thousands of times)
+        private string _namespaceString, _nameString;
+
+        public string GetNamespace() => _namespaceString ??= System.Text.Encoding.UTF8.GetString(Namespace
 #if NETSTANDARD
             .ToArray()
 #else
@@ -33,7 +36,7 @@ namespace Internal.TypeSystem
         /// </summary>
         public virtual Utf8Span Name => Array.Empty<byte>();
 
-        public string GetName() => System.Text.Encoding.UTF8.GetString(Name
+        public string GetName() => _nameString ??= System.Text.Encoding.UTF8.GetString(Name
 #if NETSTANDARD
             .ToArray()
 #else

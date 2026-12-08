@@ -596,9 +596,12 @@ namespace Internal.TypeSystem
             }
         }
 
+        // (il2native: decoded once per method; the compiler asks a method's name hundreds of thousands of times)
+        private string _nameString;
+
         public string GetName()
         {
-            return System.Text.Encoding.UTF8.GetString(Name
+            return _nameString ??= System.Text.Encoding.UTF8.GetString(Name
 #if NETSTANDARD
                 .ToArray()
 #else

@@ -411,8 +411,17 @@ public sealed partial class IlCompiler
         var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(sameCompile: true) { ReadFrom = engineCache, HasPlugins = engineCache.HasPlugins, PluginConfig = engineCache.PluginConfig } : null;
         _earlierPrimaryMisses = 0;
         IlCompiler? earlier = null;
+        // (discovery rounds: after a lowering that constructed types the fixed point did not mark, the next lowerings only find what
+        // else lowering asks for (a naive plan, and once the plan keys are marked no site tokens, groups or signatures) while they find
+        // constructions; then the full one.
+        // Their resumes do not count against MaxResumes. IL2NATIVE_NO_DISCOVERY_ROUNDS=1: every lowering a full one)
+        bool discoverNext = false, lastDiscovery = false, keysSettled = false;
+        int discCount = 0;
         for (int resume = 0; ; resume++)
         {
+            if (lastDiscovery) discCount++;
+            bool discovery = discoverNext && !s_noDiscoveryRounds;
+            lastDiscovery = discovery;
             // (an earlier lowering's primary misses, which the engine resumed from: counted for DataflowRequests)
             if (earlier != null) foreach (var m in earlier.FlowMisses) if (m.Primary) _earlierPrimaryMisses++;
             var c = FreshRound(1 + resume, true);
@@ -434,7 +443,11 @@ public sealed partial class IlCompiler
             c._externalSeeds = [];
             foreach (var (_, to, why) in r.LiveEdges)
                 if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
-            c._resumeLeft = resume < MaxResumes;
+            c._resumeLeft = resume - discCount < MaxResumes;
+            c.Discovery = discovery;
+            // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key
+            // marked: the plan keys' resume stays where the full rounds have it)
+            c.LightSolve = discovery && keysSettled;
             var before = RoundFacts.Current;
             RoundFacts.Current = new FinalView(r);
             try
@@ -445,7 +458,8 @@ public sealed partial class IlCompiler
                 // the marked set changed, 2.5)
                 var keys = new List<DepNode>();
                 foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
-                if (keys.Count > 0 && resume < MaxResumes)
+                if (!c.LightSolve) keysSettled = keys.Count == 0;
+                if (!c.LightSolve && keys.Count > 0 && resume - discCount < MaxResumes)
                 {
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
@@ -458,13 +472,23 @@ public sealed partial class IlCompiler
                 // object, a written reference static) keeps its constructor, which writes its statics: the engine resumes from the
                 // constructors, so that no fact reads them as unwritten defaults (c205: Array.Empty<Node>() lowered as null).
                 // IL2NATIVE_NO_REFUSED_PREINIT_RESUME=1: not)
-                if (!s_noRefusedResume && resume < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
+                // (the refused constructors go into one resume with what the rest of this lowering asks below (its boxes from type
+                // ids, its constructions, its helpers, its late imports), rather than a resume of their own and a whole lowering
+                // more only to find those again: f110 lowered three times, now twice. IL2NATIVE_NO_MERGED_RESUMES=1: a resume
+                // of their own, as before)
+                int mergedMarked = e.NodeCount;
+                string? mergedWhy = null;
+                if (!s_noRefusedResume && resume - discCount < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
                 {
                     int marked = e.NodeCount;
                     foreach (var cc in refused) e.Root(new MethodNode(cc), "lowering: preinit refused");
-                    r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (preinit refused: {refused.Count} types)");
-                    if (e.NodeCount != marked) continue;
+                    if (s_noMergedResumes)
+                    {
+                        r = e.Run();
+                        if (trace) Report($"resume {resume + 1} (preinit refused: {refused.Count} types)");
+                        if (e.NodeCount != marked) continue;
+                    }
+                    else mergedWhy = $"preinit refused: {refused.Count} types";
                 }
                 // (the box-from-id round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
                 // nothing constructed are constructed, and are roots below)
@@ -494,7 +518,7 @@ public sealed partial class IlCompiler
                         if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
                     helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 }
-                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && resume < MaxResumes)
+                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && resume - discCount < MaxResumes)
                 {
                     var boxSeeds = c.BoxFromIdSeeds ?? [];
                     int marked = e.NodeCount;
@@ -512,24 +536,45 @@ public sealed partial class IlCompiler
                     // for the late step). IL2NATIVE_NO_LATE_WITH_BOXES=1: not)
                     if (!s_noLateWithBoxes && c._solver?.NeedsAnotherRound == true)
                         foreach (var m in c._solver.LateMethods) { var mn = new MethodNode(m); if (!r.IsMarked(mn)) newLive = true; e.Root(mn, "lowering: late import"); }
+                    if (mergedWhy != null)
+                    {
+                        // (with the refused constructors rooted above: one resume for both)
+                        r = e.Run();
+                        if (trace) Report($"resume {resume + 1} ({mergedWhy}; boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count})");
+                        if (newLive || e.NodeCount != mergedMarked) { discoverNext = DiscoverAfter(discovery, univMade.Count + boxSeeds.Count); continue; }
+                        mergedWhy = null;
+                    }
+                    else
+                    {
+                        r = e.Run();
+                        if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count}){(discovery ? " [discovery]" : "")}");
+                        if (newLive || e.NodeCount != marked) { discoverNext = DiscoverAfter(discovery, univMade.Count + boxSeeds.Count); continue; }
+                    }
+                }
+                if (mergedWhy != null)
+                {
+                    // (the refused constructors alone, or with this lowering's late imports)
+                    if (c._solver?.NeedsAnotherRound == true) foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count})");
-                    if (newLive || e.NodeCount != marked) continue;
+                    if (trace) Report($"resume {resume + 1} ({mergedWhy})");
+                    if (e.NodeCount != mergedMarked) { discoverNext = false; continue; }
                 }
                 // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
                 // that its solve covers it, unless no more resumes are left)
-                if (c._solver?.NeedsAnotherRound == true && resume < MaxResumes)
+                if (c._solver?.NeedsAnotherRound == true && resume - discCount < MaxResumes)
                 {
                     int marked = e.NodeCount;
                     foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (late imports)");
-                    if (e.NodeCount != marked) continue;
+                    if (trace) Report($"resume {resume + 1} (late imports){(discovery ? " [discovery]" : "")}");
+                    if (e.NodeCount != marked) { discoverNext = false; continue; }
                 }
+                // (a discovery round that asked for nothing more: the full lowering next)
+                if (discovery) { discoverNext = false; if (trace) Report($"discovery round {resume + 1} found nothing more"); continue; }
                 c.WriteLinkSites();
                 c._solver?.CheckEncodable();
                 var bytes = c.Emit(c._main);
-                DataflowResumes = resume;
+                DataflowResumes = resume - discCount;
                 ReportMisses(c, entry);
                 c.ReportRequiresWarnings(r);
                 Diagnostics.AddRange(c.Diagnostics);
@@ -556,6 +601,14 @@ public sealed partial class IlCompiler
 
     /// <summary>The engine's resumes after the memory solve.</summary>
     const int MaxResumes = 4;
+    static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DISCOVERY_ROUNDS") == "1";
+    /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
+    /// round: after a discovery round, while it still finds any; after a full one, when it found many (a program that reflection
+    /// makes types for: f449 857); a few (f110's 6) the next full lowering seldom adds to.
+    /// IL2NATIVE_DISCOVERY_AFTER=n: after a full one that found n or more (default 50; the tests' 1).</summary>
+    static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
+    static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
+    static readonly bool s_noMergedResumes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGED_RESUMES") == "1";
     static readonly bool s_noHelperMissResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HELPER_MISS_RESUME") == "1";
 
     /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2NATIVE_DATAFLOW_CHECK=1, listed with

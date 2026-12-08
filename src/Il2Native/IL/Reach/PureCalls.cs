@@ -25,7 +25,7 @@ public sealed class PureCalls
     readonly Substitutions _subs;
     // (shared by the threads that import at once: an answer or a body is the same whoever makes it first)
     System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, Body?> _bodies = new();
-    System.Collections.Concurrent.ConcurrentDictionary<(MethodDesc, string), (bool, Val)> _memo = new();
+    System.Collections.Concurrent.ConcurrentDictionary<(MethodDesc, ArgsKey), (bool, Val)> _memo = new();
     internal int MemoCount => _memo.Count;
     internal int BodyCount => _bodies.Count;
 
@@ -40,7 +40,7 @@ public sealed class PureCalls
     /// imported in). An untainted result is what the call evaluated at depth 0 gives; a tainted one is a function of
     /// the outermost call it was made for.</summary>
     // (the evaluation under way is the thread's own: _active, _depth, _tainted and _local are per thread)
-    sealed class EvalState { public readonly HashSet<(MethodDesc, string)> Active = []; public int Depth; public bool Tainted; public readonly Dictionary<(MethodDesc, string), (bool, Val)> Local = new(); }
+    sealed class EvalState { public readonly HashSet<(MethodDesc, ArgsKey)> Active = []; public int Depth; public bool Tainted; public readonly Dictionary<(MethodDesc, ArgsKey), (bool, Val)> Local = new(); }
     readonly System.Threading.ThreadLocal<EvalState> _state = new(() => new EvalState());
 
     public PureCalls(Substitutions subs) { _subs = subs; }
@@ -77,7 +77,7 @@ public sealed class PureCalls
         // (a callee Run refuses whatever the arguments: no key, no memo, no evaluation. Its answer does not depend on where it is
         // asked from, so an evaluation above it is not tainted by it either. IL2NATIVE_NO_PURE_ENTRY_CHECK=1: as before)
         if (!s_noEntryCheck && _impure.GetOrAdd(m, ImpureForAnyArgs)) return (false, Val.Bottom);
-        var key = (m, string.Join(",", args.Select(a => a.ToString())));
+        var key = (m, new ArgsKey(args));
         if (_memo.TryGetValue(key, out var r)) { System.Threading.Interlocked.Increment(ref MemoHits); return r; }
         var st = _state.Value!;
         if (st.Local.TryGetValue(key, out r)) { System.Threading.Interlocked.Increment(ref LocalHits); st.Tainted = true; return r; }
@@ -86,6 +86,8 @@ public sealed class PureCalls
         if (st.Depth >= MaxDepth || st.Active.Contains(key)) { st.Tainted = true; return (false, Val.Bottom); }
         bool outer = st.Tainted;
         st.Tainted = false;
+        // (the key is kept from here on: its own copy of the arguments, which the caller may reuse)
+        key = (m, key.Item2.Copy());
         st.Active.Add(key);
         st.Depth++;
         try { r = Run(m, args); }
@@ -96,6 +98,67 @@ public sealed class PureCalls
         else _memo[key] = r;
         if (st.Depth == 0) { st.Local.Clear(); st.Tainted = false; }
         return r;
+    }
+
+    /// <summary>The arguments as the memo's key: two keys are the same when each argument shows the same (Val.ToString's
+    /// text: a constant's number, a range's ends, a Type object's type, a literal's text, a typed reference's state and
+    /// type, else its state), compared field by field rather than by the joined text, which a key made per
+    /// evaluation (hundreds of thousands in one compile) spent most of its time and allocations on.
+    /// IL2NATIVE_NO_PURE_ARG_KEYS=1: the joined text, as before.</summary>
+    internal readonly struct ArgsKey : IEquatable<ArgsKey>
+    {
+        static readonly bool s_text = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PURE_ARG_KEYS") == "1";
+        readonly Val[] _a;
+        readonly string? _text;
+        readonly int _hash;
+        public ArgsKey(Val[] a)
+        {
+            _a = a;
+            if (s_text) { _text = string.Join(",", a.Select(x => x.ToString())); _hash = _text.GetHashCode(); return; }
+            _text = null;
+            var h = new HashCode();
+            h.Add(a.Length);
+            foreach (var v in a) h.Add(Hash(v));
+            _hash = h.ToHashCode();
+        }
+        ArgsKey(Val[] a, string? text, int hash) { _a = a; _text = text; _hash = hash; }
+        public ArgsKey Copy() => new((Val[])_a.Clone(), _text, _hash);
+
+        // (what the text shows of a value: 0 a constant, 1 a range, 2 a Type object, 3 a literal, 4 a typed reference, 5 its state)
+        static int Kind(Val v) => v.State == Val.S.Const ? 0 : v.State == Val.S.Range ? 1 : v.Obj is TypeDesc ? 2 : v.Obj is string ? 3 : v.Type != null ? 4 : 5;
+        static int Hash(Val v) => Kind(v) switch
+        {
+            0 => HashCode.Combine(0, v.V),
+            1 => HashCode.Combine(1, v.V, v.Hi),
+            2 => HashCode.Combine(2, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v.Obj!)),
+            3 => HashCode.Combine(3, ((string)v.Obj!).GetHashCode()),
+            4 => HashCode.Combine(4, v.State, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v.Type!)),
+            _ => HashCode.Combine(5, v.State),
+        };
+        static bool Same(Val x, Val y)
+        {
+            int k = Kind(x);
+            if (k != Kind(y)) return false;
+            return k switch
+            {
+                0 => x.V == y.V,
+                1 => x.V == y.V && x.Hi == y.Hi,
+                2 => ReferenceEquals(x.Obj, y.Obj) || x.Obj!.ToString() == y.Obj!.ToString(),
+                3 => (string)x.Obj! == (string)y.Obj!,
+                4 => x.State == y.State && (ReferenceEquals(x.Type, y.Type) || x.Type!.ToString() == y.Type!.ToString()),
+                _ => x.State == y.State,
+            };
+        }
+        public bool Equals(ArgsKey o)
+        {
+            if (_hash != o._hash) return false;
+            if (_text != null || o._text != null) return _text == o._text;
+            if (_a.Length != o._a.Length) return false;
+            for (int i = 0; i < _a.Length; i++) if (!Same(_a[i], o._a[i])) return false;
+            return true;
+        }
+        public override bool Equals(object? o) => o is ArgsKey k && Equals(k);
+        public override int GetHashCode() => _hash;
     }
 
     Body? BodyOf(MethodDesc m)

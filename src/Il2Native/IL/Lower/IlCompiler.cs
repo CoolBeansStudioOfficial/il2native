@@ -253,6 +253,11 @@ public sealed partial class IlCompiler
     }
 
     int _round;
+    /// <summary>A discovery round (CompileDataflow): lowering only to find what it asks for outside the fixed point, with a naive
+    /// plan and no site tokens, groups or signatures; its module is never the output.</summary>
+    internal bool Discovery;
+    /// <summary>A discovery round's light solve: no site tokens, groups, freeze or signatures.</summary>
+    internal bool LightSolve;
 
     /// <summary>This round's module is the one encoded (PlanContext.FinalRound; true without rounds).</summary>
     internal bool FinalRound = true;
@@ -277,7 +282,7 @@ public sealed partial class IlCompiler
     void ReachPhase(MethodDesc? entry)
     {
         _entryMethod = entry;
-        _solver = new Il2Native.IL.Memory.Solver(this) { Entry = entry };
+        _solver = new Il2Native.IL.Memory.Solver(this) { Entry = entry, Discovery = LightSolve };
         if (_flow != null) _solver.ImportBatch = ReachImports();
         if (entry != null) _solver.Root(entry);
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
@@ -347,7 +352,7 @@ public sealed partial class IlCompiler
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);
         // (IL2NATIVE_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
-        if (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
+        if (!LightSolve && (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats)) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
         PhaseLog.Mark($"r{_round} signatures");
     }
 
