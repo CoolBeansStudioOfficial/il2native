@@ -115,7 +115,19 @@ IL assemblies + portable PDBs
   - A command line (`il2native <assemblies> -o out`) wraps it.
   - Build-system integration (an MSBuild package, so `dotnet publish` produces the output) is a separate, thin layer
     that builds the assemblies and calls the compiler. The compiler itself never sees the build system.
-- **The IR is the compiler's own**, below IL: SSA values, explicit control flow, explicit ownership.
+- **The IR is the compiler's own, purpose-built at the level this compiler needs: one representation, lowered in
+  stages.**
+  - It holds SSA values with their .NET types, explicit control flow and exception regions, and explicit ownership,
+    and it keeps each operation's IL instruction, member and source location through every stage.
+  - Middle-end passes lower operations in place (dispatch, casts, allocation, checks, and the memory plan as explicit
+    count operations), with layouts computed for the target's pointer size. The runtime's helpers are ordinary methods
+    in it.
+  - The final stage is the only interface to back ends. A back end translates it into its target's own format
+    (instruction selection, control-flow structure, exception mechanism, registers or locals, vector width, binary and
+    debug formats) and adds nothing target-independent.
+  - Each stage's operations and invariants are defined once in code and checked by a verifier between phases, and the
+    IR has a text form for tests.
+  - Refined designs are copied: RyuJIT's in-place lowering, and Swift SIL's ownership rules.
 - **The type system is NativeAOT's**, the MIT-licensed one in dotnet/runtime (`ILCompiler.TypeSystem`), over
   System.Reflection.Metadata: types, layouts, generics, virtual and interface resolution, as NativeAOT computes them for
   the target.
