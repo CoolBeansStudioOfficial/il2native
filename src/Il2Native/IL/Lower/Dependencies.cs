@@ -206,6 +206,8 @@ public sealed partial class IlCompiler
     /// <summary>Off until core's half is in (every way in contributes `this`, Result.NoReceiver): read from the cell alone it is
     /// unsound, a method reached by reflection, a thunk or canonical code having its `this` Top (7,530 traps, 40 more failures
     /// in the default suite). IL2NATIVE_DATAFLOW_NORECEIVER=1 turns it on.</summary>
+    // (IL2NATIVE_NO_GETTYPE_NEED=1: object.GetType() declares no Type.FromId need, ShapeNeeds)
+    static readonly bool s_noGetTypeNeed = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GETTYPE_NEED") == "1";
     static readonly bool s_noReceiverTrap = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_NORECEIVER") == "1";
 
     /// <summary>The body of a method no receiver reaches: unreachable, and with IL2NATIVE_DATAFLOW_CHECK=1 a report first
@@ -321,7 +323,7 @@ public sealed partial class IlCompiler
                     // call gives; undeclared, the first lowering lowered FromId and RuntimeType's names outside the fixed point, with no
                     // facts, and the types that code constructs (CultureNotFoundException from a culture-aware StartsWith) stayed roots
                     // of every later resume: Console.WriteLine(42) kept the whole custom number formatter)
-                    case Il2Native.IL.Ir.Opc.Call when n.X is MethodDesc { Signature.IsStatic: false, Signature.Length: 0 } gm && gm.OwningType.IsObject && gm.GetName() == "GetType":
+                    case Il2Native.IL.Ir.Opc.Call when !s_noGetTypeNeed && n.X is MethodDesc { Signature.IsStatic: false, Signature.Length: 0 } gm && gm.OwningType.IsObject && gm.GetName() == "GetType":
                         H("System", "Type", "FromId", "GetType");
                         break;
                     case Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.UnboxAny or Il2Native.IL.Ir.Opc.Unbox:

@@ -12,6 +12,8 @@ internal static class StoreWatch
 {
     static readonly string? s_addrs = Environment.GetEnvironmentVariable("IL2NATIVE_STORE_WATCH");
     static readonly string? s_from = Environment.GetEnvironmentVariable("IL2NATIVE_STORE_WATCH_FROM");
+    // (IL2NATIVE_STORE_WATCH_VALUE=v: only an i32 store of v to a watched word traps, such as a count's drop to 0; fills and copies don't)
+    static readonly int? s_value = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_STORE_WATCH_VALUE"), out var sv) ? sv : null;
     static bool From(WasmFunction f) => s_from != null && Array.Exists(s_from.Split('|'), x => (f.FrameName ?? f.Name).Contains(x));
     public static bool On => s_addrs != null || s_from != null;
 
@@ -77,8 +79,9 @@ internal static class StoreWatch
         int addrL = -1, lenL = -1, srcL = -1;
         var outBody = new List<Instr>(f.Body.Count * 2);
         Instr I(Op op, long imm = 0) => new() { Op = op, Imm = imm, Pos = -1 };
-        void Check(int addr, int offset, int width, bool dynLen)
+        void Check(int addr, int offset, int width, bool dynLen, int valL = -1)
         {
+            if (s_value != null && valL < 0) return;
             // trap when [addr+offset, addr+offset+width) holds a watched word's first byte .. last byte
             foreach (var w in words)
             {
@@ -89,6 +92,7 @@ internal static class StoreWatch
                 if (dynLen) { outBody.Add(I(Op.LocalGet, lenL)); outBody.Add(I(Op.I32Const, 3)); outBody.Add(I(Op.I32Add)); }
                 else outBody.Add(I(Op.I32Const, width + 3));
                 outBody.Add(I(Op.I32LtU));
+                if (s_value != null) { outBody.Add(I(Op.LocalGet, valL)); outBody.Add(I(Op.I32Const, s_value.Value)); outBody.Add(I(Op.I32Eq)); outBody.Add(I(Op.I32And)); }
                 outBody.Add(I(Op.If));
                 outBody.Add(I(Op.Unreachable));
                 outBody.Add(I(Op.End));
@@ -103,7 +107,7 @@ internal static class StoreWatch
                 int valL = Temp(ValueType(ins.Op), 0);
                 outBody.Add(I(Op.LocalSet, valL));
                 outBody.Add(I(Op.LocalSet, addrL));
-                Check(addrL, (int)ins.Imm, width, false);
+                Check(addrL, (int)ins.Imm, width, false, ValueType(ins.Op) == ValType.I32 ? valL : -1);
                 outBody.Add(I(Op.LocalGet, addrL));
                 outBody.Add(I(Op.LocalGet, valL));
             }

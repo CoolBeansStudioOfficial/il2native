@@ -918,6 +918,7 @@ public sealed partial class ProgramSolution
         return false;
     }
 
+    static readonly bool s_noReinterpretFieldReads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REINTERPRET_FIELD_READS") == "1";
     static readonly bool s_noReinterpretIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REINTERPRET_INDEX") == "1";
     readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, (ulong[] From, ulong[] To)> _relMasks = new();
     (ulong[] From, ulong[] To)? _relAll;
@@ -1997,6 +1998,13 @@ public sealed partial class ProgramSolution
                         fieldRead = Join(fieldRead, ReadKey(st, pk, n.Type, m));
                         if (fieldRead == null) break;
                     }
+                // (and what the ref itself is the address of, through the callers when it is a parameter: Volatile.Read<T>(ref location)'s
+                // `Unsafe.As<T, VolatileObject>(ref location).Value` reads what each caller's location holds (Console.s_out's writer), which the
+                // provenance above, a Slot, does not hold. Without it the read was only what other instantiations stored in VolatileObject.Value,
+                // a RuntimeType, and the writer's counts were elided as an immortal instance's. IL2NATIVE_NO_REINTERPRET_FIELD_READS=1: off)
+                if (fieldRead != null && !s_noReinterpretFieldReads && n.Kind == VK.Ref && n.A.Length > 0 && n.A[0].Kind != VK.Ref
+                    && n.A[0] is { Op: Opc.Call, X: MethodDesc rm } && MethodSummary.IsReinterpret(rm))
+                    fieldRead = Join(fieldRead, ReadThrough(m, n.A[0], n.Type, st, addrs));
                 return fieldRead;
             }
             case Opc.LdSFld when n.X is FieldDesc sf: return ReadKey(st, FKey(sf), n.Type, m);
