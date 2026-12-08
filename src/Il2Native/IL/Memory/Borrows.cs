@@ -68,7 +68,8 @@ public static class Borrows
     internal static readonly bool NoStructField = Env("IL2NATIVE_NO_STRUCT_FIELD_BORROWS");
     /// <summary>IL2NATIVE_NO_ROOT_EXTEND=1: a borrow whose root value is not live over the borrow's whole interval is counted (as before); otherwise the plan keeps the root alive to the borrow's last use (Plan.Keep) and the borrow holds.</summary>
     internal static readonly bool NoRootExtend = Env("IL2NATIVE_NO_ROOT_EXTEND");
-    internal static readonly bool NoLocal = Env("IL2NATIVE_NO_LOCAL_BORROWS");
+    /// <summary>Not readonly: BorrowChecks turns it on for one analysis (the switch must stay correct, f1015).</summary>
+    internal static bool NoLocal = Env("IL2NATIVE_NO_LOCAL_BORROWS");
     internal static readonly bool NoInitOnly = Env("IL2NATIVE_NO_INIT_ONLY");
     internal static readonly bool NoCctorStatics = Env("IL2NATIVE_NO_CCTOR_STATICS");
     internal static readonly bool NoSelfStores = Env("IL2NATIVE_NO_SELF_STORES");
@@ -697,6 +698,26 @@ sealed class Analyzer
         return mi;
     }
 
+    /// <summary>The root is a phi that has a value of <paramref name="members"/> among its inputs, directly or through phis.</summary>
+    static bool FeedsRootPhi(List<Node> members, Node root)
+    {
+        if (root.Op != Opc.Phi) return false;
+        var seen = new HashSet<Node>();
+        var work = new Stack<Node>();
+        work.Push(root);
+        while (work.Count > 0)
+        {
+            var ph = work.Pop();
+            if (!seen.Add(ph)) continue;
+            foreach (var a in ph.A)
+            {
+                if (members.Contains(a)) return true;
+                if (a.Op == Opc.Phi) work.Push(a);
+            }
+        }
+        return false;
+    }
+
     /// <summary>Block <paramref name="to"/> is reachable from <paramref name="from"/> (itself included).</summary>
     static bool Reaches(Block from, Block to)
     {
@@ -777,10 +798,15 @@ sealed class Analyzer
         if (_ctx.Threaded && (Borrows.NoThreadBorrows ? g.Path.Root == RootKind.Static || keys.Any(k => k.Kind != KeyKind.Var) : PathMayBeShared(g, keys)))
         { Fail(g, Borrows.Stat.FlipThread, new BorrowEvidence(KeySet.Empty, false, true)); return; }
         // the root alive
+        // (the plan keeps the root alive to the borrow's last use (Plan.Keep), but not when a member flows back into the root:
+        // the root is a phi with a member among its inputs (directly or through other phis), so the member becomes the next
+        // root and the one kept for it is never released. f1015 under IL2NATIVE_NO_LOCAL_BORROWS: the walk `p = p.Next` with an
+        // Owned phi p, whose Next borrowed from p, kept every node one count up at exit)
         if (g.Path.Root == RootKind.Val)
         {
+            var members0 = g.Members;
             var rootNode = g.RootNode;
-            if (rootNode == null || (Borrows.NoRootExtend || ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode == null || (Borrows.NoRootExtend || ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region) || FeedsRootPhi(members0, rootNode)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);

@@ -135,9 +135,52 @@ static class BorrowChecks
         c.True("a release of a class whose finalizer writes the borrowed field's holder: flips", Loads("ReleaseFin").Any(x => x.Flipped));
     }
 
+    const string NoLocalSource = """
+        public class Node { public Node Next; public object Val; }
+        public static class W
+        {
+            static int s_n;
+            static void Use(object o) { s_n++; }
+            public static int Walk(Node h) { int c = 0; for (var n = h; n != null; n = n.Next) { Use(n.Val); c++; } return c; }
+        }
+        public class Program { public static void Main() { W.Walk(new Node { Next = new Node() }); } }
+        """;
+
+    /// <summary>IL2NATIVE_NO_LOCAL_BORROWS: the walk's phi is Owned, so n.Next, read out of it, cannot be borrowed with the phi kept
+    /// alive for it (Plan.Keep): it flows back into the phi, becomes the next root, and the kept one is never released (f1015
+    /// left every walked node one count up at exit). It flips, as a root that dies; n.Val, used only by a call, may stay borrowed.</summary>
+    static void RunNoLocal(Checks c)
+    {
+        var lib = Build.CoreLib();
+        var prog = Build.Program("borrows_nolocal", NoLocalSource);
+        var ctx = new IlContext();
+        ctx.AddAssemblies([lib, prog]);
+        ctx.SetCoreLib();
+        var mod = ctx.Load("borrows_nolocal");
+        var solver = new Solver(new IlCompiler(ctx));
+        solver.Root(mod.EntryPoint!);
+        solver.Reach();
+        var sol = solver.Solve();
+        var m = ((MetadataType)mod.GetType(""u8, "W"u8)).GetMethods().Single(x => x.GetName() == "Walk");
+        var body = (solver.Take(m) ?? throw new Exception("Walk not reached")).Body!;
+        var info = Ownership.Run(body);
+        foreach (var bl in body.Blocks) { bl.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release); foreach (var n in bl.Code) n.Moves = 0; }
+        bool old = Borrows.NoLocal;
+        Borrows.NoLocal = true;
+        BorrowFacts f;
+        try { f = Borrows.Analyze(new PlanContext(m, body, sol, Variant.Entry), info); }
+        finally { Borrows.NoLocal = old; }
+        c.Section("borrows: IL2NATIVE_NO_LOCAL_BORROWS (f1015)");
+        var next = body.Blocks.SelectMany(b => b.Code).Where(n => n.Op == Opc.LdFld && n.X is FieldDesc fd && fd.GetName() == "Next").ToList();
+        var phis = body.Blocks.SelectMany(b => b.Phis).Where(n => n.Kind == VK.Ref).ToList();
+        c.True("the walk's phi is Owned with the switch on", phis.Count > 0 && phis.All(x => f.Own[x].Kind != OwnKind.Guaranteed));
+        c.True($"n.Next, an input of the phi it is read out of, is not borrowed ({string.Join(", ", next.Select(x => f.Own[x].Kind))})", next.Count > 0 && next.All(x => f.Own[x].Kind != OwnKind.Guaranteed));
+    }
+
     public static void Run(Checks c)
     {
         RunReleases(c);
+        RunNoLocal(c);
         var lib = Build.CoreLib();
         var prog = Build.Program("borrows", Source);
         var ctx = new IlContext();

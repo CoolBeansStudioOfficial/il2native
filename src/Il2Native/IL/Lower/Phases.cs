@@ -45,12 +45,13 @@ public sealed partial class IlCompiler : IReachHost
         // (an ILLink substitution: the stub is the body, nothing is imported)
         if (Facts.Substitutions.Method(m) is not null) { u.Substituted = true; return u; }
         try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
+        catch (Il2Native.IL.Cache.CacheVerifyException) { throw; }
         catch (System.Exception e) when (u.Throws == null && ThrowingBodies.Applies(e))
         {
             // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)
             u.Il = ThrowingBodies.Body(m, e); u.Throws = e.Message;
             try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
-            catch (System.Exception e2) { u.Error = ExceptionDispatchInfo.Capture(e2); }
+            catch (System.Exception e2) when (e2 is not Il2Native.IL.Cache.CacheVerifyException) { u.Error = ExceptionDispatchInfo.Capture(e2); }
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); }
         return u;

@@ -520,7 +520,7 @@ public sealed class ImportCache
                 catch (CacheUnsupportedException)
                 {
                     Interlocked.Increment(ref owner.StoreUnsupported);
-                    if (pending != null) throw new InvalidOperationException($"import cache verify: {m} was answered by the store, but its fresh import has no stable form");
+                    if (pending != null) throw new CacheVerifyException($"import cache verify: {m} was answered by the store, but its fresh import has no stable form");
                     return;
                 }
                 if (pending is { } p)
@@ -540,7 +540,7 @@ public sealed class ImportCache
                             }
                             catch (Exception ex) { Console.Error.WriteLine("  stored reads do not decode: " + ex.Message); }
                         }
-                        throw new InvalidOperationException($"import cache verify: the stored import of {m} differs from a fresh one at {diff}");
+                        throw new CacheVerifyException($"import cache verify: the stored import of {m} differs from a fresh one at {diff}");
                     }
                     Interlocked.Increment(ref owner.StoreVerified);
                     return;
@@ -585,10 +585,10 @@ public sealed class ImportCache
                 (f, s) = _codec.ReadResult(ref r);
                 r.ExpectEnd();
             }
-            catch (CacheFormatException e) { throw new InvalidOperationException($"import cache verify: the encoded import of {m} does not decode: {e.Message}"); }
+            catch (CacheFormatException e) { throw new CacheVerifyException($"import cache verify: the encoded import of {m} does not decode: {e.Message}"); }
             var again = Encode(m, reads, f, s, false).Bytes;
             if (ImportCodec.FirstDifference(again, bytes, trace) is { } diff)
-                throw new InvalidOperationException($"import cache verify: the import of {m} does not survive encoding at {diff}");
+                throw new CacheVerifyException($"import cache verify: the import of {m} does not survive encoding at {diff}");
         }
 
         public void Dispose()

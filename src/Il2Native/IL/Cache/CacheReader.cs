@@ -13,6 +13,11 @@ public sealed class CacheFormatException(string message) : Exception(message);
 /// that no symbol names): the computation is not cached. Not an error.</summary>
 public sealed class CacheUnsupportedException(string message) : Exception(message);
 
+/// <summary>IL2NATIVE_CACHE=verify found a stored or encoded import that differs from a fresh one: a cache bug. It fails the
+/// compile: an import's error handler (IlCompiler.ImportMethod, which turns other exceptions into the method's error) lets it
+/// through, so that it is never taken for the method's own failure (the cache job's f546: swallowed, the reach changed).</summary>
+public sealed class CacheVerifyException(string message) : InvalidOperationException(message);
+
 /// <summary>Reads what <see cref="CacheWriter"/> wrote, in the same order; anything malformed throws
 /// <see cref="CacheFormatException"/>.</summary>
 public ref struct CacheReader

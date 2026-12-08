@@ -232,11 +232,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
         // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
-        foreach (var (x, slot) in replacedCalls)
-        {
-            if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
-            if (slot && !s.ReplacedSlots.Contains(x)) s.ReplacedSlots.Add(x);
-        }
+        // (ProgramFacts.Import records them before it keeps the import too: these are the ones a cache hit's idiom replays add)
+        FactGuarded.AddTo(s, replacedCalls);
         Func<MethodDesc, bool>? executable = null, executableSlot = null;
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;

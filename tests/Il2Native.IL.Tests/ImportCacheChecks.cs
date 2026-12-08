@@ -61,6 +61,42 @@ static class ImportCacheChecks
 
         c.Section("import cache: SymbolCodec.LoadsModules (516)");
         LoadsModules(c, s_programs[1], s_programs[2]);
+
+        c.Section("import cache: verify with the console idiom's replaced calls (517)");
+        if (fw == null) c.Info("no framework: 517 skipped");
+        else ConsoleVerify(c, fw, Path.Combine(root, "console-verify"));
+    }
+
+    // ------------------------------------------------------------------ 517
+
+    /// <summary>The cache job's f546/t809: an import whose fact-guarded rule (the console idiom) replaced calls kept a summary
+    /// without them, since MethodSource added them after the import was kept. Verify (and _EAGER) encode at once, so every such
+    /// stored entry differed from its fresh import; the error was taken for the method's own and changed the reach (a larger
+    /// module). Now the summary holds them when kept, and a verify mismatch fails the compile.</summary>
+    static void ConsoleVerify(Checks c, string fw, string dir)
+    {
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        const string src = "public static class P { public static void Main() { System.Console.WriteLine(\"value: \" + System.Environment.ProcessorCount); System.Console.Out.Flush(); } }";
+        var refs = Directory.GetFiles(fw, "*.dll");
+        var dll = Build.Compile("console_verify_importcache", [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
+        byte[] One()
+        {
+            var ctx = new Il2Native.IL.Types.IlContext();
+            ctx.AddAssemblies(refs.Append(dll));
+            ctx.SetCoreLib();
+            var comp = new Il2Native.IL.Lower.IlCompiler(ctx) { Checked = EndToEnd.s_checked, KeepEscape = true };
+            if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
+            Il2Native.IL.Lower.ConsoleIdiom.Reset();
+            return comp.Compile(ctx.Load("console_verify_importcache").EntryPoint!);
+        }
+        var off = WithCache("off", dir, One);
+        WithCache("on", dir, One);
+        byte[]? verify = null; string? error = null; ImportCache? vc = null;
+        try { verify = WithCache("verify", dir, One); vc = ImportCache.Last; }
+        catch (Exception e) { error = e.GetType().Name + ": " + e.Message.Split('\n')[0]; }
+        c.True($"517 verify compiles ({error ?? "ok"})", error == null);
+        c.True($"517 verify makes the off module ({verify?.Length} B against {off.Length} B)", verify != null && verify.AsSpan().SequenceEqual(off));
+        c.True($"517 verify compared stored imports and found them equal ({vc?.StoreVerified})", vc is { StoreVerified: > 0 });
     }
 
     static string Source(string name) => File.ReadAllText(Build.Here("Programs/" + name + ".cs"));

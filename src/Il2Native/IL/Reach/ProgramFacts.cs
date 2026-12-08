@@ -97,6 +97,10 @@ public sealed class ProgramFacts : ISccpOracle
             finally { if (log != null) Previous!.SetLog(null); }
         }
         summary.AddEdges(final, host);
+        // (the calls this import's fact-guarded rules replaced, on the summary before it is kept: the store's entry is encoded
+        // from it, at once under IL2NATIVE_CACHE=verify or _EAGER, so MethodSource's adding them after the import came too late
+        // there and verify found every console-idiom import different from its stored entry (f546, t809))
+        Il2Native.IL.Reach.Dataflow.FactGuarded.AddTo(summary, Il2Native.IL.Reach.Dataflow.FactGuarded.Replaced());
         if (log != null) Cache!.Put(m, log, facts, summary);
         return final;
     }

@@ -146,6 +146,18 @@ public static class FactGuarded
     public static IReadOnlyCollection<MethodDesc> End() { var l = t_introduced ?? []; t_introduced = null; return l; }
     /// <summary>The calls the rules replaced since Begin, in order (taken after End).</summary>
     public static IReadOnlyList<(MethodDesc Call, bool Slot)> EndReplaced() { var l = t_replaced ?? []; t_replaced = null; return l; }
+    /// <summary>The calls replaced so far, without ending (ProgramFacts.Import, before the import is kept: the cache's entry must
+    /// hold them, and IL2NATIVE_CACHE=verify or _EAGER encodes it at once).</summary>
+    public static IReadOnlyList<(MethodDesc Call, bool Slot)> Replaced() => t_replaced ?? (IReadOnlyList<(MethodDesc, bool)>)[];
+    /// <summary>Records the replaced calls on a summary, each once (MethodSummary.ReplacedCalls/ReplacedSlots).</summary>
+    public static void AddTo(Il2Native.IL.Memory.MethodSummary s, IReadOnlyList<(MethodDesc Call, bool Slot)> replaced)
+    {
+        foreach (var (x, slot) in replaced)
+        {
+            if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
+            if (slot && !s.ReplacedSlots.Contains(x)) s.ReplacedSlots.Add(x);
+        }
+    }
     /// <summary>A helper a fact-guarded rule put in place of a call (nothing outside Begin and End).</summary>
     public static void Add(MethodDesc helper) => t_introduced?.Add(helper);
     /// <summary>The call a fact-guarded rule put a helper in place of (nothing outside Begin and End); slot: it was a virtual call.</summary>
