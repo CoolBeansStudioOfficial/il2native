@@ -199,6 +199,7 @@ public static class Coarse
 
     public static YesNo Contains(IReadOnlyCollection<object> s, object x)
     {
+        if (s is Engine.MemberList ml) return new(ml.Has(x));
         foreach (var m in s) if (Equals(m, x)) return new(true);
         return new(false);
     }

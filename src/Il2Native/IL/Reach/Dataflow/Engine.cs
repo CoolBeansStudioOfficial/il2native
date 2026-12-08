@@ -586,11 +586,20 @@ public sealed class Engine
 
     void AddTo(Cell c, object member)
     {
-        if (!_sets.TryGetValue(c, out var s)) { _sets[c] = s = []; _setOrder[c] = []; }
+        if (!_sets.TryGetValue(c, out var s)) { _sets[c] = s = []; _setOrder[c] = s_noSetIndex ? [] : new MemberList(s); }
         if (!s.Add(member)) return;
         _setOrder[c].Add(member);
         Changed(c);
     }
+
+    /// <summary>A set cell's members in the order they came, with the cell's own hash set for membership: Coarse.Contains
+    /// answers from it rather than by a scan of the members (a constructed-types or implementations cell holds thousands,
+    /// and a self-compile asks it hundreds of thousands of times). IL2NATIVE_NO_SET_INDEX=1: the scan.</summary>
+    internal sealed class MemberList(HashSet<object> members) : List<object>
+    {
+        public bool Has(object x) => members.Contains(x);
+    }
+    static readonly bool s_noSetIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SET_INDEX") == "1";
 
     enum OpKind : byte { Static, Conditional, Contribute, ContributeTypes, Add, Replacement }
 
