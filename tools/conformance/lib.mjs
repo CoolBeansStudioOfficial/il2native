@@ -126,8 +126,22 @@ export function signature(text) {
 }
 
 /** One traversal project and one msbuild with -m over every project; errors attributed to their project's directory. */
+let warmed = false;
+/** Restores the IL SDK's packages once, alone: restored by many projects at once, its ilasm package races and is lost
+ *  ("Package runtime.<rid>.microsoft.netcore.ilasm was not restored"). */
+async function warmIlSdk(work) {
+  if (warmed) return;
+  warmed = true;
+  const dir = join(work, '_warm');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'Warm.ilproj'), '<Project Sdk="Microsoft.NET.Sdk.IL/11.0.0">\n  <PropertyGroup><TargetFramework>net11.0</TargetFramework><MicrosoftNETCoreILAsmVersion>11.0.0</MicrosoftNETCoreILAsmVersion><EnableDefaultItems>false</EnableDefaultItems></PropertyGroup>\n</Project>\n');
+  const r = await run('dotnet', ['restore', join(dir, 'Warm.ilproj'), '-v:q', '-nologo'], { cwd: dir, timeout: 900_000 });
+  if (r.code !== 0) console.log(`  (restoring the IL SDK alone failed: ${(r.stdout + r.stderr).trim().split('\n').slice(-2).join(' ')})`);
+}
+
 export async function msbuildAll(work, par, name, paths, relOf, batch = 400) {
   // (in batches: one msbuild over thousands of projects grows past the memory of a small machine and dies quietly)
+  await warmIlSdk(work);
   const errors = {};
   const log = [];
   for (let at = 0; at < paths.length; at += batch) {

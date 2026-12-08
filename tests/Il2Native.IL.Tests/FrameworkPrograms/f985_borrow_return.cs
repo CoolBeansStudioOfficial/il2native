@@ -5,7 +5,8 @@
 // it) frees the object at the store: the caller reads freed memory (poisoned in the checked build, reused in the shipped
 // one).
 // IL2NATIVE_RETBORROW_THROWS_BREAK=1 (a call that never returns blocks nothing; broken: every direct call taken as one)
-// does the same to TakeByCall, whose field is cleared by a call. IL2NATIVE_STATIC_RETBORROW_BREAK=1 (a getter of a
+// does the same to TakeByCall, whose field is cleared by a call, and so does IL2NATIVE_RETURN_THIS_THROUGH_CALLS_BREAK=1
+// (a whole parameter returned borrowed through calls; broken: a field read of one too). IL2NATIVE_STATIC_RETBORROW_BREAK=1 (a getter of a
 // persistent static returns it borrowed; broken: any static) does it to Current, whose static the caller then replaces.
 using System;
 using System.Runtime.CompilerServices;

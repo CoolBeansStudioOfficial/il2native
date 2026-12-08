@@ -271,8 +271,15 @@ public static class Ownership
     internal static void Liveness(Body body, Info info)
     {
         var ends = FinallyEnds(body);
-        foreach (var b in body.Blocks) { info.LiveIn[b] = []; info.LiveOut[b] = []; }
         var exc = body.Blocks.ToDictionary(b => b, b => ExceptionSuccs(b).ToList());
+        if (!LiveSets.Off)
+        {
+            var none = System.Array.Empty<Node>();
+            var one = new Dictionary<Node, IReadOnlyList<Node>>();
+            LiveSets.Solve(body, ends, exc, a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
+            return;
+        }
+        foreach (var b in body.Blocks) { info.LiveIn[b] = []; info.LiveOut[b] = []; }
         for (bool changed = true; changed;)
         {
             changed = false;

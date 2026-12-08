@@ -1114,6 +1114,14 @@ public static class Plan
         /// bases (and theirs).</summary>
         IEnumerable<Node> Keep(Node x)
         {
+            // (the common answers without the walk's sets: x itself, or nothing)
+            if (IsRef(x))
+            {
+                var k = KindOf(x);
+                if (k == OwnKind.Owned) return [x];
+                if (k != OwnKind.Guaranteed || !_path.ContainsKey(x)) return [];
+            }
+            else if (!_bases.ContainsKey(x)) return [];
             var seen = new HashSet<Node>();
             var r = new List<Node>();
             KeepInto(x, r, seen);
@@ -1478,10 +1486,11 @@ public static class Plan
         void Liveness()
         {
             var ends = Ownership.FinallyEnds(_body);
-            foreach (var b in _body.Blocks) { _liveIn[b] = []; _liveOut[b] = []; }
             var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b).ToList());
             var keepOf = new Dictionary<Node, List<Node>>();
             List<Node> K(Node a) => keepOf.TryGetValue(a, out var l) ? l : keepOf[a] = Keep(a).ToList();
+            if (!LiveSets.Off) { LiveSets.Solve(_body, ends, exc, K, Skip, _liveIn, _liveOut); return; }
+            foreach (var b in _body.Blocks) { _liveIn[b] = []; _liveOut[b] = []; }
             for (bool changed = true; changed;)
             {
                 changed = false;
@@ -1556,13 +1565,23 @@ public static class Plan
             // half done: in `id = task.Id` the task's last use is get_Id, and its exception holder's finalizer raised
             // UnobservedTaskException before the store to id. Never past a terminator)
             var settle = new int[code.Count];
+            // (each node's users later in the block, found once: the scan of every later node per node was quadratic in the
+            // block's length)
+            var at = new Dictionary<Node, int>(code.Count);
+            for (int i = 0; i < code.Count; i++) at.TryAdd(code[i], i);
+            var users = new List<int>?[code.Count];
+            for (int j = 0; j < code.Count; j++)
+            {
+                if (code[j].IsTerminator) continue;
+                foreach (var a in code[j].A)
+                    if (at.TryGetValue(a, out int i) && i < j && (users[i] ??= []) is var u && (u.Count == 0 || u[^1] != j)) u.Add(j);
+            }
             for (int i = code.Count - 1; i >= 0; i--)
             {
                 var n = code[i];
                 settle[i] = i;
-                if (n.IsTerminator || n.Kind == VK.Void) continue;
-                for (int j = i + 1; j < code.Count; j++)
-                    if (!code[j].IsTerminator && System.Array.IndexOf(code[j].A, n) >= 0) settle[i] = System.Math.Max(settle[i], settle[j]);
+                if (n.IsTerminator || n.Kind == VK.Void || users[i] is not { } us) continue;
+                foreach (int j in us) settle[i] = System.Math.Max(settle[i], settle[j]);
             }
             var afters = new List<Node>[code.Count];
             var befores = new List<Node>[code.Count];

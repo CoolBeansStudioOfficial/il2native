@@ -160,7 +160,27 @@ public sealed class Engine
             // (a node marked makes the conditional dependencies waiting on it real; and is a fact: IsMarked readers run again)
             if (_pending.Remove(n, out var waiting)) foreach (var (t, f, r) in waiting) Mark(t, f, r);
             Changed(new Cell('m', n));
+            if (s_why != null)
+            {
+                _whyFrom.Add((from, reason));
+                if (n.ToString()!.Contains(s_why, StringComparison.Ordinal)) PrintWhy(id);
+            }
             _o.OnMarked?.Invoke(n);
+        }
+    }
+
+    /// <summary>IL2NATIVE_DATAFLOW_WHY=text: when a node whose name holds the text is marked, the chain of first marks that
+    /// led to it (each node, the node that marked it and why), to stderr.</summary>
+    static readonly string? s_why = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_WHY") is { Length: > 0 } w ? w : null;
+    readonly List<(int From, string Reason)> _whyFrom = [];
+    void PrintWhy(int id)
+    {
+        Console.Error.WriteLine($"dataflow why: {_nodes[id]}");
+        for (int k = 0; id >= 0 && k < 200; k++)
+        {
+            var (from, reason) = _whyFrom[id];
+            Console.Error.WriteLine($"  <- {(from >= 0 ? _nodes[from].ToString() : "root")}  ({reason})");
+            id = from;
         }
     }
 

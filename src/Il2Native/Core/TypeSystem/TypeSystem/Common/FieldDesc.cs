@@ -39,9 +39,12 @@ namespace Internal.TypeSystem
             }
         }
 
+        // (il2native: decoded once per field)
+        private string _nameString;
+
         public string GetName()
         {
-            return System.Text.Encoding.UTF8.GetString(
+            return _nameString ??= System.Text.Encoding.UTF8.GetString(
                 Name.AsSpan()
 #if NETSTANDARD
                 .ToArray()
