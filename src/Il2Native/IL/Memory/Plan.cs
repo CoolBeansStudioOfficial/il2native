@@ -252,12 +252,14 @@ public static class Plan
         // after every call of a function returning a span: 5,648 takes ran in a BigInteger and string program, and
         // none found a hold. An owned variant's parameters are the function's own: the clause above keeps those)
         if (r && !s_noKeepBody && !Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned) && sol.BodyOf(m) is { } body)
-            r = BodyMayKeep(sol, body, memo);
+            r = !s_keepBodyBreak && BodyMayKeep(sol, body, memo);
         return memo[m] = r;
     }
 
     /// <summary>IL2NATIVE_NO_KEEP_BODY=1: MayKeep from the summary alone.</summary>
     static readonly bool s_noKeepBody = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEEP_BODY") == "1";
+    /// <summary>IL2NATIVE_KEEP_BODY_BREAK=1: the body read as keeping nothing (f974 frees the array its span points into).</summary>
+    static readonly bool s_keepBodyBreak = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_BODY_BREAK") == "1";
 
     /// <summary>Some return of the body gives an address whose objects may include one only this function holds: a
     /// superset of the planner's KeepCase over Keep (an address's bases, a borrow's root), read off the import. An object
